@@ -1,0 +1,49 @@
+// mgeHost64 — SPECVIS (screen-space reflections, tier 2): the cbuffer BOTH passes read.
+//
+// Its own header, the aohalfres.srt.h arrangement: specvis.srt.h (the march, PerDraw) and
+// specvisup.srt.h (the upsample, PerFrame) each include this and declare ONE SRT, because two SRTs in
+// one shader alias each other's registers.
+//
+// THE CBUFFER IS NAMED gAOParams IN BOTH SRTs AND ITS FIRST 36 FLOATS ARE AOParams (gtao.srt.h) BYTE
+// FOR BYTE, so aocommon.h.fsl — aoSurface, aoDither, the min-difference normal — compiles against it
+// unchanged and neither pass can drift from the AO pass's idea of P, N and the dither. The host
+// writes those lanes from the same locals the AO upload uses, with screenParams = the FULL render
+// dims. ONE host buffer (pSpecVisCbv) backs both passes.
+#pragma once
+
+STRUCT(SpecVisParams)
+{
+    // ---- AOParams, byte-identical (gtao.srt.h) ------------------------------------------------
+    DATA(float4x4, invViewProj,  None);   //  0..15 reverse-Z clip -> camera-relative world
+    DATA(float4,   screenParams, None);   // 16..19 xy = FULL render w,h ; zw = 1/w, 1/h
+    DATA(float4,   aoParams,     None);   // 20..23 (AO knobs; unread here)
+    DATA(float4,   eyePos,       None);   // 24..27 xyz = world eye (same space as invViewProj's output)
+    DATA(float4,   sliceParams,  None);   // 28..31 (AO knobs; unread here)
+    DATA(float4,   aoParams2,    None);   // 32..35 w = the AO DITHER SOURCE (aocommon.h.fsl aoDither)
+    // ---- SPECVIS's own -----------------------------------------------------------------------
+    DATA(float4x4, viewProj,     None);   // 36..51 camera-relative world -> reverse-Z clip (THIS frame)
+    DATA(float4,   svParams,     None);   // 52..55 x = reach (world u), y = steps, z = thickness (world u),
+                                          //        w = first step (world u) = the AO RADIUS while GTAO is
+                                          //        on: GTAO/GTSO own 0..r, SPECVIS r..reach, so the two
+                                          //        factors are disjoint and multiply
+    // THIS frame's camera-relative space -> LAST frame's clip, origin change folded in — the matrix
+    // motionvectors.srt.h's prevViewProjRel is, built the same way. The hit is looked up in LAST
+    // frame's colour (pSpecVisColor: the world snapshotted before the first-person arms), the only
+    // image of the scene that exists before this frame's colour pass.
+    DATA(float4x4, prevViewProjRel, None);   // 56..71
+    DATA(float4,   svParams2,    None);   // 72..75 x = 1 when last frame's colour is usable; else no hit can
+                                          //        be given a radiance and every hit is dropped (the
+                                          //        probes stand), y = screen-edge fade width (uv),
+                                          //        z = HALF render w, w = HALF render h
+    DATA(float4,   svParams3,    None);   // 76..79 x = 1: the mirror hit's distance rides gLocalDir.w (knob
+                                          //        specVisCone; 0 = none, the frags read mip 0 as before),
+                                          //        y = unused (0), z = diffuse ray count (0 = off),
+                                          //        w = diffuse steps per ray
+};
+
+// THE CONE (knob specVisCone): the mirror hit's distance t, stored as sqrt(t / SV_T_MAX) in gLocalDir.w
+// (RGBA8_SNORM: the sqrt spends its 127 steps where a blur radius changes fastest). The frags turn it
+// into the lobe's footprint and read gSpecVis's mip chain there (specvis.h.fsl specVisHitCone).
+#ifndef SV_T_MAX
+#define SV_T_MAX 4096.0f        // also in specvis.h.fsl (the frags do not include this header)
+#endif

@@ -690,6 +690,28 @@
 #include "aoupscale.comp.fsl"
 #end
 
+// SPECVIS (tasks/forge-specvis.md): screen-space reflections replacing the probe env specular. The
+// mirror ray marched through pLinearDepth at HALF res with its hit fetched from last frame's colour
+// (specvis.srt.h), then a plane-aware tent upsample to the frags' full-res gSpecVis (specvisup.srt.h).
+#comp specvis.comp
+#include "specvis.comp.fsl"
+#end
+
+#comp specvisup.comp
+#include "specvisup.comp.fsl"
+#end
+
+// SPECVIS's CONE (knob specVisCone): last frame's colour snapshot as a mip pyramid, so a rough lobe
+// reads its mirror hit blurred at the hit (svcolorpyr.srt.h). Copy, then the [1,3,3,1] reduce.
+#comp svcolorpyrfirst.comp
+#define SVPYR_FIRST 1
+#include "svcolorpyr.comp.fsl"
+#end
+
+#comp svcolorpyr.comp
+#include "svcolorpyr.comp.fsl"
+#end
+
 // SH2 sky AO: the TERRAIN layer of the top-down world height map. One thread per texel, straight
 // off the resident heightfield (no cull, no instance build, no draw); runs LAST in the rebuild so it
 // folds max() over the statics raster. Rebuilt only when the camera leaves its snap cell.

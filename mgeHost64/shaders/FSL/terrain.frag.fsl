@@ -40,6 +40,7 @@
 #include "linearize.h.fsl" // srgbToLinear()/mod2xLinear() — the scene's transfer function (step 5)
 #include "aomultibounce.h.fsl" // aoAmbientTerm() — SHARED AO darkening, albedo-tinted (Activision GTAO)
 #include "aospecocc.h.fsl"    // aoSpecOcc() — screen-space specular occlusion (GTSO), knob aoSpecOcc
+#include "specvis.h.fsl"      // SPECVIS: traced rays injected into the probe env + ambient, knob specVis
 #include "scenecolor.h.fsl" // tonemapInPass() — class 1: the curve moved to resolve.frag (step 6a)
 #include "gobosample.h.fsl" // fixtureGoboVis() — the baked light's fixture self-shadow (G2)
 #include "fpshadow.h.fsl"   // fpShadowVisibility() — point shadows in the probe capture views
@@ -991,6 +992,12 @@ float4 PS_MAIN( VSOutput In )
             pbrRough  = sqrt(sqrt(pbrAlpha2));   // pbrEnvBRDF reads roughness, not alpha^2
         }
     }
+    // DEV roughness override (knob pbrRoughOverride, pbrStatics.w) — as opaque.frag. 0 = off.
+    if (pbrLive && gShadowParams.pbrStatics.w > 0.0f)
+    {
+        pbrRough  = gShadowParams.pbrStatics.w;
+        pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
+    }
 
     // GTAO on the ground. Terrain was already an AO OCCLUDER — terrainRecordDepth is the last thing
     // in the Z-prepass and the AO dispatch reads that depth (opaque.srt.h says so where it documents
@@ -1056,7 +1063,29 @@ float4 PS_MAIN( VSOutput In )
     // and as a scalar multiply that occlusion went toward BLACK on a green field. `albedo` here is
     // the blended land texture times the vertex colour, i.e. exactly the reflectance doing the
     // bouncing, and it is LINEAR already (_SRGB views). See aomultibounce.h.fsl.
-    if ((aoFlags & 1u) != 0u) { amb *= aoAmbientTerm(aoSample.a, albedo, aoFlags); }
+    // ...after SPECVIS's diffuse half is INJECTED (specvis.h.fsl), as opaque.frag does, and guarded
+    // like the gAO load: the mirror and the probe captures draw terrain too. `amb` is lodSunAmb x the
+    // probe factor here (the water column comes later, as tAmbW), so the probe term subtracted is the
+    // same product along the hits' direction.
+    // svLv / svLp / svDir are kept for the ROUGH half of the env below (specVisRough).
+    float4 svLv    = f4(0.0f);
+    float3 svLp    = f3(0.0f);
+    float3 svDir   = f3(0.0f);
+    bool   svLvHit = false;
+    // specVisNear: SPECVIS owns the near range; GTAO / GTSO stand down under it (as opaque.frag).
+    const bool svNear = (aoFlags & (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR)) == (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR) && !inReflect;
+    if ((aoFlags & AO_FLAG_SPECVIS) != 0u && !inReflect)
+    {
+        float  svRough;
+        if (specVisLocal(srcPx, svLv, svDir, svRough))
+        {
+            svLvHit = true;
+            svLp = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(svDir, svRough, In.WorldPos, In.Position.xy);
+            svLv.rgb = specVisClampSum(svLv, svLp);   // a flame hit is capped, not swapped in whole
+            amb = max(amb + svLv.rgb - svLv.a * svLp, f3(0.0f));
+        }
+    }
+    if ((aoFlags & 1u) != 0u && !svNear) { amb *= aoAmbientTerm(aoSample.a, albedo, aoFlags); }
     // HEIGHT AO — AMBIENT ONLY, and it MULTIPLIES the GTAO above rather than replacing it. Three
     // occlusion terms now meet on this surface at three different scales and they all multiply:
     // skyAmbFactor's SH2 occludes the sky at world scale (a valley floor against a ridge top), GTAO
@@ -1070,6 +1099,7 @@ float4 PS_MAIN( VSOutput In )
     // to the sun and ambient terms only, before the point lights below add into `result`.
     float3 tSunW = float3(1.0f, 1.0f, 1.0f), tAmbW = float3(1.0f, 1.0f, 1.0f);
     if ((tCut & 128u) == 0u) { waterLightTransmit(In.WorldPos, tSunW, tAmbW); }
+    const float3 svViewAmb = amb * tAmbW;   // specVisView 1 (dbg variant only): ambient incident, pre-kd
     // W32 — a submerged lamp is a caustic PROJECTOR (waterfog.h.fsl). Hoisted out of BOTH light
     // loops below: above water this is one cbuffer compare for the whole fragment instead of one
     // call per light. The seabed is terrain, so this is the surface the whole feature is aimed at.
@@ -1349,6 +1379,8 @@ float4 PS_MAIN( VSOutput In )
     }
     result += albedo * pointDiffuse;
     litTerm += pointDiffuse;   // the same sum, without the albedo (F12 6)
+    const float3 svViewDirect = litTerm - amb * tAmbW;   // specVisView 3 (dbg variant): sun + points, pre-kd
+    float3 svViewEnv = f3(0.0f);                         // specVisView 2 (dbg variant): env incident, pre-BRDF
     // EON's MULTIPLE-SCATTER lobe. Here because rho_ms needs the ALBEDO, and before the pbrKd
     // metallic kill below so it is scaled with every other diffuse term.
     // ⚠ IT HAS NO ALBEDO-FREE FORM — rho_ms goes as albedo^2 — so `litTerm` (F12 mode 6, the factor
@@ -1386,9 +1418,23 @@ float4 PS_MAIN( VSOutput In )
         // lodSunAmb, not ambCol: that is terrain's own ambient source (see `amb` above).
         const float3 R = reflect(-pbrV, nShade);
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;
-        if ((aoFlags & 64u) != 0u) { env *= aoSpecOcc(aoSample, nShade, R, pbrRough); }   // GTSO: the reflected cone vs the open one
-        else if ((aoFlags & 1u) != 0u) { env *= aoSample.a; }   // an occluded pocket sees less sky
+        // SPECVIS (specvis.h.fsl), BEFORE GTSO, guarded like the gAO load above: the mirror and the
+        // probe captures draw terrain too, and gSpecVis describes only the main camera's pixels.
+        if ((aoFlags & AO_FLAG_SPECVIS) != 0u && !inReflect)
+        {
+            if (svLvHit) { env = specVisRough(env, svLv, svLp, svDir, nShade, R, pbrRough, tAmbW); }
+            env = specVisApply(env, specVisHitCone(srcPx, pbrRough, In.WorldPos, R,
+                                                   min(length(pbrDPdx), length(pbrDPdy))), pbrRough, tAmbW);
+        }
+        float envOcc = 1.0f;
+        if ((aoFlags & 64u) != 0u && !svNear)
+        {
+            envOcc = aoSpecOcc(aoSample, nShade, R, pbrRough);   // GTSO: the reflected cone vs the open one
+        }
+        else if ((aoFlags & 1u) != 0u && !svNear) { envOcc = aoSample.a; }   // an occluded pocket sees less sky
+        env *= envOcc;
         env *= pbrHeightVis;                              // ...and so does a pocket in the TEXTURE
+        svViewEnv = env;
         // Scaled by COVERAGE: where only part of the blend carries a _paramh, only that part is a
         // PBR material, and the rest keeps the legacy no-specular look it was authored with.
         result += ((f0 * pbrSpecA + pbrSpecB)
@@ -1412,6 +1458,14 @@ float4 PS_MAIN( VSOutput In )
     // F12 distance grayscale parity (debugParams.x 1/2), matching opaque.frag / distantland.frag.
     // (Probe captures never reach here: they leave after the VCLR paint, PROBE CAPTURE, LEAN.)
     const uint dbg = pgiOracleAsView((uint)(gFrameData.debugParams.x + 0.5f));   // the oracle's untinted views: no tint here
+    // The PATH-TRACED COMPARISON views (specvis.h.fsl), as opaque.frag returns them. The host binds
+    // this variant whenever one is on.
+    {
+        const uint svView = specVisView(aoFlags);
+        if (svView == SV_VIEW_AMBIENT) { RETURN(float4(svViewAmb, 1.0f)); }
+        if (svView == SV_VIEW_ENV)     { RETURN(float4(svViewEnv, 1.0f)); }
+        if (svView == SV_VIEW_DIRECT)  { RETURN(float4(svViewDirect, 1.0f)); }
+    }
     // AO buffer views (3/4), same branches as opaque.frag / multimap.frag. Added with the AO
     // receive above: the ground is most of the screen, so without these the AO debug view was
     // mostly normally-shaded terrain — i.e. the one view you'd use to judge terrain AO couldn't

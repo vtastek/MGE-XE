@@ -14,10 +14,10 @@
 #ifndef AO_SPEC_OCC_H_FSL
 #define AO_SPEC_OCC_H_FSL
 
-float aoSpecOccCone(float vis, float3 B, float3 R, float rough)
+// The share of the specular cone (around R, aperture from the roughness) inside the cone of cosine
+// cosV around B. specVisRough (specvis.h.fsl) passes its own cone, which is not centred on N.
+float aoSpecOccConeCos(float cosV, float3 B, float3 R, float rough)
 {
-    const float kPi = 3.14159265f;
-    const float cosV = sqrt(saturate(1.0f - vis));                 // visibility cone
     const float cosS = clamp(exp2(-3.32193f * rough * rough), 0.0f, 0.9999f);   // specular cone (Lagarde)
     const float rv = acos(cosV), rs = acos(cosS);
     const float d  = acos(clamp(dot(B, R), -1.0f, 1.0f));
@@ -30,6 +30,11 @@ float aoSpecOccCone(float vis, float3 B, float3 R, float rough)
         area = (1.0f - cos(mn)) * smoothstep(0.0f, 1.0f, x);
     }
     return saturate(area / max(1.0f - cosS, 1.0e-4f));
+}
+
+float aoSpecOccCone(float vis, float3 B, float3 R, float rough)
+{
+    return aoSpecOccConeCos(sqrt(saturate(1.0f - vis)), B, R, rough);   // visibility cone
 }
 
 // gAO's contract (aocommon.h.fsl): rgb = bent - a * (the AO pass's normal), so the bent direction is

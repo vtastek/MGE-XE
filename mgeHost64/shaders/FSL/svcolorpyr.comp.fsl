@@ -1,0 +1,44 @@
+// mgeHost64 — SPECVIS's CONE pyramid (svcolorpyr.srt.h): LAST frame's colour snapshot, mip-mapped so
+// the frags can read a mirror hit through its lobe's footprint.
+//
+// Two compiled variants (SVPYR_FIRST), reflectmip.comp.fsl's shape:
+//   svcolorpyrfirst.comp — snapshot -> mip 0, 1:1. A NaN / inf / negative texel becomes 0 here, once,
+//                          so the reduce never spreads one (the march's svHitRadiance drops such a hit
+//                          instead; a pyramid cannot drop, it can only average).
+//   svcolorpyr.comp      — [1,3,3,1] tent, mip m - 1 -> m: reflectmip.comp.fsl explains why not a 2x2
+//                          box (its fold leaks 0.707 of the band that must die, and crawls). Border
+//                          clamp, same reason.
+// 8x8 groups, dispatch over the DST mip; OOB UAV writes drop.
+
+#include "svcolorpyr.srt.h"
+
+#ifndef SVPYR_FIRST
+#define SVPYR_FIRST 0
+#endif
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    int2 p = int2(DispatchThreadID.xy);
+#if SVPYR_FIRST
+    float4 c = LoadTex2D(gSvPyrSnap, NO_SAMPLER, p, 0);
+    if (any(isnan(c)) || any(isinf(c))) { c = float4(0.0f, 0.0f, 0.0f, 0.0f); }
+    c = max(c, float4(0.0f, 0.0f, 0.0f, 0.0f));
+#else
+    int2   s  = p * 2;
+    int2   hi = GetDimensions(gSvPyrSrc, NO_SAMPLER) - int2(1, 1);
+    float  w[4]; w[0] = 1.0f; w[1] = 3.0f; w[2] = 3.0f; w[3] = 1.0f;
+    float4 c  = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            int2 q = clamp(s + int2(i - 1, j - 1), int2(0, 0), hi);
+            c += (w[i] * w[j]) * LoadRWTex2D(gSvPyrSrc, q);
+        }
+    }
+    c *= (1.0f / 64.0f);
+#endif
+    Write2D(gSvPyrDst, p, c);
+    RETURN();
+}

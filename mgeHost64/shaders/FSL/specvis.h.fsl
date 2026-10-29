@@ -1,0 +1,158 @@
+// mgeHost64 — SPECVIS consumer: the traced rays INJECTED into the probe lighting (tasks/forge-specvis.md
+// v3). The producer is specvis.comp + specvisup.comp. Knob specVis (FrameData.debugParams.w bit 8).
+//
+// A direction that hits something does not lose light: its PROBE radiance is replaced by the HIT's.
+//     env  = integral of [V L_probe + (1 - V) L_hit] lobe
+// so where the probe already shows the occluder nothing changes, and where it shows what the occluder
+// hides the swap darkens or tints by exactly the difference. The rays start at the AO radius: GTAO /
+// GTSO own the near range and still multiply on top.
+//
+//   SPECULAR (gSpecVis: rgb = the mirror hit's radiance, a = confidence):
+//       env' = lerp(env_probe, L_hit, conf * glossy(rough))       (then x GTSO)
+//     glossy(): one mirror ray says everything about a mirror lobe and nothing about a wide one, so the
+//     weight fades out between rLo and rHi; wide lobes take the cosine set instead (specVisRough, below).
+//   DIFFUSE (gLocalVis: rgb = sum w L_hit / n, a = f; gLocalDir: the hits' mean direction d):
+//       a' = a + (sum w L_hit / n) - f L_probe(d, lobe)           (then x GTAO)
+//     Monte Carlo with a control variate: the probe's own radiance along the blocked directions is what
+//     the hits replace, taken as ONE lookup along their mean, through a lobe as wide as their spread.
+//
+// rLo / rHi ride gShadowParams.aoBounce.zw (FrameData is full). An unwritten pair reads (0, 0); take
+// that as the defaults so a shader built against an older host does not divide by a zero band.
+#ifndef SPEC_VIS_H_FSL
+#define SPEC_VIS_H_FSL
+
+// Needs aospecocc.h.fsl first (aoSpecOccCone, for specVisRough) — both callers include it above this.
+
+#define AO_FLAG_SPECVIS       256u
+// Debug (knob specVisUnits): the UNITS PROBE. Where cosine rays hit, a checkerboard of the hits' mean
+// radiance and the probe's radiance along their direction, in the ambient's units — their neighbour
+// ratio is L_hit / L_probe, which must be ~1 on a wall the probe sees well.
+#define AO_FLAG_SV_UNITS      2048u
+// Debug (knob specVisView, bits 9-10): the PATH-TRACED COMPARISON views (tools/pt-compare.py). Each is
+// one piece of the shading as Cycles splits it, raw, pre-albedo, pre-fog — a Forge dump divides by the
+// matching Cycles pass pixel by pixel:
+//   1 AMBIENT  `a` incident: probe + SPECVIS inject + GTAO, before kd       <-> DiffInd
+//   2 ENV      incident pre-BRDF: probe + SPECVIS + GTSO (PBR draws; else 0) <-> GlossInd
+//   3 DIRECT   diffuse `d`: lights x att x shadow x N.L, before kd           <-> DiffDir (calibration)
+// (Bits 512 / 1024 were the never-committed split-screen A/B's.)
+// Knob specVisNear (bit 4096): SPECVIS owns the NEAR range too — the rays start at specVisFirst, and
+// where SPECVIS runs the GTAO / GTSO multiplies are skipped (replace, not darken, all the way in).
+#define AO_FLAG_SV_NEAR       4096u
+#define AO_FLAG_SV_VIEW_SHIFT 9u
+#define SV_VIEW_AMBIENT       1u
+#define SV_VIEW_ENV           2u
+#define SV_VIEW_DIRECT        3u
+uint specVisView(uint aoFlags) { return (aoFlags >> AO_FLAG_SV_VIEW_SHIFT) & 3u; }
+
+float specVisGlossy(float rough)
+{
+    float rLo = gShadowParams.aoBounce.z;
+    float rHi = gShadowParams.aoBounce.w;
+    if (rHi <= rLo) { rLo = 0.35f; rHi = 0.75f; }   // the host's defaults
+    return 1.0f - smoothstep(rLo, rHi, rough);
+}
+
+// HIT CLAMP (user 2026-10-27, iboarkngthandreflectionbug.ess: "the flame appearing like fireflies
+// everywhere"): one half-res ray on a lantern flame carried the flame's HDR radiance, 50-100x the probe,
+// as that texel's whole reflection, and the upsample drew it as a block on every polished floor. A hit
+// keeps its colour but its luminance is capped at SV_HIT_CLAMP x the probe's along the same direction:
+// a lit wall (hit / probe ~0.85 median at the units gate, a few x near a lamp) passes, a flame does not.
+#define SV_HIT_CLAMP 4.0f
+float3 specVisClampHit(float3 hit, float3 probe)
+{
+    const float3 kY  = float3(0.2126f, 0.7152f, 0.0722f);
+    const float  lh  = dot(hit, kY);
+    const float  cap = SV_HIT_CLAMP * max(dot(probe, kY), 1e-4f);
+    return (lh > cap) ? hit * (cap / lh) : hit;
+}
+
+// The cosine set's sum (lv.rgb = sum w L_hit / n) with its MEAN hit clamped against the probe along the
+// hits' direction (lp, same units). Both halves read the clamped sum.
+float3 specVisClampSum(float4 lv, float3 lp)
+{
+    const float f = max(lv.a, 1e-3f);
+    return f * specVisClampHit(lv.rgb / f, lp);
+}
+
+// THE MIRROR HIT THROUGH THE LOBE (knob specVisCone; path-traced truth 2026-10-27): one mirror ray read
+// at its own pixel is a MIRROR image, so a rough-0.3 floor showed the crate's texture where Cycles shows a
+// blur. A rough lobe reflects a blurred SCENE: the GGX lobe is ~2.56 r^2 rad across, 2.56 r^2 t wide where
+// the ray lands t away. So the hit is read from the snapshot's pyramid (gSpecVisColorPyr) at its uv
+// (gSpecVisUv), at that width as the snapshot's camera sees it from the hit's distance dh; one pixel there
+// is pixW / d rad (pixW = the receiver's world size of a pixel at distance d, the unforeshortened one):
+//     footprint (px) = 2.56 r^2 t d / (dh pixW)          lod = log2(footprint)
+// The blur is AT THE HIT and never mixes receivers — a blur over the receivers' own hit image did: a thin
+// pipe took the bright wall's reflection from the pixels under it (pipe error 0.60 -> 1.16). The
+// confidence stays this pixel's own ray's. t = 0 (the cone off, or no hit) = gSpecVis as before.
+// P = the receiver (the frags' world space, eye at gFrameData.eyePos), R = its mirror direction.
+#define SV_PYR_LAST 6.0f        // forgerender.cpp kSvColorMips - 1
+#ifndef SV_T_MAX
+#define SV_T_MAX 4096.0f        // specvisparams.h.fsl: the encoding pass 1 writes
+#endif
+float4 specVisHitCone(int2 px, float rough, float3 P, float3 R, float pixW)
+{
+    const float4 h  = LoadTex2D(gSpecVis, NO_SAMPLER, px, 0);
+    const float  tE = LoadTex2D(gLocalDir, NO_SAMPLER, px, 0).w;
+    const float2 hu = LoadTex2D(gSpecVisUv, NO_SAMPLER, px, 0).xy;
+    if (tE <= 0.0f || h.a <= 0.0f || (hu.x <= 0.0f && hu.y <= 0.0f)) { return h; }
+    const float t  = tE * tE * SV_T_MAX;
+    const float d  = max(length(gFrameData.eyePos.xyz - P), 1.0f);
+    const float dh = max(length(gFrameData.eyePos.xyz - (P + normalize(R) * t)), 1.0f);
+    const float fp = 2.56f * rough * rough * t * d / max(dh * pixW, 1.0e-4f);
+    const float lod = clamp(log2(max(fp, 1.0f)), 0.0f, SV_PYR_LAST);
+    // hu is a RENDER uv; the pyramid is ALLOCATION-sized (shadowparams.h.fsl screenAlloc), so the live
+    // image is its top-left render/alloc share.
+    const float2 ua = hu * gShadowParams.screenAlloc.zw / max(gFrameData.debugParams.yz, f2(1.0e-6f));
+    return float4(SampleLvlTex2D(gSpecVisColorPyr, gSamplerTrilinearClamp, ua, lod).rgb, h.a);
+}
+
+// envProbe = the probe env BEFORE GTSO; envScale = what the env carries beyond the probe's radiance
+// (water column, dev-panel scale) so the hit rides the same levers. The caller multiplies GTSO after.
+float3 specVisApply(float3 envProbe, float4 hit, float rough, float3 envScale)
+{
+    const float w = saturate(hit.a) * specVisGlossy(rough);
+    return lerp(envProbe, specVisClampHit(hit.rgb * envScale, envProbe), w);
+}
+
+// ROUGH half (path-traced truth, tasks/forge-specvis.md 2026-10-26): one mirror ray says nothing about
+// a wide lobe, but the cosine set does. Its hits are taken as a cone around their mean direction whose
+// cosine share is f; the share s of the specular cone inside it swaps the probe's radiance there for
+// the hits' mean. The cone is NOT centred on N (GTSO's sqrt(1 - f) assumes it is): a set near the
+// horizon — a crate face seen from the floor at its foot — covers far more solid angle than its cosine
+// share, so f converts at d's own elevation, solid share = f / (2 N.d) (the cosine pdf over the uniform
+// one is 2 cos), and cos = 1 - that. Measured: sqrt(1 - f) capped s at ~0.45 there, truth darkens ~2x more.
+//
+//     env' = env + s (L_hit - L_probe(d))       L_hit = lv.rgb / f, lp = L_probe(d) in lv's units
+// Applied BEFORE the mirror lerp (specVisApply), so glossy surfaces still end on their mirror hit.
+// WEIGHTED BY 1 - glossy(rough), the mirror ray's complement: a handful of cosine rays resolves a wide
+// lobe, never a narrow one. Unweighted, a glossy lobe fell wholly inside ONE ray's cone (s = 1) and s / f
+// scaled that one ray up to the whole reflection — a single cosine ray on a flame painted fireflies
+// over every polished floor (user 2026-10-27, iboarkngthandreflectionbug.ess).
+float3 specVisRough(float3 env, float4 lv, float3 lp, float3 dir, float3 N, float3 R, float rough, float3 envScale)
+{
+    const float f    = clamp(lv.a, 1e-3f, 0.999f);
+    const float cosB = 1.0f - saturate(f / (2.0f * max(dot(N, dir), 0.25f)));
+    const float s    = aoSpecOccConeCos(cosB, dir, R, rough) * (1.0f - specVisGlossy(rough));
+    return max(env + (s / f) * (lv.rgb - f * lp) * envScale, f3(0.0f));
+}
+
+// The diffuse half at this pixel: lv = gLocalVis (rgb = sum w L_hit / n, a = f), dir = the hits' mean
+// direction, rough = the lobe to read the probe through along it. false = no ray hit (inject nothing).
+// The lobe: the hits' mean resultant length Rb is 1 for one direction and 2/3 for the whole cosine
+// hemisphere, which is the diffuse lobe (rough 1); a handful of rays never resolves a patch narrower
+// than about a quarter of the hemisphere, hence the floor.
+bool specVisLocal(int2 px, out(float4) lv, out(float3) dir, out(float) rough)
+{
+    lv    = LoadTex2D(gLocalVis, NO_SAMPLER, px, 0);
+    dir   = float3(0.0f, 0.0f, 1.0f);
+    rough = 1.0f;
+    if (lv.a <= 1e-3f) { return false; }
+    const float3 m  = LoadTex2D(gLocalDir, NO_SAMPLER, px, 0).xyz;
+    const float  Rb = length(m);
+    if (Rb <= 1e-3f) { return false; }
+    dir   = m / Rb;
+    rough = lerp(0.5f, 1.0f, saturate(3.0f * (1.0f - Rb)));
+    return true;
+}
+
+#endif // SPEC_VIS_H_FSL

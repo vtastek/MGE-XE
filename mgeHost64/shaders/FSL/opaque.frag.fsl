@@ -23,6 +23,7 @@
 #include "linearize.h.fsl" // srgbToLinear()/mod2xLinear() — the scene's transfer function (step 5)
 #include "aomultibounce.h.fsl" // aoAmbientTerm() — SHARED AO darkening, albedo-tinted (Activision GTAO)
 #include "aospecocc.h.fsl"    // aoSpecOcc() — screen-space specular occlusion (GTSO), knob aoSpecOcc
+#include "specvis.h.fsl"      // SPECVIS: traced rays injected into the probe env + ambient, knob specVis
 #include "scenecolor.h.fsl" // tonemapInPass() — class 1: the curve moved to resolve.frag (step 6a)
 #include "skydome.h.fsl"     // applyFog() — extinguish into a silhouette, then melt into the SAMPLED sky
 #include "gitint.h.fsl"       // giTintCode() / giTintAlbedo() — GI bounce inspection
@@ -209,6 +210,13 @@ float4 PS_MAIN( VSOutput In )
                                         gShadowParams.pbrShade.z, gShadowParams.pbrShade2.y);
             pbrRough  = sqrt(sqrt(pbrAlpha2));   // pbrEnvBRDF reads roughness, not alpha^2
         }
+    }
+    // DEV roughness override (knob pbrRoughOverride, pbrStatics.w): every PBR lobe forced, after the
+    // AA widening, so reflections can be inspected as mirrors. 0 = off.
+    if (pbrOn && gShadowParams.pbrStatics.w > 0.0f)
+    {
+        pbrRough  = gShadowParams.pbrStatics.w;
+        pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
     }
 
     // Sample the AO buffer once (rgb = the world-space bend term, a = visibility — aocommon.h.fsl
@@ -534,6 +542,7 @@ float4 PS_MAIN( VSOutput In )
         }
     }
     d *= gFrameData.dbgScales.y;   // dev panel: diffuse (sun + point) intensity modifier
+    const float3 svViewDirect = d;   // specVisView 3: the direct diffuse, before EON-ms / kd / albedo
 
     // Tier 2b material routing — replicates XE FixedFuncEmu.fx vertexMaterial* EXACTLY (the
     // PROVEN cache color path's selection via matSrcDiffuse/matSrcEmissive):
@@ -611,7 +620,39 @@ float4 PS_MAIN( VSOutput In )
     // takes the albedo that is only now in scope. dbgScales.z has NOT been applied yet, deliberately:
     // that is a dev-panel intensity modifier, not reflectance, and feeding it to the fit would make
     // the AO tint follow a debug slider. See aomultibounce.h.fsl.
-    if ((aoFlags & 1u) != 0u) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
+    // SPECVIS's DIFFUSE half (specvis.h.fsl), BEFORE the AO: the cosine rays that hit something past
+    // the AO radius swap the probe's radiance along them for the hits'. a = probe ambient x the water
+    // column x the dev-panel scale here, so the probe term subtracted takes the same two factors and
+    // the hits ride them too. Then GTAO multiplies for the range inside its radius, as before.
+    // `a` stays >= 0: the control variate is one lookup along the mean, and a hit set darker than the
+    // probe's share of it can overshoot. Off, the original expression runs unchanged.
+    float4 svLv    = f4(0.0f);
+    float3 svLp    = f3(0.0f);
+    float3 svDir   = f3(0.0f);
+    bool   svLvHit = false;
+    // specVisNear: SPECVIS's rays start at the contact, so its swap owns the near range and the GTAO /
+    // GTSO multiplies below stand down wherever it runs (specvis.h.fsl AO_FLAG_SV_NEAR).
+    const bool svNear = (aoFlags & (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR)) == (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR) && aoValid;
+    if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
+    {
+        float  svRough;
+        if (specVisLocal(srcPx, svLv, svDir, svRough))
+        {
+            svLvHit = true;
+            svLp = skyAmbientSpecPx(svDir, svRough, In.WorldPos, In.Position.xy);
+            svLv.rgb = specVisClampSum(svLv, svLp);   // a flame hit is capped, not swapped in whole
+            a = max(a + (svLv.rgb - svLv.a * svLp) * (pbrTAmb * gFrameData.dbgScales.x), f3(0.0f));
+        }
+    }
+    if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
+    const float3 svViewAmb = a;      // specVisView 1: the ambient incident, before kd / albedo
+    // The UNITS PROBE (occSplit bit 4, specvis.h.fsl): hits' mean radiance vs the probe's along them,
+    // as a checkerboard so one dump holds both. Raw (pre-fog) values; black where nothing was hit.
+    if ((aoFlags & AO_FLAG_SV_UNITS) != 0u && aoValid)
+    {
+        const bool odd = ((uint(In.Position.x) + uint(In.Position.y)) & 1u) != 0u;
+        RETURN(float4(svLvHit ? (odd ? svLp : svLv.rgb / svLv.a) : f3(0.0f), 1.0f));
+    }
 
     // EON's MULTIPLE-SCATTER lobe, which lands here because rho_ms needs the ALBEDO and the albedo
     // is only now in scope. Before the metallic kill on purpose: this is diffuse energy, and a metal
@@ -678,6 +719,7 @@ float4 PS_MAIN( VSOutput In )
     // agree with itself while disagreeing with the frame, which is the trap mode 3's comment
     // already spells out for AO. Costs one float3 add on a path that is about to do several.
     float3 dbgSpec = float3(0.0f, 0.0f, 0.0f);
+    float3 svViewEnv = f3(0.0f);     // specVisView 2: the env incident, pre-BRDF (PBR draws only)
     if (pbrOn)
     {
         const float3 f0 = waterImmersedF0(pbrF0(pbrParam, albedo.rgb, gShadowParams.pbrShade2.x), In.WorldPos);
@@ -687,8 +729,26 @@ float4 PS_MAIN( VSOutput In )
         // polished ones — which is the honest limit of reflecting a probe that has no sharper term.
         const float3 R = reflect(-pbrV, pbrNb);
         float3 env = skyAmbientSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * pbrTAmb * gFrameData.dbgScales.x;
-        if ((aoFlags & 64u) != 0u && aoValid) { env *= aoSpecOcc(aoSample, pbrNb, R, pbrRough); }   // GTSO: the reflected cone vs the open one
-        else if ((aoFlags & 1u) != 0u) { env *= aoSample.a; }   // an occluded pocket sees less sky
+        // SPECVIS: what the mirror ray hit past the AO radius replaces the probe along it
+        // (specvis.h.fsl) — BEFORE GTSO, which owns the range inside the radius and multiplies on top.
+        if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
+        {
+            if (svLvHit)
+            {
+                env = specVisRough(env, svLv, svLp, svDir, pbrNb, R, pbrRough, pbrTAmb * gFrameData.dbgScales.x);
+            }
+            env = specVisApply(env, specVisHitCone(srcPx, pbrRough, In.WorldPos, R,
+                                                   min(length(pbrDPdx), length(pbrDPdy))),
+                               pbrRough, pbrTAmb * gFrameData.dbgScales.x);
+        }
+        float envOcc = 1.0f;
+        if ((aoFlags & 64u) != 0u && aoValid && !svNear)
+        {
+            envOcc = aoSpecOcc(aoSample, pbrNb, R, pbrRough);   // GTSO: the reflected cone vs the open one
+        }
+        else if ((aoFlags & 1u) != 0u && !svNear) { envOcc = aoSample.a; }   // an occluded pocket sees less sky
+        env *= envOcc;
+        svViewEnv = env;
         const float3 specAdd = (f0 * pbrSpecA + pbrSpecB) * gFrameData.dbgScales.y
                              + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
         c       += specAdd;
@@ -706,6 +766,13 @@ float4 PS_MAIN( VSOutput In )
             c       += msAdd;
             dbgSpec += msAdd;
         }
+    }
+    // The PATH-TRACED COMPARISON views (specvis.h.fsl): raw, after the alpha test, before fog.
+    {
+        const uint svView = specVisView(aoFlags);
+        if (svView == SV_VIEW_AMBIENT) { RETURN(float4(svViewAmb, 1.0f)); }
+        if (svView == SV_VIEW_ENV)     { RETURN(float4(svViewEnv, 1.0f)); }
+        if (svView == SV_VIEW_DIRECT)  { RETURN(float4(svViewDirect, 1.0f)); }
     }
     // MW's enchanted-item glow. MW draws the item a second time as base*caustic*DIFFUSE and blends
     // it over the ordinary draw; summed, that is c*(1 + caustic*tint) — so this is multiplicative

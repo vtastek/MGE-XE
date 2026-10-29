@@ -578,19 +578,22 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
     const uint R = (uint)gPgiParams.capTile.z;
-    // WORLD MODE (capTile.w = 1, knob pgiHiRes): ONE hi-res probe's row — raw in atlas row capTile.x (4 =
-    // the world probe, the default; 6 / 8 = the H2 near probes), relit into the row below it (pgicube.comp
-    // builds the cube from that). capPos / place.x / place.z = its position, slot, faces. The relit row's w
-    // is the texel's INVERSE hit distance (1/L; 0 = sky, -2 = a back face): the near cubes' parallax radius.
+    // WORLD MODE (capTile.w = 1, knob pgiHiRes): ONE hi-res probe's row — raw at atlas PIXEL row capTile.y
+    // (0 = the world probe's, 4 R; the H2 near probes pass theirs: their rows are kPgiCubeRes tall, R = that),
+    // relit into the row below it (PGI_CUBE builds the cube from that). capPos / place.x / place.z = its
+    // position, slot, faces. The relit row's w is the texel's INVERSE hit distance (1/L; 0 = sky, -2 = a back
+    // face): the near cubes' parallax radius.
     const bool worldRow = gPgiParams.capTile.w > 0.5f;
     const uint2 id = DispatchThreadID.xy;
     if (R == 0u || id.x >= 6u * R || id.y >= (worldRow ? 1u : 2u) * R) { return; }
     const uint row = worldRow ? 0u : id.y / R, face = id.x / R;
-    const uint wIn = (gPgiParams.capTile.x > 0.5f) ? (uint)gPgiParams.capTile.x : 4u;
-    const uint inY = worldRow ? wIn * R : 0u;
+    const uint inY = worldRow ? ((gPgiParams.capTile.y > 0.5f) ? (uint)gPgiParams.capTile.y : 4u * R) : 0u;
     const int2 inAt = int2((int)id.x, (int)(id.y + inY));
-    const int2 outAt = int2((int)id.x, (int)(id.y + (worldRow ? wIn + 1u : 2u) * R));
+    const int2 outAt = int2((int)id.x, (int)(id.y + (worldRow ? inY + R : 2u * R)));
     const uint mask = (uint)((row == 0u) ? gPgiParams.place.z : gPgiParams.place.w);
+    // World mode, place.w > 0 (an H2 near probe): only the faces in it are relit — the others' lit faces
+    // stay as they are (their cube faces are not rebuilt this time).
+    if (worldRow && gPgiParams.place.w > 0.5f && ((uint)gPgiParams.place.w & (1u << face)) == 0u) { return; }
     if ((mask & (1u << face)) == 0u) { Write2D(gPgiPeek, outAt, f4(0.0f)); return; }
     const float4 pv = LoadRWTex2D(gPgiPeek, inAt);
     if (pv.w < -1.5f) { Write2D(gPgiPeek, outAt, float4(0.0f, 0.0f, 0.0f, -2.0f)); return; }   // a back face (the gather's mark)
@@ -1440,6 +1443,9 @@ float pgiRepel(float dp, float lp, float dA, float lA)
 // receiver as the column field did. World-anchored and toroidal: a cell whose tag names another world
 // voxel (the window scrolled) is written outright, every other cell blends toward its new value (the
 // temporal half of "smoothest wins"), a 1/period share of the cells per frame.
+// FINE CASCADE (knob pgiFine): a second dispatch splats the camera's own small window (finer voxels, a
+// finer kernel) into the slices after the coarse one's: place.z = the window's first plane (0 coarse,
+// 9 fine), its tags the next VZ tag slices.
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(4, 4, 4)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
@@ -1448,12 +1454,14 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
     const int3 id = int3(DispatchThreadID);
     if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const int base = (int)(gPgiParams.place.z + 0.5f);
+    const int3 tid = int3(id.xy, id.z + (base / 9) * VZ);   // this window's tag cell
     const int3 dims = int3(VX, VX, VZ);
     const int3 o = int3(gPgiParams.vol.xyz);
     const int3 m = ((o % dims) + dims) % dims;
     const int3 w = o + ((id - m + dims) % dims);            // the world voxel this cell holds now
     const uint tag = ((uint)w.x & 1023u) | (((uint)w.y & 1023u) << 10u) | (((uint)w.z & 1023u) << 20u) | (1u << 30u);
-    const bool fresh = LoadRWTex3D(gPgiVolTag, id) != tag;
+    const bool fresh = LoadRWTex3D(gPgiVolTag, tid) != tag;
     const uint period = max((uint)gPgiParams.vol2.z, 1u);
     const uint lin = (uint)(id.x + id.y * VX + id.z * VX * VX);
     if (!fresh && (lin % period) != (uint)gPgiParams.vol3.x) { return; }
@@ -1487,18 +1495,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const float s = (sumW > 1.0e-5f) ? v / sumW : 0.0f;
     const float alpha = fresh ? 1.0f : gPgiParams.vol2.w;
     UNROLL for (uint k = 0u; k < 7u; ++k) {
-        const int3 at = int3(id.xy, (int)k * VZ + id.z);
+        const int3 at = int3(id.xy, (base + (int)k) * VZ + id.z);
         Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), acc[k] * s, alpha));
     }
     {
-        const int3 at = int3(id.xy, 7 * VZ + id.z);
+        const int3 at = int3(id.xy, (base + 7) * VZ + id.z);
         Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(v, accV * s, 0.0f, 0.0f), alpha));   // y = the probes' sky visibility x v
     }
     {
-        const int3 at = int3(id.xy, 8 * VZ + id.z);
+        const int3 at = int3(id.xy, (base + 8) * VZ + id.z);
         Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(accL.rgb * s, 0.0f), alpha));   // the lanterns' L0 x v
     }
-    Write3D(gPgiVolTag, id, tag);
+    Write3D(gPgiVolTag, tid, tag);
     RETURN();
 }
 
@@ -1568,6 +1576,14 @@ float3 pgiCubeDir(uint f, float2 uv)
     return normalize(d);
 }
 
+// A NEAR cube's per-face lane (place.xyzw = faces 0-3, terrain.xy = faces 4-5): < 0 = the face is not
+// rebuilt this time, else the BLEND toward the new build (1 = replace; knob pgiNearBlend). Cube face f reads
+// only capture face f (mip 0) and its own face's previous mip (the box), so one face rebuilds exactly.
+float pgiCubeFaceLane(uint f)
+{
+    return (f < 4u) ? gPgiParams.place[f] : gPgiParams.terrain[f - 4u];
+}
+
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
@@ -1576,6 +1592,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const uint N = (uint)gPgiParams.capTile.z;   // this mip's side
     const uint3 id = DispatchThreadID;
     if (id.x >= N || id.y >= N || id.z >= 6u) { return; }
+    if (gPgiParams.capTile.w > 0.5f && pgiCubeFaceLane(id.z) < 0.0f) { return; }
+    // capMisc.y = the cube's index in its array (a near cube: slices 6c .. 6c + 5; the world cube: 0).
+    const int3 at = int3(int2(id.xy), (int)(id.z + 6u * (uint)gPgiParams.capMisc.y));
 #if defined(PGI_CUBE)
     // Mip 0 from the peek atlas's WORLD-LIT row (5): bilinear inside the capture face the direction falls
     // in (clamped at its edges — the box mips and the sampler's seamless filtering hide the seam).
@@ -1595,27 +1614,27 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // A back face (w = -2 in the lit row) is a HOLE, not black: it is left out of the weights, a = the share
     // of this texel that had radiance, and the mips below average by it (a window seen from behind takes its
     // wall's light, not a black or a magenta square).
-    // capTile.y = the lit row (5 = the world probe, the default; 7 / 9 = the H2 near probes). capTile.w = 1:
+    // capTile.y = the lit row's PIXEL y (0 = the world probe's, 5 R; the H2 near probes pass theirs). capTile.w = 1:
     // a NEAR cube, whose alpha is the mean INVERSE hit distance of the valid texels (the relit row's w; 0 =
     // sky) — a harmonic mean, so the sky's infinity does not swamp a wall — and -1 for a hole. skyamb.h.fsl
     // pgiNearSpec reads it as the parallax sphere's radius in that direction.
-    const uint litRow = (gPgiParams.capTile.y > 0.5f) ? (uint)gPgiParams.capTile.y : 5u;
+    const uint litY = (gPgiParams.capTile.y > 0.5f) ? (uint)gPgiParams.capTile.y : 5u * R;
     const bool nearCube = gPgiParams.capTile.w > 0.5f;
-    // H2-A: capMisc.x > 0 = a near cube's STATIC row (raw: w = the hit distance, -1 sky, -2 back face). The
+    // H2-A: capMisc.x > 0 = a near cube's STATIC row's pixel y (raw: w = the hit distance, -1 sky, -2 back face). The
     // parallax radius comes from THERE, the colour from the merged lit row: the player / NPCs in the colour,
     // never in the radius. A body 2 m from the probe put a bump in the radius field, and every receiver ray
     // that crossed the bump was folded into the body — two, three copies of it (user, 2026-10-20).
-    const uint staticRow = (uint)max(gPgiParams.capMisc.x, 0.0f);
+    const uint staticY = (uint)max(gPgiParams.capMisc.x, 0.0f);
     float3 acc = f3(0.0f);
     float  wa = 0.0f, ia = 0.0f, wi = 0.0f;
     UNROLL for (int j = 0; j < 2; ++j) {
         UNROLL for (int i = 0; i < 2; ++i) {
             const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2((int)R - 1, (int)R - 1));
             const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
-            const float4 v = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)(litRow * R) + q.y));
+            const float4 v = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)litY + q.y));
             if (v.w > -1.5f) { acc += w * v.rgb; wa += w; }
-            if (staticRow > 0u) {
-                const float sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)(staticRow * R) + q.y)).w;
+            if (staticY > 0u) {
+                const float sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
                 if (sd > -1.5f) { ia += w * ((sd > 0.0f) ? 1.0f / sd : 0.0f); wi += w; }
             } else if (v.w > -1.5f) { ia += w * max(v.w, 0.0f); wi += w; }
         }
@@ -1623,12 +1642,21 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const float3 rgb0 = max(acc / max(wa, 1.0e-4f), f3(0.0f));
     // A texel with radiance but no static distance (the static face saw a back face there) parallaxes as sky.
     const float  inv0 = (wi > 1.0e-4f) ? ia / wi : 0.0f;
-    Write3D(gPgiCubeOut, int3(id), float4(rgb0, nearCube ? ((wa > 1.0e-4f) ? inv0 : -1.0f) : saturate(wa)));
+    float4 o0 = float4(rgb0, nearCube ? ((wa > 1.0e-4f) ? inv0 : -1.0f) : saturate(wa));
+    // A near cube's rebuild BLENDS into the cube it replaces (knob pgiNearBlend): its content and its relight
+    // change smoothly instead of in steps. Colour and inverse distance alike; a hole on either side takes the
+    // new value.
+    const float blendA = nearCube ? pgiCubeFaceLane(id.z) : 1.0f;
+    if (blendA < 0.999f) {
+        const float4 prev = LoadRWTex3D(gPgiCubeOut, at);
+        if (prev.a > -0.5f && o0.a > -0.5f) { o0 = lerp(prev, o0, blendA); }
+    }
+    Write3D(gPgiCubeOut, at, o0);
 #else
     // Mip k from mip k-1: the 2 x 2 box weighted by coverage (a = how much of it had radiance).
     const int2 s = int2(id.xy) * 2;
-    const float4 c0 = LoadRWTex3D(gPgiCubeIn, int3(s, (int)id.z)), c1 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(1, 0), (int)id.z));
-    const float4 c2 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(0, 1), (int)id.z)), c3 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(1, 1), (int)id.z));
+    const float4 c0 = LoadRWTex3D(gPgiCubeIn, int3(s, at.z)), c1 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(1, 0), at.z));
+    const float4 c2 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(0, 1), at.z)), c3 = LoadRWTex3D(gPgiCubeIn, int3(s + int2(1, 1), at.z));
     if (gPgiParams.capTile.w > 0.5f) {
         // A NEAR cube: alpha is the inverse hit distance (-1 = hole). Radiance and distance both average
         // over the texels that have them; a mip with none stays a hole.
@@ -1637,11 +1665,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const float n = v0 + v1 + v2 + v3;
         const float3 rgbN = (c0.rgb * v0 + c1.rgb * v1 + c2.rgb * v2 + c3.rgb * v3) / max(n, 1.0f);
         const float  invN = (c0.a * v0 + c1.a * v1 + c2.a * v2 + c3.a * v3) / max(n, 1.0f);
-        Write3D(gPgiCubeOut, int3(id), float4(rgbN, (n > 0.5f) ? invN : -1.0f));
+        Write3D(gPgiCubeOut, at, float4(rgbN, (n > 0.5f) ? invN : -1.0f));
     } else {
         const float a = c0.a + c1.a + c2.a + c3.a;
         const float3 rgb = (c0.rgb * c0.a + c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a) / max(a, 1.0e-4f);
-        Write3D(gPgiCubeOut, int3(id), float4(rgb, a * 0.25f));
+        Write3D(gPgiCubeOut, at, float4(rgb, a * 0.25f));
     }
 #endif
     RETURN();

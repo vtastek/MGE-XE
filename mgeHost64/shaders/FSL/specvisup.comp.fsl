@@ -1,0 +1,95 @@
+// mgeHost64 — SPECVIS pass 2: half res -> the FULL-res gSpecVis / gLocalVis / gLocalDir the colour
+// frags read.
+//
+// A 3x3 [1 2 1]^2 tent over the half-res texels around this pixel, weighted by how far each tap sits
+// OUT of this pixel's tangent plane (aoPlaneWeight's idea: zero on a plane at any grazing angle, large
+// across a silhouette), so a floor never borrows the crate's reflection and vice versa.
+//
+// THE TENT IS THE DENOISER, not a polish. Pass 1 offsets its march by the complementary 2x2 quad, and
+// a [1 2 1] tent is four 2x2 boxes averaged — each of which holds all four quad members — so the
+// pattern cancels exactly (aocommon.h.fsl aoDitherQuad). Tier 1 shipped without it and the quad showed
+// as a halftone on every tile. It also turns a lone hit/miss texel into a partial confidence instead of
+// a black or bright speck.
+//
+// Confidence and radiance are averaged SEPARATELY (radiance weighted by confidence), so a tap with no
+// hit dilutes how MUCH reflection there is without pulling its colour toward black. gLocalVis is
+// already premultiplied (rgb = sum w L / n), so it takes the plain weighted mean; gLocalDir is a mean
+// direction per tap and is averaged weighted by each tap's f, which keeps its length meaning "spread".
+#include "specvisup.srt.h"
+#include "aocommon.h.fsl"   // aoSurface / aoReconstructWorld / aoLoadZ, against gAOParams
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    int2   px     = int2(DispatchThreadID.xy);
+    float2 screen = gAOParams.screenParams.xy;
+    float2 invScr = gAOParams.screenParams.zw;
+    if (px.x >= (int)screen.x || px.y >= (int)screen.y)
+    {
+        RETURN();
+    }
+    float2 uv = (float2(px) + 0.5f) * invScr;
+    float3 P, N, V, ddxv, ddyv;
+    float  wpp;
+    if (!aoSurface(px, uv, invScr, P, N, V, ddxv, ddyv, wpp))
+    {
+        Write2D(gSpecVisOut, px, f4(0.0f));
+        Write2D(gLocalVisOut, px, f4(0.0f));
+        Write2D(gLocalDirOut, px, f4(0.0f));
+        Write2D(gSpecUvOut, px, float2(0.0f, 0.0f));
+        RETURN();
+    }
+    const int2  hmax  = int2(gAOParams.svParams2.zw) - 1;
+    const int2  hb    = px >> 1;
+    const float dc    = length(P - gAOParams.eyePos.xyz);
+    // Plane-distance tolerance: depth quantisation grows with distance; a world-unit floor keeps a
+    // near surface's own bumps (the depth normal is per triangle) from rejecting its neighbours.
+    const float sig   = max(1.0f, 0.01f * dc);
+    const float inv2s = 1.0f / (sig * sig);
+
+    float  sumW = 0.0f, sumWA = 0.0f, sumWF = 0.0f, sumT = 0.0f;
+    float3 sumC = f3(0.0f), sumD = f3(0.0f);
+    float2 sumU = float2(0.0f, 0.0f);
+    float4 sumV = f4(0.0f);
+    UNROLL for (int j = -1; j <= 1; ++j)
+    UNROLL for (int i = -1; i <= 1; ++i)
+    {
+        int2  h  = clamp(hb + int2(i, j), int2(0, 0), hmax);
+        int2  q  = min(h * 2, int2(screen) - 1);     // the full pixel half texel h stands for
+        float zq = aoLoadZ(q);
+        if (zq <= 0.0f)
+        {
+            continue;   // sky: no surface, no weight
+        }
+        float3 Pq = aoReconstructWorld((float2(q) + 0.5f) * invScr, zq);
+        float  pd = dot(N, Pq - P);
+        float  w  = float((2 - abs(i)) * (2 - abs(j))) * exp(-pd * pd * inv2s);
+        float4 s  = LoadTex2D(gSpecVisHalf, NO_SAMPLER, h, 0);
+        sumW  += w;
+        sumWA += w * s.a;
+        sumC  += w * s.a * s.rgb;
+        float4 lv = LoadTex2D(gLocalVisHalf, NO_SAMPLER, h, 0);
+        sumV  += w * lv;
+        sumWF += w * lv.a;
+        const float4 ld = LoadTex2D(gLocalDirHalf, NO_SAMPLER, h, 0);
+        sumD  += w * lv.a * ld.xyz;
+        // THE CONE: the mirror hit's distance (encoded) and its snapshot uv, weighted like its radiance —
+        // the plane weight keeps them to this surface's own rays, whose hits lie side by side.
+        sumT  += w * s.a * ld.w;
+        sumU  += w * s.a * LoadTex2D(gSpecUvHalf, NO_SAMPLER, h, 0).xy;
+    }
+    float4 o = f4(0.0f);
+    if (sumW > 1e-6f && sumWA > 1e-6f)
+    {
+        o = float4(sumC / sumWA, sumWA / sumW);
+    }
+    Write2D(gSpecVisOut, px, o);
+    Write2D(gSpecUvOut, px, (sumWA > 1e-6f) ? sumU / sumWA : float2(0.0f, 0.0f));
+    // The diffuse half takes the same tent and plane weights — the same quad pattern to cancel.
+    Write2D(gLocalVisOut, px, (sumW > 1e-6f) ? max(sumV / sumW, f4(0.0f)) : f4(0.0f));
+    Write2D(gLocalDirOut, px, float4((sumWF > 1e-6f) ? sumD / sumWF : f3(0.0f),
+                                     (sumWA > 1e-6f) ? sumT / sumWA : 0.0f));
+    RETURN();
+}

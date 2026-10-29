@@ -776,7 +776,8 @@ STRUCT(ShadowMaskParams)
     //   y = CHROMA. Scales the result's deviation from its own luminance. Colour WITHOUT washing the
     //               occlusion out, which is the dial that matches "black on grass doesn't look
     //               right" rather than "the AO is too dark".
-    //   zw = spare.
+    //   z, w = SPECVIS's roughness fade band rLo / rHi (specvis.h.fsl): the mirror-ray occlusion has
+    //          full weight below z and none above w. (0, 0) reads as the 0.35 / 0.75 defaults.
     DATA(float4,   aoBounce,         None);
     // PBR MATERIAL KNOBS (tasks/forge-pbr-materials.md, Track C; pbrmaterial.h.fsl). Read only by
     // opaque.frag, and only on a draw whose ParamIndex is nonzero — so with no _paramh in view none of
@@ -843,7 +844,9 @@ STRUCT(ShadowMaskParams)
     //       cdblur's floor (blvl = log2(2r)) where the near mesh is still reading a real mip, so the
     //       same number yields less relief out there than it does up close. Which is exactly the
     //       handover step this feature exists to close, so it gets a dial of its own.
-    //   zw = spare.
+    //   z = statics sun per pixel (g_staticsSunPerPixel; read by statics.vert/frag).
+    //   w = DEV ROUGHNESS OVERRIDE (knob pbrRoughOverride), 0 = off: opaque + terrain force every PBR
+    //       pixel's specular roughness to it, to inspect reflections (0.05 = mirrors everywhere).
     DATA(float4,   pbrStatics,       None);
     // TERRAIN ALBEDO SAMPLING. Read only by terrain.frag. Appended, for the reason every block above
     // states: this cbuffer is bound BY POINTER into every PerFrame set, so an insertion anywhere else
@@ -1112,12 +1115,13 @@ STRUCT(ShadowMaskParams)
     // pgiHiSpec): y = its strength (0 until built and readable), z = the roughness cut, w = how much of
     // the volume's energy/tint normalization it takes (knob pgiHiNorm).
     DATA(float4,   pgiSpec,          None);
-    // H2 NEAR PROBES (skyamb.h.fsl pgiNearSpec, knob pgiHiNear): the two pool probes nearest the camera,
-    // shot at peek resolution into their own cubes. pgiNear0/1 = (absolute world position xyz, its probe
-    // slot; w < 0 = not built / not readable). pgiNearP = (strength, reach u: a receiver this far from the
-    // probe takes none of it, 0, 0).
-    DATA(float4,   pgiNear0,         None);
-    DATA(float4,   pgiNear1,         None);
+    // PROBE GI FINE CASCADE (skyamb.h.fsl pgiVolIrradianceW, knob pgiFine; in the H2 near probes' retired
+    // pgiNear0/1 lanes): pgiFine0 = (1 / the fine voxel size, the fine window's first voxel xyz, absolute),
+    // pgiFine1 = (1 = on, 0, 0, 0). Its planes are gPgiVol's slices 9 VZ .. 18 VZ.
+    // H2 NEAR PROBES (skyamb.h.fsl pgiHiSpec, knob pgiHiNear; the cubes' lanes are pgiNearC, appended last).
+    // pgiNearP = (strength, reach u: a receiver this far from a near probe takes none of it, 0, 0).
+    DATA(float4,   pgiFine0,         None);
+    DATA(float4,   pgiFine1,         None);
     DATA(float4,   pgiNearP,         None);
     // ONE LEVEL OF RECURSION in a probe capture (skyamb.h.fsl pgiCapSpec, knob pgiCapRefl): this frame's capture
     // probe, CAMERA-RELATIVE xyz (the capture's view origin — NOT eyePos, which terrain LOD and fog key on), w = 1
@@ -1129,4 +1133,15 @@ STRUCT(ShadowMaskParams)
     // whenever the volume did not run. Appended last.
     DATA(float4,   apFog0,           None);
     DATA(float4,   apFog1,           None);
+    // PROBE REFLECTION TRACE (skyamb.h.fsl pgiNearDir, knob pgiNearTrace): x = march steps through a near
+    // cube's stored hit distance (0 = the sphere proxy alone), y = the march's far distance (u), zw = 0.
+    // Appended last.
+    DATA(float4,   pgiTrace,         None);
+    // H2 NEAR CUBES (forgerender kPgiNearCubes = 8: the holds + two SPARES), slice c of opaque.srt.h
+    // gPgiNearCubes. pgiNearC[c] = (absolute position it was shot from xyz, its probe slot; w < 0 = not
+    // readable). pgiNearCF = the cubes' HANDOVER FADES (knob pgiNearFade, 0..1), cube c in [c / 4][c % 4]: an
+    // orphan fades out as its successor fades in, so the pair crossfades instead of dipping to the world cube.
+    // Appended last.
+    DATA(float4,   pgiNearC[8],      None);
+    DATA(float4,   pgiNearCF[2],     None);
 };

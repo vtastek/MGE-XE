@@ -742,11 +742,11 @@ BEGIN_SRT_NO_AB(SrtData)
         // gShadowParams.pgiSpec.y > 0, published once the cube is built and resting SHADER_RESOURCE.
         // Bound with gPgiVol (main, mirror geo, FP). Appended last.
         DECL_TEXTURE(PerFrame, TexCube(float4), gPgiWorldCube)
-        // H2 NEAR PROBES (knob pgiHiNear): the two nearest pool probes' cubes, same size and mips as the
-        // world cube; alpha = the mean INVERSE hit distance (parallax radius), -1 = a hole. Read only once
-        // gShadowParams.pgiNear0/1.w >= 0 (skyamb.h.fsl pgiNearSpec).
-        DECL_TEXTURE(PerFrame, TexCube(float4), gPgiNearCube0)
-        DECL_TEXTURE(PerFrame, TexCube(float4), gPgiNearCube1)
+        // H2 NEAR PROBES (knob pgiHiNear): the near CUBES (holds + spares, forgerender kPgiNearCubes) as one
+        // cube array, each the world cube's size and mips; alpha = the mean INVERSE hit distance (parallax
+        // radius), -1 = a hole. Cube c read only once gShadowParams.pgiNearC[c].w >= 0 (skyamb.h.fsl
+        // pgiNearSample: SampleLevel with float4(dir, c) — FSL's SampleLvlTexCubeArray has no LOD).
+        DECL_TEXTURE(PerFrame, TexCubeArray(float4), gPgiNearCubes)
         // THE EYE'S SKY VISIBILITY (skyvis.comp's 1x1 eye texel): (vis, -1, coverage, 1) at the camera,
         // from the K sky-direction maps. The FIRST-PERSON meshes' sky AO (skyamb.h.fsl skyAOTermEye) —
         // they are in no prepass, so gSkyVisScreen never holds them. Bound to the FP set only; read only
@@ -758,6 +758,24 @@ BEGIN_SRT_NO_AB(SrtData)
         // Bound to every PerFrame instance for the reason gAtmosSkyView is; it describes the main
         // camera only, so a consumer in another view must not read it as its own. Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(float4), gAtmosAerial)
+        // SPECVIS (specvis.comp + specvisup.comp, consumer specvis.h.fsl): the MAIN camera's screen-space
+        // reflection, rgb = hit radiance (last frame's linear scene), a = confidence, 0 = no hit.
+        // Alloc-sized and read 1:1 at gAO's texel. Bound to every PerFrame instance (type-valid); read
+        // only where gAO is (opaque aoValid / terrain !inReflect) and only with debugParams.w bit 8 set.
+        // Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSpecVis)
+        // ...and its DIFFUSE half, INJECTED into the ambient (specvis.h.fsl): rgb = the cosine rays'
+        // hits' radiance share (sum w L_hit / n), a = the share of the lobe they cover. Same size,
+        // binding and gating as gSpecVis.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gLocalVis)
+        // ...and the hits' mean direction (xyz, un-normalised: its length is their spread), where the
+        // frag looks the probe up to take out the radiance the hits replace. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gLocalDir)
+        // THE CONE (knob specVisCone, specvis.h.fsl specVisHitCone): the mirror hit's uv in LAST frame's
+        // snapshot (0 = none; same size and gating as gSpecVis), and that snapshot as a mip pyramid
+        // (svcolorpyr.srt.h), read there at the lobe's width. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float2), gSpecVisUv)
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSpecVisColorPyr)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

@@ -1,0 +1,257 @@
+// mgeHost64 — SPECVIS pass 1: what the traced rays HIT, half res (tasks/forge-specvis.md, v3).
+//
+// User, 2026-10-26: "Perhaps you can inject the traced rays directly into the probe at lighting time.
+// As darkening belongs to the diffuse and specular from the environment at that pixel."
+//
+// A direction that hits something does not LOSE light: its probe radiance is REPLACED by the hit's.
+// Per pixel the environment becomes  integral of [V L_probe + (1 - V) L_hit] lobe  — so where the
+// probe already shows the occluder (a wall it captured) L_hit ~ L_probe and nothing changes, and where
+// it shows what the occluder hides the swap darkens or tints by exactly the difference. No locality
+// test, and no double counting by construction: v2's "does the probe already hold this hit?" yardstick
+// (the near cubes' proxy) is gone with it. The probes are the far field; this is the near one.
+//
+// Rays start at the AO radius (svParams.w): GTAO/GTSO own 0..r, SPECVIS r..reach, so the two are
+// disjoint and their factors multiply in the frags.
+//
+// A hit's radiance is the surface on screen there, reprojected into LAST frame's pre-arms colour. A hit
+// that cannot be given one is dropped — the probe stands for that direction, never black.
+//
+// Outputs, per half-res texel h (= full pixel 2h; pass 2 reads the depth there for its weights):
+//   gSpecVisOut  the MIRROR ray: rgb = the hit's radiance, a = confidence (edge x reach fade), 0 = open.
+//   gLocalVisOut the COSINE rays: rgb = sum of w L_hit / n, a = f = sum of w / n (w = the same fades),
+//                i.e. the hits' cosine-MC share of the incident light and the share they cover.
+//   gLocalDirOut xyz = the hit rays' w-weighted MEAN direction, un-normalised (its length is their
+//                spread), where the frags look the probe up to take out what the hits replace;
+//                w = the MIRROR hit's distance, sqrt(t / SV_T_MAX) (knob specVisCone; else 0).
+//   gSpecUvOut   the MIRROR hit's uv in last frame's snapshot (knob specVisCone; else 0) — the frags
+//                read the hit from the snapshot's pyramid there, at the lobe's width.
+// Step offsets and the cosine rays' rotation come from aoDither over the HALF-res pixel (the
+// complementary 2x2 quad by default); pass 2's 3x3 tent cancels that pattern exactly.
+#include "specvis.srt.h"
+#include "aocommon.h.fsl"   // aoSurface / aoDither / aoReconstructWorld / aoLoadZ, against gAOParams
+
+#define SV_PI 3.14159265359f
+
+float svReach()  { return max(gAOParams.svParams.x, 1.0f); }
+int   svSteps()  { return (int)clamp(gAOParams.svParams.y, 1.0f, 32.0f); }
+float svThick()  { return max(gAOParams.svParams.z, 0.0f); }
+float svFirst()  { return clamp(gAOParams.svParams.w, 0.25f, svReach()); }
+
+// 1 inside, 0 at the border, over `w` of uv.
+float svEdgeFade(float2 uv, float w)
+{
+    float2 e = min(uv, 1.0f - uv);
+    return saturate(min(e.x, e.y) / max(w, 1e-4f));
+}
+
+// Is the sample at camera-relative S behind the visible surface? dz = how far behind (world u, along
+// the pixel ray); false off screen or behind the eye.
+bool svProbe(float3 S, float2 screen, float2 invScr, out(float) dz, out(float) dScn, out(float2) suv)
+{
+    dz = 0.0f; dScn = 0.0f; suv = float2(0.0f, 0.0f);
+    float4 cs = mul(gAOParams.viewProj, float4(S, 1.0f));
+    if (cs.w <= 1e-4f)
+    {
+        return false;
+    }
+    float3 ndc = cs.xyz / cs.w;
+    suv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    if (any(suv < f2(0.0f)) || any(suv >= f2(1.0f)))
+    {
+        return false;
+    }
+    int2  sp = int2(suv * screen);
+    float zd = aoLoadZ(sp);
+    if (zd <= 0.0f)
+    {
+        dz = -1.0e9f;   // sky behind the sample: open
+        return true;
+    }
+    float3 Ps = aoReconstructWorld((float2(sp) + 0.5f) * invScr, zd);
+    dScn = length(Ps - gAOParams.eyePos.xyz);
+    dz   = length(S - gAOParams.eyePos.xyz) - dScn;
+    return true;
+}
+
+// March P + D t over `steps` geometric steps from `first` to `reach`, offset by `jit`; then bisect the
+// last miss..hit interval `bisect` times. Returns the hit distance, 0 = no hit (sky, off screen, behind
+// the eye, or nothing within the reach). huv = the hit's screen uv.
+float svMarch(float3 P, float3 D, int steps, float first, float reach, float thick, float jit, float wpp,
+              int bisect, float2 screen, float2 invScr, out(float2) huv)
+{
+    huv = float2(0.0f, 0.0f);
+    const float ratio = reach / first;
+    float tHit = 0.0f, tMiss = 0.0f;
+    for (int i = 0; i < steps; ++i)
+    {
+        float  s = (float(i) + jit) / float(steps);   // [0, 1): t runs first .. < reach
+        float  t = first * pow(ratio, s);
+        float  dz, dScn;
+        float2 suv;
+        if (!svProbe(P + D * t, screen, invScr, dz, dScn, suv))
+        {
+            break;   // off screen / behind the eye: no answer
+        }
+        // Behind the visible surface by less than the occluder's assumed thickness = a hit. The
+        // thickness grows with distance travelled, so a sparse far step that crossed a wall still
+        // registers while a thin pole near the contact does not swallow everything behind it.
+        if (dz > max(2.0f * wpp, 0.002f * dScn) && dz < thick * (1.0f + t / reach))
+        {
+            tHit = t;
+            huv  = suv;
+            break;
+        }
+        tMiss = t;
+    }
+    if (tHit <= 0.0f)
+    {
+        return 0.0f;
+    }
+    float lo = tMiss, hi = tHit;
+    for (int b = 0; b < bisect; ++b)
+    {
+        float  mid = 0.5f * (lo + hi);
+        float  dz, dScn;
+        float2 suv;
+        bool   on = svProbe(P + D * mid, screen, invScr, dz, dScn, suv);
+        if (on && dz > max(2.0f * wpp, 0.002f * dScn)) { hi = mid; huv = suv; } else { lo = mid; }
+    }
+    return hi;
+}
+
+// The radiance a hit at screen uv `huv` holds: the visible surface there (THIS frame's depth),
+// reprojected into LAST frame's pre-arms colour — the only image of the scene before this frame's
+// colour pass. The surface, not the march sample: a sample sits up to `thick` behind it and would
+// reproject beside it. false = none to be had (no usable last frame, off its screen, sky, a bad texel).
+bool svHitRadiance(float2 huv, float2 screen, float2 invScr, out(float3) L, out(float2) puv)
+{
+    L = f3(0.0f);
+    puv = float2(0.0f, 0.0f);
+    if (gAOParams.svParams2.x < 0.5f)
+    {
+        return false;
+    }
+    int2  sp = min(int2(huv * screen), int2(screen) - 1);
+    float zd = aoLoadZ(sp);
+    if (zd <= 0.0f)
+    {
+        return false;
+    }
+    float3 Ps = aoReconstructWorld((float2(sp) + 0.5f) * invScr, zd);
+    float4 pc = mul(gAOParams.prevViewProjRel, float4(Ps, 1.0f));
+    if (pc.w <= 1e-4f)
+    {
+        return false;
+    }
+    puv = float2(pc.x / pc.w * 0.5f + 0.5f, 0.5f - pc.y / pc.w * 0.5f);
+    if (any(puv < f2(0.0f)) || any(puv >= f2(1.0f)))
+    {
+        return false;
+    }
+    float3 c = LoadTex2D(gPrevColor, NO_SAMPLER, int2(puv * screen), 0).rgb;
+    if (any(isnan(c)) || any(isinf(c)))
+    {
+        puv = float2(0.0f, 0.0f);
+        return false;
+    }
+    L = max(c, f3(0.0f));
+    return true;
+}
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    int2   hp     = int2(DispatchThreadID.xy);
+    float2 screen = gAOParams.screenParams.xy;
+    float2 invScr = gAOParams.screenParams.zw;
+    if (hp.x >= (int)gAOParams.svParams2.z || hp.y >= (int)gAOParams.svParams2.w)
+    {
+        RETURN();
+    }
+    int2   px = min(hp * 2, int2(screen) - 1);
+    float2 uv = (float2(px) + 0.5f) * invScr;
+    float3 P, N, V, ddxv, ddyv;
+    float  wpp;
+    if (!aoSurface(px, uv, invScr, P, N, V, ddxv, ddyv, wpp))
+    {
+        Write2D(gSpecVisOut, hp, f4(0.0f));    // sky: nothing traced, the probes stand
+        Write2D(gLocalVisOut, hp, f4(0.0f));
+        Write2D(gLocalDirOut, hp, f4(0.0f));
+        Write2D(gSpecUvOut, hp, float2(0.0f, 0.0f));
+        RETURN();
+    }
+
+    const float  reach = svReach();
+    const float  thick = svThick();
+    const float  first = svFirst();
+    const float2 dith  = aoDither(hp);
+    const float  edge  = gAOParams.svParams2.y;
+
+    // ---- SPECULAR: the mirror ray ----------------------------------------------------------------
+    // Off the DEPTH normal (flat per triangle; the frag's bumped normal is not available here, and for
+    // an occluder metres away the difference is a fraction of a degree). A ray back toward the camera
+    // only finds what is behind the eye, and one under the surface is normal-precision noise.
+    float4 spec = f4(0.0f);
+    float  tSpec = 0.0f;                 // the hit's distance (0 = none), for the frags' cone (svParams3.x)
+    float2 uSpec = float2(0.0f, 0.0f);   // ...and its uv in the snapshot
+    float3 R = reflect(-V, N);
+    if (dot(R, V) <= 0.9f && dot(R, N) > 0.0f)
+    {
+        float2 huv;
+        float  t = svMarch(P, R, svSteps(), first, reach, thick, dith.y, wpp, 3, screen, invScr, huv);
+        float3 L;
+        float2 puv;
+        if (t > 0.0f && svHitRadiance(huv, screen, invScr, L, puv))
+        {
+            spec = float4(L, svEdgeFade(huv, edge) * (1.0f - smoothstep(0.6f, 1.0f, t / reach)));
+            tSpec = t;
+            uSpec = puv;
+        }
+    }
+    Write2D(gSpecVisOut, hp, spec);
+    Write2D(gSpecUvOut, hp, (gAOParams.svParams3.x > 0.5f) ? uSpec : float2(0.0f, 0.0f));
+
+    // ---- DIFFUSE: cosine rays --------------------------------------------------------------------
+    // n rays, cosine-distributed over the hemisphere about N (Malley: uniform on the disc, lifted), so
+    // the plain mean over them IS the cosine-weighted integral the ambient wants: sum(w L_hit) / n is
+    // the hits' share of the incident light and sum(w) / n the share of the lobe they cover. The disc
+    // is stratified (radius from (i + offset)/n, azimuth from (i + rotation)/n) and rotated per pixel
+    // by the dither, so a 2x2 quad sweeps 4n directions and pass 2's tent averages them. No bisection:
+    // the hit's colour is read off the surface at the hit's pixel, which a coarse t still finds.
+    float3 Lsum = f3(0.0f), Dsum = f3(0.0f);
+    float  wsum = 0.0f;
+    const int nd = (int)clamp(gAOParams.svParams3.z, 0.0f, 8.0f);
+    if (nd > 0)
+    {
+        const int    sd = (int)clamp(gAOParams.svParams3.w, 1.0f, 16.0f);
+        const float3 T  = normalize(abs(N.z) < 0.9f ? cross(N, float3(0.0f, 0.0f, 1.0f))
+                                                    : cross(N, float3(1.0f, 0.0f, 0.0f)));
+        const float3 B  = cross(N, T);
+        for (int i = 0; i < nd; ++i)
+        {
+            // dith.y is a quarter-step offset under the quad, so + 0.125 centres each of its four
+            // strata: the quad's members cover the radius in 4n even rings.
+            const float  r   = sqrt(saturate((float(i) + dith.y + 0.125f) / float(nd)));   // STBN can reach 1
+            const float  phi = 2.0f * SV_PI * (float(i) + dith.x) / float(nd);
+            const float3 D   = T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(saturate(1.0f - r * r));
+            float2 huv;
+            float  t = svMarch(P, D, sd, first, reach, thick, dith.y, wpp, 0, screen, invScr, huv);
+            float3 L;
+            float2 puvD;
+            if (t > 0.0f && svHitRadiance(huv, screen, invScr, L, puvD))
+            {
+                const float w = svEdgeFade(huv, edge) * (1.0f - smoothstep(0.6f, 1.0f, t / reach));
+                Lsum += w * L;
+                Dsum += w * D;
+                wsum += w;
+            }
+        }
+        Lsum /= float(nd);
+    }
+    Write2D(gLocalVisOut, hp, float4(Lsum, (nd > 0) ? wsum / float(nd) : 0.0f));
+    const float tEnc = (gAOParams.svParams3.x > 0.5f) ? sqrt(saturate(tSpec / SV_T_MAX)) : 0.0f;
+    Write2D(gLocalDirOut, hp, float4((wsum > 1e-4f) ? Dsum / wsum : f3(0.0f), tEnc));
+    RETURN();
+}
