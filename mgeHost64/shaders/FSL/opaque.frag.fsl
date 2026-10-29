@@ -93,13 +93,30 @@ float4 PS_MAIN( VSOutput In )
                 RETURN(float4(4.0f, 0.0f, 4.0f, 1.0f));   // a BACK face: the gather's sentinel
             }
             alb.rgb = physAlbedo(alb.rgb);
+            // ONE LEVEL OF RECURSION (skyamb.h pgiCapSpec; 1930604f, lost when the capture went lean in 46d9524e
+            // — user 2026-10-29: "balls reflected are white ... it came back"): a PBR surface keeps only its
+            // diffuse share as albedo, and what it reflects — the world probe's cube, seen from the PROBE
+            // (pgiCapEye) — rides the emission pixels. The material at the plain uv, the vertex normal: no
+            // parallax, no height normal, as lean as the rest of this path.
+            float3 capSpec = f3(0.0f);
+            float3 capKd   = f3(1.0f);
+            if (pbrOn && gShadowParams.pgiCapEye.w > 0.5f && PGI_IS_EMIS(capDbg)) {
+                const float4 pc  = pbrParamGrad(In.ParamIndex, In.ClampMode, In.Uv, pbrDUVdx, pbrDUVdy);
+                const float  rc  = (gShadowParams.pbrStatics.w > 0.0f) ? gShadowParams.pbrStatics.w : pbrRoughness(pc);
+                const float3 f0c = pbrF0(pc, alb.rgb, gShadowParams.pbrShade2.x);
+                const float3 Vc  = normalize(gShadowParams.pgiCapEye.xyz - In.WorldPos);
+                const float3 Nc  = (dot(N, Vc) < 0.0f) ? -N : N;
+                const float  nvc = max(dot(Nc, Vc), 1.0e-4f);
+                capKd   = f3(1.0f - pbrMetalness(pc));
+                capSpec = gFrameData.ambCol.rgb * pgiCapSpec(reflect(-Vc, Nc), rc) * pbrEnvBRDF(f0c, nvc, rc);
+            }
             if (PGI_IS_EMIS(capDbg) && pgiCapEmisPxD(capDbg, In.Position.xy)) {   // odd pixels: emitted radiance
                 const float3 em = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive) * gShadowParams.calParams.x;
-                RETURN(float4(alb.rgb * (em + expandExposedEmissiveDelta(em, alb.rgb, 1.0f)), 1.0f));
+                RETURN(float4(alb.rgb * (em + expandExposedEmissiveDelta(em, alb.rgb, 1.0f)) + capSpec, 1.0f));
             }
             const float vkc = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x,
                                             (uint)(gFrameData.debugParams.w + 0.5f));
-            RETURN(float4(alb.rgb * pgiCapTint(In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
+            RETURN(float4(alb.rgb * capKd * pgiCapTint(In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
         }
     }
     float4 pbrParam  = float4(0.0f, 0.0f, 0.0f, 0.0f);

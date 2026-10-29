@@ -1625,6 +1625,21 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // never in the radius. A body 2 m from the probe put a bump in the radius field, and every receiver ray
     // that crossed the bump was folded into the body — two, three copies of it (user, 2026-10-20).
     const uint staticY = (uint)max(gPgiParams.capMisc.x, 0.0f);
+    // THE WORLD PROBE'S SKY (knob pgiNearSkyW; capMisc.z = the world probe's atlas face side, 0 = off): a near
+    // cube's sky texels take the world probe's lit row (5 Rw) in the same direction wherever that probe saw sky
+    // too. Each near capture drew its own sky, so every recapture reflected a different, brighter one and the
+    // spheres flickered as holds changed (user 2026-10-29: "every near recapture sky differs"). Sky is at
+    // infinity, so one viewpoint's is every viewpoint's: the near cube adds only what it HITS.
+    const uint Rw = (uint)max(gPgiParams.capMisc.z, 0.0f);
+    bool   skyW = false;
+    float3 skyWc = f3(0.0f);
+    if (nearCube && Rw > 0u) {
+        const int2 qw = clamp(int2(floor(float2((a * 0.5f + 0.5f) * (float)Rw, (0.5f - b * 0.5f) * (float)Rw))),
+                              int2(0, 0), int2((int)Rw - 1, (int)Rw - 1));
+        const float4 vw = LoadRWTex2D(gPgiPeek, int2((int)(cf * Rw) + qw.x, (int)(5u * Rw) + qw.y));
+        skyW  = vw.w <= 0.0f && vw.w > -1.5f;
+        skyWc = vw.rgb;
+    }
     float3 acc = f3(0.0f);
     float  wa = 0.0f, ia = 0.0f, wi = 0.0f;
     UNROLL for (int j = 0; j < 2; ++j) {
@@ -1632,7 +1647,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2((int)R - 1, (int)R - 1));
             const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
             const float4 v = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)litY + q.y));
-            if (v.w > -1.5f) { acc += w * v.rgb; wa += w; }
+            if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
             if (staticY > 0u) {
                 const float sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
                 if (sd > -1.5f) { ia += w * ((sd > 0.0f) ? 1.0f / sd : 0.0f); wi += w; }

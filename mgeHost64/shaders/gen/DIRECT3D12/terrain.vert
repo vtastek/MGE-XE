@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 249 "FSL/shaders.list"
+#line 273 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1318,6 +1318,7 @@ STRUCT(ShadowMaskParams)
 
 
 
+
     float4 pgiFine0;
     float4 pgiFine1;
     float4 pgiNearP;
@@ -1342,7 +1343,7 @@ STRUCT(ShadowMaskParams)
 
     float4 pgiNearC[8];
     float4 pgiNearCF[2];
-#line 1147
+#line 1148
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3080,4 +3081,4 @@ VSOutput VS_MAIN( VSInput In )
     Out.Clip = dot(gFrameData.gReflWaterClip.xyz, worldPos) + gFrameData.gReflWaterClip.w;
     return (Out);
 }
-#line 250 "FSL/shaders.list"
+#line 274 "FSL/shaders.list"

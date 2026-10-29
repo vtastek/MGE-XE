@@ -189,15 +189,40 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const float2 dith  = aoDither(hp);
     const float  edge  = gAOParams.svParams2.y;
 
+    // ---- THE NORMAL the rays leave from -----------------------------------------------------------
+    // aoSurface's N is the DEPTH normal: flat per triangle. On MW's low-poly rock, pillars and walls a
+    // face sits 5-20 deg off the smooth vertex normal the colour pass shades with, the mirror doubles
+    // that, and the reflected image jumped at every triangle edge (2026-10-29, the tunnel; the cosine
+    // rays drew the same shapes on a non-reflective ceiling). With svParams3.y set the rays use the
+    // Z-prepass's interpolated vertex normal (gNormalIn) instead, oriented to the face Nf — two-sided
+    // and back-faced parts carry a normal pointing away from the face they drew. Nf stays the
+    // GEOMETRY: a ray that would start under the face it leaves from is no ray.
+    const float3 Nf = N;
+    bool smoothN = false;
+    if (gAOParams.svParams3.y > 0.5f)
+    {
+        const float4 nv = LoadTex2D(gNormalIn, NO_SAMPLER, px, 0);
+        if (nv.a > 0.5f)
+        {
+            float3 Nv = nv.xyz * 2.0f - 1.0f;
+            const float l2 = dot(Nv, Nv);
+            if (l2 > 1e-6f)
+            {
+                Nv *= rsqrt(l2);
+                N = (dot(Nv, Nf) < 0.0f) ? -Nv : Nv;
+                smoothN = true;
+            }
+        }
+    }
+
     // ---- SPECULAR: the mirror ray ----------------------------------------------------------------
-    // Off the DEPTH normal (flat per triangle; the frag's bumped normal is not available here, and for
-    // an occluder metres away the difference is a fraction of a degree). A ray back toward the camera
-    // only finds what is behind the eye, and one under the surface is normal-precision noise.
+    // Off N above (the frag's bumped normal is not available here). A ray back toward the camera only
+    // finds what is behind the eye, and one under either normal is precision noise or self-hit.
     float4 spec = f4(0.0f);
     float  tSpec = 0.0f;                 // the hit's distance (0 = none), for the frags' cone (svParams3.x)
     float2 uSpec = float2(0.0f, 0.0f);   // ...and its uv in the snapshot
     float3 R = reflect(-V, N);
-    if (dot(R, V) <= 0.9f && dot(R, N) > 0.0f)
+    if (dot(R, V) <= 0.9f && dot(R, N) > 0.0f && dot(R, Nf) > 0.0f)
     {
         float2 huv;
         float  t = svMarch(P, R, svSteps(), first, reach, thick, dith.y, wpp, 3, screen, invScr, huv);
@@ -236,6 +261,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             const float  r   = sqrt(saturate((float(i) + dith.y + 0.125f) / float(nd)));   // STBN can reach 1
             const float  phi = 2.0f * SV_PI * (float(i) + dith.x) / float(nd);
             const float3 D   = T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(saturate(1.0f - r * r));
+            // About the smooth N a grazing ray can dip under the face itself: a miss (the probe
+            // stands for it), never a march that starts inside its own surface.
+            if (smoothN && dot(D, Nf) <= 0.02f)   // (off the depth normal: today's rays exactly)
+            {
+                continue;
+            }
             float2 huv;
             float  t = svMarch(P, D, sd, first, reach, thick, dith.y, wpp, 0, screen, invScr, huv);
             float3 L;

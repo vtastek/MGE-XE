@@ -44,6 +44,19 @@
 #include "depthonly.frag.fsl"
 #end
 
+// prepassNormal (tasks/forge-specvis.md): the Z-prepass's _n builds also write the smooth world normal
+// into pSceneNormal, its one colour target (prepassnormal.h.fsl), for SPECVIS to march off. The plain
+// builds stay for the shadow casters and for prepassNormal=0. depthnormal.frag replaces the PS-less
+// pure-opaque prepass, which has no frag to carry the output.
+#frag depthonly_n.frag
+#define PREPASS_NORMAL
+#include "depthonly.frag.fsl"
+#end
+
+#frag depthnormal.frag
+#include "depthnormal.frag.fsl"
+#end
+
 // STENCIL "FAKE HOLE" PORTALS (comGravePit and its family). Two stages, both on opaque.vert:
 //   portalgate  stamps a 1-bit R8 gate where a portal MASK quad passes its own depth test
 //   portalhull  erases the occluder's depth, discarding wherever that gate is 0
@@ -141,6 +154,12 @@
 #include "alphadepth.frag.fsl"
 #end
 
+// ...its prepassNormal build, for the SKINNED blended list only (the one inside the Z-prepass).
+#frag alphadepth_n.frag
+#define PREPASS_NORMAL
+#include "alphadepth.frag.fsl"
+#end
+
 // Blended SKINNED alpha CASTER (skinned.vert -> point-light shadow atlas, LIGHT space): twin of
 // alphadepth.frag at its own opacity threshold (alphaShadowParams.x). Its screen-space RECEIVER
 // twin, alphashadowrecv.frag, was removed with the alpha receiver scratch on 2026-09-23 — alpha
@@ -150,6 +169,11 @@
 #end
 
 #frag depthonly_mm.frag
+#include "depthonly_mm.frag.fsl"
+#end
+
+#frag depthonly_mm_n.frag
+#define PREPASS_NORMAL
 #include "depthonly_mm.frag.fsl"
 #end
 
@@ -295,6 +319,11 @@
 #include "sunshadow_terrain.frag.fsl"
 #end
 
+// prepassNormal: terrain's Z-prepass frag (it is PS-less without the knob). See terraindepth.frag.fsl.
+#frag terraindepth_n.frag
+#include "terraindepth.frag.fsl"
+#end
+
 // Phase 1b: host-owned distant STATICS. Binding 0 = StaticElem vertex (20B); binding 1 = per-
 // INSTANCE world matrix + bindless texSlot. Drawn GPU-driven (mega VB/IB + instance stream +
 // cmdExecuteIndirect). Reuses opaque.srt.h / DefaultRootSignature + bindless gTextures.
@@ -315,6 +344,11 @@
 // staticsPrepass: the Z-prepass PAIR (G1f's shape). statics_depth = depth + coverage only; the two
 // _eq builds are the colour halves (CMP_EQUAL, depth-write off, no coverage, no discard).
 #frag statics_depth.frag
+#include "statics_depth.frag.fsl"
+#end
+
+#frag statics_depth_n.frag
+#define PREPASS_NORMAL
 #include "statics_depth.frag.fsl"
 #end
 
@@ -394,6 +428,11 @@
 #end
 
 #frag grassdepth.frag
+#include "grassdepth.frag.fsl"
+#end
+
+#frag grassdepth_n.frag
+#define PREPASS_NORMAL
 #include "grassdepth.frag.fsl"
 #end
 
@@ -564,6 +603,20 @@
 
 #comp linearizedepth_sc4.comp
 #define SAMPLE_COUNT 4
+#include "linearizedepth.comp.fsl"
+#end
+
+// prepassNormal: the PRE-colour linearize also resolves sample 0 of pSceneNormal into pSceneNormal1x
+// (SPECVIS's gNormalIn). Same SRT and set; the seam's re-linearize keeps the plain builds above.
+#comp linnormal_sc1.comp
+#define SAMPLE_COUNT 1
+#define LIN_NORMAL
+#include "linearizedepth.comp.fsl"
+#end
+
+#comp linnormal_sc4.comp
+#define SAMPLE_COUNT 4
+#define LIN_NORMAL
 #include "linearizedepth.comp.fsl"
 #end
 

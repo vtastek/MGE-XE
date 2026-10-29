@@ -25,5 +25,13 @@ BEGIN_SRT(LinDepthSrtData)
         DECL_TEXTURE(PerBatch, Depth2D(float), gSceneDepth)
 #endif
         DECL_RWTEXTURE(PerBatch, WTex2D(float), gLinearDepthOut)
+        // prepassNormal: pSceneNormal (the prepass's MSAA normal target) -> pSceneNormal1x. Declared in
+        // every build so the one set has one layout; only LIN_NORMAL (linnormal_sc*) touches them.
+#if SAMPLE_COUNT > 1
+        DECL_TEXTURE(PerBatch, Tex2DMS(float4, SAMPLE_COUNT), gSceneNormal)
+#else
+        DECL_TEXTURE(PerBatch, Tex2D(float4), gSceneNormal)
+#endif
+        DECL_RWTEXTURE(PerBatch, WTex2D(float4), gNormalOut)
     END_SRT_SET(PerBatch)
 END_SRT(LinDepthSrtData)

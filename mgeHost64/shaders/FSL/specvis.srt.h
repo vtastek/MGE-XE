@@ -29,5 +29,9 @@ BEGIN_SRT(SpecVisSrtData)
         // THE CONE (specVisCone): the mirror hit's uv in LAST frame's snapshot (0 = no hit), where the
         // frags read it from the colour pyramid at the lobe's width (svcolorpyr.srt.h).
         DECL_RWTEXTURE(PerDraw, WTex2D(float2), gSpecUvOut)    // pSpecVisUvHalf (R16G16_UNORM)
+        // THE SMOOTH NORMAL (prepassNormal): the Z-prepass's interpolated vertex normal, sample 0,
+        // FULL res; rgb = n * 0.5 + 0.5, a = 1 where a prepass draw wrote one. Read only while
+        // svParams3.y is set; otherwise pLinearDepth stands in as a type-valid SRV.
+        DECL_TEXTURE(PerDraw, Tex2D(float4), gNormalIn)        // pSceneNormal1x (R10G10B10A2_UNORM)
     END_SRT_SET(PerDraw)
 END_SRT(SpecVisSrtData)

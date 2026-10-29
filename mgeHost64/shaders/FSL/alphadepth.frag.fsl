@@ -63,8 +63,23 @@ STRUCT(VSOutput)
     DATA(FLAT(uint),  ClampMode,  TEXCOORD10);// MW texture address mode (0..3) -> sampleBase()
 };
 
+#ifdef PREPASS_NORMAL
+// alphadepth_n.frag: the SKINNED blended list's prepass, which runs inside the Z-prepass and so carries
+// its one colour target — the smooth normal for SPECVIS (prepassnormal.h.fsl). The static AT1 list's
+// prepass runs in the alpha stage, against no normal target, and keeps the plain build.
+#include "prepassnormal.h.fsl"
+STRUCT(PSOut)
+{
+    DATA(float4, Normal, SV_Target0);
+};
+#endif
+
 ROOT_SIGNATURE(DefaultRootSignature)
+#ifdef PREPASS_NORMAL
+PSOut PS_MAIN( VSOutput In )
+#else
 void PS_MAIN( VSOutput In )
+#endif
 {
     INIT_MAIN;
     float4 albedo = sampleBase(In.TexIndex, In.ClampMode & 3u, In.Uv, useLowAF(In.AlphaRef, true));  // bit2 = two-sided flag (alpha.frag)
@@ -81,5 +96,11 @@ void PS_MAIN( VSOutput In )
     // Only near-opaque pixels are allowed to occlude. matAlpha rides in here too, so a part fading
     // out (matAlpha -> 0) stops writing depth on its own, with no host-side gate.
     clip(outA < gFrameData.alphaParams.x ? -1.0f : 1.0f);
+#ifdef PREPASS_NORMAL
+    PSOut Out;
+    Out.Normal = prepassNormalOut(In.Normal);
+    RETURN(Out);
+#else
     RETURN();
+#endif
 }

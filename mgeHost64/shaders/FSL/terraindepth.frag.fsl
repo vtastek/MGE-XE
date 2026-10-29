@@ -1,0 +1,36 @@
+// mgeHost64 — host TERRAIN's Z-prepass frag under prepassNormal (tasks/forge-specvis.md).
+//
+// With prepassNormal off the terrain prepass is PS-less (terrain.vert alone). With it on the prepass
+// carries a colour target, and this fills it with the heightfield normal terrain.vert interpolates —
+// smooth across the lattice's triangles, which is the point. No fetch, no clip: early-Z stays
+// full-rate. The PBR height blend's per-pixel bump is not reproduced (it lives in terrain.frag);
+// SPECVIS only needs the surface the rays leave from, not its texture.
+//
+// MUST stay byte-identical to terrain.vert's VSOutput (as sunshadow_terrain.frag.fsl's is).
+
+#include "opaque.srt.h"
+#include "prepassnormal.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float3, WorldPos, TEXCOORD0);
+    DATA(float3, Normal,   TEXCOORD1);
+    DATA(CENTROID(float),  Fog,   TEXCOORD2);
+    DATA(float2, Lattice,  TEXCOORD3);
+    DATA(FLAT(uint4), Cell, TEXCOORD4);   // slot, localX, localY, packed grid span
+};
+
+STRUCT(PSOut)
+{
+    DATA(float4, Normal, SV_Target0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+PSOut PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    PSOut Out;
+    Out.Normal = prepassNormalOut(In.Normal);
+    RETURN(Out);
+}

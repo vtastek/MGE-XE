@@ -1,0 +1,22 @@
+// mgeHost64 — the Z-prepass's NORMAL output (knob prepassNormal; tasks/forge-specvis.md).
+//
+// Every prepass frag that runs under PREPASS_NORMAL (the *_n.frag builds in shaders.list) writes the
+// interpolated SMOOTH world normal its vertex stage already carries into pSceneNormal (MSAA-matched
+// R10G10B10A2_UNORM), after its own clip / coverage, so the normal lands at exactly the samples whose
+// depth it wrote. linearizedepth's LIN_NORMAL build resolves sample 0 into pSceneNormal1x beside the
+// depth, and SPECVIS marches off it instead of the depth buffer's per-triangle face normal.
+//
+// a = 1 marks "a prepass normal is here"; the target clears to 0, so a pixel no prepass draw covered
+// (sky, or anything drawn only in the colour pass) reads a = 0 and SPECVIS keeps the depth normal.
+#pragma once
+
+float4 prepassNormalOut(float3 n)
+{
+    const float l2 = dot(n, n);
+    // A zero normal (statics.vert writes one for a clipped vertex) must not become NaN in the target.
+    if (!(l2 > 1e-12f))
+    {
+        return f4(0.0f);
+    }
+    return float4(n * rsqrt(l2) * 0.5f + 0.5f, 1.0f);
+}

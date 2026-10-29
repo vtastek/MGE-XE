@@ -41,6 +41,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     float d = LoadTex2D(gSceneDepth, NO_SAMPLER, coord, 0).r;
 #endif
     Write2D(gLinearDepthOut, coord, d);
+#ifdef LIN_NORMAL
+    // prepassNormal: the same sample of the prepass's normal target, so the normal SPECVIS marches
+    // off belongs to the surface whose depth it reconstructs P from (a = 0: no prepass normal here).
+#if SAMPLE_COUNT > 1
+    Write2D(gNormalOut, coord, LoadTex2DMS(gSceneNormal, NO_SAMPLER, coord, 0));
+#else
+    Write2D(gNormalOut, coord, LoadTex2D(gSceneNormal, NO_SAMPLER, coord, 0));
+#endif
+#endif
 #endif
     RETURN();
 }

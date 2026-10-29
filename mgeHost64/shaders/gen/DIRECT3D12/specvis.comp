@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 697 "FSL/shaders.list"
+#line 750 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.comp.fsl"
 #line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.srt.h"
@@ -1007,7 +1007,9 @@ STRUCT(SpecVisParams)
 
 
 
-#line 42
+
+
+#line 44
 };
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.srt.h"
 
@@ -1025,6 +1027,10 @@ STRUCT(SpecVisParams)
 
 
         WTex2D(float2) gSpecUvOut :  register(u7,space3);
+
+
+
+        Tex2D(float4) gNormalIn :  register(t8,space3);
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aocommon.h.fsl"
 #line 77 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aocommon.h.fsl"
@@ -1487,11 +1493,36 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+
+
+
+
+    const float3 Nf = N;
+    bool smoothN = false;
+    if (gAOParams.svParams3.y > 0.5f)
+    {
+        const float4 nv = LoadTex2D(gNormalIn, NO_SAMPLER, px, 0);
+        if (nv.a > 0.5f)
+        {
+            float3 Nv = nv.xyz * 2.0f - 1.0f;
+            const float l2 = dot(Nv, Nv);
+            if (l2 > 1e-6f)
+            {
+                Nv *= rsqrt(l2);
+                N = (dot(Nv, Nf) < 0.0f) ? -Nv : Nv;
+                smoothN = true;
+            }
+        }
+    }
+
+
+
+
     float4 spec = f4(0.0f);
     float tSpec = 0.0f;
     float2 uSpec = float2(0.0f, 0.0f);
     float3 R = reflect(-V, N);
-    if (dot(R, V) <= 0.9f && dot(R, N) > 0.0f)
+    if (dot(R, V) <= 0.9f && dot(R, N) > 0.0f && dot(R, Nf) > 0.0f)
     {
         float2 huv;
         float t = svMarch(P, R, svSteps(), first, reach, thick, dith.y, wpp, 3, screen, invScr, huv);
@@ -1530,6 +1561,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             const float r = sqrt(saturate((float(i) + dith.y + 0.125f) / float(nd)));
             const float phi = 2.0f *  3.14159265359f  * (float(i) + dith.x) / float(nd);
             const float3 D = T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(saturate(1.0f - r * r));
+
+
+            if (smoothN && dot(D, Nf) <= 0.02f)
+            {
+                continue;
+            }
             float2 huv;
             float t = svMarch(P, D, sd, first, reach, thick, dith.y, wpp, 0, screen, invScr, huv);
             float3 L;
@@ -1549,4 +1586,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gLocalDirOut, hp, float4((wsum > 1e-4f) ? Dsum / wsum : f3(0.0f), tEnc));
     return;
 }
-#line 698 "FSL/shaders.list"
+#line 751 "FSL/shaders.list"

@@ -37,7 +37,9 @@ STRUCT(SpecVisParams)
                                           //        z = HALF render w, w = HALF render h
     DATA(float4,   svParams3,    None);   // 76..79 x = 1: the mirror hit's distance rides gLocalDir.w (knob
                                           //        specVisCone; 0 = none, the frags read mip 0 as before),
-                                          //        y = unused (0), z = diffuse ray count (0 = off),
+                                          //        y = 1: rays leave from the prepass's smooth normal
+                                          //        (gNormalIn; knob specVisVtxN, needs prepassNormal),
+                                          //        0 = the depth normal, z = diffuse ray count (0 = off),
                                           //        w = diffuse steps per ray
 };
 

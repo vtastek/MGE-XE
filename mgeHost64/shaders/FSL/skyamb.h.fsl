@@ -803,11 +803,14 @@ float pgiNearInvDist(uint which, float3 dir, float lod)
 // a mixed texel favours the nearer surface. 1 = met a surface (dir); 0 = the ray stayed in front of all the
 // probe saw (sky, or past the far distance); -1 = it passed BEHIND what the probe saw without meeting it —
 // a disocclusion, where another probe's viewpoint can see what this one cannot (pgiNearOne tries it).
-// hitK = (receiver-to-hit) / (probe-to-hit) where it met a surface, else 1 (pgiNearLod).
-int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK)
+// hitK = (receiver-to-hit) / (probe-to-hit) where it met a surface, else 1 (pgiNearLod). tHit = the
+// receiver-to-hit distance where it met one, else PGI_NEAR_NOHIT (pgiNearHitFade).
+#define PGI_NEAR_NOHIT 1.0e30f
+int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK, out(float) tHit)
 {
     dir = R;
     hitK = 1.0f;
+    tHit = PGI_NEAR_NOHIT;
     const float steps = gShadowParams.pgiTrace.x;
     if (steps < 1.0f) { return 0; }
     const int   n    = (int)min(steps, 32.0f);
@@ -838,7 +841,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
                     if (fm < 0.0f) { ta = tm; fa = fm; } else { tb = tm; fb = fm; }
                 }
                 const float3 Xh = d + R * tb;
-                if (fb <= 8.0f + 0.1f * length(Xh)) { dir = normalize(Xh); hitK = tb / max(length(Xh), 1.0f); return 1; }
+                if (fb <= 8.0f + 0.1f * length(Xh)) { dir = normalize(Xh); hitK = tb / max(length(Xh), 1.0f); tHit = tb; return 1; }
                 front = false;   // behind an edge, not on a surface: look for the next one
                 behind = true;
             }
@@ -849,11 +852,13 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
     return behind ? -1 : 0;
 }
 
-// The SPHERE PROXY's direction (the march's fallback); hitK as the march's.
-float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK)
+// The SPHERE PROXY's direction (the march's fallback); hitK and tHit as the march's (a sky direction's
+// radius is ~1e5 u, so it reads as far).
+float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK, out(float) tHit)
 {
     float3 dir = R;
     hitK = 1.0f;
+    tHit = PGI_NEAR_NOHIT;
     UNROLL for (int it = 0; it < 2; ++it) {
         const float  lodR = (it == 0) ? PGI_CUBE_SPHEREMIP : PGI_CUBE_SPHEREMIP - 2.0f;
         const float  inv  = pgiNearInvDist(which, dir, lodR);
@@ -866,8 +871,21 @@ float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK)
         const float t = -b + sqrt(disc);
         dir  = normalize(d + R * t);
         hitK = t / max(r, 1.0f);
+        tHit = t;
     }
     return dir;
+}
+
+// NEAR HITS ONLY (knob pgiNearHit = pgiNearP.zw, user 2026-10-29): a near cube is a low-res, relit view of the
+// room, right for what sits NEXT TO the reflecting surface (the pipe on its wall, the next sphere) and wrong
+// for what is across the room — the door behind the camera came back as low-res specks. Its weight fades
+// out with the receiver-to-hit distance from z to w (u), so a far hit reads the base the cubes go over: the
+// SH result indoors (smooth), the world cube outdoors (its sky). w <= 0 = off, the cube at any distance.
+float pgiNearHitFade(float tHit)
+{
+    const float z0 = gShadowParams.pgiNearP.z, z1 = gShadowParams.pgiNearP.w;
+    if (z1 <= 0.0f) { return 1.0f; }
+    return 1.0f - smoothstep(z0, max(z1, z0 + 1.0f), tHit);
 }
 
 // How much a near probe COVERS P (0 = none): full out to 75% of its reach, then a short fade. NOT a long ramp,
@@ -899,18 +917,29 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
     const float3 Rn = normalize(R);
     uint   use = c;
     float3 dir = Rn;
-    float  hitK = 1.0f;
-    const int m = pgiNearMarch(P - nP.xyz, Rn, c, dir, hitK);
+    float  hitK = 1.0f, tHit = PGI_NEAR_NOHIT;
+    // THE MARCH IS FOR MIRRORS (user 2026-10-29, ibobalmoragarblelines.ess: "things were super smooth, now
+    // triangle errors visible"): the march's direction is exact per pixel, so at a silhouette it JUMPS between
+    // the near and the far surface — on a rough lobe each side is a blurred mip, but the jump between them is
+    // a sharp line drawn through the blur. A wide lobe has no use for an exact hit either. The march weight mw
+    // fades out over rough 0.08..0.2; the sphere proxy (smooth in direction) takes the rest, both looked up
+    // and blended across the band so the change has no edge.
+    const float mw = 1.0f - smoothstep(0.08f, 0.2f, rough);
+    const int m = (mw > 0.0f) ? pgiNearMarch(P - nP.xyz, Rn, c, dir, hitK, tHit) : 0;
+    const float3 Ec = Ep;   // cube c's own normalization (the blend's sphere half reads c, whatever the march used)
     if (m < 0 && alt >= 0) {
         const float4 nA = gShadowParams.pgiNearC[(uint)alt];
-        float  validA, hitKA;
+        float  validA, hitKA, tHitA;
         const float3 EpA = pgiSlotE(nA.w, R, validA);
         float3 dirA = Rn;
-        if (validA >= 1.0e-3f && pgiNearMarch(P - nA.xyz, Rn, (uint)alt, dirA, hitKA) > 0) {
-            use = (uint)alt; nP = nA; Ep = EpA; valid = validA; dir = dirA; hitK = hitKA;
+        if (validA >= 1.0e-3f && pgiNearMarch(P - nA.xyz, Rn, (uint)alt, dirA, hitKA, tHitA) > 0) {
+            use = (uint)alt; nP = nA; Ep = EpA; valid = validA; dir = dirA; hitK = hitKA; tHit = tHitA;
         }
     }
-    if (m <= 0 && use == c) { dir = pgiNearSphereDir(P - nP.xyz, Rn, c, hitK); }
+    if (m <= 0 && use == c) { dir = pgiNearSphereDir(P - nP.xyz, Rn, c, hitK, tHit); }
+    // A far hit is not this cube's to show (pgiNearHitFade): skip the fetches once it has faded out.
+    const float near = pgiNearHitFade(tHit);
+    if (near <= 0.0f) { return f4(0.0f); }
     // DISTANCE-CORRECTED LOBE (knob pgiHiDist = pgiTrace.w): the lobe's angle is the receiver's, the mips blur by
     // the probe's — the same footprint on the hit is log2(hitK) mips apart. A contact reflection stays sharp.
     const float  lod = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hitK, 1.0f / 64.0f, 4.0f)),
@@ -921,7 +950,23 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
         if (L0.a < 0.0f) { return f4(0.0f); }
     }
     const float3 ratio = lerp(f3(1.0f), min(eIrr / max(Ep, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
-    return float4(L0.rgb * ratio, w * saturate(valid));
+    float3 Lr = L0.rgb * ratio;
+    // The roughness band (mw in 0..1) where the march's look-up met something: the sphere proxy's own look-up
+    // of cube c beside it, blended in by 1 - mw.
+    if (mw < 1.0f && (m > 0 || use != c)) {
+        float hkS, tS;
+        const float4 nC  = gShadowParams.pgiNearC[c];
+        const float3 dS  = pgiNearSphereDir(P - nC.xyz, Rn, c, hkS, tS);
+        const float lodS = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)),
+                                 0.0f, PGI_CUBE_LASTMIP);
+        float4 LS = pgiNearSample(c, dS, lodS);
+        if (LS.a < 0.0f) { LS = pgiNearSample(c, dS, lodS + 2.0f); }
+        if (LS.a >= 0.0f) {
+            const float3 ratioS = lerp(f3(1.0f), min(eIrr / max(Ec, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
+            Lr = lerp(LS.rgb * ratioS, Lr, mw);
+        }
+    }
+    return float4(Lr, w * saturate(valid) * near);
 }
 
 // P = the receiver's ABSOLUTE position (the near probes' parallax and reach). The near probes' cubes win where

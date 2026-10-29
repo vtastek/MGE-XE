@@ -12,6 +12,9 @@
 #include "opaque.srt.h"
 #include "texsample.h.fsl"   // sampleBase() — MW address mode + AF level
 #include "a2c.h.fsl"         // a2cCoverageMask() — SHARED cutout coverage (prepass/colour parity)
+#ifdef PREPASS_NORMAL
+#include "prepassnormal.h.fsl"   // depthonly_mm_n.frag: + the smooth normal into pSceneNormal (SPECVIS)
+#endif
 
 STRUCT(VSOutput)
 {
@@ -35,6 +38,9 @@ STRUCT(VSOutput)
 STRUCT(PSOut)
 {
     DATA(uint, Coverage, SV_Coverage);
+#ifdef PREPASS_NORMAL
+    DATA(float4, Normal, SV_Target0);
+#endif
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -69,5 +75,8 @@ PSOut PS_MAIN( VSOutput In )
     clip(cov == 0u ? -1.0f : 1.0f);
     PSOut Out;
     Out.Coverage = cov;
+#ifdef PREPASS_NORMAL
+    Out.Normal = prepassNormalOut(In.Normal);
+#endif
     RETURN(Out);
 }

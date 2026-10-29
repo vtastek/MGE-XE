@@ -1119,7 +1119,8 @@ STRUCT(ShadowMaskParams)
     // pgiNear0/1 lanes): pgiFine0 = (1 / the fine voxel size, the fine window's first voxel xyz, absolute),
     // pgiFine1 = (1 = on, 0, 0, 0). Its planes are gPgiVol's slices 9 VZ .. 18 VZ.
     // H2 NEAR PROBES (skyamb.h.fsl pgiHiSpec, knob pgiHiNear; the cubes' lanes are pgiNearC, appended last).
-    // pgiNearP = (strength, reach u: a receiver this far from a near probe takes none of it, 0, 0).
+    // pgiNearP = (strength, reach u: a receiver this far from a near probe takes none of it, the NEAR-HITS
+    // fade's start and end: receiver-to-hit distance in u, w <= 0 = off — skyamb.h.fsl pgiNearHitFade).
     DATA(float4,   pgiFine0,         None);
     DATA(float4,   pgiFine1,         None);
     DATA(float4,   pgiNearP,         None);

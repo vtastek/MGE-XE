@@ -2836,6 +2836,28 @@ namespace {
         Pipeline*      pOpaquePrepassPipelineNoAT = nullptr;        // FRONT_FACE_CCW
         Pipeline*      pOpaquePrepassPipelineNoATMirror = nullptr;  // FRONT_FACE_CW
 
+        // --- prepassNormal (tasks/forge-specvis.md): the Z-prepass's ONE colour target ------------
+        // SPECVIS marched off the depth buffer's face normal, flat per triangle, and the reflection
+        // jumped at every triangle edge of MW's low-poly rock. Every prepass PSO now also writes the
+        // smooth vertex normal its VS already carries into pSceneNormal (R10G10B10A2_UNORM, MSAA-
+        // matched to pDepth: D3D12 wants every attachment at the DSV's count; cleared to 0 = "no
+        // prepass normal"). The pre-colour linearize resolves sample 0 into pSceneNormal1x beside the
+        // depth (linnormal_sc*.comp), which SPECVIS reads as gNormalIn. With the startup knob off
+        // (`prepassNormal=0`) every prepass PSO is exactly today's: 0 RTs, the PS-less NoAT/terrain
+        // draws, the plain frags. `prepassNormal` here is the knob AND the target, latched at the
+        // target's creation — the PSO builders all read it, so they can never disagree with the bind.
+        bool           prepassNormal = false;
+        RenderTarget*  pSceneNormal = nullptr;     // MSAA-matched, rests RENDER_TARGET
+        Texture*       pSceneNormal1x = nullptr;   // 1x SRV|UAV, rests SHADER_RESOURCE
+        // The _n twins of the prepass shaders that are SHARED with shadow casters (whose plain builds
+        // must stay); the opaque NoAT, skinned-alpha, terrain, statics and grass prepass shaders are
+        // prepass-only and switch in place.
+        Shader*        pDepthOnlyShaderN = nullptr;        // opaque.vert + depthonly_n.frag
+        Shader*        pSkinnedDepthShaderN = nullptr;     // skinned.vert + depthonly_n.frag
+        Shader*        pMultiMapDepthShaderN = nullptr;    // multimap.vert + depthonly_mm_n.frag
+        Shader*        pLinNormalShader = nullptr;         // linnormal_sc{1,4}.comp
+        Pipeline*      pLinNormalPipeline = nullptr;
+
         // --- STENCIL "FAKE HOLE" PORTALS (comGravePit and family; IPC::kDrawPortalMask) ----------
         // MW fakes an opening in a solid surface with a stencil MASK quad plus a depth-test-off
         // HULL. pDepth has no stencil plane, so the mask's stamp lands in this 1-bit R8 target and
@@ -4243,6 +4265,33 @@ namespace {
         Buffer*        pIndirectArgs = nullptr;
     };
     LiveRenderer g_live;
+
+    // prepassNormal: give a Z-prepass PSO its one colour target (pSceneNormal), or leave it depth-only.
+    // EVERY pipeline drawn inside passZPrepass goes through this, so the PSOs and the bind there agree
+    // by construction (D3D12 wants the PSO's RT formats to match what is bound). `writeMask` false =
+    // the target is attached but never written (the portal hull: an eraser, its members redraw over it).
+    // STARTUP knob (`prepassNormal=0` in MGE_HOST_KNOBS): the PSOs are built from it. 0 = today's
+    // depth-only prepass exactly, the perf A/B arm; g_live.prepassNormal latches it with the target.
+    bool g_prepassNormal = true;
+    TinyImageFormat g_sceneNormalFormat = TinyImageFormat_R10G10B10A2_UNORM;
+    void prepassNormalTarget(GraphicsPipelineDesc& g, bool writeMask = true) {
+        static BlendStateDesc s_noWrite = [] {
+            BlendStateDesc b = {};
+            b.mSrcFactors[0] = BC_ONE;       b.mDstFactors[0] = BC_ZERO;
+            b.mSrcAlphaFactors[0] = BC_ONE;  b.mDstAlphaFactors[0] = BC_ZERO;
+            b.mColorWriteMasks[0] = COLOR_MASK_NONE;
+            b.mRenderTargetMask = BLEND_STATE_TARGET_0;
+            return b;
+        }();
+        if (g_live.prepassNormal) {
+            g.mRenderTargetCount = 1;
+            g.pColorFormats = &g_sceneNormalFormat;
+            g.pBlendState = writeMask ? nullptr : &s_noWrite;   // null = Forge's default: write all, no blend
+        } else {
+            g.mRenderTargetCount = 0;
+            g.pColorFormats = nullptr;
+        }
+    }
 
     // The DoF's five compute pipelines: torn down, and (re)built from disk. Shared by the build, the
     // F8 hot-reload and the teardown, so the list of passes lives in kDofPassNames alone.
@@ -6709,6 +6758,9 @@ namespace {
     // shadowAtlasDumpAt (dev, 0 = off): the host frame whose point-shadow atlas blocks shadowAtlasDumpStep writes.
     float              g_shadowAtlasDumpAt = 0.0f;
     bool               g_shadowAtlasDumped = false;
+    // pgiNearDumpAt (dev, 0 = off): the host frame whose near cubes pgiNearDumpStep writes.
+    float              g_pgiNearDumpAt = 0.0f;
+    bool               g_pgiNearDumped = false;
     float              g_shadowRebakeAt = 0.0f;    // dev: one global caster-epoch bump at this host frame (0 = off)
     constexpr float    kProbeNear = 1.0f, kProbeFar = 1.0e6f;
     inline uint32_t probeJobCount() { return (uint32_t)g_probeSites.size() * 6u * g_probeModes; }
@@ -6957,12 +7009,12 @@ namespace {
     // was 0.6: the dwemer floors sit at roughness ~0.58, so they took ~0 of the cube and reflected only the SH
     // lobe. 1.5 (with pgiHiDist) vs Cycles glossy, 2026-10-28: tunnel floor log-corr 0.60 -> 0.66, the
     // reflection save's floor 0.32 -> 0.38; the crates now show in the floor beside their base.
-    float g_pgiHiCut   = 1.5f;
+    float g_pgiHiCut   = 0.6f;   // back to 0.6 (2026-10-29, Balmora balls): 1.5 read the cube's 2x2 last mip on rough spheres = cube seams
     // knob pgiHiLobe: the cube's mip from the GGX lobe's width (skyamb.h.fsl pgiCubeLod): lod = log2(K r^2),
     // K = 2.56 / (the mip-0 texel's angle) = 208 for a 128^2 face. 0 = the old lod = r / cut x 4, linear in r,
     // which reads 2+ mips too sharp from r ~0.2 (path-traced truth, 2026-10-27: rough-0.3 log-corr +0.03 on
     // both test saves, sharpness 2.07 -> 1.93 / 3.60 -> 3.27; user: "make it default").
-    float g_pgiHiLobe  = 208.0f;
+    float g_pgiHiLobe  = 0.0f;   // 208 -> 0 (2026-10-29): blobby magnified mips on the balls
     float g_pgiHiEvery = 8.0f;
     // pgiHiNorm: how much of the volume's energy/tint normalization the cube takes (0 = its radiance as
     // captured from the world probe's spot — the mirror's truth test against the scene beside it).
@@ -6972,28 +7024,45 @@ namespace {
     // they win over the world cube near themselves. pgiNearReach = the distance (u) from a near probe at which a
     // receiver stops taking any of it.
     float g_pgiHiNear     = 1.0f;
-    float g_pgiNearN      = 6.0f;     // knob pgiNearN: how many near probes are held (1 .. kPgiNear)
+    float g_pgiNearN      = 2.0f;     // knob pgiNearN: how many near probes are held (1 .. kPgiNear)
     // was 768 with two. Mirror truth (2026-10-27, iboarkngthandreflectionbug, log-corr vs Cycles): six at 256
     // 0.125 (receivers past every probe fall to the world cube), 512 0.165, 768 0.167; two at 768 0.159.
     // The tunnel save (constantchange): flat over 512-2048 (0.25-0.28). 1024: user 2026-10-27 ("gotta
     // increase it 1000+").
-    float g_pgiNearReach  = 1024.0f;
-    float g_pgiNearFade   = 0.5f;   // knob pgiNearFade: a near cube's handover fades out / in over this many s (0 = cut)
+    float g_pgiNearReach  = 128.0f;   // 128 (user 2026-10-29, Balmora balls: "even 128 is enough"): near only beside a probe; 1024 + six + fades sliced the PC's reflection
+    // NEAR HITS ONLY (skyamb.h.fsl pgiNearHitFade, user 2026-10-29: "we should not apply near probes results to
+    // far things"): a near cube's weight fades out with the RECEIVER-to-hit distance from Near to Far (u), so it
+    // shows what sits next to the reflecting surface (the pipe on its wall, the next sphere) and a far hit (the
+    // door behind the camera, low-res specks in the cube) reads the base: the SH indoors, the world cube out.
+    // pgiNearHitFar 0 = off (the cube at any distance, as before).
+    // CONTACT ONLY (24..80, user 2026-10-29: "no need for across the room or even the middle of the room, can
+    // fade into sh"): iboarkngthandspecvisvsprobe.ess, the walls reflect a cabinet 38-74 u away whose wall-facing
+    // side the cube sees EDGE-ON (cube 2, ~50 u off): 72-89% of those rays land 18+ u off, a garbled panel. SPECVIS
+    // has that side on screen and replaces the probe where it hits (specvis.h.fsl specVisApply), so the cube only
+    // has to carry what touches the surface; everything else reads the smooth SH.
+    float g_pgiNearHitNear = 24.0f;
+    float g_pgiNearHitFar  = 80.0f;
+    float g_pgiNearHitExt  = 0.0f;    // knob pgiNearHitExt: 1 = the fade outdoors too (default: interiors only)
+    float g_pgiNearFade   = 0.0f;   // knob pgiNearFade: a near cube's handover fades out / in over this many s (0 = cut)
     // knob pgiNearBlend (s; 0 = replace): a near cube face's REBUILD (its near content re-shot, or its rotating
     // relight) blends into the face it replaces with a = 1 - exp(-dt / pgiNearBlend), dt = since that face's last
     // build — content and relight change smoothly instead of in steps. A cube's first build for its hold replaces.
     float g_pgiNearBlend  = 0.25f;
+    // knob pgiNearSkyW (1 = on; 0 = each near capture's own sky, the A/B): a near cube's sky texels are the WORLD
+    // probe's sky (pgi.comp.fsl PGI_CUBE), so a near cube adds only what it hits — every recapture drew its own,
+    // brighter sky and the spheres changed as holds moved (user 2026-10-29).
+    float g_pgiNearSkyW   = 1.0f;
     // knob pgiNearTrace (option 1, user 2026-10-27: "there is probably a way to get parallax corrected results"):
     // a near cube's reflection lookup MARCHES the ray through the cube's own stored hit distance (a distance
     // impostor, Szirmay-Kalos 2005) instead of a sphere at the blurred mips' radius — exact for whatever the
     // probe saw. Steps (0 = the sphere proxy, the A/B) and the march's far distance (u).
-    float g_pgiNearTrace    = 12.0f;
+    float g_pgiNearTrace    = 0.0f;   // 12 -> 0 (2026-10-29): the sphere proxy, as on Oct 21
     float g_pgiNearTraceFar = 2048.0f;
     // knob pgiHiDist (1 = on; 0 = off, the A/B): a near cube's lobe is an angle seen from the RECEIVER, but the cube's
     // mips blur by angle seen from the PROBE. Where the lookup knows the hit (the march, the sphere proxy), the mip
     // drops by log2(receiver-to-hit / probe-to-hit) x this — a contact reflection (the crates in the floor) stays
     // sharp at a roughness the probe's viewpoint would blur away (distance-based roughness, Lagarde & de Rousiers 2014).
-    float g_pgiHiDist       = 1.0f;
+    float g_pgiHiDist       = 0.0f;
     // knob pgiNearAct (H2-A, u; 0 = off): what stands within this distance of the camera — the player (the FP2
     // body in first person), NPCs, the clutter beside them — is drawn into the near probes' captures, from MW's
     // near set (so what the camera's frustum holds, plus the off-view body). A near probe re-shoots a face when
@@ -10911,6 +10980,41 @@ namespace {
             return false;
         }
 
+        // prepassNormal: the Z-prepass's normal target (see the member comment) and its 1x resolve.
+        // NON-FATAL, and decided HERE, before any prepass PSO is built: on a failure the latch stays
+        // false and every builder below makes today's depth-only PSO.
+        g_live.prepassNormal = false;
+        if (g_prepassNormal) {
+            RenderTargetDesc nd = {};
+            nd.mWidth = width; nd.mHeight = height; nd.mDepth = 1;
+            nd.mArraySize = 1; nd.mMipLevels = 1;
+            nd.mSampleCount = (SampleCount)g_live.sampleCount;   // the DSV's count, as every attachment
+            nd.mFormat = g_sceneNormalFormat;
+            nd.mStartState = RESOURCE_STATE_RENDER_TARGET;
+            nd.mClearValue = {};                                  // a = 0: no prepass normal
+            nd.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;            // the linearize reads it (Tex2DMS)
+            nd.pName = "sceneNormal";
+            addRenderTarget(R, &nd, &g_live.pSceneNormal);
+
+            TextureDesc n1 = {};
+            n1.mWidth = width; n1.mHeight = height; n1.mDepth = 1;
+            n1.mArraySize = 1; n1.mMipLevels = 1;
+            n1.mSampleCount = SAMPLE_COUNT_1;
+            n1.mFormat = g_sceneNormalFormat;
+            n1.mStartState = RESOURCE_STATE_SHADER_RESOURCE;      // rests SR; UAV only inside the resolve
+            n1.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+            n1.pName = "sceneNormal1x";
+            TextureLoadDesc n1l = {};
+            n1l.ppTexture = &g_live.pSceneNormal1x;
+            n1l.pDesc = &n1;
+            addResource(&n1l, nullptr);
+
+            g_live.prepassNormal = g_live.pSceneNormal && g_live.pSceneNormal1x;
+            std::printf("[forge] prepassNormal: %s (pSceneNormal %ux%u x%u R10G10B10A2 + 1x resolve)\n",
+                        g_live.prepassNormal ? "ON" : "FAILED — depth-only prepass",
+                        width, height, g_live.sampleCount);
+        }
+
         // STENCIL "FAKE HOLE" PORTAL gate — the 1-bit stand-in for the stencil plane pDepth does
         // not have (see IPC::kDrawPortalMask and portalgate.frag.fsl). R8_UNORM, and MSAA-matched
         // to pDepth because the gate pass binds the two together and D3D12 requires every attached
@@ -11863,6 +11967,19 @@ namespace {
                 std::printf("[forge] addShader(depthonly) FAILED\n");
                 return false;
             }
+            // prepassNormal: the prepass's own _n build (pDepthOnlyShader stays for the casters).
+            Shader* prepassAT = g_live.pDepthOnlyShader;
+            if (g_live.prepassNormal) {
+                ShaderLoadDesc dpnN = {};
+                dpnN.mVert.pFileName = "opaque.vert";
+                dpnN.mFrag.pFileName = "depthonly_n.frag";
+                addShader(R, &dpnN, &g_live.pDepthOnlyShaderN);
+                if (!g_live.pDepthOnlyShaderN) {
+                    std::printf("[forge] addShader(depthonly_n) FAILED\n");
+                    return false;
+                }
+                prepassAT = g_live.pDepthOnlyShaderN;
+            }
             DepthStateDesc preDepth = {};
             preDepth.mDepthTest = true;
             preDepth.mDepthWrite = true;
@@ -11874,13 +11991,14 @@ namespace {
             pg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
             pg.mRenderTargetCount = 0;          // depth-only — no colour attachment
             pg.pColorFormats = nullptr;
+            prepassNormalTarget(pg);            // ...or the normal target (prepassNormal)
             pg.mSampleCount = (SampleCount)g_live.sampleCount;
             pg.mSampleQuality = 0;
             pg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
             pg.pDepthState = &preDepth;
             pg.pVertexLayout = &vl;
             pg.pRasterizerState = &rasterDesc;   // CCW (non-mirrored)
-            pg.pShaderProgram = g_live.pDepthOnlyShader;
+            pg.pShaderProgram = prepassAT;
             addPipeline(R, &ppd, &g_live.pOpaquePrepassPipeline);
             if (!g_live.pOpaquePrepassPipeline) {
                 std::printf("[forge] addPipeline(opaque prepass) FAILED\n");
@@ -11896,8 +12014,11 @@ namespace {
             // Prepass fast path (see the member comment): VS-only shader — the loader compiles
             // just the vert stage, the D3D12 backend leaves PS bytecode null (legal with 0
             // colour targets). Same vl/depth/sample state as the alpha-tested prepass above.
+            // prepassNormal: NOT PS-less any more — the normal needs a frag to export it, and
+            // depthnormal.frag is the smallest one (no fetch, no clip, so early-Z stays full rate).
             ShaderLoadDesc dpnDesc = {};
             dpnDesc.mVert.pFileName = "opaque.vert";
+            if (g_live.prepassNormal) { dpnDesc.mFrag.pFileName = "depthnormal.frag"; }
             addShader(R, &dpnDesc, &g_live.pDepthOnlyShaderNoAT);
             if (!g_live.pDepthOnlyShaderNoAT) {
                 std::printf("[forge] addShader(depthonly noAT) FAILED\n");
@@ -11980,6 +12101,9 @@ namespace {
                     hg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
                     hg.mRenderTargetCount = 0;            // depth-only
                     hg.pColorFormats = nullptr;
+                    // prepassNormal: drawn inside the prepass, so it carries the target — unwritten:
+                    // the hull is an eraser, and the members that redraw over it write their own.
+                    prepassNormalTarget(hg, /*writeMask*/false);
                     hg.mSampleCount = (SampleCount)g_live.sampleCount;
                     hg.mSampleQuality = 0;
                     hg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -12833,6 +12957,19 @@ namespace {
                     std::printf("[forge] addShader(skinned depth) FAILED\n");
                     return false;
                 }
+                // prepassNormal: the prepass's _n twin; the casters below keep pSkinnedDepthShader.
+                Shader* skPrepassShader = g_live.pSkinnedDepthShader;
+                if (g_live.prepassNormal) {
+                    ShaderLoadDesc skN = {};
+                    skN.mVert.pFileName = "skinned.vert";
+                    skN.mFrag.pFileName = "depthonly_n.frag";
+                    addShader(R, &skN, &g_live.pSkinnedDepthShaderN);
+                    if (!g_live.pSkinnedDepthShaderN) {
+                        std::printf("[forge] addShader(skinned depth_n) FAILED\n");
+                        return false;
+                    }
+                    skPrepassShader = g_live.pSkinnedDepthShaderN;
+                }
                 DepthStateDesc skPreDepth = {};
                 skPreDepth.mDepthTest = true;
                 skPreDepth.mDepthWrite = true;
@@ -12844,13 +12981,14 @@ namespace {
                 spg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
                 spg.mRenderTargetCount = 0;
                 spg.pColorFormats = nullptr;
+                prepassNormalTarget(spg);                    // (prepassNormal; undone for the casters)
                 spg.mSampleCount = (SampleCount)g_live.sampleCount;
                 spg.mSampleQuality = 0;
                 spg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
                 spg.pDepthState = &skPreDepth;
                 spg.pVertexLayout = &svl;
                 spg.pRasterizerState = &skRaster;            // CCW
-                spg.pShaderProgram = g_live.pSkinnedDepthShader;
+                spg.pShaderProgram = skPrepassShader;
                 addPipeline(R, &skpPd, &g_live.pSkinnedPrepassPipeline);
                 if (!g_live.pSkinnedPrepassPipeline) {
                     std::printf("[forge] addPipeline(skinned prepass) FAILED\n");
@@ -12865,6 +13003,9 @@ namespace {
 
                 // C4a: skinned shadow-caster PSOs — same skinned.vert+depthonly.frag, but into the
                 // SINGLE-SAMPLE atlas (SC1) with the caster cull set (BACK CCW/CW, NONE, FRONT CCW/CW).
+                spg.mRenderTargetCount = 0;                  // depth-only again: the prepass's normal
+                spg.pColorFormats = nullptr;                 // target is not the atlas's
+                spg.pShaderProgram = g_live.pSkinnedDepthShader;
                 spg.mSampleCount = SAMPLE_COUNT_1;
                 RasterizerStateDesc skShBack = skRaster;                 // CULL_BACK CCW
                 spg.pRasterizerState = &skShBack;
@@ -13035,7 +13176,8 @@ namespace {
                 {
                     ShaderLoadDesc skadDesc = {};
                     skadDesc.mVert.pFileName = "skinned.vert";
-                    skadDesc.mFrag.pFileName = "alphadepth.frag";
+                    // prepassNormal: this list draws INSIDE the Z-prepass, so it carries the target.
+                    skadDesc.mFrag.pFileName = g_live.prepassNormal ? "alphadepth_n.frag" : "alphadepth.frag";
                     addShader(R, &skadDesc, &g_live.pSkinnedAlphaDepthShader);
                     if (!g_live.pSkinnedAlphaDepthShader) {
                         std::printf("[forge] addShader(skinned alphadepth) FAILED\n");
@@ -13057,6 +13199,7 @@ namespace {
                     skadg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
                     skadg.pDepthState = &skadDepth;
                     skadg.pBlendState = nullptr;
+                    prepassNormalTarget(skadg);                    // ...or the normal target
                     skadg.pVertexLayout = &svl;
                     skadg.pShaderProgram = g_live.pSkinnedAlphaDepthShader;
                     skadg.pRasterizerState = &skRaster;            // CULL_BACK CCW
@@ -13289,6 +13432,19 @@ namespace {
                     std::printf("[forge] addShader(depthonly_mm) FAILED\n");
                     return false;
                 }
+                // prepassNormal: the prepass's _n twin; the casters below keep pMultiMapDepthShader.
+                Shader* mmPrepassShader = g_live.pMultiMapDepthShader;
+                if (g_live.prepassNormal) {
+                    ShaderLoadDesc mmN = {};
+                    mmN.mVert.pFileName = "multimap.vert";
+                    mmN.mFrag.pFileName = "depthonly_mm_n.frag";
+                    addShader(R, &mmN, &g_live.pMultiMapDepthShaderN);
+                    if (!g_live.pMultiMapDepthShaderN) {
+                        std::printf("[forge] addShader(depthonly_mm_n) FAILED\n");
+                        return false;
+                    }
+                    mmPrepassShader = g_live.pMultiMapDepthShaderN;
+                }
                 DepthStateDesc mmPreDepth = {};
                 mmPreDepth.mDepthTest = true;
                 mmPreDepth.mDepthWrite = true;
@@ -13300,13 +13456,14 @@ namespace {
                 mpg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
                 mpg.mRenderTargetCount = 0;
                 mpg.pColorFormats = nullptr;
+                prepassNormalTarget(mpg);                    // (prepassNormal; undone for the casters)
                 mpg.mSampleCount = (SampleCount)g_live.sampleCount;
                 mpg.mSampleQuality = 0;
                 mpg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
                 mpg.pDepthState = &mmPreDepth;
                 mpg.pVertexLayout = &mvl;
                 mpg.pRasterizerState = &mmRaster;            // CCW
-                mpg.pShaderProgram = g_live.pMultiMapDepthShader;
+                mpg.pShaderProgram = mmPrepassShader;
                 addPipeline(R, &mmpPd, &g_live.pMultiMapPrepassPipeline);
                 if (!g_live.pMultiMapPrepassPipeline) {
                     std::printf("[forge] addPipeline(multimap prepass) FAILED\n");
@@ -13323,6 +13480,9 @@ namespace {
                 // the SINGLE-SAMPLE atlas (SC1) with the caster cull set (BACK CCW/CW, NONE, FRONT
                 // CCW/CW). Heads reuse their resident pMMWorldsBuf window (camera-relative, matching
                 // the shadow face VP), so no absolute-space conversion — same trick as skinned casters.
+                mpg.mRenderTargetCount = 0;                  // depth-only again (see the skinned casters)
+                mpg.pColorFormats = nullptr;
+                mpg.pShaderProgram = g_live.pMultiMapDepthShader;
                 mpg.mSampleCount = SAMPLE_COUNT_1;
                 RasterizerStateDesc mmShBack = mmRaster;                 // CULL_BACK CCW
                 mpg.pRasterizerState = &mmShBack;
@@ -16157,6 +16317,22 @@ namespace {
                     addPipeline(R, &llp, &g_live.pLinLatticePipeline);
                 }
             }
+            // prepassNormal: the PRE-colour linearize's twin that also resolves the normal. Same SRT
+            // and set. Non-fatal: without it SPECVIS keeps the depth normal (svParams3.y stays 0).
+            if (g_live.prepassNormal && (g_live.sampleCount == 1u || g_live.sampleCount == 4u)) {
+                ShaderLoadDesc lnd = {};
+                lnd.mComp.pFileName = (g_live.sampleCount > 1u) ? "linnormal_sc4.comp" : "linnormal_sc1.comp";
+                addShader(R, &lnd, &g_live.pLinNormalShader);
+                if (g_live.pLinNormalShader) {
+                    PipelineDesc lnp = {};
+                    lnp.mType = PIPELINE_TYPE_COMPUTE;
+                    lnp.mComputeDesc.pShaderProgram = g_live.pLinNormalShader;
+                    addPipeline(R, &lnp, &g_live.pLinNormalPipeline);
+                }
+                if (!g_live.pLinNormalPipeline) {
+                    std::printf("[forge] linnormal pipeline FAILED — SPECVIS keeps the depth normal\n");
+                }
+            }
             bool aoPipesOk = true;
             for (uint32_t m = 0; m < kAOModeCount; ++m) {
                 PipelineDesc gpd = {};
@@ -17549,6 +17725,17 @@ namespace {
                 d[1].mCount = 1;
                 d[1].ppTextures = &g_live.pLinearDepth;
                 updateDescriptorSet(R, 0, g_live.pLinearizeSet, 2, d);
+                // prepassNormal: the normal pair, read/written by the linnormal_sc* build only.
+                if (g_live.prepassNormal) {
+                    DescriptorData n[2] = {};
+                    n[0].mIndex = SRT_RES_IDX(LinDepthSrtData, PerBatch, gSceneNormal);
+                    n[0].mCount = 1;
+                    n[0].ppTextures = &g_live.pSceneNormal->pTexture;
+                    n[1].mIndex = SRT_RES_IDX(LinDepthSrtData, PerBatch, gNormalOut);
+                    n[1].mCount = 1;
+                    n[1].ppTextures = &g_live.pSceneNormal1x;
+                    updateDescriptorSet(R, 0, g_live.pLinearizeSet, 2, n);
+                }
             }
             // pLinearDepth joins the guard: the set now has a depth slot, and binding three of four
             // descriptors would leave the sky discriminator reading whatever was last in that heap
@@ -18272,7 +18459,7 @@ namespace {
             // write no hits), so pLinearDepth stands in as a type-valid SRV for either.
             if (g_live.pSpecVisPipeline && g_live.pSpecVisSet && g_live.pSpecVisUpPipeline && g_live.pSpecVisUpSet) {
                 Texture** stbn = g_live.pStbn ? &g_live.pStbn : &g_live.pLinearDepth;
-                DescriptorData d[8] = {};
+                DescriptorData d[9] = {};
                 d[0].mIndex = SRT_RES_IDX(SpecVisSrtData, PerDraw, gAOParams);
                 d[0].ppBuffers = &g_live.pSpecVisCbv;
                 d[1].mIndex = SRT_RES_IDX(SpecVisSrtData, PerDraw, gLinearDepthIn);
@@ -18296,7 +18483,11 @@ namespace {
                 d[7].mIndex = SRT_RES_IDX(SpecVisSrtData, PerDraw, gSpecUvOut);
                 d[7].mCount = 1;
                 d[7].ppTextures = &g_live.pSpecVisUvHalf;
-                updateDescriptorSet(R, 0, g_live.pSpecVisSet, 8, d);
+                // The smooth normal (prepassNormal); never read without it (svParams3.y = 0).
+                d[8].mIndex = SRT_RES_IDX(SpecVisSrtData, PerDraw, gNormalIn);
+                d[8].mCount = 1;
+                d[8].ppTextures = g_live.pSceneNormal1x ? &g_live.pSceneNormal1x : &g_live.pLinearDepth;
+                updateDescriptorSet(R, 0, g_live.pSpecVisSet, 9, d);
 
                 DescriptorData u[11] = {};
                 u[0].mIndex = SRT_RES_IDX(SpecVisUpSrtData, PerFrame, gAOParams);
@@ -22515,6 +22706,9 @@ namespace {
     // where the path-traced truth shows a blur (2026-10-27). Off = mip 0 at the pixel, the old read.
     bool     g_specVisCone    = false;
     bool     g_specVisDumpAB  = false;   // dev: flip g_specVis as each series dump arms (in-run A/B)
+    // The rays leave from the Z-prepass's SMOOTH vertex normal (svParams3.y; needs the startup knob
+    // prepassNormal) instead of the depth buffer's per-triangle one. Live, no rebuild: the A/B.
+    bool     g_specVisVtxN    = true;
     // SPECVIS OWNS THE NEAR RANGE too (aoFlags bit12, specvis.h.fsl AO_FLAG_SV_NEAR): the march starts at
     // specVisFirst even with GTAO on, and the frags skip the GTAO / GTSO multiply wherever SPECVIS runs —
     // replace instead of darken all the way in. Path-traced truth: GTAO/GTSO over-darken creases.
@@ -26366,6 +26560,7 @@ namespace {
             { "probeOracleRes",     &g_probeOracleRes     },
             { "probeOracleSkinned", &g_probeOracleSkinned },
             { "shadowAtlasDumpAt",  &g_shadowAtlasDumpAt  },
+            { "pgiNearDumpAt",      &g_pgiNearDumpAt      },   // dev: the near cubes' mip 0 at this host frame (hdrdump\nearcube_NNNN.bin)
             { "shadowRebakeAt",     &g_shadowRebakeAt     },
             { "capPointShadow",     &g_capPointShadow     },
             { "reflPointShadow",    &g_reflPointShadow    },
@@ -26684,6 +26879,9 @@ namespace {
             { "pgiHiNorm",           &g_pgiHiNorm           },
             { "pgiHiNear",           &g_pgiHiNear           },
             { "pgiNearReach",        &g_pgiNearReach        },
+            { "pgiNearHitNear",      &g_pgiNearHitNear      },   // near cube at full weight up to this receiver-to-hit distance (u)
+            { "pgiNearHitFar",       &g_pgiNearHitFar       },   // ...and none from here (the SH / world cube); 0 = off
+            { "pgiNearHitExt",       &g_pgiNearHitExt       },   // 1 = that fade outdoors too (default interiors only)
             { "pgiNearN",            &g_pgiNearN            },   // near probes held (1..6)
             { "pgiNearAct",          &g_pgiNearAct          },
             { "pgiActEvery",         &g_pgiActEvery         },
@@ -26718,7 +26916,8 @@ namespace {
             { "pgiUncapReach",       &g_pgiUncapReach       },
             { "pgiVoxel",            &g_pgiVoxel            },
             { "pgiFade",             &g_pgiFade             },
-            { "pgiNearFade",         &g_pgiNearFade         },   // near cubes' handover fade (s)
+            { "pgiNearFade",         &g_pgiNearFade         },
+            { "pgiNearSkyW",         &g_pgiNearSkyW         },   // near cubes' sky = the world probe's (0 = own)   // near cubes' handover fade (s)
             { "pgiNearBlend",        &g_pgiNearBlend        },   // near cube face rebuilds blend over (s; 0 = replace)
             { "pgiNearTrace",        &g_pgiNearTrace        },   // near cube depth-march steps (0 = sphere proxy)
             { "pgiNearTraceFar",     &g_pgiNearTraceFar     },   // ... and its far distance (u)
@@ -27121,6 +27320,8 @@ namespace {
             { "specVisUnits",        &g_specVisUnits        },   // the units probe view (from debugForceAt)
             { "specVisNear",         &g_specVisNear         },   // SPECVIS from specVisFirst; no GTAO/GTSO under it
             { "specVisCone",         &g_specVisCone         },   // the mirror hit through the lobe's footprint (mips)
+            { "specVisVtxN",         &g_specVisVtxN         },   // rays off the prepass's smooth normal (0 = the depth normal)
+            { "prepassNormal",       &g_prepassNormal       },   // STARTUP: the prepass writes pSceneNormal (0 = depth-only PSOs)
             { "sceneExport",         &g_sceneExport         },   // STARTUP: retain geometry + DDS bytes for the scene export
             { "shadowEmissiveCast",  &g_shadowEmissiveCast  },   // 0 = a fixture's whole mesh dropped from its light's casters (the truth's model)
             { "shadowSkinned",       &g_shadowSkinnedCasters },  // 0 = no skinned bodies (nor the 1P body's off-view rigid parts) in the point shadows (the truth exports none)
@@ -29883,6 +30084,9 @@ namespace {
           t.sliderF("Probe GI H2 NEAR probes: the 2 nearest probes' own cubes, parallax-corrected (0 = off, the world cube alone)",
                     &g_pgiHiNear, 0.0f, 1.0f, 0.05f);
           t.sliderF("  near probe reach (u): a receiver this far from it takes none of it", &g_pgiNearReach, 64.0f, 4096.0f, 32.0f, "%.0f");
+          t.sliderF("  near cubes' sky = the world probe's (0 = each capture's own)", &g_pgiNearSkyW, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("  near hits only: full cube up to this receiver-to-hit distance (u)", &g_pgiNearHitNear, 0.0f, 1024.0f, 8.0f, "%.0f");
+          t.sliderF("  ...SH / world cube from this distance (u; 0 = the cube at any distance)", &g_pgiNearHitFar, 0.0f, 2048.0f, 8.0f, "%.0f");
           t.sliderF("  near probes held (nearest N)", &g_pgiNearN, 1.0f, (float)kPgiNear, 1.0f, "%.0f");
           t.sliderF("  near probe handover: fade out / in over (s; 0 = cut)", &g_pgiNearFade, 0.0f, 3.0f, 0.05f, "%.2f");
           t.sliderF("  near cube rebuilds: blend over (s; 0 = replace)", &g_pgiNearBlend, 0.0f, 2.0f, 0.05f, "%.2f");
@@ -33938,6 +34142,133 @@ namespace {
         if (rbD) { removeResource(rbD); }
         LOG::logline(">> [shadowatlas] %s: %u active slots at frame %u (static + dynamic blocks, baked vs live pos)",
                      path, nAct, g_renderFrame);
+        LOG::flush();
+    }
+
+    // NEAR CUBE DUMP (dev, MGE_HOST_KNOBS pgiNearDumpAt = the host frame; user 2026-10-29: "show me what's in the
+    // probe"): once, right after that frame's submit, mip 0 of every near cube in gPgiNearCubes — what the receivers'
+    // pgiHiSpec reads — with where each was shot and whether it is live. hdrdump\nearcube_NNNN.bin: "PGINRC01",
+    // u32 {nCubes, res, frame, inSR}, f32 {eyeAbsShadow[3], pgiNearReach, pgiNearHitNear, pgiNearHitFar}, per cube
+    // u32 {built, slot, owner}, f32 {p[3] absolute, fade}, then each cube's 6 faces (+X -X +Y -Y +Z -Z, hardware
+    // order, rows top-down) of res x res RGBA16F raw halves: rgb = radiance, a = mean INVERSE hit distance (1/u;
+    // 0 = sky, -1 = a hole). devkit tools/nearcube-view.py draws them. Knob: g_pgiNearDumpAt.
+    void pgiNearDumpStep() {
+        if (g_pgiNearDumpAt <= 0.0f || g_pgiNearDumped || g_renderFrame < (uint32_t)g_pgiNearDumpAt) { return; }
+        g_pgiNearDumped = true;
+        Renderer* R = g_live.pRenderer;
+        if (!R || !g_pgi.nearCubes) {
+            LOG::logline("!! [nearcube] no near cube array (probe GI off or not built) — nothing dumped");
+            LOG::flush();
+            return;
+        }
+        const uint32_t rowAlign = (R->pGpu->mUploadBufferTextureRowAlignment > 1u) ? R->pGpu->mUploadBufferTextureRowAlignment : 1u;
+        const uint32_t texAlign = (R->pGpu->mUploadBufferTextureAlignment > 1u) ? R->pGpu->mUploadBufferTextureAlignment : 1u;
+        const uint32_t N = kPgiCubeRes, pitch = roundUp(N * 8u, rowAlign);
+        const uint64_t slice = roundUp64((uint64_t)pitch * N, texAlign);
+        const uint32_t nSlices = 6u * kPgiNearCubes;
+        waitQueueIdle(g_live.pQueue);
+        BufferLoadDesc bd = {};
+        bd.mDesc.mSize = slice * nSlices;
+        bd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+        bd.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+        bd.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+        bd.mDesc.mQueueType = QUEUE_TYPE_TRANSFER;
+        Buffer* rb = nullptr; bd.ppBuffer = &rb;
+        addResource(&bd, nullptr);
+        waitForAllResourceLoads();
+        if (!rb || !rb->pCpuMappedAddress) {
+            LOG::logline("!! [nearcube] readback buffer FAILED");
+            LOG::flush();
+            if (rb) { removeResource(rb); }
+            return;
+        }
+        // The array rests SHADER_RESOURCE between builds (nearInSR); a frame that ended mid-build left it UAV.
+        const ResourceState st = g_pgi.nearInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+        for (uint32_t s = 0; s < nSlices; ++s) {
+            TextureCopyDesc c = {};
+            c.pTexture = g_pgi.nearCubes; c.pBuffer = rb;
+            c.mTextureMipLevel = 0; c.mTextureArrayLayer = s;
+            c.mTextureState = st; c.mQueueType = QUEUE_TYPE_GRAPHICS;
+            c.mBufferOffset = slice * s;
+            SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
+        }
+        CreateDirectoryA("hdrdump", nullptr);
+        char path[MAX_PATH] = {};
+        unsigned n = 0;
+        for (; n < 10000u; ++n) {
+            std::snprintf(path, sizeof(path), "hdrdump\\nearcube_%04u.bin", n);
+            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
+        }
+        uint32_t live = 0;
+        if (FILE* f = std::fopen(path, "wb")) {
+            const uint32_t hu[4] = { kPgiNearCubes, N, g_renderFrame, g_pgi.nearInSR ? 1u : 0u };
+            const float hf[6] = { g_eyeAbsShadow[0], g_eyeAbsShadow[1], g_eyeAbsShadow[2],
+                                  g_pgiNearReach, g_pgiNearHitNear, g_pgiNearHitFar };
+            std::fwrite("PGINRC01", 1, 8, f);
+            std::fwrite(hu, 4, 4, f);
+            std::fwrite(hf, 4, 6, f);
+            for (uint32_t c = 0; c < kPgiNearCubes; ++c) {
+                const auto& nc = g_pgi.nearC[c];
+                const uint32_t cu[3] = { nc.built ? 1u : 0u, (uint32_t)nc.slot, (uint32_t)nc.owner };
+                const float cf[4] = { nc.p[0], nc.p[1], nc.p[2], nc.fade };
+                std::fwrite(cu, 4, 3, f);
+                std::fwrite(cf, 4, 4, f);
+                if (nc.built && nc.fade > 0.0f) { ++live; }
+            }
+            const uint8_t* base = (const uint8_t*)rb->pCpuMappedAddress;
+            for (uint32_t s = 0; s < nSlices; ++s) {
+                for (uint32_t y = 0; y < N; ++y) { std::fwrite(base + slice * s + (size_t)y * pitch, 8, N, f); }
+            }
+            std::fclose(f);
+        }
+        removeResource(rb);
+        LOG::logline(">> [nearcube] %s: %u cubes (%u built + fading in), %ux%u x6, frame %u",
+                     path, kPgiNearCubes, live, N, N, g_renderFrame);
+        // ...and the frame's RECEIVERS beside it (the CPU emulation of pgiHiSpec needs exact P and N; the F12
+        // distance view is ~1 u coarse): hdrdump\nearcube_NNNN_gbuf.bin = "PGIGBF01", u32 {W, H, frame, hasN},
+        // then W x H R32F device depth (reverse-Z, pLinearDepth) and W x H R10G10B10A2 smooth normal
+        // (pSceneNormal1x, a = 0 where none; only written on frames SPECVIS ran with prepassNormal).
+        const uint32_t gW = g_live.width, gH = g_live.height;
+        const uint32_t gPitch = roundUp(gW * 4u, rowAlign);
+        const uint64_t gSize = roundUp64((uint64_t)gPitch * gH, texAlign);
+        auto readTex = [&](Texture* t) -> Buffer* {
+            if (!t) { return nullptr; }
+            BufferLoadDesc gd = {};
+            gd.mDesc.mSize = gSize;
+            gd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+            gd.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            gd.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+            gd.mDesc.mQueueType = QUEUE_TYPE_TRANSFER;
+            Buffer* b = nullptr; gd.ppBuffer = &b;
+            addResource(&gd, nullptr);
+            waitForAllResourceLoads();
+            if (!b || !b->pCpuMappedAddress) { if (b) { removeResource(b); } return nullptr; }
+            TextureCopyDesc c = {};
+            c.pTexture = t; c.pBuffer = b;
+            c.mTextureState = RESOURCE_STATE_SHADER_RESOURCE; c.mQueueType = QUEUE_TYPE_GRAPHICS;
+            SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
+            return b;
+        };
+        Buffer* rbZ = readTex(g_live.pLinearDepth);
+        Buffer* rbN = g_live.prepassNormal ? readTex(g_live.pSceneNormal1x) : nullptr;
+        char gpath[MAX_PATH] = {};
+        std::snprintf(gpath, sizeof(gpath), "hdrdump\\nearcube_%04u_gbuf.bin", n);
+        if (rbZ) {
+            if (FILE* f = std::fopen(gpath, "wb")) {
+                const uint32_t gu[4] = { gW, gH, g_renderFrame, rbN ? 1u : 0u };
+                std::fwrite("PGIGBF01", 1, 8, f);
+                std::fwrite(gu, 4, 4, f);
+                for (Buffer* b : { rbZ, rbN }) {
+                    if (!b) { continue; }
+                    const uint8_t* gb = (const uint8_t*)b->pCpuMappedAddress;
+                    for (uint32_t y = 0; y < gH; ++y) { std::fwrite(gb + (size_t)y * gPitch, 4, gW, f); }
+                }
+                std::fclose(f);
+                LOG::logline(">> [nearcube] %s: %ux%u depth%s", gpath, gW, gH, rbN ? " + normal" : "");
+            }
+        }
+        if (rbZ) { removeResource(rbZ); }
+        if (rbN) { removeResource(rbN); }
         LOG::flush();
     }
 
@@ -38797,17 +39128,47 @@ void destroyHostWindow(Renderer* R);
             // (1) Linearize/resolve dispatch — only when something BEFORE the colour pass reads
             // pLinearDepth (g_preLinSkip). Its barriers stay unconditional so the resource walks the
             // same states every frame; the copy itself is what costs.
+            // SPECVIS reads pLinearDepth before colour too, and was missing from this list: with AO,
+            // the shadow mask and sky-vis all off it marched a stale depth.
+            const bool specVisRuns = g_specVis && g_live.specVisReady;
             const bool preLinNeeded = !g_preLinSkip || g_live.firstFrame || aoDispatchRuns
                                    || (g_live.shadowReady && maskNeeded) || skyVisArmed()
-                                   || g_debugMode != 0u;
+                                   || g_debugMode != 0u || specVisRuns;
+            // prepassNormal: the same dispatch resolves sample 0 of the prepass's normal into
+            // pSceneNormal1x (linnormal_sc*.comp), only for SPECVIS, the one reader. pSceneNormal
+            // rests RENDER_TARGET and pSceneNormal1x SHADER_RESOURCE; both walk out and back here.
+            const bool svNormal = preLinNeeded && specVisRuns && g_live.prepassNormal
+                               && g_live.pLinNormalPipeline;
             if (preLinNeeded) {
+                if (svNormal) {
+                    RenderTargetBarrier nrt = {};
+                    nrt.pRenderTarget = g_live.pSceneNormal;
+                    nrt.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
+                    nrt.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                    TextureBarrier n1 = {};
+                    n1.pTexture = g_live.pSceneNormal1x;
+                    n1.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+                    n1.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &n1, 1, &nrt);
+                }
                 gpuPhaseBegin(kGpuPhaseLinearize);
                 cmdBeginDebugMarker(g_live.pCmd, 0.2f, 0.6f, 1.0f, "LINEARIZE (writes pLinearDepth)");
-                cmdBindPipeline(g_live.pCmd, g_live.pLinearizePipeline);
+                cmdBindPipeline(g_live.pCmd, svNormal ? g_live.pLinNormalPipeline : g_live.pLinearizePipeline);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pLinearizeSet);
                 cmdDispatch(g_live.pCmd, gx, gy, 1);
                 cmdEndDebugMarker(g_live.pCmd);
                 gpuPhaseEnd(kGpuPhaseLinearize);
+                if (svNormal) {
+                    RenderTargetBarrier nrt = {};
+                    nrt.pRenderTarget = g_live.pSceneNormal;
+                    nrt.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+                    nrt.mNewState = RESOURCE_STATE_RENDER_TARGET;
+                    TextureBarrier n1 = {};
+                    n1.pTexture = g_live.pSceneNormal1x;
+                    n1.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    n1.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                    cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &n1, 1, &nrt);
+                }
             }
 
             // pLinearDepth UAV -> SRV (GTAO reads it); pAO SRV -> UAV (skip on frame 0).
@@ -39055,11 +39416,12 @@ void destroyHostWindow(Renderer* R);
                 sp[72] = (g_svColorVPValid && g_live.specVisColorValid) ? 1.0f : 0.0f;
                 sp[73] = std::clamp(g_specVisEdge, 0.001f, 0.5f);
                 sp[74] = (float)svHW; sp[75] = (float)svHH;
-                // [76..79] x = the cone (the mirror hit's distance into gLocalDir.w), y unused, the
-                // diffuse rays and their steps.
+                // [76..79] x = the cone (the mirror hit's distance into gLocalDir.w), y = the rays off
+                // the prepass's smooth normal (only when the linearize above resolved it THIS frame),
+                // the diffuse rays and their steps.
                 // The cone needs the snapshot's pyramid built from the SAME snapshot the march reads.
                 sp[76] = (g_specVisCone && g_live.svPyrValid) ? 1.0f : 0.0f;
-                sp[77] = 0.0f;
+                sp[77] = (g_specVisVtxN && svNormal) ? 1.0f : 0.0f;
                 sp[78] = (float)std::min(8u, g_specVisDiffRays);
                 sp[79] = (float)std::max(1u, std::min(16u, g_specVisDiffSteps));
                 if (g_live.specVisInSR) {
@@ -39796,6 +40158,11 @@ void destroyHostWindow(Renderer* R);
         {
             BindRenderTargetsDesc pbind = {};
             pbind.mRenderTargetCount = 0;
+            if (g_live.prepassNormal) {
+                // Every prepass PSO carries it (prepassNormalTarget). Cleared: a = 0 = no prepass normal.
+                pbind.mRenderTargetCount = 1;
+                pbind.mRenderTargets[0] = { g_live.pSceneNormal, LOAD_ACTION_CLEAR };
+            }
             pbind.mDepthStencil = { g_live.pDepth, LOAD_ACTION_CLEAR };
             cmdBindRenderTargets(g_live.pCmd, &pbind);
             cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
@@ -40109,8 +40476,8 @@ void destroyHostWindow(Renderer* R);
             //   rest  members -> the ordinary prepass PSO. The real interior draws over the hull on
             //                    a plain GEQUAL test, because the hull put the depth out of its way.
             //
-            // The gate sub-pass is the only thing in the whole prepass that binds a colour target,
-            // so it ends the depth-only pass and rebinds afterwards.
+            // The gate sub-pass binds its OWN colour target (the only other one being prepassNormal's
+            // pSceneNormal), so it ends the prepass's pass and rebinds afterwards.
             if (!s_portal.empty() && g_live.pPortalGatePipeline && g_live.pPortalHullPipeline) {
                 cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.8f, 0.9f, "PORTALS (prepass)");
                 // One inline draw, arena or own-VB. Portal objects are pulled out of the indirect
@@ -40174,6 +40541,10 @@ void destroyHostWindow(Renderer* R);
                 {
                     BindRenderTargetsDesc pbind2 = {};
                     pbind2.mRenderTargetCount = 0;
+                    if (g_live.prepassNormal) {
+                        pbind2.mRenderTargetCount = 1;
+                        pbind2.mRenderTargets[0] = { g_live.pSceneNormal, LOAD_ACTION_LOAD };
+                    }
                     pbind2.mDepthStencil = { g_live.pDepth, LOAD_ACTION_LOAD };
                     cmdBindRenderTargets(g_live.pCmd, &pbind2);
                     cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width,
@@ -53595,6 +53966,7 @@ void destroyHostWindow(Renderer* R);
         skyOracleFinishIfDue();   // the sky-AO ground truth's one-shot readback, same placement argument
         probeOracleStep();        // the irradiance probe oracle: selection, then one cube face per frame
         shadowAtlasDumpStep();    // dev: the point-shadow atlas blocks once (shadowAtlasDumpAt)
+        pgiNearDumpStep();        // dev: the near cubes' mip 0 once (pgiNearDumpAt)
         if (g_dumpAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_dumpAtFrame) {
             g_dumpAtFrame = 0.0f;
             armHdrDump();
@@ -57349,6 +57721,8 @@ void destroyHostWindow(Renderer* R);
         {
             ShaderLoadDesc td = {};
             td.mVert.pFileName = "terrain.vert";   // vert ONLY: the D3D12 backend leaves PS null, legal at 0 RTs
+            // prepassNormal: the heightfield normal into the prepass's target, so not PS-less any more.
+            if (g_live.prepassNormal) { td.mFrag.pFileName = "terraindepth_n.frag"; }
             addShader(R, &td, &g_pTerrainDepthShader);
             if (g_pTerrainDepthShader) {
                 PipelineDesc dpd = {};
@@ -57357,6 +57731,7 @@ void destroyHostWindow(Renderer* R);
                 dg.mPrimitiveTopo      = PRIMITIVE_TOPO_TRI_LIST;
                 dg.mRenderTargetCount  = 0;          // depth-only — no colour attachment
                 dg.pColorFormats       = nullptr;
+                prepassNormalTarget(dg);             // ...or the normal target (prepassNormal)
                 dg.mSampleCount        = (SampleCount)g_live.sampleCount;
                 dg.mSampleQuality      = 0;
                 dg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -59519,7 +59894,7 @@ void destroyHostWindow(Renderer* R);
                 // nothing else.
                 ShaderLoadDesc gdd = {};
                 gdd.mVert.pFileName = "grass.vert";
-                gdd.mFrag.pFileName = "grassdepth.frag";
+                gdd.mFrag.pFileName = g_live.prepassNormal ? "grassdepth_n.frag" : "grassdepth.frag";
                 addShader(R, &gdd, &g_pGrassDepthShader);
                 if (g_pGrassDepthShader) {
                     PipelineDesc dpd = {};
@@ -59528,6 +59903,7 @@ void destroyHostWindow(Renderer* R);
                     dg.mPrimitiveTopo      = PRIMITIVE_TOPO_TRI_LIST;
                     dg.mRenderTargetCount  = 0;          // depth-only — no colour attachment
                     dg.pColorFormats       = nullptr;
+                    prepassNormalTarget(dg);             // ...or the normal target (prepassNormal)
                     dg.mSampleCount        = (SampleCount)g_live.sampleCount;
                     dg.mSampleQuality      = 0;
                     dg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -59706,7 +60082,7 @@ void destroyHostWindow(Renderer* R);
         {
             ShaderLoadDesc dd = {};
             dd.mVert.pFileName = "statics.vert";
-            dd.mFrag.pFileName = "statics_depth.frag";
+            dd.mFrag.pFileName = g_live.prepassNormal ? "statics_depth_n.frag" : "statics_depth.frag";
             addShader(R, &dd, &g_pStaticsDepthShader);
             ShaderLoadDesc ed = {};
             ed.mVert.pFileName = "statics.vert";
@@ -59721,6 +60097,7 @@ void destroyHostWindow(Renderer* R);
                 GraphicsPipelineDesc& dg = dpd.mGraphicsDesc;
                 dg.mRenderTargetCount = 0;
                 dg.pColorFormats = nullptr;
+                prepassNormalTarget(dg);              // ...or the normal target (prepassNormal; no blend)
                 dg.pRasterizerState = &rs;
                 dg.pShaderProgram = g_pStaticsDepthShader;
                 addPipeline(R, &dpd, &g_pStaticsDepthPipeline);
@@ -69515,7 +69892,10 @@ namespace ForgeRender {
         }
         {
             g_pgi.peekRes = std::max(8u, std::min(kPgiPeekRes, reflectSize()) / 8u * 8u);
-            g_pgi.nearRes = std::min(kPgiCubeRes, g_pgi.peekRes);
+            // Near probes are shot at PEEK resolution (256), as on 2026-10-21: the 128^2 cube's mip 0 then reads a
+            // 2x2 box of capture texels per texel — supersampled. At the cube's own side (a "direct read") the cube
+            // aliased: the player's reflection lost its detail and the blur read low-res (user 2026-10-29).
+            g_pgi.nearRes = g_pgi.peekRes;
             g_pgi.nearY0  = (6u * g_pgi.peekRes + g_pgi.nearRes - 1u) / g_pgi.nearRes * g_pgi.nearRes;
             TextureDesc td = {};
             // rows 0-1 the two peeked probes' raw captures, rows 2-3 the same relit (PGI_PEEKLIT);
@@ -70756,7 +71136,7 @@ namespace ForgeRender {
                 g_pgiCapF.active = true; g_pgiCapF.pgi = true;
                 g_pgiCapF.pos[0] = np.p[0]; g_pgiCapF.pos[1] = np.p[1]; g_pgiCapF.pos[2] = np.p[2];
                 g_pgiCapF.face = face; g_pgiCapF.dbg = 64.0f; g_pgiCapF.dbgTerrain = true;
-                g_pgiCapF.res = g_pgi.nearRes;   // the cube's own side: mip 0 a direct read
+                g_pgiCapF.res = g_pgi.nearRes;   // peek resolution: the cube's mip 0 a 2x2 box of it
                 return;
             }
         }
@@ -71294,7 +71674,9 @@ namespace ForgeRender {
                     Q->capTile = float4((float)R, (float)pgiNearLitY(j), (float)n, 1.0f);
                     // H2-A: mip 0's parallax radius from the STATIC row (px) — the near content stays out of it.
                     // y = the cube's slot in the array (slices 6c .. 6c + 5).
-                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, 0.0f, 0.0f);
+                    // z = the world probe's atlas face side: its lit row's sky replaces this cube's (knob pgiNearSkyW).
+                    const float skyWRes = (g_pgiNearSkyW > 0.5f && g_pgi.cubeBuilt) ? (float)g_pgi.peekRes : 0.0f;
+                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, skyWRes, 0.0f);
                     Q->place   = float4(laneA[0], laneA[1], laneA[2], laneA[3]);   // pgi.comp pgiCubeFaceLane
                     Q->terrain = float4(laneA[4], laneA[5], 0.0f, 0.0f);
                     cmdBindPipeline(cmd, (k == 0u) ? g_pgi.pCube : g_pgi.pCubeMip);
@@ -71698,8 +72080,11 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 5] = mp[kPgiNearFloat + 6] = mp[kPgiNearFloat + 7] = 0.0f;
         mp[kPgiNearFloat + 8]  = std::clamp(g_pgiHiNear, 0.0f, 1.0f);
         mp[kPgiNearFloat + 9]  = std::max(64.0f, g_pgiNearReach);
-        mp[kPgiNearFloat + 10] = 0.0f;
-        mp[kPgiNearFloat + 11] = 0.0f;
+        // INTERIORS only (user 2026-10-29: "the exterior balmora spheres were looking pretty good"): outdoors the
+        // cubes' far hits are the town around a sphere, and the base under them is the world cube, not the SH.
+        const bool hitFade = !g_dlExterior || g_pgiNearHitExt > 0.5f;
+        mp[kPgiNearFloat + 10] = hitFade ? std::max(0.0f, g_pgiNearHitNear) : 0.0f;
+        mp[kPgiNearFloat + 11] = hitFade ? std::max(0.0f, g_pgiNearHitFar) : 0.0f;   // 0 = the fade off
     }
 
     // gShadowParams lanes for the receivers (skyamb.h.fsl pgiIrradiance).
@@ -73795,6 +74180,12 @@ namespace ForgeRender {
         if (g_live.pOpaquePrepassPipeline)       { removePipeline(R, g_live.pOpaquePrepassPipeline); }
         if (g_live.pOpaquePrepassPipelineMirror) { removePipeline(R, g_live.pOpaquePrepassPipelineMirror); }
         if (g_live.pDepthOnlyShader) { removeShader(R, g_live.pDepthOnlyShader); }
+        // prepassNormal's prepass-only twins (the plain ones above/below stay for the casters).
+        if (g_live.pDepthOnlyShaderN)     { removeShader(R, g_live.pDepthOnlyShaderN); }
+        if (g_live.pSkinnedDepthShaderN)  { removeShader(R, g_live.pSkinnedDepthShaderN); }
+        if (g_live.pMultiMapDepthShaderN) { removeShader(R, g_live.pMultiMapDepthShaderN); }
+        if (g_live.pLinNormalPipeline)    { removePipeline(R, g_live.pLinNormalPipeline); }
+        if (g_live.pLinNormalShader)      { removeShader(R, g_live.pLinNormalShader); }
         if (g_live.pOpaqueShader)   { removeShader(R, g_live.pOpaqueShader); }
         // M-Skinning teardown.
         if (g_live.pPerBatchSetSkin) { removeDescriptorSet(R, g_live.pPerBatchSetSkin); }
@@ -74555,6 +74946,8 @@ namespace ForgeRender {
         if (g_live.pUVAnimBuf)            { removeFrameBuf(g_live.pUVAnimBuf); }
         if (g_live.pSceneColor)      { removeRenderTarget(R, g_live.pSceneColor); }
         if (g_live.pDepth)          { removeRenderTarget(R, g_live.pDepth); }
+        if (g_live.pSceneNormal)    { removeRenderTarget(R, g_live.pSceneNormal); }
+        if (g_live.pSceneNormal1x)  { removeResource(g_live.pSceneNormal1x); }
         // The overlay window first: its swapchain references the present queue and its command
         // pool the device, so it goes before anything below tears those down.
         destroyHostWindow(R);

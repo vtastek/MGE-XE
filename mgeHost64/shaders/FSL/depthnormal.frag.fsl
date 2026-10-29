@@ -1,0 +1,44 @@
+// mgeHost64 — Z-prepass fragment stage for PURE-OPAQUE groups under prepassNormal (tasks/forge-specvis.md).
+//
+// With prepassNormal off these groups draw PS-less (pDepthOnlyShaderNoAT = opaque.vert alone). With it
+// on, the prepass carries a colour target, and this is the smallest frag that fills it: the smooth
+// world normal, no texture fetch, no clip, no coverage — so early-Z stays full-rate and the only new
+// cost is one export per pixel. The alpha-tested groups get the same output from depthonly_n.frag.
+//
+// Shares opaque.vert's VSOutput (== skinned.vert's), declared in full — see depthonly.frag.fsl and
+// [[project_forge_shared_frag_vsoutput]]. Reads only Normal.
+
+#include "opaque.srt.h"
+#include "prepassnormal.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,      Position, SV_Position);
+    DATA(float3,      Normal,   NORMAL);
+    DATA(float2,      Uv,       TEXCOORD0);
+    DATA(FLAT(uint),  TexIndex, TEXCOORD1);
+    DATA(CENTROID(float), Fog,      TEXCOORD2);
+    DATA(float4,      Color,    COLOR);
+    DATA(float,       AlphaRef, TEXCOORD3);
+    DATA(FLAT(float3),MatDiffuse, TEXCOORD4);
+    DATA(FLAT(float3),MatAmbient, TEXCOORD5);
+    DATA(FLAT(float3),MatEmissive,TEXCOORD6);
+    DATA(FLAT(uint),  VColSource, TEXCOORD7);
+    DATA(float3,      WorldPos,   TEXCOORD8);
+    DATA(FLAT(uint),  OverlayIndex,TEXCOORD9);
+    DATA(FLAT(uint),  ClampMode,  TEXCOORD10);
+};
+
+STRUCT(PSOut)
+{
+    DATA(float4, Normal, SV_Target0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+PSOut PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    PSOut Out;
+    Out.Normal = prepassNormalOut(In.Normal);
+    RETURN(Out);
+}
