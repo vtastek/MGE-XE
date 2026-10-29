@@ -483,6 +483,7 @@ PSOut PS_MAIN( VSOutput In )
                             * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV) * gShadowParams.pbrShade.y);
     }
 
+    float3 dbgSpec = float3(0.0f, 0.0f, 0.0f);   // the oracle's spec view (71): accumulated as it is added, as opaque.frag's
     if (pbrLive)
     {
         // `result` is now the WHOLE diffuse+ambient response (the vertex-baked ambient+emissive, the
@@ -512,13 +513,17 @@ PSOut PS_MAIN( VSOutput In )
         // ...and through the same water column as that ambient (tAmb == statics.vert's
         // waterAmbTransmit; opaque.frag's pbrTAmb does the same for the near mesh).
         const float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmb;
-        result += (f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
+        const float3 specAdd = (f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
+        result  += specAdd;
+        dbgSpec += specAdd;
         // MULTIPLE-SCATTERING SPECULAR, as the DIFFERENCE from the line above (W32 gobo rule).
         if (gShadowParams.pbrShade.w > 0.0f)
         {
             const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), gShadowParams.pbrShade.w)
                               - float3(1.0f, 1.0f, 1.0f);
-            result += ((f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * comp;
+            const float3 msAdd = ((f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * comp;
+            result  += msAdd;
+            dbgSpec += msAdd;
         }
     }
 
@@ -554,6 +559,7 @@ PSOut PS_MAIN( VSOutput In )
     if (dbg == 5u) { Out.Color = float4(tex.rgb, 1.0f); RETURN(Out); }
     if (dbg == 6u) { Out.Color = float4(litTerm, 1.0f);      RETURN(Out); }
     if (dbg == 7u) { Out.Color = float4(In.Color.rgb, 1.0f); RETURN(Out); }
+    if (dbg == PGI_ORACLE_SPEC) { Out.Color = float4(dbgSpec, 1.0f); RETURN(Out); }   // the oracle's spec view: the PBR addend alone
     if (dbg == 19u) {   // mode 19: PBR material COVERAGE, same legend as opaque.frag's and terrain's
         // ⚠ THIS LADDER DID NOT HANDLE 19, and the absence was not cosmetic: the view exists to say
         // which surfaces carry a `_paramh`, and the far scene answered "none" whether the library

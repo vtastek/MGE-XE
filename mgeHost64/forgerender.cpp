@@ -6673,7 +6673,9 @@ namespace {
     std::vector<float> g_probeAux;              // per face: g_probeFaceRes² × 12 {albedo3, litTerm3, ambient3, normal3}
     std::vector<float> g_probeRelit;            // probeOracleModes 6: per face g_probeFaceRes² × 3 — the RELIGHT's own direct
                                                 // light per pixel (capture 70, pgipoint.h.fsl): the _relit.bin sidecar
-    std::vector<float> g_probeEmis;             // probeOracleModes 5: per face g_probeFaceRes² × 3 EMITTED radiance (capture 67)
+    std::vector<float> g_probeSpec;             // probeOracleModes 7: per face g_probeFaceRes² × 3 — the SPECULAR addend alone
+                                                // (capture 71, opaque.frag's dbgSpec): the _spec.bin sidecar
+    std::vector<float> g_probeEmis;            // probeOracleModes 5: per face g_probeFaceRes² × 3 EMITTED radiance (capture 67)
     std::vector<uint8_t> g_probeBack;           // this face's BACK-FACE pixels (its albedo job, which runs first):
                                                 // the G-buffer modes average front faces only — the marker (4, 0, 4)
                                                 // made the truth's albedo magenta (census office, 2026-10-20)
@@ -6696,7 +6698,8 @@ namespace {
     float              g_probeOracleRes = 64.0f;
     uint32_t           g_probeFaceRes = 64;
     // probeOracleEye 1: ONE site AT the camera (g_probeSelEye, n = +Z, no lift) — the 360 panorama of what
-    // lights the eye, for the path-traced cube from the same point (devkit pano-compare.py).
+    // lights the eye, for the path-traced cube from the same point (devkit pano-compare.py). With
+    // probeOracleAtProbes N too, site 0 is the eye and the N pool probes nearest it follow (its slot -1).
     float              g_probeOracleEye = 0.0f;
     // probeOracleSkinned (default 0): 1 = the oracle's faces draw the bodies too — skinned parts (player, NPCs)
     // and the off-view rigid parts of the hidden 1P body. 0 matches the scene export, which skips both.
@@ -6704,7 +6707,7 @@ namespace {
     constexpr float    kProbeNear = 1.0f, kProbeFar = 1.0e6f;
     inline uint32_t probeJobCount() { return (uint32_t)g_probeSites.size() * 6u * g_probeModes; }
     inline uint32_t probeFaceIndex(uint32_t job) { return job / g_probeModes; }       // site * 6 + face
-    inline uint32_t probeModeOf(uint32_t job) { return job % g_probeModes; }          // 0 lit, 1 albedo, 2 litTerm, 3 ambient, 4 emission
+    inline uint32_t probeModeOf(uint32_t job) { return job % g_probeModes; }          // 0 lit, 1 albedo, 2 litTerm, 3 ambient, 4 emission, 5 relit, 6 spec
     inline bool probeOracleActive() {
         return g_probeSelected && !g_probeDone && g_probeJob < probeJobCount();
     }
@@ -33342,6 +33345,7 @@ namespace {
                 g_probeFaceRes = fr;
             }
             const bool atEye = g_probeOracleEye > 0.5f;
+            const bool atProbes = g_probeOracleAtProbes > 0.5f && g_pgi.ballMode;
             if (atEye) {
                 // AT THE EYE: one site, the camera itself, every direction it can be lit from.
                 ProbeSite site = {};
@@ -33349,9 +33353,12 @@ namespace {
                 site.n[2] = 1.0f;
                 site.px = 0.5f * (float)W; site.py = 0.5f * (float)H;
                 g_probeSites.push_back(site);
+                if (atProbes) { g_probeSiteSlots.push_back(-1); }   // no probe: the sidecars keep site order
                 px.clear();
-            } else if (g_probeOracleAtProbes > 0.5f && g_pgi.ballMode) {
-                // AT THE PROBES: the pool's probes nearest the camera, each at its own position.
+            }
+            if (atProbes) {
+                // AT THE PROBES: the pool's probes nearest the camera, each at its own position (after the
+                // eye when both are asked: the probe validation, the same point seen three ways).
                 std::vector<std::pair<float, int>> byD;
                 for (int k = 0; k < (int)g_pgi.pool.size(); ++k) {
                     const PgiBall& b = g_pgi.pool[k];
@@ -33372,7 +33379,7 @@ namespace {
                     g_probeSiteSlots.push_back(b.slot);
                 }
                 px.clear();
-            } else if (!fromFile) {
+            } else if (!atEye && !fromFile) {
                 const int nx = std::clamp((int)(g_probeOracleGrid + 0.5f), 1, 32);
                 const int ny = std::max(1, (int)((float)nx * (float)H / (float)W + 0.5f));
                 for (int j = 0; j < ny; ++j) {
@@ -33423,19 +33430,25 @@ namespace {
             // 5 = the G-buffer modes + EMISSION (every pixel the emitted radiance, skyamb.h.fsl
             // PGI_CAPTURE_EMIS_ALL): the independent truth's own sources in a room lit by its lava.
             // 6 = ...+ the RELIGHT's direct formula per pixel (code 70) -> probeoracle_NNNN_relit.bin.
-            g_probeModes = (g_probeOracleModes >= 5.5f) ? 6u : (g_probeOracleModes >= 4.5f) ? 5u : (g_probeOracleModes >= 1.5f) ? 4u : 1u;
+            // 7 = ...+ the SPECULAR addend alone (code 71) -> probeoracle_NNNN_spec.bin: the spec as the
+            // frame adds it, not lit - albedo x light - emission across separate frames (a leftover whose
+            // diffuse mismatch was ~0.9x a rough ceiling's spec, clamped into speckle).
+            g_probeModes = (g_probeOracleModes >= 6.5f) ? 7u : (g_probeOracleModes >= 5.5f) ? 6u : (g_probeOracleModes >= 4.5f) ? 5u
+                         : (g_probeOracleModes >= 1.5f) ? 4u : 1u;
             g_probeData.assign((size_t)g_probeSites.size() * 6u * g_probeFaceRes * g_probeFaceRes * 8u, 0.0f);
             if (g_probeModes >= 4u) {
                 g_probeAux.assign((size_t)g_probeSites.size() * 6u * g_probeFaceRes * g_probeFaceRes * 12u, 0.0f);
             }
             g_probeEmis.assign((g_probeModes >= 5u) ? (size_t)g_probeSites.size() * 6u * g_probeFaceRes * g_probeFaceRes * 3u : 0u, 0.0f);
             g_probeRelit.assign((g_probeModes >= 6u) ? (size_t)g_probeSites.size() * 6u * g_probeFaceRes * g_probeFaceRes * 3u : 0u, 0.0f);
+            g_probeSpec.assign((g_probeModes >= 7u) ? (size_t)g_probeSites.size() * 6u * g_probeFaceRes * g_probeFaceRes * 3u : 0u, 0.0f);
             g_probeJobSun.assign((size_t)probeJobCount() * 6u, 0.0f);
             g_probeJob = 0; g_probeJobDrawn = -1; g_probeStall = 0; g_probeSunDrift = 0.0f;
             if (g_probeSites.empty()) { g_probeDone = true; }
             LOG::logline(">> [probeoracle] %zu sites from %s (%zu asked), %ux%u, lift %.1f, %u mode(s), faces %u² — %u face frames follow",
                          g_probeSites.size(),
-                         atEye ? "the EYE" : !g_probeSiteSlots.empty() ? "the pool probes" : fromFile ? "probe_pixels.txt" : "the screen grid",
+                         (atEye && atProbes) ? "the EYE + the pool probes nearest it" : atEye ? "the EYE"
+                             : atProbes ? "the pool probes" : fromFile ? "probe_pixels.txt" : "the screen grid",
                          px.size(), W, H, (double)g_probeOracleLift, g_probeModes, g_probeFaceRes, probeJobCount());
             LOG::flush();
             return;
@@ -33502,7 +33515,8 @@ namespace {
                             ++nGeo;
                         }
                     }
-                    float* o = (mode == 5u) ? g_probeRelit.data() + ((size_t)faceIdx * g_probeFaceRes * g_probeFaceRes + (size_t)ty * g_probeFaceRes + tx) * 3u
+                    float* o = (mode == 6u) ? g_probeSpec.data() + ((size_t)faceIdx * g_probeFaceRes * g_probeFaceRes + (size_t)ty * g_probeFaceRes + tx) * 3u
+                             : (mode == 5u) ? g_probeRelit.data() + ((size_t)faceIdx * g_probeFaceRes * g_probeFaceRes + (size_t)ty * g_probeFaceRes + tx) * 3u
                              : (mode == 4u) ? g_probeEmis.data() + ((size_t)faceIdx * g_probeFaceRes * g_probeFaceRes + (size_t)ty * g_probeFaceRes + tx) * 3u
                                             : aux + ((size_t)ty * g_probeFaceRes + tx) * 12u + (mode - 1u) * 3u;
                     for (int k = 0; k < 3; ++k) { o[k] = nGeo ? (float)(acc[k] / nGeo) : 0.0f; }
@@ -33685,6 +33699,24 @@ namespace {
                          (double)g_probeOracleLift);
             std::fclose(jf);
         }
+        // _sites.json: per site its absolute position and pool slot (-1 = none, the eye) — the --cube-at point of
+        // its Cycles truth (scene-to-blender.py), so a probe's truth is rendered where the oracle stood.
+        {
+            char sitesPath[MAX_PATH] = {};
+            std::snprintf(sitesPath, sizeof(sitesPath), "hdrdump\\probeoracle_%04u_sites.json", n);
+            if (FILE* sj = std::fopen(sitesPath, "w")) {
+                std::fprintf(sj, "{\n  \"sites\": [\n");
+                for (size_t i = 0; i < g_probeSites.size(); ++i) {
+                    const ProbeSite& s = g_probeSites[i];
+                    std::fprintf(sj, "    {\"posAbs\": [%.3f, %.3f, %.3f], \"slot\": %d}%s\n",
+                                 (double)s.pos[0], (double)s.pos[1], (double)s.pos[2],
+                                 i < g_probeSiteSlots.size() ? g_probeSiteSlots[i] : -1,
+                                 i + 1 < g_probeSites.size() ? "," : "");
+                }
+                std::fprintf(sj, "  ]\n}\n");
+                std::fclose(sj);
+            }
+        }
         // AT-PROBES sidecar: per site u32 slot, then the probe's 7 stored planes + meta (32 f32).
         if (!g_probeSiteSlots.empty() && g_pgi.shRb && g_pgi.shRb->pCpuMappedAddress) {
             char pgiPath[MAX_PATH] = {};
@@ -33703,11 +33735,13 @@ namespace {
                 std::fwrite("PGISH001", 1, 8, pf);
                 std::fwrite(&cnt, 4, 1, pf);
                 for (int slot : g_probeSiteSlots) {
-                    const uint32_t layer = (uint32_t)slot / (kPgiG * kPgiG), s2 = (uint32_t)slot % (kPgiG * kPgiG);
-                    const uint32_t cx = s2 % kPgiG, cy = s2 / kPgiG;
-                    float v[32];
-                    for (uint32_t k = 0; k < 7u; ++k) { texel(layer * 7u + k, cx, cy, v + k * 4u); }
-                    texel(14u + layer, cx, cy, v + 28);
+                    float v[32] = {};   // the eye site (slot -1): 0xFFFFFFFF and zeros, so entries stay in site order
+                    if (slot >= 0) {
+                        const uint32_t layer = (uint32_t)slot / (kPgiG * kPgiG), s2 = (uint32_t)slot % (kPgiG * kPgiG);
+                        const uint32_t cx = s2 % kPgiG, cy = s2 / kPgiG;
+                        for (uint32_t k = 0; k < 7u; ++k) { texel(layer * 7u + k, cx, cy, v + k * 4u); }
+                        texel(14u + layer, cx, cy, v + 28);
+                    }
                     const uint32_t us = (uint32_t)slot;
                     std::fwrite(&us, 4, 1, pf);
                     std::fwrite(v, 4, 32, pf);
@@ -33726,9 +33760,10 @@ namespace {
                     std::fwrite(&cnt, 4, 1, lf);
                     std::vector<float> v(6u * 8u * 8u * 4u);
                     for (int slot : g_probeSiteSlots) {
+                        std::fill(v.begin(), v.end(), 0.0f);   // the eye site (slot -1): zeros
                         const uint32_t layer = (uint32_t)slot / (kPgiG * kPgiG), s2 = (uint32_t)slot % (kPgiG * kPgiG);
                         const uint32_t cx = s2 % kPgiG, cy = s2 / kPgiG;
-                        for (uint32_t f = 0; f < 6u; ++f) {
+                        for (uint32_t f = 0; f < 6u && slot >= 0; ++f) {
                             for (uint32_t ty = 0; ty < 8u; ++ty) {
                                 for (uint32_t tx = 0; tx < 8u; ++tx) {
                                     const uint64_t x = cx * 48u + f * 8u + tx, y = (layer * kPgiG + cy) * 8u + ty;
@@ -33764,6 +33799,20 @@ namespace {
                 LOG::logline(">> [probeoracle] %s: the relight's direct formula at %u² per face", rlPath, g_probeFaceRes);
             }
         }
+        // _spec.bin (probeOracleModes 7): "PGISPC01", the _relit.bin layout — the specular addend alone per pixel
+        // (front faces, block-averaged like the emission), so the tool's spec row is the frame's own term.
+        if (g_probeModes >= 7u && !g_probeSpec.empty()) {
+            char spPath[MAX_PATH] = {};
+            std::snprintf(spPath, sizeof(spPath), "hdrdump\\probeoracle_%04u_spec.bin", n);
+            if (FILE* sf = std::fopen(spPath, "wb")) {
+                const uint32_t hdr2[2] = { (uint32_t)g_probeSites.size(), g_probeFaceRes };
+                std::fwrite("PGISPC01", 1, 8, sf);
+                std::fwrite(hdr2, 4, 2, sf);
+                std::fwrite(g_probeSpec.data(), 4, g_probeSpec.size(), sf);
+                std::fclose(sf);
+                LOG::logline(">> [probeoracle] %s: the specular addend at %u² per face", spPath, g_probeFaceRes);
+            }
+        }
         LOG::logline(">> [probeoracle] %s %s (%zu sites x 6 faces at %u², %u mode(s), sun drift %.2f deg)", binPath,
                      ok ? "written" : "WRITE FAILED", g_probeSites.size(), g_probeFaceRes, g_probeModes, (double)g_probeSunDrift);
         LOG::flush();
@@ -33771,6 +33820,7 @@ namespace {
         g_probeAux.clear(); g_probeAux.shrink_to_fit();
         g_probeEmis.clear(); g_probeEmis.shrink_to_fit();
         g_probeRelit.clear(); g_probeRelit.shrink_to_fit();
+        g_probeSpec.clear(); g_probeSpec.shrink_to_fit();
         g_probeJobSun.clear(); g_probeJobSun.shrink_to_fit();
     }
 
@@ -46154,7 +46204,8 @@ void destroyHostWindow(Renderer* R);
                 // 64 albedo + the back-face flag (skyamb.h.fsl PGI_CAPTURE_DBG) — the EFFECTIVE albedo, the
                 // material tint in it, as the probes capture it — then the UNTINTED litTerm (68 = d + a) and
                 // ambient (69 = a), so albedo x (litTerm - ambient) counts the tint once; 67 emission.
-                g_capFace.dbg = (m == 0u) ? 0.0f : (m == 1u) ? 64.0f : (m == 2u) ? 68.0f : (m == 3u) ? 69.0f : (m == 4u) ? 67.0f : 70.0f;   // 70 the relight's formula
+                g_capFace.dbg = (m == 0u) ? 0.0f : (m == 1u) ? 64.0f : (m == 2u) ? 68.0f : (m == 3u) ? 69.0f : (m == 4u) ? 67.0f
+                              : (m == 5u) ? 70.0f : 71.0f;   // 70 the relight's formula, 71 the specular alone
                 g_capFace.dbgTerrain = g_probeModes > 1u;
             }
             // PROBE GI: its capture runs in its OWN pass (MirrorView), wet view or dry, beside the water's.

@@ -1394,6 +1394,7 @@ float4 PS_MAIN( VSOutput In )
                             * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV) * gShadowParams.pbrShade.y);
     }
 
+    float3 dbgSpec = float3(0.0f, 0.0f, 0.0f);   // the oracle's spec view (71): accumulated as it is added, as opaque.frag's
     if (pbrLive)
     {
         // `result` is now the WHOLE diffuse+ambient response (sun, ambient and both point-light
@@ -1437,8 +1438,10 @@ float4 PS_MAIN( VSOutput In )
         svViewEnv = env;
         // Scaled by COVERAGE: where only part of the blend carries a _paramh, only that part is a
         // PBR material, and the rest keeps the legacy no-specular look it was authored with.
-        result += ((f0 * pbrSpecA + pbrSpecB)
-                   + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * pbrCover;
+        const float3 specAdd = ((f0 * pbrSpecA + pbrSpecB)
+                               + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * pbrCover;
+        result  += specAdd;
+        dbgSpec += specAdd;
         // MULTIPLE-SCATTERING SPECULAR, as the DIFFERENCE from the line above (W32 gobo rule): at
         // strength 0 the original expression is textually untouched. Rides pbrCover with it, so a
         // partially covered blend still crossfades to exactly the legacy image.
@@ -1446,8 +1449,10 @@ float4 PS_MAIN( VSOutput In )
         {
             const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), gShadowParams.pbrShade.w)
                               - float3(1.0f, 1.0f, 1.0f);
-            result += ((f0 * pbrSpecA + pbrSpecB)
-                       + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * (pbrCover * comp);
+            const float3 msAdd = ((f0 * pbrSpecA + pbrSpecB)
+                                  + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * (pbrCover * comp);
+            result  += msAdd;
+            dbgSpec += msAdd;
         }
     }
 
@@ -1501,6 +1506,7 @@ float4 PS_MAIN( VSOutput In )
     if (dbg == 5u) { RETURN(float4(albedo, 1.0f)); }            // blended land texture x VCLR
     if (dbg == 6u) { RETURN(float4(litTerm, 1.0f)); }           // sun + ambient + both point lists
     if (dbg == 7u) { RETURN(float4(amb * tAmbW, 1.0f)); }       // the ambient half of mode 6
+    if (dbg == PGI_ORACLE_SPEC) { RETURN(float4(dbgSpec, 1.0f)); }   // the oracle's spec view: the PBR addend alone
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
         float g = saturate(dist * (1.0f / 8192.0f));

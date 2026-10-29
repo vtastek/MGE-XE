@@ -487,6 +487,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 // 70: the RELIGHT's direct light at this pixel (pgipoint.h.fsl, the probes' own formula: the sun unshadowed as
 // indoors, the lanterns with their atlas shadows, no gobo) — the oracle's full-resolution relight (probeOracleModes 6).
 #define PGI_ORACLE_RELIGHT 70u
+// 71: the SPECULAR addend alone, accumulated as it is added (opaque.frag's mode 27 dbgSpec; statics and terrain
+// keep their own) — the oracle's spec view (probeOracleModes 7). A frag with no specular returns black: every
+// colour frag the capture draws must answer 71, or it falls through to its lit colour and poisons the view.
+#define PGI_ORACLE_SPEC 71u
 uint pgiOracleAsView(uint d) { return (d == PGI_ORACLE_LIGHT || d == PGI_ORACLE_RELIGHT) ? 6u : d == PGI_ORACLE_AMB ? 7u : d; }
 
 #ifndef PGI_COMPUTE

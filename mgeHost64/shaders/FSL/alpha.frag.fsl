@@ -353,6 +353,7 @@ float4 PS_MAIN( VSOutput In )
     if (dbg == PGI_ORACLE_AMB)   { RETURN(float4(a, 1.0f)); }
     if (dbg == PGI_ORACLE_RELIGHT) { const float3 Nv = normalize(In.Normal);   // the relight's own direct formula
         RETURN(float4(gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) + pgiPointLightRaw(In.WorldPos, Nv), 1.0f)); }
+    if (dbg == PGI_ORACLE_SPEC) { RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }   // no specular here
     if (dbg == 6u) { RETURN(float4(lit, 1.0f)); }
     if (dbg == 7u) {                                      // ambient-only (matches opaque.frag)
         float3 al;
