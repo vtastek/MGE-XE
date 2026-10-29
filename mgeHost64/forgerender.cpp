@@ -3333,10 +3333,12 @@ namespace {
         // the forward frags load — no atlas code in any colour shader, whole path hot-reloadable.
         RenderTarget*  pShadowAtlas = nullptr;            // 6144x4096 D32; RESTS in SHADER_RESOURCE
         RenderTarget*  pShadowAtlasDyn = nullptr;         // C4b: parallel DYNAMIC atlas (movers: skinned+MM), same block layout
-        Pipeline*      pShadowPipeline = nullptr;         // CULL_BACK, FRONT_FACE_CCW, depth-only
+        // ⚠ The shadow cube faces MIRROR winding vs the main view (buildShadowFaceVP), so in this pass CULL_BACK
+        // keeps the faces turned AWAY from the light and CULL_FRONT keeps the LIGHT-FACING ones.
+        Pipeline*      pShadowPipeline = nullptr;         // CULL_BACK, FRONT_FACE_CCW, depth-only (stores away faces)
         Pipeline*      pShadowPipelineMirror = nullptr;   // CULL_BACK, FRONT_FACE_CW (mirrored world)
         Pipeline*      pShadowPipelineNone = nullptr;     // CULL_NONE (two-sided; winding irrelevant, one PSO)
-        Pipeline*      pShadowPipelineFront = nullptr;    // CULL_FRONT, FRONT_FACE_CCW (store back faces)
+        Pipeline*      pShadowPipelineFront = nullptr;    // CULL_FRONT, FRONT_FACE_CCW (stores LIGHT-FACING faces)
         Pipeline*      pShadowPipelineFrontMirror = nullptr; // CULL_FRONT, FRONT_FACE_CW (mirrored world)
         Shader*        pShadowCasterShader = nullptr;     // opaque.vert + shadowcaster.frag (alpha + emissive carve)
         Shader*        pShadowClearShader = nullptr;      // shadowclear.vert/.frag
@@ -6795,6 +6797,11 @@ namespace {
     // ─── PROBE GI, runtime (tasks/forge-gi.md "Runtime probe GI v1"; the system: pgiEnsure & co.) ───
     float g_pgiOn      = 1.0f;     // knob pgi: the probe field replaces the ambient factor where built
     float g_pgiGain    = 1.0f;     // knob pgiGain: scales the probe field's irradiance
+    // knob pgiSeverMW (default 1): with the field on, MW's ambient (ambCol x the old sky-factor model) never enters a
+    // receiver's ambient where any probe reaches: the field answers alone (its confidence no longer blends toward
+    // ambCol). Past every probe (the far land outdoors) the old model stays the only light. 0 = the old blend (A/B). User 2026-10-29: "we can sever MW ambient, it is
+    // interfering" (the 360 truth: probes ~1.05x the path-traced E, receivers 1.4-2.5x).
+    float g_pgiSeverMW = 1.0f;
     float g_pgiSpacing = 256.0f;   // knob pgiSpacing: column spacing (u); a change rebuilds the grid
     float g_pgiLift    = 48.0f;    // knob pgiLift: probes sit this far above their floor / the cell's top
                                    // (48 left half a steep hillside's probes in the ground, user 2026-10-12)
@@ -8440,6 +8447,9 @@ namespace {
     // camera motion. NO half-pixel offset (the atlas never composites against a D3D9 layer).
     // The analytic face pick + UV in shadowmask.comp is the OTHER half of this convention
     // table; verify with the face-id/atlas debug views before trusting either.
+    // ⚠ HANDEDNESS: a LookAtLH basis on MW's right-handed world MIRRORS screen winding against the main
+    // view (a viewer-facing triangle: screen area +1 there, -1 on all six faces), so the caster PSOs'
+    // cull names read backwards — see g_shadowCasterCull. Kept: the shipped look was tuned on it.
     // uvScale (= 1/k) widens the face frustum past 90° so ADJACENT FACES OVERLAP by a few texels.
     // Without it each face stores exactly its 90° wedge and nothing more, so a PCF tap that reaches
     // past the wedge is clamped to the edge texel (shadowLitAt) — the kernel degenerates and the seam
@@ -12078,9 +12088,13 @@ namespace {
 
             // Live caster-cull A/B variants (g_shadowCasterCull): CULL_NONE writes BOTH faces so the
             // object's far-side / underside faces reach the atlas — closes the thin unshadowed line
-            // at contact points that CULL_BACK leaves (those faces get culled → coverage hole).
-            // CULL_FRONT stores only back faces (classic acne cure on closed solids; leaks on thin/
-            // open MW geometry). Winding is irrelevant under CULL_NONE, so it needs one PSO.
+            // at contact points that one-sided culling leaves (those faces get culled → coverage hole).
+            // ⚠ The cube faces mirror winding (buildShadowFaceVP: LookAtLH on MW's right-handed world), so
+            // CULL_FRONT here stores the LIGHT-FACING faces and CULL_BACK the away-facing ones — the reverse
+            // of the textbook names (measured 2026-10-29: shadowatlas dump + tools/shadow-atlas-probe.py).
+            // The shipped look is CULL_FRONT = light-facing (user: "visuals are the correct"): a one-sided
+            // surface turned away from a light does not cast for it (the lava under the tunnel floor).
+            // Winding is irrelevant under CULL_NONE, so it needs one PSO.
             RasterizerStateDesc shRasterNone = shRaster; shRasterNone.mCullMode = CULL_MODE_NONE;
             sg.pRasterizerState = &shRasterNone;
             addPipeline(R, &spd, &g_live.pShadowPipelineNone);
@@ -25458,12 +25472,13 @@ namespace {
     bool  g_shadowFaceDebug  = false;   // shadowmask debug 1: nibble = face id (convention check FIRST)
     bool  g_shadowAtlasDebug = false;   // shadowmask debug 2: nibble = atlas depth (slot-0 block on screen)
     float g_shadowSlack      = 0.04f;  // relative reverse-Z compare slack (acne knob; live via mask params).
-                                        // Tuned for the CULL_FRONT (back-face) caster default below — storing the
-                                        // far faces removes acne, so positive slack just tightens contact.
+                                        // Tuned on the CULL_FRONT caster default below, which (mirrored cube faces,
+                                        // see g_shadowCasterCull) stores the LIGHT-FACING faces: the receiver's own
+                                        // surface is in the map, and this slack is what keeps it from self-shadowing.
     float g_shadowBias       = 0.00032f; // ABSOLUTE reverse-Z compare bias (contact/interpenetration knob; live).
                                         // Replaces the old baked PSO constant depth bias. Tuned to +0.0023 with
-                                        // CULL_FRONT casters: positive = tighter contact with no gap (back faces
-                                        // stored, nothing to acne against).
+                                        // CULL_FRONT casters (light-facing faces stored — see g_shadowCasterCull):
+                                        // with the slack it holds the receiver's own surface off itself.
     float g_shadowNormalOffset = 1.0f;  // NORMAL-OFFSET bias in atlas texels (live via mask params). Offsets
                                         // the receiver sample along its depth-reconstructed normal, scaled by
                                         // grazing angle (PSO slope bias is 0). Tuned to 1.0; raise to kill any
@@ -25616,10 +25631,12 @@ namespace {
                                         // windows) CAST shadows — reuses the resident MM world/instance
                                         // windows filled by the MM Z-prepass, drawn with the face VP.
                                         // Off = headless body shadows (pre-fix). Default ON. Live A/B.
-    uint32_t g_shadowCasterCull = 2;    // caster cull mode (live A/B): 0 = CULL_BACK (light-facing faces only),
-                                        // 1 = CULL_NONE (two-sided — writes far/under faces, closes the thin
-                                        // contact line), 2 = CULL_FRONT (back faces only — acne cure, leaks on
-                                        // thin/open MW geometry). Live: draw-time pipeline pick, no rebuild.
+    uint32_t g_shadowCasterCull = 2;    // caster cull mode (live A/B). The cube faces MIRROR winding (buildShadowFaceVP),
+                                        // so the PSO names read backwards: 0 = CULL_BACK (faces turned AWAY from the
+                                        // light only), 1 = CULL_NONE (two-sided — writes far/under faces, closes the
+                                        // thin contact line), 2 = CULL_FRONT (LIGHT-FACING faces only — the shipped
+                                        // look; a one-sided surface turned away from the light does not cast).
+                                        // Live: draw-time pipeline pick, no rebuild.
     float g_shadowCageRadius = 64.0f;   // Fixture self-cage two-sided override. A small caster (world radius
                                         // <= this) whose bound ENCLOSES the light (d2 < wr^2) is the light's
                                         // OWN holder (lantern/torch/candle cage) — the face cameras sit inside
@@ -26600,6 +26617,7 @@ namespace {
             { "giLatRadius",         &g_giLatRadius         },
             { "pgi",                 &g_pgiOn               },
             { "pgiGain",             &g_pgiGain             },
+            { "pgiSeverMW",          &g_pgiSeverMW          },
             { "pgiSpacing",          &g_pgiSpacing          },
             { "pgiLift",             &g_pgiLift             },
             { "pgiCapRes",           &g_pgiCapRes           },
@@ -28141,7 +28159,7 @@ namespace {
 
         // Dropdown name tables must outlive the panel (cloneDropdownWidget copies pNames BY POINTER,
         // not deep) — keep them static.
-        static const char* const kCasterCullNames[] = { "0 back (light faces)", "1 none (two-sided)", "2 front (back faces)" };
+        static const char* const kCasterCullNames[] = { "0 back (away faces)", "1 none (two-sided)", "2 front (light faces)" };
         static const char* const kStaticsFacingNames[] = {
             "0 auto (CCW live / CW viewer)", "1 force CCW", "2 force CW", "3 no cull (two-sided)" };
         static const char* const kAOModeNames[] = {
@@ -71696,7 +71714,9 @@ namespace ForgeRender {
         mp[kPgiFloat + 4] = ((float)g_pgi.ix0 + 0.5f * (float)(kPgiG - 1u)) * S;
         mp[kPgiFloat + 5] = ((float)g_pgi.iy0 + 0.5f * (float)(kPgiG - 1u)) * S;
         mp[kPgiFloat + 6] = 1.0f / std::max(half, 1.0f);
-        mp[kPgiFloat + 7] = (on && ((int)g_pgiDebug & 2)) ? 1.0f : 0.0f;   // receiver share tint
+        // FLAGS (skyamb.h.fsl skyAmbientAOpW): 1 = the receiver share tint (pgiDebug 2), 2 = MW's ambient severed.
+        mp[kPgiFloat + 7] = (on && ((int)g_pgiDebug & 2)) ? 1.0f : 0.0f;
+        if (on && g_pgiSeverMW > 0.5f) { mp[kPgiFloat + 7] += 2.0f; }
         // The VOLUME (ball placement): its geometry, and ON only once a splat has written it.
         mp[kPgiFloat + 8]  = 1.0f / ((g_pgi.volVox > 0.0f) ? g_pgi.volVox : std::max(16.0f, g_pgiVoxel));
         mp[kPgiFloat + 9]  = (float)kPgiVX;

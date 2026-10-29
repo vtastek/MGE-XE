@@ -1209,10 +1209,12 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             pg = pgiIrradiance(N, worldPosRel + gFrameData.lodEye.xyz, below);
             if (pg.a > 0.0f && below > 0.0f) { pg.a *= lerp(1.0f, skyOpenness(ao, worldPosRel), below); }
         }
+        // pgiParams1.w FLAGS: 1 = the share tint below, 2 = MW's ambient SEVERED (host knob pgiSeverMW).
+        const uint pgiFl = (uint)(gShadowParams.pgiParams1.w + 0.5f);
         // DEBUG (pgiDebug 2): the ambient becomes a tint of WHO lights this point — red the old model,
         // green the probe field, the blend between them by the field's confidence here.
-        if (gShadowParams.pgiParams1.w > 0.5f) {
-            const float sh = saturate(pg.a);
+        if ((pgiFl & 1u) != 0u) {
+            const float sh = ((pgiFl & 2u) != 0u && pg.a > 0.0f) ? 1.0f : saturate(pg.a);
             return float3(1.0f - sh, sh, 0.1f) * 1.5f;
         }
         if (pg.a > 0.0f) {
@@ -1222,9 +1224,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             // which does not follow the sky: at dusk the cap bound at half an ambient ~10x the real sky
             // and lifted the probes 2.6x over the independent truth (iboebontowernearfar). The lanterns
             // belong to point-light GI; the floor stays in the old model only.
-            if (pg.a >= 0.999f) { return fp; }
+            // SEVERED: pg.rgb is already the probes' NORMALIZED irradiance (the splat weight divides out in
+            // pgiVolWindow); pg.a is only how much of it there is. Blending toward ambCol by it put MW's
+            // ambient back wherever a probe's reach thinned — it is the field alone.
+            if (pg.a >= 0.999f || (pgiFl & 2u) != 0u) { return fp; }
             return lerp(gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel), fp, pg.a);
         }
+        // Where NO probe reaches (past the window: the far land outdoors, terrain / statics through
+        // skyAmbFactorAOpW) the old model still answers — there it is the only light there is.
     }
 #endif
     return gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
