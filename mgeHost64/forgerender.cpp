@@ -6704,6 +6704,10 @@ namespace {
     // probeOracleSkinned (default 0): 1 = the oracle's faces draw the bodies too — skinned parts (player, NPCs)
     // and the off-view rigid parts of the hidden 1P body. 0 matches the scene export, which skips both.
     float              g_probeOracleSkinned = 0.0f;
+    // shadowAtlasDumpAt (dev, 0 = off): the host frame whose point-shadow atlas blocks shadowAtlasDumpStep writes.
+    float              g_shadowAtlasDumpAt = 0.0f;
+    bool               g_shadowAtlasDumped = false;
+    float              g_shadowRebakeAt = 0.0f;    // dev: one global caster-epoch bump at this host frame (0 = off)
     constexpr float    kProbeNear = 1.0f, kProbeFar = 1.0e6f;
     inline uint32_t probeJobCount() { return (uint32_t)g_probeSites.size() * 6u * g_probeModes; }
     inline uint32_t probeFaceIndex(uint32_t job) { return job / g_probeModes; }       // site * 6 + face
@@ -26344,6 +26348,8 @@ namespace {
             { "probeOracleEye",     &g_probeOracleEye     },
             { "probeOracleRes",     &g_probeOracleRes     },
             { "probeOracleSkinned", &g_probeOracleSkinned },
+            { "shadowAtlasDumpAt",  &g_shadowAtlasDumpAt  },
+            { "shadowRebakeAt",     &g_shadowRebakeAt     },
             { "capPointShadow",     &g_capPointShadow     },
             { "reflPointShadow",    &g_reflPointShadow    },
             { "svmDirs",            &g_svmDirs            },
@@ -33822,6 +33828,99 @@ namespace {
         g_probeRelit.clear(); g_probeRelit.shrink_to_fit();
         g_probeSpec.clear(); g_probeSpec.shrink_to_fit();
         g_probeJobSun.clear(); g_probeJobSun.shrink_to_fit();
+    }
+
+    // POINT-SHADOW ATLAS DUMP (dev, MGE_HOST_KNOBS shadowAtlasDumpAt = the host frame): once, right after that
+    // frame's submit, every ACTIVE slot's 3x2-face block of the static and the dynamic atlas plus the state its
+    // lookup uses (fpshadow.h.fsl): the CURRENT pos/radius the mask projects from beside the BAKED pos/radius
+    // the tile was drawn with. A tile that holds no blocker where its baked caster list has one is a bake
+    // question; one whose blocker sits where the lookup does not ask is a mapping question
+    // (devkit tools/shadow-atlas-probe.py repeats the lookup at given points). hdrdump\shadowatlas_NNNN.bin:
+    // "SHATLS01", u32 {nSlots, frame}, f32 {eyeAbsShadow[3], rangeK, nearZ, slack, bias, normalOffset}, then
+    // per active slot u32 {slot, lightId, bs, lastRenderFrame, nCasters, flags (1 dirty | 2 lantern)},
+    // f32 {absPos[3], radius, bakedPos[3], bakedRadius, tileX, tileY, uvScale, fadeLevel}, the casters' mesh
+    // slots (u32 x nCasters), then the static block (3bs x 2bs f32, rows top-down) and the dynamic one.
+    void shadowAtlasDumpStep() {
+        if (g_shadowAtlasDumpAt <= 0.0f || g_shadowAtlasDumped || g_renderFrame < (uint32_t)g_shadowAtlasDumpAt) { return; }
+        g_shadowAtlasDumped = true;
+        Renderer* R = g_live.pRenderer;
+        if (!R || !g_live.pShadowAtlas || !g_live.pShadowAtlasDyn) { return; }
+        const uint32_t rowAlign = (R->pGpu->mUploadBufferTextureRowAlignment > 1u) ? R->pGpu->mUploadBufferTextureRowAlignment : 1u;
+        const uint32_t texAlign = (R->pGpu->mUploadBufferTextureAlignment > 1u) ? R->pGpu->mUploadBufferTextureAlignment : 1u;
+        const uint32_t W = kShadowAtlasW, H = kShadowAtlasH, pitch = roundUp(W * 4u, rowAlign);
+        waitQueueIdle(g_live.pQueue);
+        auto readAtlas = [&](RenderTarget* rt) -> Buffer* {
+            BufferLoadDesc bd = {};
+            bd.mDesc.mSize = roundUp64((uint64_t)pitch * H, texAlign);
+            bd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+            bd.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            bd.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+            bd.mDesc.mQueueType = QUEUE_TYPE_TRANSFER;
+            Buffer* b = nullptr; bd.ppBuffer = &b;
+            addResource(&bd, nullptr);
+            waitForAllResourceLoads();
+            if (!b) { return nullptr; }
+            TextureCopyDesc c = {};
+            c.pTexture = rt->pTexture; c.pBuffer = b;
+            c.mTextureState = RESOURCE_STATE_SHADER_RESOURCE; c.mQueueType = QUEUE_TYPE_GRAPHICS;
+            SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
+            return b;
+        };
+        Buffer* rbS = readAtlas(g_live.pShadowAtlas);
+        Buffer* rbD = readAtlas(g_live.pShadowAtlasDyn);
+        CreateDirectoryA("hdrdump", nullptr);
+        char path[MAX_PATH] = {};
+        unsigned n = 0;
+        for (; n < 10000u; ++n) {
+            std::snprintf(path, sizeof(path), "hdrdump\\shadowatlas_%04u.bin", n);
+            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
+        }
+        uint32_t nAct = 0;
+        if (rbS && rbD && rbS->pCpuMappedAddress && rbD->pCpuMappedAddress) {
+            if (FILE* f = std::fopen(path, "wb")) {
+                std::vector<uint32_t> act;
+                for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
+                    if (g_shadowSlots[s].valid && g_shadowSlots[s].activeThisFrame) { act.push_back(s); }
+                }
+                nAct = (uint32_t)act.size();
+                const uint32_t hu[2] = { nAct, g_renderFrame };
+                const float hf[8] = { g_eyeAbsShadow[0], g_eyeAbsShadow[1], g_eyeAbsShadow[2], g_shadowRangeK, kShadowNearZ,
+                                      g_shadowSlack, g_shadowBias, g_shadowNormalOffset };
+                std::fwrite("SHATLS01", 1, 8, f);
+                std::fwrite(hu, 4, 2, f);
+                std::fwrite(hf, 4, 8, f);
+                std::vector<float> blk;
+                for (uint32_t s : act) {
+                    const ShadowSlot& sl = g_shadowSlots[s];
+                    uint32_t bx, by, bs;
+                    shadowSlotBlock(s, bx, by, bs);
+                    const uint32_t su[6] = { s, sl.lightId, bs, sl.lastRenderFrame, (uint32_t)sl.bakedCasters.size(),
+                                             (sl.dirty ? 1u : 0u) | (sl.isLantern ? 2u : 0u) };
+                    const float sf[12] = { sl.absPos[0], sl.absPos[1], sl.absPos[2], sl.radius,
+                                           sl.bakedPos[0], sl.bakedPos[1], sl.bakedPos[2], sl.bakedRadius,
+                                           (float)bx, (float)by, sl.faceUvScale, sl.fadeLevel };
+                    std::fwrite(su, 4, 6, f);
+                    std::fwrite(sf, 4, 12, f);
+                    for (const ShadowCaster& c : sl.bakedCasters) { std::fwrite(&c.slot, 4, 1, f); }
+                    blk.resize((size_t)3u * bs * 2u * bs);
+                    for (Buffer* rb : { rbS, rbD }) {
+                        const uint8_t* base = (const uint8_t*)rb->pCpuMappedAddress;
+                        for (uint32_t y = 0; y < 2u * bs; ++y) {
+                            const uint32_t yy = std::min(by + y, H - 1u);
+                            const float* row = (const float*)(base + (size_t)yy * pitch);
+                            for (uint32_t x = 0; x < 3u * bs; ++x) { blk[(size_t)y * 3u * bs + x] = row[std::min(bx + x, W - 1u)]; }
+                        }
+                        std::fwrite(blk.data(), 4, blk.size(), f);
+                    }
+                }
+                std::fclose(f);
+            }
+        }
+        if (rbS) { removeResource(rbS); }
+        if (rbD) { removeResource(rbD); }
+        LOG::logline(">> [shadowatlas] %s: %u active slots at frame %u (static + dynamic blocks, baked vs live pos)",
+                     path, nAct, g_renderFrame);
+        LOG::flush();
     }
 
     void skyOracleFinishIfDue() {
@@ -44608,6 +44707,14 @@ void destroyHostWindow(Renderer* R);
                 s_prevSourceMover = g_shadowSourceMover;
                 g_casterEpoch = frame;
             }
+            // Dev (shadowRebakeAt): ONE global re-bake at that frame — every active slot re-renders from its
+            // gather then, as on a cell change. Tells a tile baked stale at load from one that bakes wrong.
+            static bool s_rebaked = false;
+            if (g_shadowRebakeAt > 0.0f && !s_rebaked && frame >= (uint32_t)g_shadowRebakeAt) {
+                s_rebaked = true;
+                g_casterEpoch = frame;
+                LOG::logline(">> [shadow] shadowRebakeAt: every slot re-bakes from frame %u", frame);
+            }
 
             float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
             // (floats 0..19 — invViewProj + screen — are written unconditionally above.)
@@ -53469,6 +53576,7 @@ void destroyHostWindow(Renderer* R);
         // Zeroed before arming so a failed capture cannot re-fire every frame for the rest of the run.
         skyOracleFinishIfDue();   // the sky-AO ground truth's one-shot readback, same placement argument
         probeOracleStep();        // the irradiance probe oracle: selection, then one cube face per frame
+        shadowAtlasDumpStep();    // dev: the point-shadow atlas blocks once (shadowAtlasDumpAt)
         if (g_dumpAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_dumpAtFrame) {
             g_dumpAtFrame = 0.0f;
             armHdrDump();
