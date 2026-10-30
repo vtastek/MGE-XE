@@ -108,7 +108,11 @@ float4 PS_MAIN( VSOutput In )
                 const float3 Nc  = (dot(N, Vc) < 0.0f) ? -N : N;
                 const float  nvc = max(dot(Nc, Vc), 1.0e-4f);
                 capKd   = f3(1.0f - pbrMetalness(pc));
-                capSpec = gFrameData.ambCol.rgb * pgiCapSpec(reflect(-Vc, Nc), rc) * pbrEnvBRDF(f0c, nvc, rc);
+                if (In.DrawIdx != 0xFFFFFFFFu) {   // pgiCapSpec's next level: which object this is
+                    const float4x4 oMc = gBatch.worlds[In.DrawIdx];
+                    sPgiNearObj = float4(float3(oMc[0][3], oMc[1][3], oMc[2][3]) + gFrameData.lodEye.xyz, 1.0f);
+                }
+                capSpec = pgiCapSpec(reflect(-Vc, Nc), rc) * pbrEnvBRDF(f0c, nvc, rc);   // absolute, as the main view's env
             }
             if (PGI_IS_EMIS(capDbg) && pgiCapEmisPxD(capDbg, In.Position.xy)) {   // odd pixels: emitted radiance
                 const float3 em = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive) * gShadowParams.calParams.x;
