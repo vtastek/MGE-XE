@@ -735,18 +735,19 @@ float3 pgiWorldE(float3 N, float3 bw, out float valid)
 // bright horizon — per channel that drew a RAINBOW band along the reflected horizon (2026-10-17: gone
 // with pgiSpecSharp 0, i.e. with smooth SH on both sides). Irradiance is smooth and positive.
 // pgiSpec.y = strength (published 0 until the cube is built and resting readable), w = its last mip.
-#define PGI_CUBE_LASTMIP 6.0f   // forgerender.cpp kPgiCubeMips - 1
-#define PGI_CUBE_SPHEREMIP 4.0f // the sphere proxy's first radius guess (the 8^2 mip, as before the 7-mip chain)
+#define PGI_CUBE_LASTMIP 7.0f   // forgerender.cpp kPgiCubeMips - 1
+#define PGI_CUBE_SPHEREMIP 5.0f // the sphere proxy's first radius guess (the 8^2 mip)
+#define PGI_CUBE_MARCHMIP 2.0f  // the marches' distance reads (the 64^2 mip)
 
 // The cube mip a lobe of roughness `rough` reads. pgiTrace.z = K (knob pgiHiLobe): the GGX lobe's width,
-// ~2.56 alpha = 2.56 r^2 rad across, over the mip-0 texel's angle (pi/2 / 128) -> lod = log2(K r^2), K = 208.
-// 0 = the old mapping, linear in r over mips 0..4 up to the cut — 2+ mips too sharp from r ~0.2 against the
-// path-traced truth (2026-10-27).
+// ~2.56 alpha = 2.56 r^2 rad across, over the mip-0 texel's angle (pi/2 / 256) -> lod = log2(K r^2), K = 208 at
+// the 128^2 it was fitted on, hence the 2. 0 = the old mapping, linear in r over the mips down to the 16^2 one up to
+// the cut — 2+ mips too sharp from r ~0.2 against the path-traced truth (2026-10-27).
 float pgiCubeLod(float rough, float cut)
 {
     const float K = gShadowParams.pgiTrace.z;
-    if (K <= 0.0f) { return saturate(rough / cut) * 4.0f; }
-    return clamp(log2(max(K * rough * rough, 1.0e-4f)), 0.0f, PGI_CUBE_LASTMIP);
+    if (K <= 0.0f) { return saturate(rough / cut) * 5.0f; }
+    return clamp(log2(max(2.0f * K * rough * rough, 1.0e-4f)), 0.0f, PGI_CUBE_LASTMIP);
 }
 
 // Any probe slot's own irradiance at N (pgiWorldE's lookup at that slot's texel; layer = slot / G^2).
@@ -794,8 +795,7 @@ float pgiNearInvDist(uint which, float3 dir, float lod)
     return pgiNearSample(which, dir, lod).a;
 }
 
-// A cube's colour with a hole (a back face) filled from two mips up, as the world cube fills one; a < 0 = still a
-// hole. A layered cube has none left to meet: pgi.comp.fsl PGI_CUBEFILL filled them.
+// A cube's colour with a hole (a back face) filled from two mips up, as the world cube fills one; a < 0 = still a hole.
 float4 pgiNearFilled(uint which, float3 dir, float lod)
 {
     float4 L = pgiNearSample(which, dir, lod);
@@ -809,7 +809,7 @@ float4 pgiNearLaySample(uint which, float3 dir, float lod)
     return gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, float4(dir, (float)which), lod);
 }
 
-// Is the point X (probe-relative) inside the content layer? Coverage first: most steps pay one fetch. Mip 1, so a
+// Is the point X (probe-relative) inside the content layer? Coverage first: most steps pay one fetch. A coarse mip, so a
 // step does not fall between a body's texels. The layer is a thin shell seen from one side: inside = from the
 // stored distance to `shell` behind it. A body has no sign change to find, as pgiNearMarch's opaque field does.
 #define PGI_LAY_STEPS 16
@@ -818,9 +818,9 @@ bool pgiNearLayerIn(float3 X, uint which, float shell)
 {
     const float lx  = length(X);
     const float4 q  = float4(X / max(lx, 1.0e-4f), (float)which);
-    const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).a;
+    const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, PGI_CUBE_MARCHMIP).a;
     if (cov <= 0.25f) { return false; }
-    const float f = lx - cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).r, 1.0e-6f);
+    const float f = lx - cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q, PGI_CUBE_MARCHMIP).r, 1.0e-6f);
     return f >= 0.0f && f <= shell;
 }
 
@@ -849,10 +849,36 @@ bool pgiNearLaySphereDir(float3 d, float3 R, uint which, out(float3) dir, out(fl
     return found;
 }
 
+// THE CONTENT LAYER, PLAIN (pgiNearLayer 2; user 2026-10-30: "tracing introduces gaps and slices and lowered res than the
+// source and it is slow as we add more taps"): the layer as an image on ONE flat card through the player, facing the
+// probe. One ray-plane intersection, one look-up, no hit test and no read of the layer's distance: direction is smooth
+// in the pixel, so the image cannot slice, and the texels are the cube's own. Other content off the card's plane
+// only shifts or stretches. A sphere at the same distance drew its grazing edge as a ring (ibobalmoraperfectreflection);
+// the card has none: it ends at a fixed width, where nothing the player owns reaches.
+#define PGI_CARD_FULL 160.0f
+#define PGI_CARD_EDGE 256.0f
+float4 pgiNearLayCard(float3 d, float3 R, uint which, float lobe)
+{
+    const float4 C = gShadowParams.pgiNearLayP;
+    if (C.w <= 0.0f) { return f4(0.0f); }
+    const float3 p = C.xyz - gShadowParams.pgiNearC[which].xyz;
+    const float  r = max(length(p), 1.0f);
+    const float3 n = p / r;
+    const float  dn = dot(R, n);
+    if (abs(dn) < 1.0e-3f) { return f4(0.0f); }
+    const float  t = dot(p - d, n) / dn;
+    if (t <= 0.0f) { return f4(0.0f); }
+    const float3 X = d + R * t;
+    const float  w = 1.0f - smoothstep(PGI_CARD_FULL, PGI_CARD_EDGE, length(X - p));
+    if (w <= 0.0f) { return f4(0.0f); }
+    const float  lx = max(length(X), 1.0f);
+    const float  lod = clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(t / lx, 1.0f / 64.0f, 4.0f)), 0.0f, PGI_CUBE_LASTMIP);
+    return pgiNearLaySample(which, X / lx, lod) * w;
+}
+
 // THE CONTENT LAYER'S MARCH: the ray X(t) = d + R t in even steps over the part of it inside `range` of the probe,
 // stopping at tMax (a static surface the ray is known to meet first). The shell is never thinner than a step, so a
-// step cannot jump it. A ray that starts inside the layer is a body's own reflection: it leaves before it can hit.
-// true = hit: dir is the direction to look up, hitK = (receiver-to-hit) / (probe-to-hit), as pgiNearMarch's.
+// step cannot jump it. true = hit: dir is the direction to look up, hitK = (receiver-to-hit) / (probe-to-hit), as pgiNearMarch's.
 bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, out(float3) dir, out(float) hitK)
 {
     dir = R;
@@ -868,10 +894,25 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
     for (int i = 0; i < PGI_LAY_STEPS; ++i) {
         const float t = tA + s * (float)i;
         if (!pgiNearLayerIn(d + R * t, which, shell)) { armed = true; continue; }
-        if (!armed) { continue; }
-        // One refinement, back toward where the ray entered.
-        const float tm = t - 0.5f * s;
-        const float tH = pgiNearLayerIn(d + R * tm, which, shell) ? tm : t;
+        // Started in the shell: the ray has to be heading for the stored surface. Going away from it is a body's own
+        // reflection, or a receiver leaving; toward it, a sphere just behind the body as this probe sees it, which
+        // a plain "leave first" hollowed out: only the rays past the rim started outside (ibobalmoraweirdref).
+        if (!armed && dot(R, d + R * t) >= 0.0f) { continue; }
+        // ONTO THE SURFACE. A step only says the ray is in the shell: looking up from there, neighbouring pixels stopped
+        // at different points along their rays, and their directions beat against the distance texels (a fixed
+        // crosshatch over the body, at any cube size). Newton on |X(t)| - r(X): a smooth function of the pixel,
+        // so the direction is too. Near-tangent rays hardly change |X| and keep the step's point.
+        float tH = t;
+        UNROLL for (int k = 0; k < 3; ++k) {
+            const float3 Xk = d + R * tH;
+            const float  lk = length(Xk);
+            const float4 qk = float4(Xk / max(lk, 1.0e-4f), (float)which);
+            const float  rate = dot(R, qk.xyz);
+            const float  ck = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, qk, PGI_CUBE_MARCHMIP).a;
+            if (abs(rate) < 0.15f || ck <= 0.05f) { break; }
+            const float rk = ck / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, qk, PGI_CUBE_MARCHMIP).r, 1.0e-6f);
+            tH = clamp(tH - (lk - rk) / rate, t - 1.5f * s, t + 1.5f * s);
+        }
         const float3 X = d + R * tH;
         const float lx = length(X);
         dir  = X / max(lx, 1.0e-4f);
@@ -886,7 +927,7 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
 // what the probe saw and crosses 0 where it meets it (a distance impostor, Szirmay-Kalos et al. 2005). Steps
 // grow geometrically to the far distance; a sign change is refined by two secant steps. A crossing that does
 // not close (|f| stays large: the ray went BEHIND an edge as the probe sees it, a jump in r, not a surface) is
-// rejected and the march goes on. Holes are skipped. Mip 1: the alpha is the mean INVERSE distance, which at
+// rejected and the march goes on. Holes are skipped. PGI_CUBE_MARCHMIP: the alpha is the mean INVERSE distance, which at
 // a mixed texel favours the nearer surface. 1 = met a surface (dir); 0 = the ray stayed in front of all the
 // probe saw (sky, or past the far distance); -1 = it passed BEHIND what the probe saw without meeting it —
 // a disocclusion, where another probe's viewpoint can see what this one cannot (pgiNearOne tries it).
@@ -909,7 +950,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
     for (int i = 0; i < n; ++i) {
         const float3 X   = d + R * t;
         const float  lx  = length(X);
-        const float  inv = pgiNearInvDist(which, X / max(lx, 1.0e-4f), 1.0f);
+        const float  inv = pgiNearInvDist(which, X / max(lx, 1.0e-4f), PGI_CUBE_MARCHMIP);
         if (inv >= 0.0f) {
             const float f = lx - 1.0f / max(inv, 1.0e-5f);
             if (f < 0.0f) {
@@ -922,7 +963,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
                     const float  tm  = ta - fa * (tb - ta) / max(fb - fa, 1.0e-4f);   // fa < 0 <= fb
                     const float3 Xm  = d + R * tm;
                     const float  lm  = length(Xm);
-                    const float  im  = pgiNearInvDist(which, Xm / max(lm, 1.0e-4f), 1.0f);
+                    const float  im  = pgiNearInvDist(which, Xm / max(lm, 1.0e-4f), PGI_CUBE_MARCHMIP);
                     const float  fm  = lm - 1.0f / max(im, 1.0e-5f);
                     if (im < 0.0f) { break; }
                     if (fm < 0.0f) { ta = tm; fa = fm; } else { tb = tm; fb = fm; }
@@ -962,6 +1003,11 @@ float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK, out(flo
     }
     return dir;
 }
+
+// ONE NEAR CUBE PER OBJECT (user 2026-10-30: "do not mix more than 1 near cube into the same object. they merge
+// weird"). xyz = the object's origin (absolute), w > 0 = set: pgiHiSpec ranks the covering cubes from there and
+// takes the first, so a whole object reads one viewpoint. opaque.frag sets it; everything else keeps the per-pixel share.
+static float4 sPgiNearObj = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
 // NEAR HITS ONLY (knob pgiNearHit = pgiNearP.zw, user 2026-10-29): a near cube is a low-res, relit view of the
 // room, right for what sits NEXT TO the reflecting surface (the pipe on its wall, the next sphere) and wrong
@@ -1030,7 +1076,9 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
     // the blur and lands on the same spot. Premultiplied.
     const float layR = gShadowParams.pgiNearLayF[c >> 2u][c & 3u];
     float4 Lc = f4(0.0f);
-    if (layR > 0.0f) {
+    if (layR < 0.0f) {
+        Lc = pgiNearLayCard(P - gShadowParams.pgiNearC[c].xyz, Rn, c, pgiCubeLod(rough, cut));
+    } else if (layR > 0.0f) {
         const float3 dC = P - gShadowParams.pgiNearC[c].xyz;
         const float  lobe = pgiCubeLod(rough, cut);
         float3 dL;
@@ -1134,6 +1182,16 @@ float3 pgiHiSpec(float3 R, float rough, float3 E, float3 eIrr, float3 P)
     float dmin = 1.0e30f;
     UNROLL for (uint c = 0u; c < 8u; ++c) {
         k[c] = pgiNearCover(gShadowParams.pgiNearC[c], gShadowParams.pgiNearCF[c >> 2u][c & 3u], P, dd[c]);
+        if (k[c] > 0.0f && sPgiNearObj.w > 0.0f) {
+            // THE NEAR GRID (pgiNearO): a cube belongs to its object, not to whatever stands nearest it. It stands
+            // against that object and leaves it out, and it has the next object in view: ranked by where the cube is,
+            // a sphere read its neighbour's cube and saw itself, and every sphere in reach showed the player (user
+            // 2026-10-30: "only near one supposed to show near"). What is not the object takes the base.
+            const float4 o = gShadowParams.pgiNearO[c];
+            if (o.w < 0.0f && dd[c] > -o.w) { k[c] = 0.0f; }
+            dd[c] = length(sPgiNearObj.xyz - (o.w > 0.0f ? o.xyz : gShadowParams.pgiNearC[c].xyz));
+            if (o.w > 0.0f && dd[c] > o.w) { k[c] = 0.0f; }
+        }
         if (k[c] > 0.0f) { dmin = min(dmin, max(dd[c], 1.0f)); }
     }
     if (dmin < 1.0e29f) {
@@ -1167,7 +1225,7 @@ float3 pgiHiSpec(float3 R, float rough, float3 E, float3 eIrr, float3 P)
             const float4 m0 = pgiNearOne((uint)i0, n0, P, R, rough, cut, eIrr, s0);
             float3 acc = m0.rgb * m0.a;
             float  wa = m0.a, sFetched = s0, K = s0 * k0;
-            if (i1 >= 0 && e1 / eSum >= 0.1f) {
+            if (sPgiNearObj.w <= 0.0f && i1 >= 0 && e1 / eSum >= 0.1f) {
                 const float s1 = e1 / eSum;
                 const float4 m1 = pgiNearOne((uint)i1, n1, P, R, rough, cut, eIrr, s1);
                 acc += m1.rgb * m1.a; wa += m1.a; sFetched += s1; K += s1 * k1;

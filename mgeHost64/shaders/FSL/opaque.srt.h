@@ -737,7 +737,7 @@ BEGIN_SRT_NO_AB(SrtData)
         // bound everywhere. Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(float2), gEnvBRDF)
         // HI-RES WORLD PROBE (knob pgiHiRes; pgi.comp.fsl PGI_CUBE): the world probe's relit faces as a
-        // 128^2 RGBA16F cube, box mips. skyamb.h.fsl pgiHiSpec samples it for smooth PBR surfaces, scaled
+        // 256^2 RGBA16F cube, box mips. skyamb.h.fsl pgiHiSpec samples it for smooth PBR surfaces, scaled
         // by the volume's SH over the world probe's own (energy + tint stay the volume's). Read only when
         // gShadowParams.pgiSpec.y > 0, published once the cube is built and resting SHADER_RESOURCE.
         // Bound with gPgiVol (main, mirror geo, FP). Appended last.

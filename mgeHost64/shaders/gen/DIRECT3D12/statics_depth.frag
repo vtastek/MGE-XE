@@ -1347,7 +1347,13 @@ STRUCT(ShadowMaskParams)
 
 
     float4 pgiNearLayF[2];
-#line 1152
+
+    float4 pgiNearLayP;
+
+
+
+    float4 pgiNearO[8];
+#line 1158
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

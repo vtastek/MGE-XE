@@ -229,7 +229,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     for (uint j = 0u; j < B; ++j) {
         for (uint i = 0u; i < B; ++i) {
             const int2 p = int2(DispatchThreadID.xy * B + uint2(i, j));
-            const float d = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
+            float d = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
+            // A near-content shot (place.x >= 2) drew the bodies in the depth range's nearer half (reflRecordNear):
+            // back to the plain depth.
+            const bool body = gPgiParams.place.x > 1.5f && d > 0.5f;
+            if (gPgiParams.place.x > 1.5f) { d = saturate((d > 0.5f) ? 2.0f * d - 1.0f : 2.0f * d); }
             // PEEK (debug): the raw capture texel — sky, back face (magenta) or what was drawn — and its
             // hit distance.
             if (peek) {
@@ -247,11 +251,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 }
                 // H2-A (place.x, place.y = the near probe's static row): 1 = this full shot is also its static
                 // face; 2 = a near-content shot, merged over that static face — the content wins where it hit
-                // (not a back face) nearer than the static surface, or where the static face saw sky.
+                // (not a back face) nearer than the static surface, or where the static face saw sky; a body wins
+                // past a static too: a sphere between the probe and the player left a dark sliver of the player and
+                // no player (ibobalmoraweirdref, the black blob). 3 = the same
+                // shot for the content layer: the raw row keeps it unmerged, what a static hides from the probe included.
                 const int2 sp = int2((int)gPgiParams.capMisc.z, (int)gPgiParams.place.y) + p;
-                if (gPgiParams.place.x > 1.5f) {
+                if (gPgiParams.place.x > 2.5f) {
+                } else if (gPgiParams.place.x > 1.5f) {
                     const float4 st = LoadRWTex2D(gPgiPeek, sp);
-                    if (!(o4.w > 0.0f) || (st.w > 0.0f && st.w <= o4.w)) { o4 = st; }
+                    if (!(o4.w > 0.0f) || (!body && st.w > 0.0f && st.w <= o4.w)) { o4 = st; }
                 } else if (gPgiParams.place.x > 0.5f) {
                     Write2D(gPgiPeek, sp, o4);
                 }
@@ -589,7 +597,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const uint row = worldRow ? 0u : id.y / R, face = id.x / R;
     const uint inY = worldRow ? ((gPgiParams.capTile.y > 0.5f) ? (uint)gPgiParams.capTile.y : 4u * R) : 0u;
     const int2 inAt = int2((int)id.x, (int)(id.y + inY));
-    const int2 outAt = int2((int)id.x, (int)(id.y + (worldRow ? inY + R : 2u * R)));
+    // capMisc.w > 0 (a near probe's static shot, for the content layer): the row to write, not the one below.
+    const uint outY = worldRow ? ((gPgiParams.capMisc.w > 0.5f) ? (uint)gPgiParams.capMisc.w : inY + R) : 2u * R;
+    const int2 outAt = int2((int)id.x, (int)(id.y + outY));
     const uint mask = (uint)((row == 0u) ? gPgiParams.place.z : gPgiParams.place.w);
     // World mode, place.w > 0 (an H2 near probe): only the faces in it are relit — the others' lit faces
     // stay as they are (their cube faces are not rebuilt this time).
@@ -686,8 +696,11 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     // does not have yet with the old model's own sky ambient at the probe).
     // 4 = the WORLD probe (the reserved last slot, skyamb.h.fsl pgiWorldFactor): always in transition,
     // so every relight eases it toward its new value — it moves with the camera and lights everything.
-    const bool world = pr.w > 3.5f;
-    bool valid = (pr.w > 0.5f && pr.w < 2.5f) || world;
+    // 5 = an H2 NEAR GRID slot (forgerender kPgiPoolSlots): relit every frame and written outright (it stands still,
+    // and a new point's cube is built the frame its last face lands), with the world probe's sky like a pool probe's.
+    // Past 2.5, so outside the splat and the ball tests: a near probe is no part of the GI field.
+    const bool world = pr.w > 3.5f && pr.w < 4.5f;
+    bool valid = (pr.w > 0.5f && pr.w < 2.5f) || pr.w > 3.5f;
     bool rejected = false;   // inside geometry (below): no probe, and the receivers are told so
     const bool  trans = (pr.w > 1.5f && pr.w < 2.5f) || world;
     const uint  fmask = (uint)(frac(pr.w) * 128.0f + 0.5f) & 63u;
@@ -1557,7 +1570,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 }
 #endif   // PGI_SPLAT / PGI_BLAME
 
-#elif defined(PGI_CUBE) || defined(PGI_CUBEMIP) || defined(PGI_CUBEFILL)
+#elif defined(PGI_CUBE) || defined(PGI_CUBEMIP)
 // ─── HI-RES WORLD PROBE (knob pgiHiRes): the relit world faces -> a cube (opaque.srt.h gPgiWorldCube) ──
 // THE CUBE'S OWN FACE CONVENTION (the hardware's: +X -X +Y -Y +Z -Z, texel (u, v) down-right), not the
 // capture's (pgiFaceBasis): mip 0 maps each cube texel to a world DIRECTION and reads the capture face that
@@ -1589,11 +1602,7 @@ NUM_THREADS(8, 8, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
-#if defined(PGI_CUBEFILL)
-    const uint N = 2u * (uint)gPgiParams.capTile.z;   // the mip above this instance's: the one it fills
-#else
     const uint N = (uint)gPgiParams.capTile.z;   // this mip's side
-#endif
     const uint3 id = DispatchThreadID;
     if (id.x >= N || id.y >= N || id.z >= 6u) { return; }
     if (gPgiParams.capTile.w > 0.5f && pgiCubeFaceLane(id.z) < 0.0f) { return; }
@@ -1644,13 +1653,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         skyW  = vw.w <= 0.0f && vw.w > -1.5f;
         skyWc = vw.rgb;
     }
-    // THE CONTENT LAYER (knob pgiNearLayer, capMisc.w): a tap of the merged row nearer than the static row saw (or
-    // over its sky) is near content. It goes to gPgiLay / gPgiLayD (premultiplied colour + coverage, coverage x
-    // inverse distance) and stays OUT of the static colour, so the receivers can place the body at its own
-    // distance (skyamb.h.fsl pgiNearLayerHit) instead of on the background behind it. 1%: the rows are half floats,
-    // and a static texel reads back from the lit row as itself. Over the world probe's sky the static colour is
-    // still known; anywhere else the body leaves a hole, which PGI_CUBEFILL fills from the blurred mips.
-    const bool layer = nearCube && staticY > 0u && gPgiParams.capMisc.w > 0.5f;
+    // THE CONTENT LAYER (knob pgiNearLayer; capMisc.w = the static LIT row's pixel y, 0 = off; terrain.z = the faces
+    // shot with content, whose lit row holds that shot alone): a tap there is near content unless it lies on the
+    // surface the static row saw, which is how a static drawn in both shots drops out with no list of which those
+    // are. Nearer OR farther: a probe behind a sphere still holds the player behind it (user 2026-10-30: "everything
+    // near"; merged, nearer only, the layer kept the body's rim around the sphere). It goes to gPgiLay / gPgiLayD
+    // (premultiplied colour + coverage, coverage x inverse distance), so the receivers can place the body at its
+    // own distance (skyamb.h.fsl pgiNearLayerHit). The margins: half-float rows, and a near mesh against its distant
+    // twin. The static colour of such a face comes from the static shot relit: filling it from the mips drew pale
+    // blobs and slivers around the body, averaged sky over the ground.
+    const uint layY = nearCube ? (uint)max(gPgiParams.capMisc.w, 0.0f) : 0u;
+    const bool layer = staticY > 0u && layY > 0u;
+    const bool layFace = layer && (((uint)gPgiParams.terrain.z >> cf) & 1u) != 0u;
     float3 layC = f3(0.0f);
     float  layA = 0.0f, layI = 0.0f;
     float3 acc = f3(0.0f);
@@ -1665,9 +1679,13 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
                 if (sd > -1.5f) { ia += w * ((sd > 0.0f) ? 1.0f / sd : 0.0f); wi += w; }
             } else if (v.w > -1.5f) { ia += w * max(v.w, 0.0f); wi += w; }
-            if (layer && v.w > 0.0f && (sd <= 0.0f || 1.0f / v.w < 0.99f * sd)) {
-                layC += w * v.rgb; layA += w; layI += w * v.w;
-                if (skyW && sd <= 0.0f && sd > -1.5f) { acc += w * skyWc; wa += w; }
+            if (layFace) {
+                const float hl = (v.w > 0.0f) ? 1.0f / v.w : 0.0f;
+                if (hl > 0.0f && (sd <= 0.0f || hl < 0.99f * sd || hl > 1.01f * sd + 12.0f)) {
+                    layC += w * v.rgb; layA += w; layI += w * v.w;
+                }
+                const float4 sl = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)layY + q.y));
+                if (sl.w > -1.5f) { acc += w * ((skyW && sl.w <= 0.0f) ? skyWc : sl.rgb); wa += w; }
             } else if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
         }
     }
@@ -1694,28 +1712,6 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         Write3D(gPgiLayOut, at, lo);
         Write3D(gPgiLayDOut, at, li);
     }
-#elif defined(PGI_CUBEFILL)
-    // THE PULL PASS of a push-pull fill: coarsest first, each hole of a layered near cube takes the bilinear of the
-    // (already filled) mip below it, colour and distance alike. Content cuts holes along every silhouette, and a
-    // lookup that jumped to a coarser mip at a < 0 drew each coarse texel's outline: square blocks at the edges
-    // (user 2026-10-30). Filled here, a receiver never meets a hole, so nothing switches. gPgiCubeIn = the mip being
-    // filled, gPgiCubeOut = the coarser one: this instance's mip build, the other way round.
-    const float4 c = LoadRWTex3D(gPgiCubeIn, at);
-    if (c.a > -0.5f) { return; }
-    const float2 t = (float2(id.xy) + 0.5f) * 0.5f - 0.5f;
-    const float2 t0 = floor(t), fr = t - t0;
-    const int last = (int)gPgiParams.capTile.z - 1;
-    float4 acc = f4(0.0f);
-    float  wa = 0.0f;
-    UNROLL for (int j = 0; j < 2; ++j) {
-        UNROLL for (int i = 0; i < 2; ++i) {
-            const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2(last, last));
-            const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
-            const float4 v = LoadRWTex3D(gPgiCubeOut, int3(q, at.z));
-            if (v.a > -0.5f) { acc += w * v; wa += w; }
-        }
-    }
-    if (wa > 1.0e-4f) { Write3D(gPgiCubeIn, at, acc / wa); }
 #else
     // Mip k from mip k-1: the 2 x 2 box weighted by coverage (a = how much of it had radiance).
     const int2 s = int2(id.xy) * 2;

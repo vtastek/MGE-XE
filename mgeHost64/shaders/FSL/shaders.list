@@ -1258,9 +1258,3 @@
 #define PGI_CUBEMIP 1
 #include "pgi.comp.fsl"
 #end
-
-// ...and a layered near cube's holes, filled from the mip below (knob pgiNearLayer).
-#comp pgicubefill.comp
-#define PGI_CUBEFILL 1
-#include "pgi.comp.fsl"
-#end

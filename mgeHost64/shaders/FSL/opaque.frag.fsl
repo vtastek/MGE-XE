@@ -650,6 +650,11 @@ float4 PS_MAIN( VSOutput In )
     // specVisNear: SPECVIS's rays start at the contact, so its swap owns the near range and the GTAO /
     // GTSO multiplies below stand down wherever it runs (specvis.h.fsl AO_FLAG_SV_NEAR).
     const bool svNear = (aoFlags & (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR)) == (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR) && aoValid;
+    // One near cube per object (skyamb.h.fsl sPgiNearObj): its origin, as giDebug reads it below. Skinned parts carry ~0.
+    if (In.DrawIdx != 0xFFFFFFFFu) {
+        const float4x4 oM = gBatch.worlds[In.DrawIdx];
+        sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
+    }
     if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
     {
         float  svRough;

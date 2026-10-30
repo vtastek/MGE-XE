@@ -1147,6 +1147,12 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   pgiNearCF[2],     None);
     // THE NEAR CONTENT LAYER (skyamb.h.fsl pgiNearLayerHit, knob pgiNearLayer), cube c in [c / 4][c % 4]: how far from
     // the cube's probe its content reaches (u), the layer march's range; 0 = no content, the march is not paid for.
-    // Appended last.
+    // -1 = the plain card (pgiNearLayer 2) instead of the march. Appended last.
     DATA(float4,   pgiNearLayF[2],   None);
+    // The plain card's centre (skyamb.h.fsl pgiNearLayCard): absolute, w = 0 = none.
+    DATA(float4,   pgiNearLayP,      None);
+    // THE NEAR GRID's readers (knob pgiNearGrid; skyamb.h.fsl pgiHiSpec), per cube: w > 0 = the object it stands for
+    // (origin xyz, absolute): only what lies within w of it reads the cube. w < 0 = the camera's point (xyz = the cube):
+    // a receiver within -w of it reads the cube. w = 0 = no limit, ranked from the cube (the pool's holds). Appended last.
+    DATA(float4,   pgiNearO[8],      None);
 };

@@ -1347,7 +1347,13 @@ STRUCT(ShadowMaskParams)
 
 
     float4 pgiNearLayF[2];
-#line 1152
+
+    float4 pgiNearLayP;
+
+
+
+    float4 pgiNearO[8];
+#line 1158
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3374,12 +3380,12 @@ float3 pgiWorldE(float3 N, float3 bw, out float valid)
     UNROLL for (int b = 0; b < 9; ++b) { E += float3(f[3 * b + 0], f[3 * b + 1], f[3 * b + 2]) * Y[b]; }
     return max(E, f3(0.0f));
 }
-#line 745 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 746 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float pgiCubeLod(float rough, float cut)
 {
     const float K = gShadowParams.pgiTrace.z;
-    if (K <= 0.0f) { return saturate(rough / cut) * 4.0f; }
-    return clamp(log2(max(K * rough * rough, 1.0e-4f)), 0.0f,  6.0f );
+    if (K <= 0.0f) { return saturate(rough / cut) * 5.0f; }
+    return clamp(log2(max(2.0f * K * rough * rough, 1.0e-4f)), 0.0f,  7.0f );
 }
 
 
@@ -3428,7 +3434,6 @@ float pgiNearInvDist(uint which, float3 dir, float lod)
 }
 
 
-
 float4 pgiNearFilled(uint which, float3 dir, float lod)
 {
     float4 L = pgiNearSample(which, dir, lod);
@@ -3451,9 +3456,9 @@ bool pgiNearLayerIn(float3 X, uint which, float shell)
 {
     const float lx = length(X);
     const float4 q = float4(X / max(lx, 1.0e-4f), (float)which);
-    const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).a;
+    const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q,  2.0f ).a;
     if (cov <= 0.25f) { return false; }
-    const float f = lx - cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).r, 1.0e-6f);
+    const float f = lx - cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q,  2.0f ).r, 1.0e-6f);
     return f >= 0.0f && f <= shell;
 }
 
@@ -3467,7 +3472,7 @@ bool pgiNearLaySphereDir(float3 d, float3 R, uint which, out(float3) dir, out(fl
     hitK = 1.0f;
     bool found = false;
     UNROLL for (int it = 0; it < 2; ++it) {
-        const float lodR = (it == 0) ?  6.0f  :  4.0f ;
+        const float lodR = (it == 0) ?  7.0f  :  5.0f ;
         const float4 q = float4(dir, (float)which);
         const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, lodR).a;
         if (cov <= 1.0e-3f) { continue; }
@@ -3482,6 +3487,32 @@ bool pgiNearLaySphereDir(float3 d, float3 R, uint which, out(float3) dir, out(fl
     return found;
 }
 
+
+
+
+
+
+
+
+
+float4 pgiNearLayCard(float3 d, float3 R, uint which, float lobe)
+{
+    const float4 C = gShadowParams.pgiNearLayP;
+    if (C.w <= 0.0f) { return f4(0.0f); }
+    const float3 p = C.xyz - gShadowParams.pgiNearC[which].xyz;
+    const float r = max(length(p), 1.0f);
+    const float3 n = p / r;
+    const float dn = dot(R, n);
+    if (abs(dn) < 1.0e-3f) { return f4(0.0f); }
+    const float t = dot(p - d, n) / dn;
+    if (t <= 0.0f) { return f4(0.0f); }
+    const float3 X = d + R * t;
+    const float w = 1.0f - smoothstep( 160.0f ,  256.0f , length(X - p));
+    if (w <= 0.0f) { return f4(0.0f); }
+    const float lx = max(length(X), 1.0f);
+    const float lod = clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(t / lx, 1.0f / 64.0f, 4.0f)), 0.0f,  7.0f );
+    return pgiNearLaySample(which, X / lx, lod) * w;
+}
 
 
 
@@ -3501,10 +3532,25 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
     for (int i = 0; i <  16 ; ++i) {
         const float t = tA + s * (float)i;
         if (!pgiNearLayerIn(d + R * t, which, shell)) { armed = true; continue; }
-        if (!armed) { continue; }
 
-        const float tm = t - 0.5f * s;
-        const float tH = pgiNearLayerIn(d + R * tm, which, shell) ? tm : t;
+
+
+        if (!armed && dot(R, d + R * t) >= 0.0f) { continue; }
+
+
+
+
+        float tH = t;
+        UNROLL for (int k = 0; k < 3; ++k) {
+            const float3 Xk = d + R * tH;
+            const float lk = length(Xk);
+            const float4 qk = float4(Xk / max(lk, 1.0e-4f), (float)which);
+            const float rate = dot(R, qk.xyz);
+            const float ck = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, qk,  2.0f ).a;
+            if (abs(rate) < 0.15f || ck <= 0.05f) { break; }
+            const float rk = ck / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, qk,  2.0f ).r, 1.0e-6f);
+            tH = clamp(tH - (lk - rk) / rate, t - 1.5f * s, t + 1.5f * s);
+        }
         const float3 X = d + R * tH;
         const float lx = length(X);
         dir = X / max(lx, 1.0e-4f);
@@ -3513,7 +3559,7 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
     }
     return false;
 }
-#line 896 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 937 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK, out(float) tHit)
 {
     dir = R;
@@ -3530,7 +3576,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
     for (int i = 0; i < n; ++i) {
         const float3 X = d + R * t;
         const float lx = length(X);
-        const float inv = pgiNearInvDist(which, X / max(lx, 1.0e-4f), 1.0f);
+        const float inv = pgiNearInvDist(which, X / max(lx, 1.0e-4f),  2.0f );
         if (inv >= 0.0f) {
             const float f = lx - 1.0f / max(inv, 1.0e-5f);
             if (f < 0.0f) {
@@ -3543,7 +3589,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
                     const float tm = ta - fa * (tb - ta) / max(fb - fa, 1.0e-4f);
                     const float3 Xm = d + R * tm;
                     const float lm = length(Xm);
-                    const float im = pgiNearInvDist(which, Xm / max(lm, 1.0e-4f), 1.0f);
+                    const float im = pgiNearInvDist(which, Xm / max(lm, 1.0e-4f),  2.0f );
                     const float fm = lm - 1.0f / max(im, 1.0e-5f);
                     if (im < 0.0f) { break; }
                     if (fm < 0.0f) { ta = tm; fa = fm; } else { tb = tm; fb = fm; }
@@ -3568,7 +3614,7 @@ float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK, out(flo
     hitK = 1.0f;
     tHit =  1.0e30f ;
     UNROLL for (int it = 0; it < 2; ++it) {
-        const float lodR = (it == 0) ?  4.0f  :  4.0f  - 2.0f;
+        const float lodR = (it == 0) ?  5.0f  :  5.0f  - 2.0f;
         const float inv = pgiNearInvDist(which, dir, lodR);
         if (inv < 0.0f) { return dir; }
         const float r = 1.0f / max(inv, 1.0e-5f);
@@ -3583,6 +3629,11 @@ float3 pgiNearSphereDir(float3 d, float3 R, uint which, out(float) hitK, out(flo
     }
     return dir;
 }
+
+
+
+
+static float4 sPgiNearObj = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
 
 
@@ -3651,20 +3702,22 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
 
     const float layR = gShadowParams.pgiNearLayF[c >> 2u][c & 3u];
     float4 Lc = f4(0.0f);
-    if (layR > 0.0f) {
+    if (layR < 0.0f) {
+        Lc = pgiNearLayCard(P - gShadowParams.pgiNearC[c].xyz, Rn, c, pgiCubeLod(rough, cut));
+    } else if (layR > 0.0f) {
         const float3 dC = P - gShadowParams.pgiNearC[c].xyz;
         const float lobe = pgiCubeLod(rough, cut);
         float3 dL;
         float kL;
 
         if (mw > 0.0f && pgiNearLayerHit(dC, Rn, c, layR, (m > 0 || use != c) ? tHit :  1.0e30f , dL, kL)) {
-            Lc = pgiNearLaySample(c, dL, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(kL, 1.0f / 64.0f, 4.0f)), 0.0f,  6.0f ));
+            Lc = pgiNearLaySample(c, dL, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(kL, 1.0f / 64.0f, 4.0f)), 0.0f,  7.0f ));
         }
         if (mw < 1.0f) {
             float3 dS;
             float hkS;
             const bool nearC = pgiNearLaySphereDir(dC, Rn, c, dS, hkS);
-            const float4 Ls = nearC ? pgiNearLaySample(c, dS, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)), 0.0f,  6.0f ))
+            const float4 Ls = nearC ? pgiNearLaySample(c, dS, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)), 0.0f,  7.0f ))
                                     : f4(0.0f);
             Lc = lerp(Ls, Lc, mw);
         }
@@ -3678,7 +3731,7 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
 
 
         const float lod = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hitK, 1.0f / 64.0f, 4.0f)),
-                                 0.0f,  6.0f );
+                                 0.0f,  7.0f );
         const float4 L0 = pgiNearFilled(use, dir, lod);
         if (L0.a < 0.0f) {
             if (!hasLc) { return f4(0.0f); }
@@ -3693,7 +3746,7 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
                 const float4 nC = gShadowParams.pgiNearC[c];
                 const float3 dS = pgiNearSphereDir(P - nC.xyz, Rn, c, hkS, tS);
                 const float lodS = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)),
-                                         0.0f,  6.0f );
+                                         0.0f,  7.0f );
                 const float4 LS = pgiNearFilled(c, dS, lodS);
                 if (LS.a >= 0.0f) {
                     const float3 ratioS = lerp(f3(1.0f), min(eIrr / max(Ec, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
@@ -3755,6 +3808,16 @@ float3 pgiHiSpec(float3 R, float rough, float3 E, float3 eIrr, float3 P)
     float dmin = 1.0e30f;
     UNROLL for (uint c = 0u; c < 8u; ++c) {
         k[c] = pgiNearCover(gShadowParams.pgiNearC[c], gShadowParams.pgiNearCF[c >> 2u][c & 3u], P, dd[c]);
+        if (k[c] > 0.0f && sPgiNearObj.w > 0.0f) {
+
+
+
+
+            const float4 o = gShadowParams.pgiNearO[c];
+            if (o.w < 0.0f && dd[c] > -o.w) { k[c] = 0.0f; }
+            dd[c] = length(sPgiNearObj.xyz - (o.w > 0.0f ? o.xyz : gShadowParams.pgiNearC[c].xyz));
+            if (o.w > 0.0f && dd[c] > o.w) { k[c] = 0.0f; }
+        }
         if (k[c] > 0.0f) { dmin = min(dmin, max(dd[c], 1.0f)); }
     }
     if (dmin < 1.0e29f) {
@@ -3788,7 +3851,7 @@ float3 pgiHiSpec(float3 R, float rough, float3 E, float3 eIrr, float3 P)
             const float4 m0 = pgiNearOne((uint)i0, n0, P, R, rough, cut, eIrr, s0);
             float3 acc = m0.rgb * m0.a;
             float wa = m0.a, sFetched = s0, K = s0 * k0;
-            if (i1 >= 0 && e1 / eSum >= 0.1f) {
+            if (sPgiNearObj.w <= 0.0f && i1 >= 0 && e1 / eSum >= 0.1f) {
                 const float s1 = e1 / eSum;
                 const float4 m1 = pgiNearOne((uint)i1, n1, P, R, rough, cut, eIrr, s1);
                 acc += m1.rgb * m1.a; wa += m1.a; sFetched += s1; K += s1 * k1;
@@ -3867,7 +3930,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under = gShadowParams.skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1264 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1322 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef = gShadowParams.skyAOGround.y;
@@ -4067,7 +4130,7 @@ float3 skyAmbSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbFactorAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 1466 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1524 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 
 float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
@@ -4075,7 +4138,7 @@ float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbientAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 1476 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1534 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 #line 32 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics_multiply.frag.fsl"
 

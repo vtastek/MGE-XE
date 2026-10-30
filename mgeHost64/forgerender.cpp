@@ -6800,6 +6800,10 @@ namespace {
         uint32_t res = 0;              // viewport side (px); 0 = the whole mirror target
         bool     actOnly = false;      // H2-A: a near probe's near-content shot — only what is within pgiNearAct
                                        // of the camera is drawn (no sky, land, statics); the gather merges it
+        // THE NEAR GRID: the sphere (absolute centre, r; r 0 = none) of the object a hold stands for, left out of that
+        // hold's shots. The probe stands against it: drawn, it fills the cube and the object reflects itself. A convex
+        // object never does, so the cube sees past it.
+        float    skip[4] = {};
     };
     CapFace g_capFace;
     // ...and PROBE GI's capture for this frame (pgiSchedule). It is g_capFace only while its own pass is
@@ -6810,6 +6814,13 @@ namespace {
         explicit CapScope(const CapFace& c) : saved(g_capFace) { g_capFace = c; }
         ~CapScope() { g_capFace = saved; }
     };
+    // Does this sphere (absolute) lie in the object this capture leaves out? Every part of it, so by containment.
+    inline bool pgiCapSkips(float x, float y, float z, float r) {
+        const float* s = g_capFace.skip;
+        if (s[3] <= 0.0f || r > s[3] + 1.0f) { return false; }
+        const float dx = x - s[0], dy = y - s[1], dz = z - s[2];
+        return dx * dx + dy * dy + dz * dz <= s[3] * s[3];
+    }
     // THE MIRROR PASS'S VIEW: everything its cull and record write or bind per view. Two since probe GI
     // got its own budget (tasks/forge-gi.md "GI OWN BUDGET"): the water's reflection and the probe
     // capture both run every frame in one command list, so each owns its targets, frame cbuffers,
@@ -6885,7 +6896,7 @@ namespace {
     constexpr uint32_t kPgiPeekRes = 256;   // PEEK: face side (px), clamped to the mirror's size
     // HI-RES WORLD PROBE (knob pgiHiRes): the cube's side and mips (128 .. 2), and the pgi set's instances.
     // 7 mips, not 5: a GGX lobe at roughness 0.5 spans ~37 deg, the 8^2 mip's texel 11 (knob pgiHiLobe).
-    constexpr uint32_t kPgiCubeRes = 128, kPgiCubeMips = 7;
+    constexpr uint32_t kPgiCubeRes = 256, kPgiCubeMips = 8;
     // SPECVIS's cone (knob specVisCone): the colour snapshot's pyramid, full res .. 1/64, read at the GGX
     // lobe's width at each mirror hit.
     constexpr uint32_t kSvColorMips = 7;   // specvis.h.fsl SV_PYR_LAST = kSvColorMips - 1
@@ -6903,15 +6914,16 @@ namespace {
     static_assert(kPgiNearCubes == 8u, "shadowparams.h.fsl pgiNearC[8] + skyamb.h.fsl pgiHiSpec's loop carry eight cubes");
     constexpr uint32_t kPgiNearLitInst = 7u + kPgiCubeMips;              // near HOLD j's relight: instance 12 + j
     constexpr uint32_t kPgiNearMipInst = kPgiNearLitInst + kPgiNear;     // near CUBE c's mip k: 18 + c * mips + k
-    // The peek atlas's near rows (pgiNearRawY / LitY / StaticY): 3 per hold — raw, lit, and (H2-A) the STATIC
-    // faces a near-content shot merges over — each the near face side (pgiNearRes) tall, below the 6 rows of
+    // The peek atlas's near rows (pgiNearRawY / LitY / StaticY / StatLitY): 4 per hold — raw, lit, (H2-A) the STATIC
+    // faces a near-content shot merges over, and those relit for the content layer — each the near face side (pgiNearRes) tall, below the 6 rows of
     // peekRes the peek and the world probe use.
-    constexpr uint32_t kPgiNearRows = 3u * kPgiNear;
+    constexpr uint32_t kPgiNearRows = 4u * kPgiNear;
     // 0-5 as before, 6 world lit, 7.. the world cube's mips, then the near probes' relights and cube mips.
     // Mip-write instances stay per (cube, mip): each owns a cbv, and two builds in one frame must not share one.
     // Last, the FINE CASCADE's splat (knob pgiFine): its own window and kernel, so its own cbv.
     constexpr uint32_t kPgiFineSplatInst = kPgiNearMipInst + kPgiNearCubes * kPgiCubeMips;
-    constexpr uint32_t kPgiSetN = kPgiFineSplatInst + 1u;
+    constexpr uint32_t kPgiNearStatInst = kPgiFineSplatInst + 1u;        // near HOLD j's static relight (the content layer)
+    constexpr uint32_t kPgiSetN = kPgiNearStatInst + kPgiNear;
     // BALLS (tasks/forge-gi.md "probes placed by shooting balls", phase 1 = placement only, drawn by
     // pgiDebug 32; the field still comes from the columns).
     constexpr uint32_t kPgiBallMax = 512;   // balls per frame (camera + sun), 2 float4 each
@@ -7025,11 +7037,18 @@ namespace {
     // receiver stops taking any of it.
     float g_pgiHiNear     = 1.0f;
     float g_pgiNearN      = 2.0f;     // knob pgiNearN: how many near probes are held (1 .. kPgiNear)
+    // NEAR GRID (user 2026-10-30): the holds stand on a static grid of potential probes, picked by OBJECT, not by the
+    // camera: a pool probe nearest the camera could stand beside the player or inside them (the clip, the shadow
+    // without a body, the side profile head on). pgiNearGrid = its spacing (u; 0 = the pool's probes, the A/B);
+    // pgiNearClear = no hold stands this close to the player's chest (u).
+    float g_pgiNearGrid   = 96.0f;
+    float g_pgiNearClear  = 64.0f;
+    float g_pgiNearCamReach = 256.0f;   // knob pgiNearCamReach: an object reads the camera point's cube this close to it (u)
     // was 768 with two. Mirror truth (2026-10-27, iboarkngthandreflectionbug, log-corr vs Cycles): six at 256
     // 0.125 (receivers past every probe fall to the world cube), 512 0.165, 768 0.167; two at 768 0.159.
     // The tunnel save (constantchange): flat over 512-2048 (0.25-0.28). 1024: user 2026-10-27 ("gotta
     // increase it 1000+").
-    float g_pgiNearReach  = 128.0f;   // 128 (user 2026-10-29, Balmora balls: "even 128 is enough"): near only beside a probe; 1024 + six + fades sliced the PC's reflection
+    float g_pgiNearReach  = 768.0f;   // 128 -> 768 (user 2026-10-30, the Oct-20 value): "player would seamlessly reflect when close"; at 128 only a receiver beside a probe had the player
     // NEAR HITS ONLY (skyamb.h.fsl pgiNearHitFade, user 2026-10-29: "we should not apply near probes results to
     // far things"): a near cube's weight fades out with the RECEIVER-to-hit distance from Near to Far (u), so it
     // shows what sits next to the reflecting surface (the pipe on its wall, the next sphere) and a far hit (the
@@ -7047,7 +7066,7 @@ namespace {
     // knob pgiNearBlend (s; 0 = replace): a near cube face's REBUILD (its near content re-shot, or its rotating
     // relight) blends into the face it replaces with a = 1 - exp(-dt / pgiNearBlend), dt = since that face's last
     // build — content and relight change smoothly instead of in steps. A cube's first build for its hold replaces.
-    float g_pgiNearBlend  = 0.25f;
+    float g_pgiNearBlend  = 0.0f;
     // knob pgiNearSkyW (1 = on; 0 = each near capture's own sky, the A/B): a near cube's sky texels are the WORLD
     // probe's sky (pgi.comp.fsl PGI_CUBE), so a near cube adds only what it hits — every recapture drew its own,
     // brighter sky and the spheres changed as holds moved (user 2026-10-29).
@@ -7056,7 +7075,7 @@ namespace {
     // layer, colour + coverage + distance, tested before the static cube (pgi.comp.fsl PGI_CUBE, skyamb.h.fsl
     // pgiNearLayerHit). Merged, the lookup placed the player at the distance of the background behind it: stretched
     // streaks on the spheres, a floating roof (user 2026-10-30).
-    float g_pgiNearLayer  = 1.0f;
+    float g_pgiNearLayer  = 0.0f;     // 2 -> 0 (user 2026-10-30): the Oct-20 injection, content merged into the cube's colour
     // knob pgiNearTrace (option 1, user 2026-10-27: "there is probably a way to get parallax corrected results"):
     // a near cube's reflection lookup MARCHES the ray through the cube's own stored hit distance (a distance
     // impostor, Szirmay-Kalos 2005) instead of a sphere at the blurred mips' radius — exact for whatever the
@@ -7117,6 +7136,10 @@ namespace {
     // air above the camera whose irradiance replaces the sky SH in the old model — the far field and every
     // fallback then carry what the near probes measure (open field: ball mode 0.51 vs the old model 0.39).
     constexpr uint32_t kPgiWorldSlot = kPgiN - 1u;   // column (G-1, G-1), layer 1
+    // THE NEAR GRID's slots (knob pgiNearGrid): one per near CUBE just below the world probe, the pool's bound below
+    // them. Per cube, not per hold: an orphan keeps showing with its own probe's normalization while its hold's next
+    // point is shot into another slot. Relit in state 5 (pgi.comp.fsl), so they stay out of the GI field.
+    constexpr uint32_t kPgiPoolSlots = kPgiWorldSlot - kPgiNearCubes;
     float g_pgiWorld      = 1.0f;     // knob pgiWorld: its share in the old model (0 = the sky SH, A/B)
     float g_pgiWorldLift  = 384.0f;   // knob pgiWorldLift: u above max(camera, the camera column's top)
     float g_pgiWorldMove  = 1024.0f;  // knob pgiWorldMove: re-shot at the camera once this far from it (u)
@@ -7291,8 +7314,8 @@ namespace {
         Texture*       cube = nullptr;        // RGBA16F kPgiCubeRes^2 x 6, kPgiCubeMips (UAV build, SR read)
         bool           cubeInSR = false, cubeBuilt = false;
         uint32_t       cubeTick = 0, cubeBuilds = 0;
-        Shader*        sCube = nullptr; Shader* sCubeMip = nullptr; Shader* sCubeFill = nullptr;
-        Pipeline*      pCube = nullptr; Pipeline* pCubeMip = nullptr; Pipeline* pCubeFill = nullptr;
+        Shader*        sCube = nullptr; Shader* sCubeMip = nullptr;
+        Pipeline*      pCube = nullptr; Pipeline* pCubeMip = nullptr;
         // H2 NEAR PROBES (knob pgiHiNear): which pool slot each holds (-1 none), where it was shot, the
         // faces still to shoot / shot at nearRes, and its cube (atlas rows pgiNearRawY / LitY / StaticY).
         struct Near {
@@ -7313,9 +7336,12 @@ namespace {
             uint32_t  actAge[6] = {};
             uint32_t  actShots = 0;
             bool      actOn = false;   // one of the (at most) two holds nearest the camera that carry the content
-            // The content layer: the faces whose last shot held content, and how far from the probe it reaches.
+            // The content layer: the faces last shot with content over them, and how far from the probe it reaches.
             uint8_t   layFaces = 0;
             float     actR = 0.0f;
+            float     objC[3] = {};   // the near grid: the object this point was picked for: its bound, and its origin
+            float     objR = 0.0f;
+            float     objO[3] = {};
         } nearP[kPgiNear];
         // The near cubes' ONE texture: kPgiNearCubes cubes as a cube array (cube c = slices 6c .. 6c + 5), and
         // its state (SHADER_RESOURCE between builds; the builds move the whole array). nearLay / nearLayD = the
@@ -7342,6 +7368,8 @@ namespace {
             float    orphanT = 0.0f;
             uint8_t  layFaces = 0;  // the content layer: faces built with content in them, and its reach from p (u)
             float    layR = 0.0f;
+            float    objO[3] = {};  // the near grid: the object it stands for (origin, bound's radius; 0 = the camera's point)
+            float    objR = 0.0f;
             std::chrono::steady_clock::time_point faceT[6] = {};   // each face's last build (knob pgiNearBlend's dt)
         } nearC[kPgiNearCubes];
         int            capNear = -1;          // this frame's capture is near probe j's
@@ -7349,6 +7377,13 @@ namespace {
         // that shares the capture with the pool.
         std::vector<float> act;
         uint32_t       actTurn = 0;
+        // THE NEAR GRID (knob pgiNearGrid): this frame's candidates as camera-relative spheres, the points the relight
+        // found inside geometry (a ring, cleared with the space), and which way the holds were last run.
+        struct NearObj { float c[3]; float r; float o[3]; float rank; };   // bound, origin (both camera-relative), sort key
+        std::vector<NearObj> nearObj;
+        float          nearBad[16][3] = {};
+        uint32_t       nearBadN = 0, nearBadAt = 0;
+        bool           nearGridOn = false;
         Pgi() { for (int& s : slotOwner) { s = -1; } }
         PgiColumn      col[kPgiG * kPgiG];
         int            ix0 = 0, iy0 = 0;
@@ -7366,6 +7401,9 @@ namespace {
     inline uint32_t pgiNearRawY(uint32_t j)    { return g_pgi.nearY0 + (2u * j) * g_pgi.nearRes; }
     inline uint32_t pgiNearLitY(uint32_t j)    { return g_pgi.nearY0 + (2u * j + 1u) * g_pgi.nearRes; }
     inline uint32_t pgiNearStaticY(uint32_t j) { return g_pgi.nearY0 + (2u * kPgiNear + j) * g_pgi.nearRes; }
+    inline uint32_t pgiNearStatLitY(uint32_t j) { return g_pgi.nearY0 + (3u * kPgiNear + j) * g_pgi.nearRes; }
+    // A near cube's probe still stands: a pool probe owns its slot, or it is one of the grid's reserved slots.
+    inline bool pgiNearSlotLive(int s) { return s >= (int)kPgiPoolSlots || g_pgi.slotOwner[s] >= 0; }
     // The oracle's direction set, shared with the sky-visibility maps below so the two integrate
     // over the SAME directions. Hammersley: u stratified over [uLo, uHi), v the base-2 radical
     // inverse — low-discrepancy, no RNG, bit-identical between runs. Cosine-weighted about +Z
@@ -7796,6 +7834,8 @@ namespace {
     constexpr uint32_t kPgiNearCFloat         = kPgiTraceFloat + 4;
     constexpr uint32_t kPgiNearCFFloat        = kPgiNearCFloat + 4 * 8;
     constexpr uint32_t kPgiNearLayFFloat      = kPgiNearCFFloat + 8;   // the content layer's reach per cube (pgiNearLayF[2])
+    constexpr uint32_t kPgiNearLayPFloat      = kPgiNearLayFFloat + 8; // the plain card's centre (pgiNearLayP)
+    constexpr uint32_t kPgiNearOFloat         = kPgiNearLayPFloat + 4; // the near grid's readers per cube (pgiNearO[8])
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -7875,6 +7915,14 @@ namespace {
                   "kPgiNearLayFFloat does not land on ShadowMaskParams::pgiNearLayF");
     static_assert((kPgiNearLayFFloat + 8) * sizeof(float) <= kShadowParamsBytes,
                   "pgiNearLayF must fit inside the ShadowMaskParams CBV");
+    static_assert(offsetof(ShadowMaskParams, pgiNearLayP) == kPgiNearLayPFloat * sizeof(float),
+                  "kPgiNearLayPFloat does not land on ShadowMaskParams::pgiNearLayP");
+    static_assert((kPgiNearLayPFloat + 4) * sizeof(float) <= kShadowParamsBytes,
+                  "pgiNearLayP must fit inside the ShadowMaskParams CBV");
+    static_assert(offsetof(ShadowMaskParams, pgiNearO) == kPgiNearOFloat * sizeof(float),
+                  "kPgiNearOFloat does not land on ShadowMaskParams::pgiNearO");
+    static_assert((kPgiNearOFloat + 4 * 8) * sizeof(float) <= kShadowParamsBytes,
+                  "pgiNearO must fit inside the ShadowMaskParams CBV");
     static_assert((kApFogFloat + 8) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams outgrew kShadowParamsBytes");
     // The float indices above are kept in step with the struct BY HAND, one +4 at a time, and
@@ -26901,6 +26949,9 @@ namespace {
             { "pgiNearHitFar",       &g_pgiNearHitFar       },   // ...and none from here (the SH / world cube); 0 = off
             { "pgiNearHitExt",       &g_pgiNearHitExt       },   // 1 = that fade outdoors too (default interiors only)
             { "pgiNearN",            &g_pgiNearN            },   // near probes held (1..6)
+            { "pgiNearGrid",         &g_pgiNearGrid         },   // near grid spacing (u; 0 = the pool's probes)
+            { "pgiNearClear",        &g_pgiNearClear        },   // no hold this close to the player's chest (u)
+            { "pgiNearCamReach",     &g_pgiNearCamReach     },   // an object reads the camera point's cube this close to it (u)
             { "pgiNearAct",          &g_pgiNearAct          },
             { "pgiActEvery",         &g_pgiActEvery         },
             { "pgiCapRefl",          &g_pgiCapRefl          },
@@ -30107,12 +30158,15 @@ namespace {
           t.sliderF("  near hits only: full cube up to this receiver-to-hit distance (u)", &g_pgiNearHitNear, 0.0f, 1024.0f, 8.0f, "%.0f");
           t.sliderF("  ...SH / world cube from this distance (u; 0 = the cube at any distance)", &g_pgiNearHitFar, 0.0f, 2048.0f, 8.0f, "%.0f");
           t.sliderF("  near probes held (nearest N)", &g_pgiNearN, 1.0f, (float)kPgiNear, 1.0f, "%.0f");
+          t.sliderF("  near grid spacing (u): holds stand on a static grid, picked by object (0 = the pool's probes nearest the camera)", &g_pgiNearGrid, 0.0f, 256.0f, 8.0f, "%.0f");
+          t.sliderF("  near grid: no hold this close to the player's chest (u)", &g_pgiNearClear, 0.0f, 256.0f, 8.0f, "%.0f");
+          t.sliderF("  near grid: an object reads the camera point's cube this close to it (u)", &g_pgiNearCamReach, 0.0f, 1024.0f, 32.0f, "%.0f");
           t.sliderF("  near probe handover: fade out / in over (s; 0 = cut)", &g_pgiNearFade, 0.0f, 3.0f, 0.05f, "%.2f");
           t.sliderF("  near cube rebuilds: blend over (s; 0 = replace)", &g_pgiNearBlend, 0.0f, 2.0f, 0.05f, "%.2f");
           t.sliderF("  near reflections: depth-march steps (0 = sphere proxy)", &g_pgiNearTrace, 0.0f, 32.0f, 1.0f, "%.0f");
           t.sliderF("  near reflections: march far distance (u)", &g_pgiNearTraceFar, 128.0f, 8192.0f, 64.0f, "%.0f");
           t.sliderF("  near content (u): player, NPCs, clutter this close to the camera show in the near probes (0 = off)", &g_pgiNearAct, 0.0f, 1024.0f, 25.0f, "%.0f");
-          t.sliderF("  near content in its own layer, at its true distance (0 = merged into the cube's colour)", &g_pgiNearLayer, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("  near content in its own layer (0 = merged into the cube's colour, 1 = marched, 2 = plain composite)", &g_pgiNearLayer, 0.0f, 2.0f, 1.0f, "%.0f");
           t.sliderF("  frames between re-shots of a face whose near content holds still", &g_pgiActEvery, 1.0f, 120.0f, 1.0f, "%.0f");
           t.sliderF("  captures: PBR surfaces reflect the world cube (one level of recursion; 0 = albedo only)", &g_pgiCapRefl, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI BLAME the crosshair (1 = rank the probes lighting the point under it: log [pgi-blame], worst = MAGENTA ball, next four ORANGE; view with DEBUG 33)", &g_pgiBlame, 0.0f, 1.0f, 1.0f, "%.0f");
@@ -37508,6 +37562,7 @@ void destroyHostWindow(Renderer* R);
         // the list by itself (the indirect groups are the main view's, not a distance's); 0 = all of it.
         uint32_t        itemCount;
         float           keepR;
+        float           layerVp;   // the content layer's shot: the viewport side, bodies in their own depth half; 0 = no split
         // probeOracleSkinned 0: the off-view multimap parts (the hidden 1P HEAD) are skipped too — the
         // skinned and off-view rigid lists arrive already emptied.
         bool            noBodies;
@@ -48318,6 +48373,7 @@ void destroyHostWindow(Renderer* R);
                 ReflNearInput ni = {};
                 ni.itemCount    = count;
                 ni.keepR        = capAct ? g_pgiNearAct : 0.0f;
+                ni.layerVp      = capAct ? (float)reflVp : 0.0f;
                 ni.groupCount   = &groupCount[0][0][0];
                 ni.groupOff     = &groupOff[0][0][0];
                 ni.dynamic      = s_dynamic.empty() ? nullptr : s_dynamic.data();
@@ -66039,6 +66095,7 @@ void destroyHostWindow(Renderer* R);
                                                                    // reflection and the GPU-cull-off
                                                                    // A/B, so the mirror gets gated too)
                 if (gi.effR < T.minR) { continue; }                // capture: small statics stay out
+                if (pgiCapSkips(gi.posX, gi.posY, gi.posZ, gi.effR)) { continue; }   // near grid: the hold's own object
                 float rangeEnd = (gi.rangeEndIdx == 0) ? nearEnd : (gi.rangeEndIdx == 1) ? farEnd : vfarEnd;
                 float dx = gi.posX - eye[0], dy = gi.posY - eye[1];
                 float dz = gi.posZ - eye[2];   // bound centre, matching cull.comp.fsl's inst.posZ
@@ -69811,11 +69868,11 @@ namespace ForgeRender {
     // renderer's own ambient at each hit, projected to convolved SH9. Receivers: skyamb.h.fsl.
     void pgiTeardown(Renderer* R) {
         if (g_pgi.set) { removeDescriptorSet(R, g_pgi.set); g_pgi.set = nullptr; }
-        Pipeline** pp[10] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pCubeFill };
-        Shader**   ss[10] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                              &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sCubeFill };
-        for (int i = 0; i < 10; ++i) {
+        Pipeline** pp[9] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                             &g_pgi.pCube, &g_pgi.pCubeMip };
+        Shader**   ss[9] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                             &g_pgi.sCube, &g_pgi.sCubeMip };
+        for (int i = 0; i < 9; ++i) {
             if (*pp[i]) { removePipeline(R, *pp[i]); *pp[i] = nullptr; }
             if (*ss[i]) { removeShader(R, *ss[i]); *ss[i] = nullptr; }
         }
@@ -69869,13 +69926,13 @@ namespace ForgeRender {
             LOG::logline("!! [pgi] %s FAILED — probe GI disabled", what);
             pgiTeardown(R); g_pgi.failed = true; return false;
         };
-        const char* files[10] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
-                                  "pgipeeklit.comp", "pgiblame.comp", "pgicube.comp", "pgicubemip.comp", "pgicubefill.comp" };
-        Shader**   ss[10] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                              &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sCubeFill };
-        Pipeline** pp[10] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pCubeFill };
-        for (int i = 0; i < 10; ++i) {
+        const char* files[9] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
+                                 "pgipeeklit.comp", "pgiblame.comp", "pgicube.comp", "pgicubemip.comp" };
+        Shader**   ss[9] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                             &g_pgi.sCube, &g_pgi.sCubeMip };
+        Pipeline** pp[9] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                             &g_pgi.pCube, &g_pgi.pCubeMip };
+        for (int i = 0; i < 9; ++i) {
             ShaderLoadDesc sd = {}; sd.mComp.pFileName = files[i];
             addShader(R, &sd, ss[i]);
             if (!*ss[i]) { return fail(files[i]); }
@@ -70289,8 +70346,10 @@ namespace ForgeRender {
                       const void* skinnedBlob, uint32_t skinnedCount, uint32_t skinnedBytes,
                       const void* multiMapBlob, uint32_t multiMapCount, uint32_t multiMapBytes) {
         g_pgi.act.clear();
+        g_pgi.nearObj.clear();
         const float R = g_pgiNearAct;
-        if (!(R > 0.0f && g_pgiHiNear > 0.0f && g_pgiOn > 0.5f && pgiCtxOn())) { return; }
+        const bool  wantObj = g_pgiNearGrid > 0.0f;
+        if (!((R > 0.0f || wantObj) && g_pgiHiNear > 0.0f && g_pgiOn > 0.5f && pgiCtxOn())) { return; }
         auto push = [&](const float c[3], float r) {
             g_pgi.act.push_back(c[0]); g_pgi.act.push_back(c[1]); g_pgi.act.push_back(c[2]); g_pgi.act.push_back(r);
         };
@@ -70300,7 +70359,12 @@ namespace ForgeRender {
             if (slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
             if (items[i].casterFlags & IPC::kDrawPortalAny) { continue; }
             pgiActSphereWorld(items[i].world, g_meshes[slot], c, r);
-            if (pgiActNear(c, r, R)) { push(c, r); }
+            if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
+            // The near grid's candidates: what can reflect, small enough to have a side, near the camera.
+            if (wantObj && r <= 256.0f && pbrParamSlotFor(items[i].paramTexIndex) != 0u && pgiActNear(c, r, 512.0f)) {
+                const float* w = items[i].world;
+                g_pgi.nearObj.push_back({ { c[0], c[1], c[2] }, r, { w[12], w[13], w[14] }, 0.0f });
+            }
         }
         if (skinnedBlob && skinnedCount && skinnedBytes) {
             const uint8_t* sp   = (const uint8_t*)skinnedBlob;
@@ -70316,7 +70380,7 @@ namespace ForgeRender {
                 if (slot >= g_meshHigh || !g_meshes[slot].valid || !g_meshes[slot].skinned) { continue; }
                 const uint32_t bones = (item.numBones < kMaxBonesPerPart) ? item.numBones : kMaxBonesPerPart;
                 pgiActSphereSkin(palette, bones, c, r);
-                if (pgiActNear(c, r, R)) { push(c, r); }
+                if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
             }
         }
         if (multiMapBlob && multiMapCount && multiMapBytes) {
@@ -70329,9 +70393,97 @@ namespace ForgeRender {
                 const uint32_t slot = it.slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid || !g_meshes[slot].multimap) { continue; }
                 pgiActSphereWorld(it.world, g_meshes[slot], c, r);
-                if (pgiActNear(c, r, R)) { push(c, r); }
+                if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
             }
         }
+    }
+
+    // The player's chest, absolute: from the wire (exteriors); else the small near content nearest the camera.
+    // false = nothing to go on.
+    bool pgiPlayerChest(float out[3]) {
+        if (g_playerCrush[3] > 0.0f) {
+            out[0] = g_playerCrush[0]; out[1] = g_playerCrush[1]; out[2] = g_playerCrush[2] + 64.0f;
+            return true;
+        }
+        float best = 1e30f;
+        for (size_t a = 0; a + 3 < g_pgi.act.size(); a += 4) {
+            const float* s = &g_pgi.act[a];
+            const float  l = s[0] * s[0] + s[1] * s[1] + s[2] * s[2];
+            if (s[3] <= 128.0f && l < best) {
+                best = l;
+                out[0] = s[0] + g_eyeAbsShadow[0]; out[1] = s[1] + g_eyeAbsShadow[1]; out[2] = s[2] + g_eyeAbsShadow[2];
+            }
+        }
+        return best < 1e30f;
+    }
+
+    inline bool pgiNearSamePoint(const float* a, const float* b) {
+        return std::fabs(a[0] - b[0]) < 1.0f && std::fabs(a[1] - b[1]) < 1.0f && std::fabs(a[2] - b[2]) < 1.0f;
+    }
+    inline bool pgiNearIsBad(const float* p) {
+        for (uint32_t i = 0; i < g_pgi.nearBadN; ++i) { if (pgiNearSamePoint(g_pgi.nearBad[i], p)) { return true; } }
+        return false;
+    }
+
+    // THE NEAR GRID (knob pgiNearGrid): the points the holds should stand on, best first, at most maxT. Nothing is
+    // stored per point: X and Y snap to the grid, Z to 32 u. Each candidate object, nearest the camera first, gives the
+    // point on its surface toward the player: c + normalize(player - c) * (r + 32). Not its centre: that is inside solid,
+    // and any point past it films the player from behind it. A point too close to the player, or found inside geometry,
+    // gives way to the nearest of its 8 neighbours. Last, the point at the camera: a floor or a wall has no candidate
+    // and still wants a probe. An object a hold already stands for ranks 64 u nearer, so two at a like distance do
+    // not trade holds; the nearest object always has one, since only it can read its cube (pgiNearO).
+    struct PgiNearTarget { float p[3]; float c[3]; float r; float o[3]; };
+    uint32_t pgiNearTargets(PgiNearTarget* out, uint32_t maxT) {
+        const float S = std::max(8.0f, g_pgiNearGrid), clear = std::max(0.0f, g_pgiNearClear);
+        float pl[3] = {};
+        const bool havePl = pgiPlayerChest(pl);
+        uint32_t n = 0;
+        auto add = [&](const float* q, const float* c, float r, const float* org) {
+            const float bx = std::round(q[0] / S) * S, by = std::round(q[1] / S) * S, bz = std::round(q[2] / 32.0f) * 32.0f;
+            float best = 1e30f, p[3] = {};
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const float t[3] = { bx + (float)dx * S, by + (float)dy * S, bz };
+                    if (pgiNearIsBad(t)) { continue; }
+                    if (havePl) {
+                        const float lx = t[0] - pl[0], ly = t[1] - pl[1], lz = t[2] - pl[2];
+                        if (lx * lx + ly * ly + lz * lz < clear * clear) { continue; }
+                    }
+                    const float qx = t[0] - q[0], qy = t[1] - q[1], qz = t[2] - q[2];
+                    const float d2 = qx * qx + qy * qy + qz * qz;
+                    if (d2 < best) { best = d2; std::copy(t, t + 3, p); }
+                }
+            }
+            if (best >= 1e30f) { return; }
+            for (uint32_t i = 0; i < n; ++i) { if (pgiNearSamePoint(out[i].p, p)) { return; } }
+            PgiNearTarget& o = out[n++];
+            std::copy(p, p + 3, o.p);
+            std::copy(c, c + 3, o.c);
+            std::copy(org, org + 3, o.o);
+            o.r = r;
+        };
+        const float* eye = g_eyeAbsShadow;
+        for (Pgi::NearObj& o : g_pgi.nearObj) {
+            const float abs[3] = { o.o[0] + eye[0], o.o[1] + eye[1], o.o[2] + eye[2] };
+            bool held = false;
+            for (const auto& np : g_pgi.nearP) { held = held || (np.slot >= 0 && np.objR > 0.0f && pgiNearSamePoint(np.objO, abs)); }
+            o.rank = std::sqrt(o.c[0] * o.c[0] + o.c[1] * o.c[1] + o.c[2] * o.c[2]) - (held ? 64.0f : 0.0f);
+        }
+        std::sort(g_pgi.nearObj.begin(), g_pgi.nearObj.end(), [](const Pgi::NearObj& a, const Pgi::NearObj& b) { return a.rank < b.rank; });
+        const float* toward = havePl ? pl : eye;
+        for (const Pgi::NearObj& o : g_pgi.nearObj) {
+            if (n >= maxT) { break; }
+            const float c[3] = { o.c[0] + eye[0], o.c[1] + eye[1], o.c[2] + eye[2] };
+            float v[3] = { toward[0] - c[0], toward[1] - c[1], toward[2] - c[2] };
+            const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (len < 1.0f) { v[0] = v[1] = 0.0f; v[2] = 1.0f; } else { v[0] /= len; v[1] /= len; v[2] /= len; }
+            const float out1 = o.r + 32.0f;
+            const float q[3] = { c[0] + v[0] * out1, c[1] + v[1] * out1, c[2] + v[2] * out1 };
+            const float org[3] = { o.o[0] + eye[0], o.o[1] + eye[1], o.o[2] + eye[2] };
+            add(q, c, o.r, org);
+        }
+        if (n < maxT) { add(eye, eye, 0.0f, eye); }
+        return n;
     }
 
     void pgiSchedule(const float* fcbvR, bool capOk) {
@@ -70421,6 +70573,7 @@ namespace ForgeRender {
                 g_pgi.ballMode = bm;
                 for (auto& np : g_pgi.nearP) { np.slot = -1; np.cube = -1; np.pend = np.hiFaces = 0; }
                 for (auto& nc : g_pgi.nearC) { nc.built = false; nc.fade = 0.0f; nc.owner = nc.from = nc.succ = -1; nc.slot = -1; }
+                g_pgi.nearBadN = g_pgi.nearBadAt = 0;
                 g_pgi.pool.clear();
                 for (int& s : g_pgi.slotOwner) { s = -1; }
                 for (bool& c : g_pgi.slotClear) { c = true; }
@@ -70477,7 +70630,7 @@ namespace ForgeRender {
             };
             constexpr int kB = 4;   // the field now, by age: < 1 s, 1-4, 4-16, older
             double binL[kB] = {}, binF[kB] = {}; uint32_t binN[kB] = {};
-            for (uint32_t p = 0; p < kPgiWorldSlot; ++p) {
+            for (uint32_t p = 0; p < kPgiPoolSlots; ++p) {
                 const int bi = g_pgi.slotOwner[p];
                 if (bi < 0 || bi >= (int)g_pgi.pool.size()) { continue; }
                 Tr& t = s_tr[p];
@@ -70562,7 +70715,7 @@ namespace ForgeRender {
         if (g_pgi.ballMode && g_pgi.moveRb && g_pgi.moveRb->pCpuMappedAddress && g_pgi.moveN[g_readSlot % kFrameSlots]) {
             g_pgi.moveN[g_readSlot % kFrameSlots] = false;
             const float* r = (const float*)((const uint8_t*)g_pgi.moveRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiMoveLane);
-            for (uint32_t k = 0; k < kPgiWorldSlot; ++k) {
+            for (uint32_t k = 0; k < kPgiPoolSlots; ++k) {
                 const int bi = g_pgi.slotOwner[k];
                 if (bi < 0 || bi >= (int)g_pgi.pool.size()) { continue; }
                 PgiBall& b = g_pgi.pool[bi];
@@ -70595,6 +70748,16 @@ namespace ForgeRender {
                 } else if (!b.rej) {
                     b.rej = true;
                     ++g_pgi.nudgeGaveUp;
+                }
+            }
+            // The near grid's points never move: one inside geometry goes on the blacklist, and its hold takes a neighbour.
+            for (const auto& np : g_pgi.nearP) {
+                if (np.slot < (int)kPgiPoolSlots) { continue; }
+                const float* e1 = r + 8u * (uint32_t)np.slot + 4u;
+                if (e1[3] > 0.5f && e1[3] < 1.5f && pgiNearSamePoint(e1, np.p) && !pgiNearIsBad(np.p)) {
+                    std::copy(np.p, np.p + 3, g_pgi.nearBad[g_pgi.nearBadAt]);
+                    g_pgi.nearBadAt = (g_pgi.nearBadAt + 1u) % 16u;
+                    g_pgi.nearBadN  = std::min(g_pgi.nearBadN + 1u, 16u);
                 }
             }
         }
@@ -70665,7 +70828,7 @@ namespace ForgeRender {
             // turns new balls away instead of evicting by camera distance.
             const bool sight = !g_dlExterior && g_pgiSight > 0.5f;
             const bool hold  = !g_dlExterior;
-            const size_t cap = (size_t)std::clamp(g_pgiPool, 16.0f, g_pgi.ballMode ? (float)kPgiWorldSlot : (float)kPgiPoolCap);
+            const size_t cap = (size_t)std::clamp(g_pgiPool, 16.0f, g_pgi.ballMode ? (float)kPgiPoolSlots : (float)kPgiPoolCap);
             // FINE CASCADE (knob pgiFine): a ball born within pgiFineReach of the camera merges only within
             // pgiFineR0, and is FINE (retired below once the camera leaves it). Indoors the coarse probes
             // keep to cap - pgiFineMax, so the fine ones always find room and never starve the coarse.
@@ -70686,7 +70849,7 @@ namespace ForgeRender {
                 const float rad = fine ? std::max(8.0f, g_pgiFineR0) : std::min(pgiPoolR0() + pgiPoolRk() * d, 2048.0f);
                 // The probe the GPU found SEEING this ball (slot + 1), if it still owns that slot.
                 const int seenSlot = (int)(e0[7] + 0.5f) - 1;
-                const int seenK = (seenSlot >= 0 && seenSlot < (int)kPgiWorldSlot) ? g_pgi.slotOwner[seenSlot] : -1;
+                const int seenK = (seenSlot >= 0 && seenSlot < (int)kPgiPoolSlots) ? g_pgi.slotOwner[seenSlot] : -1;
                 const int cx0 = (int)std::floor((e0[0] - rad) / kCell), cx1 = (int)std::floor((e0[0] + rad) / kCell);
                 const int cy0 = (int)std::floor((e0[1] - rad) / kCell), cy1 = (int)std::floor((e0[1] + rad) / kCell);
                 int hit = -1;
@@ -70815,8 +70978,8 @@ namespace ForgeRender {
             for (int k = 0; k < (int)g_pgi.pool.size(); ++k) {
                 PgiBall& b = g_pgi.pool[k];
                 if (b.slot >= 0) { continue; }
-                while (freeS < (int)kPgiWorldSlot && g_pgi.slotOwner[freeS] >= 0) { ++freeS; }
-                if (freeS >= (int)kPgiWorldSlot) { break; }
+                while (freeS < (int)kPgiPoolSlots && g_pgi.slotOwner[freeS] >= 0) { ++freeS; }
+                if (freeS >= (int)kPgiPoolSlots) { break; }
                 b.slot = freeS; b.faces = 0; b.done = false; b.trans = 0.0f;
                 g_pgi.slotOwner[freeS] = k;
                 g_pgi.slotClear[freeS] = true;
@@ -70888,14 +71051,22 @@ namespace ForgeRender {
         // probe stays held while it is still among the nearest kPgiNear + 1 (no churn at a midpoint); a freed
         // hold takes the nearest one not already held. A new hold — or a held probe the relight nudged — is
         // re-shot at peek resolution (pend = all six faces); its old cube stays out of use until rebuilt.
+        // THE NEAR GRID (knob pgiNearGrid > 0): the same holds over pgiNearTargets' points (its rank is the hysteresis),
+        // each in the reserved slot of its cube, instead of the pool's probes.
         if (g_pgi.ballMode && g_pgiHiNear > 0.0f) {
             // N holds (knob pgiNearN), kept while among the nearest N + 1.
             const uint32_t nHold = (uint32_t)std::clamp((int)std::lround(g_pgiNearN), 1, (int)kPgiNear);
             const uint32_t kTop = nHold + 1u;
+            const bool gridOn = g_pgiNearGrid > 0.0f;
+            if (gridOn != g_pgi.nearGridOn) {   // the slots mean something else now: start the holds over
+                g_pgi.nearGridOn = gridOn;
+                for (auto& np : g_pgi.nearP) { np.slot = -1; np.cube = -1; np.pend = np.hiFaces = 0; }
+                for (auto& nc : g_pgi.nearC) { nc.built = false; nc.fade = 0.0f; nc.owner = nc.from = nc.succ = -1; nc.slot = -1; }
+            }
             int   top[kPgiNear + 1u];
             float topD[kPgiNear + 1u];
             for (uint32_t t = 0; t < kTop; ++t) { top[t] = -1; topD[t] = 1e30f; }
-            for (int k = 0; k < (int)g_pgi.pool.size(); ++k) {
+            for (int k = 0; !gridOn && k < (int)g_pgi.pool.size(); ++k) {
                 const PgiBall& b = g_pgi.pool[k];
                 if (b.slot < 0 || b.faces != 0x3Fu) { continue; }
                 const float dx = b.p[0] - ex, dy = b.p[1] - ey, dz = b.p[2] - g_pgi.eyeZ;
@@ -70933,6 +71104,12 @@ namespace ForgeRender {
                 }
                 np.cube = -1;
             };
+            PgiNearTarget tgt[kPgiNear + 1u];
+            const uint32_t nTgt = gridOn ? pgiNearTargets(tgt, nHold) : 0u;
+            auto heldAt = [&](const float* p) {
+                for (const auto& np : g_pgi.nearP) { if (np.slot >= 0 && pgiNearSamePoint(np.p, p)) { return true; } }
+                return false;
+            };
             for (uint32_t j = 0; j < kPgiNear; ++j) {
                 auto& np = g_pgi.nearP[j];
                 // A hold past pgiNearN lets go (its cube fades out as an orphan with no successor).
@@ -70942,6 +71119,43 @@ namespace ForgeRender {
                         release(j, false);
                         if (c >= 0) { g_pgi.nearC[c].from = -1; }   // no successor will come: fade now
                         np.slot = -1; np.pend = np.hiFaces = 0;
+                    }
+                    continue;
+                }
+                if (gridOn) {
+                    // Held while among the targets. A hold that leaves its point keeps showing its old cube (an orphan,
+                    // with its own slot) until the next one is built; none free = it waits for one.
+                    if (np.slot >= 0) {
+                        int at = -1;
+                        for (uint32_t t = 0; t < nTgt && at < 0; ++t) { if (pgiNearSamePoint(tgt[t].p, np.p)) { at = (int)t; } }
+                        if (at >= 0) {
+                            // Its point now stands for another object: the faces left the old one out. They refresh in
+                            // place; the camera's point (r 0) follows the eye and leaves nothing out.
+                            if ((tgt[at].r > 0.0f || np.objR > 0.0f) && !pgiNearSamePoint(tgt[at].c, np.objC)) { np.pend = 0x3Fu; }
+                            std::copy(tgt[at].c, tgt[at].c + 3, np.objC);
+                            std::copy(tgt[at].o, tgt[at].o + 3, np.objO);
+                            np.objR = tgt[at].r;
+                        } else {
+                            release(j, false);
+                            np.slot = -1; np.pend = np.hiFaces = 0;
+                        }
+                    }
+                    for (uint32_t t = 0; t < nTgt && np.slot < 0; ++t) {
+                        if (heldAt(tgt[t].p)) { continue; }
+                        const int c = freeCube();
+                        if (c < 0) { break; }
+                        auto& nc = g_pgi.nearC[c];
+                        nc.owner = (int)j; nc.built = false; nc.fade = 0.0f; nc.from = nc.succ = -1;
+                        nc.slot = (int)kPgiPoolSlots + c;
+                        np.cube = c;
+                        np.slot = nc.slot;
+                        g_pgi.slotClear[np.slot] = true;
+                        std::copy(tgt[t].p, tgt[t].p + 3, np.p);
+                        std::copy(tgt[t].c, tgt[t].c + 3, np.objC);
+                        std::copy(tgt[t].o, tgt[t].o + 3, np.objO);
+                        np.objR = tgt[t].r;
+                        np.pend = 0x3Fu; np.hiFaces = 0; ++np.shots;
+                        for (auto& o : g_pgi.nearC) { if (o.owner < 0 && o.from == (int)j && o.succ < 0) { o.succ = c; } }
                     }
                     continue;
                 }
@@ -70984,7 +71198,7 @@ namespace ForgeRender {
                     nc.orphanT += ndt;
                     const bool succUp   = nc.succ >= 0 && g_pgi.nearC[nc.succ].built;
                     const bool succGone = nc.succ >= 0 && g_pgi.nearC[nc.succ].owner < 0;
-                    const bool slotGone = nc.slot < 0 || g_pgi.slotOwner[nc.slot] < 0;
+                    const bool slotGone = nc.slot < 0 || !pgiNearSlotLive(nc.slot);
                     if (succUp || succGone || slotGone || nc.from < 0 || nc.orphanT > 4.0f) { nc.fade = std::max(0.0f, nc.fade - rate); }
                     if (nc.fade <= 0.0f) { nc.built = false; nc.from = nc.succ = -1; }
                 }
@@ -71194,6 +71408,7 @@ namespace ForgeRender {
                 g_pgiCapF.pos[0] = np.p[0]; g_pgiCapF.pos[1] = np.p[1]; g_pgiCapF.pos[2] = np.p[2];
                 g_pgiCapF.face = face; g_pgiCapF.dbg = 64.0f; g_pgiCapF.dbgTerrain = true;
                 g_pgiCapF.res = g_pgi.nearRes;   // peek resolution: the cube's mip 0 a 2x2 box of it
+                if (g_pgi.nearGridOn) { std::copy(np.objC, np.objC + 3, g_pgiCapF.skip); g_pgiCapF.skip[3] = np.objR; }
                 return;
             }
         }
@@ -71223,6 +71438,7 @@ namespace ForgeRender {
                 g_pgiCapF.face = bf; g_pgiCapF.dbg = 64.0f; g_pgiCapF.dbgTerrain = true;
                 g_pgiCapF.res = g_pgi.nearRes;
                 g_pgiCapF.actOnly = true;
+                if (g_pgi.nearGridOn) { std::copy(np.objC, np.objC + 3, g_pgiCapF.skip); g_pgiCapF.skip[3] = np.objR; }
                 return;
             }
         }
@@ -71333,7 +71549,7 @@ namespace ForgeRender {
         // near-content shot (actOnly) — merged over that static face into the raw row, nearest hit wins, and
         // the G-buffer tile left alone: the player and the NPCs stay out of the GI.
         const bool nearAct = g_pgi.capNear >= 0 && g_capFace.actOnly;
-        P->place   = float4(g_pgi.capNear < 0 ? 0.0f : nearAct ? 2.0f : 1.0f,
+        P->place   = float4(g_pgi.capNear < 0 ? 0.0f : nearAct ? (g_pgiNearLayer > 0.5f ? 3.0f : 2.0f) : 1.0f,
                             (float)pgiNearStaticY((uint32_t)std::max(0, g_pgi.capNear)), 0.0f, 0.0f);
         if (g_pgi.peekThis) { pgiPeekState(false); g_pgi.peekMask[pr] |= (uint8_t)(1u << f); }
         if (worldHi) { pgiPeekState(false); g_pgi.worldHiFaces |= (uint8_t)(1u << f); g_pgi.worldHiNew = true; }
@@ -71363,7 +71579,7 @@ namespace ForgeRender {
                 ++np.actShots;
                 np.actPend &= (uint8_t)~(1u << f);
                 np.actAge[f] = 0;
-                np.layFaces = (uint8_t)((np.layFaces & ~(1u << f)) | (np.actHad & (1u << f)));
+                np.layFaces |= (uint8_t)(1u << f);
             } else {         // a static shot: the face's near content (if any) goes back over it next
                 np.pend &= (uint8_t)~(1u << f);
                 np.layFaces &= (uint8_t)~(1u << f);
@@ -71502,6 +71718,18 @@ namespace ForgeRender {
                         b.trans = std::max(0.0f, b.trans - dt);
                         state = (tr ? 2.0f : 1.0f) + (float)b.faces / 128.0f;
                         if (b.done) { ++complete; }
+                    }
+                }
+                // THE NEAR GRID's slots: a cube's hold while its faces land, then an orphan's own probe (state 5:
+                // relit every frame and written outright, outside the splat, pgi.comp.fsl).
+                if (p >= kPgiPoolSlots && p < kPgiWorldSlot) {
+                    const auto& nc = g_pgi.nearC[p - kPgiPoolSlots];
+                    const auto* np = (nc.owner >= 0) ? &g_pgi.nearP[nc.owner] : nullptr;
+                    const uint32_t f = (np && np->slot == (int)p) ? np->hiFaces : (!np && nc.built && nc.slot == (int)p) ? 0x3Fu : 0u;
+                    if (f) {
+                        const float* q = np ? np->p : nc.p;
+                        pos[0] = q[0]; pos[1] = q[1]; pos[2] = q[2];
+                        state = 5.0f + (float)f / 128.0f;
                     }
                 }
                 if (p == kPgiWorldSlot && g_pgi.worldFaces) {   // the world probe: always easing (state 4)
@@ -71696,8 +71924,8 @@ namespace ForgeRender {
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &ub, 0, nullptr);
                 pgiPeekState(false);
                 const uint32_t R = g_pgi.nearRes;
-                {
-                    PgiParams* Q = (PgiParams*)fbw(g_pgi.cbv[kPgiNearLitInst + j]);
+                auto relight = [&](uint32_t inst, uint32_t inY, uint32_t outY, uint32_t fs) {
+                    PgiParams* Q = (PgiParams*)fbw(g_pgi.cbv[inst]);
                     std::memset(Q, 0, sizeof(PgiParams));
                     Q->emis    = pgiEmisLane();
                     Q->ambCol  = float4(fcbvR[24], fcbvR[25], fcbvR[26], pgiPointGain());
@@ -71706,13 +71934,21 @@ namespace ForgeRender {
                     Q->sunCol  = float4(fcbvR[20], fcbvR[21], fcbvR[22], 0.0f);
                     Q->grid    = float4(g_pgi.spacing, (float)kPgiG, 0.0f, 1.0f);
                     Q->capPos  = float4(np.p[0], np.p[1], np.p[2], 0.0f);
-                    Q->capTile = float4(0.0f, (float)pgiNearRawY(j), (float)R, 1.0f);   // y = its raw row (px), w = 1: world mode
-                    Q->place   = float4((float)np.slot, 0.0f, (float)np.hiFaces, (float)faces);   // w: relight only these
+                    Q->capTile = float4(0.0f, (float)inY, (float)R, 1.0f);   // y = the row it reads (px), w = 1: world mode
+                    Q->capMisc = float4(0.0f, 0.0f, 0.0f, (float)outY);      // w = the row it writes (px), 0 = the one below
+                    Q->place   = float4((float)np.slot, 0.0f, (float)np.hiFaces, (float)fs);   // w: relight only these
                     const bool skyLiveN = (g_pgiSkyLive > 0.5f || g_pgi.skyStale) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
                     Q->skyLive = float4(skyLiveN ? 1.0f : 0.0f, g_skyPhys.sceneScale, g_skyPhys.cameraRadiusM, 0.0f);
                     cmdBindPipeline(cmd, g_pgi.pPeekLit);
-                    cmdBindDescriptorSet(cmd, kPgiNearLitInst + j, g_pgi.set);
+                    cmdBindDescriptorSet(cmd, inst, g_pgi.set);
                     cmdDispatch(cmd, (6u * R + 7u) / 8u, (R + 7u) / 8u, 1);
+                };
+                relight(kPgiNearLitInst + j, pgiNearRawY(j), 0u, faces);
+                // The content layer: what stands BEHIND the content, relit from the static row. Only a face that holds
+                // content reads it, and the merged row above has none of it.
+                const bool layerOn = g_pgiNearLayer > 0.5f;
+                if (layerOn && (faces & np.layFaces)) {
+                    relight(kPgiNearStatInst + j, pgiNearStaticY(j), pgiNearStatLitY(j), faces & np.layFaces);
                 }
                 TextureBarrier pb = {};
                 pb.pTexture = g_pgi.peek; pb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; pb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -71737,30 +71973,21 @@ namespace ForgeRender {
                     // y = the cube's slot in the array (slices 6c .. 6c + 5).
                     // z = the world probe's atlas face side: its lit row's sky replaces this cube's (knob pgiNearSkyW).
                     const float skyWRes = (g_pgiNearSkyW > 0.5f && g_pgi.cubeBuilt) ? (float)g_pgi.peekRes : 0.0f;
-                    // w = 1: near content goes to its own layer (knob pgiNearLayer).
-                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, skyWRes, g_pgiNearLayer > 0.5f ? 1.0f : 0.0f);
+                    // w = the static lit row (px): near content goes to its own layer (knob pgiNearLayer); 0 = merged.
+                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, skyWRes, layerOn ? (float)pgiNearStatLitY(j) : 0.0f);
                     Q->place   = float4(laneA[0], laneA[1], laneA[2], laneA[3]);   // pgi.comp pgiCubeFaceLane
-                    Q->terrain = float4(laneA[4], laneA[5], 0.0f, 0.0f);
+                    Q->terrain = float4(laneA[4], laneA[5], layerOn ? (float)np.layFaces : 0.0f, 0.0f);
                     cmdBindPipeline(cmd, (k == 0u) ? g_pgi.pCube : g_pgi.pCubeMip);
                     cmdBindDescriptorSet(cmd, inst, g_pgi.set);
                     cmdDispatch(cmd, (n + 7u) / 8u, (n + 7u) / 8u, 6);
                     for (TextureBarrier& b : cb) { b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b.mNewState = RESOURCE_STATE_UNORDERED_ACCESS; }
                     cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr);   // mip k is mip k + 1's input
                 }
-                // The content layer's holes, coarsest first (pgi.comp.fsl PGI_CUBEFILL). Instance k holds mip k as Out and
-                // mip k - 1 as In, and its CBV (written above, the same faces and slices) stays good for a second use.
-                if (g_pgiNearLayer > 0.5f) {
-                    for (uint32_t k = kPgiCubeMips - 1u; k > 0u; --k) {
-                        const uint32_t n = 2u * std::max(1u, kPgiCubeRes >> k);
-                        cmdBindPipeline(cmd, g_pgi.pCubeFill);
-                        cmdBindDescriptorSet(cmd, kPgiNearMipInst + (uint32_t)np.cube * kPgiCubeMips + k, g_pgi.set);
-                        cmdDispatch(cmd, (n + 7u) / 8u, (n + 7u) / 8u, 6);
-                        cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr);
-                    }
-                }
                 nc.built = true;
                 nc.p[0] = np.p[0]; nc.p[1] = np.p[1]; nc.p[2] = np.p[2];   // where THIS cube was shot from
                 nc.slot = np.slot;
+                std::copy(np.objO, np.objO + 3, nc.objO);
+                nc.objR = np.objR;
                 // What the receivers need of the layer travels with the cube: an orphan keeps showing it, frozen.
                 // 128 u floors the range: a shot's content can outlive the frame's list by a moment.
                 nc.layFaces = (uint8_t)((nc.layFaces & ~faces) | (np.layFaces & faces));
@@ -72107,14 +72334,28 @@ namespace ForgeRender {
                              (unsigned)g_pgi.worldHiFaces, g_pgi.cubeBuilds,
                              (g_pgi.cubeBuilt && g_pgi.cubeInSR) ? "LIVE" : "not built");
                 if (g_pgiHiNear > 0.0f) {   // H2
-                    // Per hold: slot, faces, pending, cube c (L = live, - = not built), builds; * = carries the content.
-                    char nb[640]; int nn = 0; uint32_t live = 0, actShots = 0;
-                    for (uint32_t j = 0; j < kPgiNear && nn < 600; ++j) {
+                    // Per hold: slot, faces, pending, cube c (L = live, - = not built), builds, and its distance from the
+                    // eye (d), and the height above it (z): how close it stands to the body it films. * = carries the content.
+                    // The near grid adds the point, the object it stands for (r = its bound, r0 = the camera's point)
+                    // and its distance from the player's chest (pl).
+                    char nb[1280]; int nn = 0; uint32_t live = 0, actShots = 0;
+                    float chest[3] = {};
+                    const bool haveChest = pgiPlayerChest(chest);
+                    for (uint32_t j = 0; j < kPgiNear && nn < 1140; ++j) {
                         const auto& h = g_pgi.nearP[j];
                         const bool hl = h.cube >= 0 && g_pgi.nearC[h.cube].built;
                         live += hl ? 1u : 0u; actShots += h.actShots;
-                        nn += std::snprintf(nb + nn, sizeof(nb) - nn, " | %u%s s%d f%02x p%02x c%d%s b%u", j, h.actOn ? "*" : "",
-                                            h.slot, (unsigned)h.hiFaces, (unsigned)h.pend, h.cube, hl ? "L" : "-", h.builds);
+                        const float hx = h.p[0] - g_pgi.eye[0], hy = h.p[1] - g_pgi.eye[1], hz = h.p[2] - g_pgi.eyeZ;
+                        nn += std::snprintf(nb + nn, sizeof(nb) - nn, " | %u%s s%d f%02x p%02x c%d%s b%u d%.0f z%.0f", j, h.actOn ? "*" : "",
+                                            h.slot, (unsigned)h.hiFaces, (unsigned)h.pend, h.cube, hl ? "L" : "-", h.builds,
+                                            (double)std::sqrt(hx * hx + hy * hy + hz * hz), (double)hz);
+                        if (g_pgi.nearGridOn && h.slot >= 0) {
+                            const float lx = h.p[0] - chest[0], ly = h.p[1] - chest[1], lz = h.p[2] - chest[2];
+                            nn += std::snprintf(nb + nn, sizeof(nb) - nn, " at (%.0f,%.0f,%.0f) obj (%.0f,%.0f,%.0f) r%.0f pl%.0f",
+                                                (double)h.p[0], (double)h.p[1], (double)h.p[2],
+                                                (double)h.objC[0], (double)h.objC[1], (double)h.objC[2], (double)h.objR,
+                                                haveChest ? (double)std::sqrt(lx * lx + ly * ly + lz * lz) : -1.0);
+                        }
                     }
                     uint32_t shown = 0;
                     for (const auto& c : g_pgi.nearC) { shown += (c.built && c.fade > 0.0f) ? 1u : 0u; }
@@ -72158,14 +72399,30 @@ namespace ForgeRender {
         for (uint32_t c = 0; c < kPgiNearCubes; ++c) {
             const auto& nc = g_pgi.nearC[c];
             const bool nOn = baseOn && nc.built && g_pgi.nearInSR && nc.fade > 0.0f
-                          && nc.slot >= 0 && g_pgi.slotOwner[nc.slot] >= 0;
+                          && nc.slot >= 0 && pgiNearSlotLive(nc.slot);
             float* lane = mp + kPgiNearCFloat + 4u * c;
             lane[0] = nc.p[0];
             lane[1] = nc.p[1];
             lane[2] = nc.p[2];
             lane[3] = nOn ? (float)nc.slot : -1.0f;
             mp[kPgiNearCFFloat + c] = nOn ? std::clamp(nc.fade, 0.0f, 1.0f) : 0.0f;
-            mp[kPgiNearLayFFloat + c] = (nOn && g_pgiNearLayer > 0.5f && nc.layFaces) ? nc.layR : 0.0f;
+            // pgiNearLayF: > 0 = the march's reach (pgiNearLayer 1), -1 = the plain card (2), 0 = no content.
+            mp[kPgiNearLayFFloat + c] = (nOn && g_pgiNearLayer > 0.5f && nc.layFaces) ? (g_pgiNearLayer > 1.5f ? -1.0f : nc.layR) : 0.0f;
+            // The near grid's readers: only the object inside its own bound; the camera's point, what is near it.
+            float* ol = mp + kPgiNearOFloat + 4u * c;
+            const bool ownObj = g_pgi.nearGridOn && nc.objR > 0.0f;
+            ol[0] = ownObj ? nc.objO[0] : 0.0f;
+            ol[1] = ownObj ? nc.objO[1] : 0.0f;
+            ol[2] = ownObj ? nc.objO[2] : 0.0f;
+            ol[3] = ownObj ? nc.objR : g_pgi.nearGridOn ? -std::max(1.0f, g_pgiNearCamReach) : 0.0f;
+        }
+        // The plain card's centre (pgiNearLayP): the player's chest, from the wire (exteriors); else the small content
+        // nearest the camera. w = 0: nothing to centre it on.
+        {
+            float chest[3] = {};
+            const bool haveChest = pgiPlayerChest(chest);
+            float* lp = mp + kPgiNearLayPFloat;
+            lp[0] = chest[0]; lp[1] = chest[1]; lp[2] = chest[2]; lp[3] = haveChest ? 1.0f : 0.0f;
         }
         // FINE CASCADE (shadowparams.h.fsl pgiFine0/1; skyamb.h.fsl pgiVolIrradianceW): ON only once its
         // splat has written it, with the coarse window live.
@@ -72219,7 +72476,7 @@ namespace ForgeRender {
         mp[kPgiSpecFloat + 1] = cubeOn ? std::clamp(g_pgiHiRes, 0.0f, 1.0f) : 0.0f;
         mp[kPgiSpecFloat + 2] = std::clamp(g_pgiHiCut, 0.1f, 2.0f);   // past 1 = the cube keeps a share at roughness 1
         mp[kPgiSpecFloat + 3] = std::clamp(g_pgiHiNorm, 0.0f, 1.0f);   // skyamb.h.fsl PGI_CUBE_LASTMIP = kPgiCubeMips - 1
-        static_assert(kPgiCubeMips == 7u, "skyamb.h.fsl PGI_CUBE_LASTMIP is 6");
+        static_assert(kPgiCubeMips == 8u, "skyamb.h.fsl PGI_CUBE_LASTMIP is 7");
         // H2 NEAR PROBES (skyamb.h.fsl pgiNearOne) — pgiNearLanes, shared with SPECVIS's yardstick.
         pgiNearLanes(mp);
         mp[kPgiTraceFloat + 0] = std::clamp(std::floor(g_pgiNearTrace), 0.0f, 32.0f);   // pgiNearDir's march
@@ -72897,6 +73154,16 @@ namespace ForgeRender {
         // inline list below takes them (arena-resident or not, off-view or not); the groups and the
         // dynamic list are skipped. Portal members stay out: their draws are nothing but order.
         const bool keep = in.keepR > 0.0f;
+        // THE CONTENT LAYER's shot (layerVp = the viewport's side): bodies draw in the nearer half of the depth range
+        // (reverse-Z), so nothing else near can hide one from the probe and the sphere in front of the player does not
+        // leave a hole in the layer. The gather undoes the split. A viewport range moves test and write alike, so
+        // bodies still sort among themselves, and no frag here writes its own depth.
+        int depthHalf = -1;
+        auto setDepthHalf = [&](bool body) {
+            if (in.layerVp <= 0.0f || depthHalf == (body ? 1 : 0)) { return; }
+            depthHalf = body ? 1 : 0;
+            cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, in.layerVp, in.layerVp, body ? 0.5f : 0.0f, body ? 1.0f : 0.5f);
+        };
         static std::vector<uint32_t> s_keep;   // reused frame-to-frame
         s_keep.clear();
         if (keep) {
@@ -72904,7 +73171,11 @@ namespace ForgeRender {
                 const uint32_t slot = in.items[i].slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
                 if (in.items[i].casterFlags & IPC::kDrawPortalAny) { continue; }
-                if (pgiActKeepWorld(in.items[i].world, g_meshes[slot], in.keepR)) { s_keep.push_back(i); }
+                float c[3], r;
+                pgiActSphereWorld(in.items[i].world, g_meshes[slot], c, r);
+                if (!pgiActNear(c, r, in.keepR)) { continue; }
+                if (pgiCapSkips(c[0] + g_eyeAbsShadow[0], c[1] + g_eyeAbsShadow[1], c[2] + g_eyeAbsShadow[2], r)) { continue; }
+                s_keep.push_back(i);
             }
         }
 
@@ -73000,6 +73271,7 @@ namespace ForgeRender {
             uint32_t strides[2] = { vStride, iStride };
             cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
             cmdBindIndexBuffer(g_live.pCmd, meshIb, INDEX_TYPE_UINT16, 0);
+            setDepthHalf((in.items[i].casterFlags & (IPC::kDrawCasterLive | IPC::kDrawOffView)) != 0u);
             cmdDrawIndexedInstanced(g_live.pCmd, m.indexCount, firstIndex, 1, firstVertex, local);
             ++nearDrawn;
         }
@@ -73016,6 +73288,7 @@ namespace ForgeRender {
                 g_reflNearSwapWinding ? g_live.pFPSkinnedPipelineMirror : g_live.pFPSkinnedPipeline,
                 g_reflNearSwapWinding ? g_live.pFPSkinnedPipeline       : g_live.pFPSkinnedPipelineMirror,
             };
+            setDepthHalf(true);
             cmdBindPipeline(g_live.pCmd, skinPSO[0]);
             cmdBindDescriptorSet(g_live.pCmd, 0, *curMirror().setGeo);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
@@ -73191,10 +73464,12 @@ namespace ForgeRender {
                 uint32_t strides[2] = { (uint32_t)sizeof(IPC::GeomVertexWireMM), (uint32_t)(kMMInstU32 * sizeof(uint32_t)) };
                 cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                 cmdBindIndexBuffer(g_live.pCmd, mm.ib, INDEX_TYPE_UINT16, 0);
+                setDepthHalf((it.drawFlags & IPC::kMMDrawFlagOffView) != 0u);
                 cmdDrawIndexedInstanced(g_live.pCmd, mm.indexCount, 0, 1, 0, idx);   // firstInstance=idx
                 ++mmDrawn;
             }
         }
+        if (depthHalf >= 0) { cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, in.layerVp, in.layerVp, 0.0f, 1.0f); }
 
         g_lastReflNearDrawn = nearDrawn;
         g_lastReflSkinDrawn = skinDrawn;
