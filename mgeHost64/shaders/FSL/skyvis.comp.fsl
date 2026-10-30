@@ -132,7 +132,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         {
             float2 vc = svVisAt(p);
             o.x = vc.x;
-            o.z = vc.y;
+            // The reach fades too. It is a distance from the EYE, so from a high camera it crossed ground the maps
+            // still cover and the sky AO stepped to the march there; a redraw only eased the step in time (the seam
+            // at the crosshair, 6007 u up, user 2026-10-30, ibobalmorabrigthwline).
+            o.z = vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x);
             // DIAGNOSTIC (params2.w = k + 1): replace (vis, coverage) by map k's STORED depth at this
             // point's texel and the point's own REFERENCE depth (bias included), both reverse-Z map
             // units (x 2*depthHalf = world units, larger = nearer the sky). Read by terrain mode 30.

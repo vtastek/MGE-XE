@@ -1101,7 +1101,10 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         {
             float2 vc = svVisAt(p);
             o.x = vc.x;
-            o.z = vc.y;
+
+
+
+            o.z = vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x);
 
 
 

@@ -7093,6 +7093,7 @@ namespace {
     // that content moves in it, else every pgiActEvery frames while it is there. Never in the probe's G-buffer
     // tile, so the GI does not see it; nothing recursive (a capture draws albedo). 350 u ~ 5 m.
     float g_pgiNearAct    = 350.0f;
+    float g_pgiNearShare  = 4.0f;     // knob pgiNearShare: near shots' share of the captures while the pool has work, 1 in N (1 = always ahead of it)
     float g_pgiActEvery   = 8.0f;
     // knob pgiCapRefl (1 = on; 0 = off, the A/B): ONE level of recursion — in a probe-GI capture a PBR surface keeps
     // its diffuse share as albedo and reflects the world probe's cube, seen from the probe, as emission
@@ -7142,7 +7143,7 @@ namespace {
     // point is shot into another slot. Relit in state 5 (pgi.comp.fsl), so they stay out of the GI field.
     constexpr uint32_t kPgiPoolSlots = kPgiWorldSlot - kPgiNearCubes;
     float g_pgiWorld      = 1.0f;     // knob pgiWorld: its share in the old model (0 = the sky SH, A/B)
-    float g_pgiWorldLift  = 384.0f;   // knob pgiWorldLift: u above max(camera, the camera column's top)
+    float g_pgiWorldLift  = 384.0f;   // knob pgiWorldLift: u above the camera column's top
     float g_pgiWorldMove  = 1024.0f;  // knob pgiWorldMove: re-shot at the camera once this far from it (u)
     float g_pgiWorldEvery = 10.0f;    // knob pgiWorldEvery: and re-shot in place every N s (cells stream in; its sky is every probe's)
     float g_pgiWorldSkyStops = 0.5f;  // knob pgiWorldSkyStops: and re-shot once the sky's illuminance moved this many stops (0 = off)
@@ -26956,6 +26957,7 @@ namespace {
             { "pgiNearClear",        &g_pgiNearClear        },   // no hold this close to the player's chest (u)
             { "pgiNearCamReach",     &g_pgiNearCamReach     },   // an object reads the camera point's cube this close to it (u)
             { "pgiNearAct",          &g_pgiNearAct          },
+            { "pgiNearShare",        &g_pgiNearShare        },
             { "pgiActEvery",         &g_pgiActEvery         },
             { "pgiCapRefl",          &g_pgiCapRefl          },
             { "pgiCapReflNear",      &g_pgiCapReflNear      },
@@ -70990,15 +70992,18 @@ namespace ForgeRender {
                 g_pgi.slotClear[freeS] = true;
             }
         }
-        // THE WORLD PROBE's spot: above the camera and above the top of the camera's column (a tower, a
-        // canopy), so it sees the open sky and the land around. Re-shot there once the camera has moved
+        // THE WORLD PROBE's spot: above the top of the camera's column (a tower, a canopy), so it sees the open sky
+        // and the land around as the field's probes do: the same sky, the same skyline. Not above the camera: from a
+        // high eye it was an aerial view, far brighter to the side and below than the field it stands in for, and
+        // the ambient changed at the volume's edge and with altitude (user 2026-10-30, "they all see the same sky").
+        // Where the column is not built, the eye. Re-shot there once the camera has moved
         // pgiWorldMove from it, and every pgiWorldEvery s (cells stream in; its sky is every probe's); one face per capture, ahead of the pool.
         // Not indoors: an interior has no sky to show the probes, and its "column top" is not a thing.
         if (g_pgi.ballMode && g_dlExterior) {
             float top = g_pgi.eyeZ;
             const int cix = (int)std::floor(ex / S + 0.5f), ciy = (int)std::floor(ey / S + 0.5f);
             const PgiColumn& cc = g_pgi.col[wrap(ciy) * G + wrap(cix)];
-            if (cc.ix == cix && cc.iy == ciy && cc.zValid) { top = std::max(top, cc.z[1] - std::max(8.0f, g_pgiLift)); }
+            if (cc.ix == cix && cc.iy == ciy && cc.zValid) { top = cc.z[1] - std::max(8.0f, g_pgiLift); }
             const float tz = top + std::max(0.0f, g_pgiWorldLift);
             const double now = hostNowMs() * 1.0e-3;
             // LIGHT EVENT: the frame's own light (the pair as applied, sun x sin(elevation) + ambient, the
@@ -71387,11 +71392,20 @@ namespace ForgeRender {
                                                           : std::clamp((uint32_t)g_pgiCapRes / 8u * 8u, 8u, reflectSize());
             return;
         }
+        // THE FIELD COMES FIRST: while a pool probe misses a face, every near shot together takes one capture in
+        // pgiNearShare. The cubes are a luxury; at 1 in 2 or 3 in 4 the field filled at half speed or less and the
+        // ambient took 15 s to settle (user 2026-10-30, ibolanorethanregion: 22 probes per 300 captures, 47 without).
+        bool nearTurn = true;
+        if (g_pgi.ballMode && g_pgiHiNear > 0.0f && g_pgiNearShare > 1.0f) {
+            bool poolWork = false;
+            for (const PgiBall& b : g_pgi.pool) { if (b.slot >= 0 && b.faces != 0x3Fu) { poolWork = true; break; } }
+            if (poolWork) { nearTurn = (++g_pgi.actTurn % (uint32_t)g_pgiNearShare) == 0u; }
+        }
         // H2 NEAR PROBES (pgiHiNear): next, a held near probe's missing face at nearRes (the cube's side) — on a DRY frame
         // as well. The capture is its own slot's, so the gather
         // refreshes that probe's G-buffer tile too; the raw face also goes to its raw row (pgiNearRawY), and (H2-A) is
         // kept as the static face its near content merges over.
-        if (g_pgi.ballMode && g_pgiHiNear > 0.0f) {
+        if (g_pgi.ballMode && g_pgiHiNear > 0.0f && nearTurn) {
             // The hold NEAREST the camera first: its cube is the one most of the view reads.
             int jb = -1; float jd = 1e30f;
             for (uint32_t j = 0; j < kPgiNear; ++j) {
@@ -71420,10 +71434,8 @@ namespace ForgeRender {
         }
         // H2-A (pgiNearAct): then a held near probe's content face: a new cube's first content, then what moved, then
         // the idle refresh, the one waiting longest within each. Every idle face in a hold comes due together, so by age
-        // alone the face the player just moved in waited behind them. It shares the capture with the pool: every frame
-        // while no pool probe is missing a face, else 3 frames in 4 for what moved and every other one for the idle
-        // refresh; a new cube's first content does not wait. Peek resolution.
-        if (g_pgi.ballMode && g_pgiHiNear > 0.0f && g_pgiNearAct > 0.0f) {
+        // alone the face the player just moved in waited behind them. Peek resolution.
+        if (g_pgi.ballMode && g_pgiHiNear > 0.0f && g_pgiNearAct > 0.0f && nearTurn) {
             int bj = -1; uint32_t bf = 0, bAge = 0, bTier = 0;
             for (uint32_t j = 0; j < kPgiNear; ++j) {
                 const auto& np = g_pgi.nearP[j];
@@ -71434,11 +71446,7 @@ namespace ForgeRender {
                     if (bj < 0 || tier > bTier || (tier == bTier && np.actAge[f] > bAge)) { bj = (int)j; bf = f; bAge = np.actAge[f]; bTier = tier; }
                 }
             }
-            bool poolWork = false;
             if (bj >= 0) {
-                for (const PgiBall& b : g_pgi.pool) { if (b.slot >= 0 && b.faces != 0x3Fu) { poolWork = true; break; } }
-            }
-            if (bj >= 0 && (!poolWork || bTier == 2u || (++g_pgi.actTurn & (bTier ? 3u : 1u)) != 0u)) {
                 const auto& np = g_pgi.nearP[bj];
                 g_pgi.capSlot = (uint32_t)np.slot % (kPgiG * kPgiG); g_pgi.capLayer = (uint32_t)np.slot / (kPgiG * kPgiG);
                 g_pgi.capFace = bf; g_pgi.capBall = np.slot; g_pgi.capNear = bj;
@@ -72077,7 +72085,9 @@ namespace ForgeRender {
                     // 1500 u up re-centred it off the ground in one step: everything below fell back to the old
                     // model, with no cube, across a hard line ("is environment probe switching off?", user
                     // 2026-10-30, ibobalmoradiff1). A voxel under the lowest probe of the 4 x 4 columns around the
-                    // camera, as long as the eye itself stays two voxels inside the top. Near the ground: no effect.
+                    // camera, however high the eye: what a high camera looks at is the ground, and the eye winning
+                    // put the same line back past ~2700 u, then the whole view ("orange now, it pops", user
+                    // 2026-10-30, ibobalmoraorange). Near the ground: no effect.
                     const float iS = 1.0f / std::max(1.0f, g_pgi.spacing);
                     const int fxV = (int)std::floor(fcbvR[56] * iS + 0.5f), fyV = (int)std::floor(fcbvR[57] * iS + 0.5f);
                     float ground = 1.0e30f;
@@ -72089,8 +72099,7 @@ namespace ForgeRender {
                         }
                     }
                     if (ground < 1.0e29f) {
-                        const int gz = (int)std::floor(ground / vox) - 1, ez = (int)std::floor(fcbvR[58] / vox);
-                        g_pgi.volO[2] = std::min(g_pgi.volO[2], std::max(gz, ez - (int)kPgiVZ + 2));
+                        g_pgi.volO[2] = std::min(g_pgi.volO[2], (int)std::floor(ground / vox) - 1);
                     }
                 }
                 g_pgi.volVox = vox;

@@ -2845,7 +2845,8 @@ float4 pgiIrradiance(float3 N, float3 worldAbs, out float below)
     }
     return float4(max(E, f3(0.0f)), edge * saturate(conf) * vis);
 }
-#line 591 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 596 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+static float sPgiVolEdge = 1.0f;
 float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o, float base,
                     out float vis, out float3 lan, out float3 eIrr)
 {
@@ -2873,7 +2874,8 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     const float3 c = (worldAbs + bd * ((wq - 4.0f * vk) / invVox)) * invVox;
     const float3 r = c - o;
     const float3 e = min(r, float3(VX, VX, VZ) - r);
-    const float edge = saturate(min(min(e.x, e.y), e.z * 2.0f) - 1.0f);
+    const float edge = min(saturate((min(e.x, e.y) - 1.0f) / ((base < 0.5f) ?  4.0f  : 1.0f)), saturate(e.z * 2.0f - 1.0f));
+    if (base < 0.5f) { sPgiVolEdge = edge; }
     if (edge <= 0.0f) { return f4(0.0f); }
     const float2 uv = c.xy / VX;
     const float cz = c.z - 0.5f;
@@ -2932,7 +2934,7 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
     float3 eIrr;
     return pgiVolIrradianceW(N, worldAbs, vis, lan, f3(1.0f), eIrr);
 }
-#line 692 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 pgiSpecBands(float rough, float k)
 {
     const float a2 = max(rough * rough * rough * rough, 1.0e-4f);
@@ -2968,7 +2970,7 @@ float3 pgiWorldE(float3 N, float3 bw, out float valid)
     UNROLL for (int b = 0; b < 9; ++b) { E += float3(f[3 * b + 0], f[3 * b + 1], f[3 * b + 2]) * Y[b]; }
     return max(E, f3(0.0f));
 }
-#line 746 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 753 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float pgiCubeLod(float rough, float cut)
 {
     const float K = gShadowParams.pgiTrace.z;
@@ -3147,7 +3149,7 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
     }
     return false;
 }
-#line 937 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 944 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK, out(float) tHit)
 {
     dir = R;
@@ -3541,7 +3543,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under = gShadowParams.skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1345 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1352 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef = gShadowParams.skyAOGround.y;
@@ -3597,8 +3599,8 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 
         float pvis = 1.0f;
         float3 plan = f3(0.0f);
+        float3 eIrr = f3(0.0f);
         if (gShadowParams.pgiParams2.w > 0.5f) {
-            float3 eIrr;
             pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr);
 
 
@@ -3652,8 +3654,6 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
                 const float3 keepI = min(eIrr, plan);
                 eIrr = keepI + (eIrr - keepI) * (t * t);
             }
-
-            if (hiRough >= 0.0f && pg.a > 0.0f) { pg.rgb = pgiHiSpec(N, hiRough, pg.rgb, eIrr, worldPosRel + gFrameData.lodEye.xyz); }
         }
         else {
             pg = pgiIrradiance(N, worldPosRel + gFrameData.lodEye.xyz, below);
@@ -3664,11 +3664,9 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 
 
         if ((pgiFl & 1u) != 0u) {
-            const float sh = ((pgiFl & 2u) != 0u && pg.a > 0.0f) ? 1.0f : saturate(pg.a);
+            const float sh = ((pgiFl & 2u) != 0u && pg.a > 0.0f) ? sPgiVolEdge : saturate(pg.a);
             return float3(1.0f - sh, sh, 0.1f) * 1.5f;
         }
-        if (pg.a > 0.0f) {
-            float3 fp = pg.rgb * gShadowParams.pgiParams0.x;
 
 
 
@@ -3677,11 +3675,21 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 
 
 
-            if (pg.a >= 0.999f || (pgiFl & 2u) != 0u) { return fp; }
-            return lerp(gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel), fp, pg.a);
+        const float wF = (pg.a <= 0.0f) ? 0.0f : ((pgiFl & 2u) != 0u) ? sPgiVolEdge : pg.a;
+        float3 E = pg.rgb * gShadowParams.pgiParams0.x;
+        float3 Ei = eIrr * gShadowParams.pgiParams0.x;
+
+
+
+        if (wF < 0.999f) {
+            const float3 old = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
+            E = lerp(old, E, wF);
+            Ei = lerp(old, Ei, wF);
         }
 
 
+        if (hiRough >= 0.0f && gShadowParams.pgiParams2.w > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
+        return E;
     }
 
     return gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
@@ -3741,7 +3749,7 @@ float3 skyAmbSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbFactorAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 1547 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1560 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 
 float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
@@ -3749,7 +3757,7 @@ float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbientAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 1557 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1570 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/tonemap.h.fsl"

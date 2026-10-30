@@ -588,6 +588,12 @@ float4 pgiIrradiance(float3 N, float3 worldAbs, out float below)
 // needs (a separate loop, so E's own arithmetic is untouched and callers that drop it compile it away).
 // ONE WINDOW of the volume: invVox = 1 / its voxel size, o = its first voxel (absolute), base = its first
 // plane slice (0 coarse, 9 the fine cascade).
+// THE WINDOW'S SIDES fade over PGI_EDGE_VOX voxels to what stands past them, the old model on the world probe. Both
+// see the same sky and skyline, so this is a handover of low-frequency light, not a lookup past the window: a cut drew
+// a line through a row of spheres (user 2026-10-30, ibobalmoranearfardiff). Not the top and bottom: the ground stands
+// a voxel over the bottom on purpose (forgerender.cpp, after `centre(...)`).
+#define PGI_EDGE_VOX 4.0f
+static float sPgiVolEdge = 1.0f;   // the coarse window's fade at the last lookup: all that may hand over when severed
 float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o, float base,
                     out float vis, out float3 lan, out float3 eIrr)
 {
@@ -615,7 +621,8 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     const float3 c = (worldAbs + bd * ((wq - 4.0f * vk) / invVox)) * invVox;   // continuous voxel coordinate (centre = i + 0.5)
     const float3 r = c - o;                                // within the window: [0, dims)
     const float3 e = min(r, float3(VX, VX, VZ) - r);       // distance to the window's faces (voxels)
-    const float edge = saturate(min(min(e.x, e.y), e.z * 2.0f) - 1.0f);
+    const float edge = min(saturate((min(e.x, e.y) - 1.0f) / ((base < 0.5f) ? PGI_EDGE_VOX : 1.0f)), saturate(e.z * 2.0f - 1.0f));
+    if (base < 0.5f) { sPgiVolEdge = edge; }
     if (edge <= 0.0f) { return f4(0.0f); }
     const float2 uv = c.xy / VX;
     const float cz = c.z - 0.5f;
@@ -1397,8 +1404,8 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         // cannot see takes nothing from it, so no column / openness gating is needed.
         float pvis = 1.0f;
         float3 plan = f3(0.0f);
+        float3 eIrr = f3(0.0f);   // the same lookup as irradiance (pgiHiSpec's normalization; dropped elsewhere)
         if (gShadowParams.pgiParams2.w > 0.5f) {
-            float3 eIrr;   // the same lookup as irradiance (pgiHiSpec's normalization; dropped elsewhere)
             pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr);
             // The arms stand in the passage's open middle, where the probes do: they take the probes'
             // sky visibility through their own plane (the gate below then passes the probes' light
@@ -1452,8 +1459,6 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
                 const float3 keepI = min(eIrr, plan);   // the irradiance through the same gate
                 eIrr = keepI + (eIrr - keepI) * (t * t);
             }
-            // After the gates: the cube takes the energy the gated volume measured, not the probe's.
-            if (hiRough >= 0.0f && pg.a > 0.0f) { pg.rgb = pgiHiSpec(N, hiRough, pg.rgb, eIrr, worldPosRel + gFrameData.lodEye.xyz); }
         }
         else {
             pg = pgiIrradiance(N, worldPosRel + gFrameData.lodEye.xyz, below);
@@ -1464,24 +1469,32 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         // DEBUG (pgiDebug 2): the ambient becomes a tint of WHO lights this point — red the old model,
         // green the probe field, the blend between them by the field's confidence here.
         if ((pgiFl & 1u) != 0u) {
-            const float sh = ((pgiFl & 2u) != 0u && pg.a > 0.0f) ? 1.0f : saturate(pg.a);
+            const float sh = ((pgiFl & 2u) != 0u && pg.a > 0.0f) ? sPgiVolEdge : saturate(pg.a);
             return float3(1.0f - sh, sh, 0.1f) * 1.5f;
         }
-        if (pg.a > 0.0f) {
-            float3 fp = pg.rgb * gShadowParams.pgiParams0.x;
-            // NO FLOOR on the volume (user, 2026-10-14). It was clamped to the old model's constant
-            // floor as a stand-in for the lanterns' bounce, but that floor is a fraction of MW's ambCol,
-            // which does not follow the sky: at dusk the cap bound at half an ambient ~10x the real sky
-            // and lifted the probes 2.6x over the independent truth (iboebontowernearfar). The lanterns
-            // belong to point-light GI; the floor stays in the old model only.
-            // SEVERED: pg.rgb is already the probes' NORMALIZED irradiance (the splat weight divides out in
-            // pgiVolWindow); pg.a is only how much of it there is. Blending toward ambCol by it put MW's
-            // ambient back wherever a probe's reach thinned — it is the field alone.
-            if (pg.a >= 0.999f || (pgiFl & 2u) != 0u) { return fp; }
-            return lerp(gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel), fp, pg.a);
-        }
+        // NO FLOOR on the volume (user, 2026-10-14). It was clamped to the old model's constant
+        // floor as a stand-in for the lanterns' bounce, but that floor is a fraction of MW's ambCol,
+        // which does not follow the sky: at dusk the cap bound at half an ambient ~10x the real sky
+        // and lifted the probes 2.6x over the independent truth (iboebontowernearfar). The lanterns
+        // belong to point-light GI; the floor stays in the old model only.
+        // SEVERED: pg.rgb is already the probes' NORMALIZED irradiance (the splat weight divides out in
+        // pgiVolWindow); pg.a is only how much of it there is. Blending toward ambCol by it put MW's
+        // ambient back wherever a probe's reach thinned — it is the field alone, up to the window's edge.
+        const float wF = (pg.a <= 0.0f) ? 0.0f : ((pgiFl & 2u) != 0u) ? sPgiVolEdge : pg.a;
+        float3 E  = pg.rgb * gShadowParams.pgiParams0.x;
+        float3 Ei = eIrr * gShadowParams.pgiParams0.x;
         // Where NO probe reaches (past the window: the far land outdoors, terrain / statics through
-        // skyAmbFactorAOpW) the old model still answers — there it is the only light there is.
+        // skyAmbFactorAOpW) the old model still answers — there it is the only light there is. It is smooth
+        // and positive at R, so it is its own normalization.
+        if (wF < 0.999f) {
+            const float3 old = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
+            E  = lerp(old, E, wF);
+            Ei = lerp(old, Ei, wF);
+        }
+        // After the gates: the cube takes the energy the gated volume measured, not the probe's. Past the volume
+        // too: without it a mirror went matte at the window's edge. ONE call: this inlines whole, per site.
+        if (hiRough >= 0.0f && gShadowParams.pgiParams2.w > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
+        return E;
     }
 #endif
     return gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
