@@ -1343,7 +1343,11 @@ STRUCT(ShadowMaskParams)
 
     float4 pgiNearC[8];
     float4 pgiNearCF[2];
-#line 1148
+
+
+
+    float4 pgiNearLayF[2];
+#line 1152
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
@@ -1486,6 +1490,12 @@ STRUCT(PgiLightData)
 
 
         RWTex2DArray(uint4) gPgiGBuf2 :  register(u33,space2);
+
+
+        RWTex2DArray(float4) gPgiLayOut :  register(u34,space2);
+        RWTex2DArray(float4) gPgiLayIn :  register(u35,space2);
+        RWTex2DArray(float) gPgiLayDOut :  register(u36,space2);
+        RWTex2DArray(float) gPgiLayDIn :  register(u37,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1775,7 +1785,7 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 494 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1071 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1195 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
 
@@ -1830,7 +1840,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1140 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1264 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1850,7 +1860,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1297 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1865,14 +1875,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1282 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1406 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1293 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1417 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1896,7 +1906,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1319 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1443 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)

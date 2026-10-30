@@ -1557,7 +1557,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 }
 #endif   // PGI_SPLAT / PGI_BLAME
 
-#elif defined(PGI_CUBE) || defined(PGI_CUBEMIP)
+#elif defined(PGI_CUBE) || defined(PGI_CUBEMIP) || defined(PGI_CUBEFILL)
 // ─── HI-RES WORLD PROBE (knob pgiHiRes): the relit world faces -> a cube (opaque.srt.h gPgiWorldCube) ──
 // THE CUBE'S OWN FACE CONVENTION (the hardware's: +X -X +Y -Y +Z -Z, texel (u, v) down-right), not the
 // capture's (pgiFaceBasis): mip 0 maps each cube texel to a world DIRECTION and reads the capture face that
@@ -1589,7 +1589,11 @@ NUM_THREADS(8, 8, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
+#if defined(PGI_CUBEFILL)
+    const uint N = 2u * (uint)gPgiParams.capTile.z;   // the mip above this instance's: the one it fills
+#else
     const uint N = (uint)gPgiParams.capTile.z;   // this mip's side
+#endif
     const uint3 id = DispatchThreadID;
     if (id.x >= N || id.y >= N || id.z >= 6u) { return; }
     if (gPgiParams.capTile.w > 0.5f && pgiCubeFaceLane(id.z) < 0.0f) { return; }
@@ -1640,6 +1644,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         skyW  = vw.w <= 0.0f && vw.w > -1.5f;
         skyWc = vw.rgb;
     }
+    // THE CONTENT LAYER (knob pgiNearLayer, capMisc.w): a tap of the merged row nearer than the static row saw (or
+    // over its sky) is near content. It goes to gPgiLay / gPgiLayD (premultiplied colour + coverage, coverage x
+    // inverse distance) and stays OUT of the static colour, so the receivers can place the body at its own
+    // distance (skyamb.h.fsl pgiNearLayerHit) instead of on the background behind it. 1%: the rows are half floats,
+    // and a static texel reads back from the lit row as itself. Over the world probe's sky the static colour is
+    // still known; anywhere else the body leaves a hole, which PGI_CUBEFILL fills from the blurred mips.
+    const bool layer = nearCube && staticY > 0u && gPgiParams.capMisc.w > 0.5f;
+    float3 layC = f3(0.0f);
+    float  layA = 0.0f, layI = 0.0f;
     float3 acc = f3(0.0f);
     float  wa = 0.0f, ia = 0.0f, wi = 0.0f;
     UNROLL for (int j = 0; j < 2; ++j) {
@@ -1647,11 +1660,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2((int)R - 1, (int)R - 1));
             const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
             const float4 v = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)litY + q.y));
-            if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
+            float sd = 0.0f;
             if (staticY > 0u) {
-                const float sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
+                sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
                 if (sd > -1.5f) { ia += w * ((sd > 0.0f) ? 1.0f / sd : 0.0f); wi += w; }
             } else if (v.w > -1.5f) { ia += w * max(v.w, 0.0f); wi += w; }
+            if (layer && v.w > 0.0f && (sd <= 0.0f || 1.0f / v.w < 0.99f * sd)) {
+                layC += w * v.rgb; layA += w; layI += w * v.w;
+                if (skyW && sd <= 0.0f && sd > -1.5f) { acc += w * skyWc; wa += w; }
+            } else if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
         }
     }
     const float3 rgb0 = max(acc / max(wa, 1.0e-4f), f3(0.0f));
@@ -1667,6 +1684,38 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         if (prev.a > -0.5f && o0.a > -0.5f) { o0 = lerp(prev, o0, blendA); }
     }
     Write3D(gPgiCubeOut, at, o0);
+    if (layer) {   // premultiplied, so the same blend needs no hole rule
+        float4 lo = float4(max(layC, f3(0.0f)), layA);
+        float  li = layI;
+        if (blendA < 0.999f) {
+            lo = lerp(LoadRWTex3D(gPgiLayOut, at), lo, blendA);
+            li = lerp(LoadRWTex3D(gPgiLayDOut, at), li, blendA);
+        }
+        Write3D(gPgiLayOut, at, lo);
+        Write3D(gPgiLayDOut, at, li);
+    }
+#elif defined(PGI_CUBEFILL)
+    // THE PULL PASS of a push-pull fill: coarsest first, each hole of a layered near cube takes the bilinear of the
+    // (already filled) mip below it, colour and distance alike. Content cuts holes along every silhouette, and a
+    // lookup that jumped to a coarser mip at a < 0 drew each coarse texel's outline: square blocks at the edges
+    // (user 2026-10-30). Filled here, a receiver never meets a hole, so nothing switches. gPgiCubeIn = the mip being
+    // filled, gPgiCubeOut = the coarser one: this instance's mip build, the other way round.
+    const float4 c = LoadRWTex3D(gPgiCubeIn, at);
+    if (c.a > -0.5f) { return; }
+    const float2 t = (float2(id.xy) + 0.5f) * 0.5f - 0.5f;
+    const float2 t0 = floor(t), fr = t - t0;
+    const int last = (int)gPgiParams.capTile.z - 1;
+    float4 acc = f4(0.0f);
+    float  wa = 0.0f;
+    UNROLL for (int j = 0; j < 2; ++j) {
+        UNROLL for (int i = 0; i < 2; ++i) {
+            const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2(last, last));
+            const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
+            const float4 v = LoadRWTex3D(gPgiCubeOut, int3(q, at.z));
+            if (v.a > -0.5f) { acc += w * v; wa += w; }
+        }
+    }
+    if (wa > 1.0e-4f) { Write3D(gPgiCubeIn, at, acc / wa); }
 #else
     // Mip k from mip k-1: the 2 x 2 box weighted by coverage (a = how much of it had radiance).
     const int2 s = int2(id.xy) * 2;
@@ -1681,6 +1730,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const float3 rgbN = (c0.rgb * v0 + c1.rgb * v1 + c2.rgb * v2 + c3.rgb * v3) / max(n, 1.0f);
         const float  invN = (c0.a * v0 + c1.a * v1 + c2.a * v2 + c3.a * v3) / max(n, 1.0f);
         Write3D(gPgiCubeOut, at, float4(rgbN, (n > 0.5f) ? invN : -1.0f));
+        if (gPgiParams.capMisc.w > 0.5f) {   // the content layer: premultiplied, a plain box
+            Write3D(gPgiLayOut, at, (LoadRWTex3D(gPgiLayIn, int3(s, at.z)) + LoadRWTex3D(gPgiLayIn, int3(s + int2(1, 0), at.z))
+                                   + LoadRWTex3D(gPgiLayIn, int3(s + int2(0, 1), at.z)) + LoadRWTex3D(gPgiLayIn, int3(s + int2(1, 1), at.z))) * 0.25f);
+            Write3D(gPgiLayDOut, at, (LoadRWTex3D(gPgiLayDIn, int3(s, at.z)) + LoadRWTex3D(gPgiLayDIn, int3(s + int2(1, 0), at.z))
+                                    + LoadRWTex3D(gPgiLayDIn, int3(s + int2(0, 1), at.z)) + LoadRWTex3D(gPgiLayDIn, int3(s + int2(1, 1), at.z))) * 0.25f);
+        }
     } else {
         const float a = c0.a + c1.a + c2.a + c3.a;
         const float3 rgb = (c0.rgb * c0.a + c1.rgb * c1.a + c2.rgb * c2.a + c3.rgb * c3.a) / max(a, 1.0e-4f);

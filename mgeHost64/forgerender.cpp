@@ -7052,6 +7052,11 @@ namespace {
     // probe's sky (pgi.comp.fsl PGI_CUBE), so a near cube adds only what it hits — every recapture drew its own,
     // brighter sky and the spheres changed as holds moved (user 2026-10-29).
     float g_pgiNearSkyW   = 1.0f;
+    // knob pgiNearLayer (1 = on; 0 = the content merged into the cube's colour, the A/B): near content gets its own
+    // layer, colour + coverage + distance, tested before the static cube (pgi.comp.fsl PGI_CUBE, skyamb.h.fsl
+    // pgiNearLayerHit). Merged, the lookup placed the player at the distance of the background behind it: stretched
+    // streaks on the spheres, a floating roof (user 2026-10-30).
+    float g_pgiNearLayer  = 1.0f;
     // knob pgiNearTrace (option 1, user 2026-10-27: "there is probably a way to get parallax corrected results"):
     // a near cube's reflection lookup MARCHES the ray through the cube's own stored hit distance (a distance
     // impostor, Szirmay-Kalos 2005) instead of a sphere at the blurred mips' radius — exact for whatever the
@@ -7286,8 +7291,8 @@ namespace {
         Texture*       cube = nullptr;        // RGBA16F kPgiCubeRes^2 x 6, kPgiCubeMips (UAV build, SR read)
         bool           cubeInSR = false, cubeBuilt = false;
         uint32_t       cubeTick = 0, cubeBuilds = 0;
-        Shader*        sCube = nullptr; Shader* sCubeMip = nullptr;
-        Pipeline*      pCube = nullptr; Pipeline* pCubeMip = nullptr;
+        Shader*        sCube = nullptr; Shader* sCubeMip = nullptr; Shader* sCubeFill = nullptr;
+        Pipeline*      pCube = nullptr; Pipeline* pCubeMip = nullptr; Pipeline* pCubeFill = nullptr;
         // H2 NEAR PROBES (knob pgiHiNear): which pool slot each holds (-1 none), where it was shot, the
         // faces still to shoot / shot at nearRes, and its cube (atlas rows pgiNearRawY / LitY / StaticY).
         struct Near {
@@ -7308,10 +7313,16 @@ namespace {
             uint32_t  actAge[6] = {};
             uint32_t  actShots = 0;
             bool      actOn = false;   // one of the (at most) two holds nearest the camera that carry the content
+            // The content layer: the faces whose last shot held content, and how far from the probe it reaches.
+            uint8_t   layFaces = 0;
+            float     actR = 0.0f;
         } nearP[kPgiNear];
         // The near cubes' ONE texture: kPgiNearCubes cubes as a cube array (cube c = slices 6c .. 6c + 5), and
-        // its state (SHADER_RESOURCE between builds; the builds move the whole array).
+        // its state (SHADER_RESOURCE between builds; the builds move the whole array). nearLay / nearLayD = the
+        // content layer (knob pgiNearLayer), the same shape, in the same state.
         Texture*       nearCubes = nullptr;
+        Texture*       nearLay = nullptr;
+        Texture*       nearLayD = nullptr;
         bool           nearInSR = false;
         // The peek atlas's near rows: the near face side (kPgiCubeRes, or peekRes if smaller) and where they
         // start (a multiple of that side below the peekRes rows, so a face's texel is (p % side)).
@@ -7329,6 +7340,8 @@ namespace {
             int      from = -1;     // an orphan's former hold (its successor = that hold's next cube)
             int      succ = -1;     // an orphan's successor cube (-1 = not yet given)
             float    orphanT = 0.0f;
+            uint8_t  layFaces = 0;  // the content layer: faces built with content in them, and its reach from p (u)
+            float    layR = 0.0f;
             std::chrono::steady_clock::time_point faceT[6] = {};   // each face's last build (knob pgiNearBlend's dt)
         } nearC[kPgiNearCubes];
         int            capNear = -1;          // this frame's capture is near probe j's
@@ -7782,6 +7795,7 @@ namespace {
     // The near CUBES' lanes and their handover fades (shadowparams.h.fsl pgiNearC[8], pgiNearCF[2]).
     constexpr uint32_t kPgiNearCFloat         = kPgiTraceFloat + 4;
     constexpr uint32_t kPgiNearCFFloat        = kPgiNearCFloat + 4 * 8;
+    constexpr uint32_t kPgiNearLayFFloat      = kPgiNearCFFloat + 8;   // the content layer's reach per cube (pgiNearLayF[2])
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -7857,6 +7871,10 @@ namespace {
                   "pgiNearC carries one lane per near cube");
     static_assert((kPgiNearCFFloat + 8) * sizeof(float) <= kShadowParamsBytes,
                   "pgiNearCF must fit inside the ShadowMaskParams CBV");
+    static_assert(offsetof(ShadowMaskParams, pgiNearLayF) == kPgiNearLayFFloat * sizeof(float),
+                  "kPgiNearLayFFloat does not land on ShadowMaskParams::pgiNearLayF");
+    static_assert((kPgiNearLayFFloat + 8) * sizeof(float) <= kShadowParamsBytes,
+                  "pgiNearLayF must fit inside the ShadowMaskParams CBV");
     static_assert((kApFogFloat + 8) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams outgrew kShadowParamsBytes");
     // The float indices above are kept in step with the struct BY HAND, one +4 at a time, and
@@ -26919,6 +26937,7 @@ namespace {
             { "pgiNearFade",         &g_pgiNearFade         },
             { "pgiNearSkyW",         &g_pgiNearSkyW         },   // near cubes' sky = the world probe's (0 = own)   // near cubes' handover fade (s)
             { "pgiNearBlend",        &g_pgiNearBlend        },   // near cube face rebuilds blend over (s; 0 = replace)
+            { "pgiNearLayer",        &g_pgiNearLayer        },   // near content in its own layer (0 = merged into the colour)
             { "pgiNearTrace",        &g_pgiNearTrace        },   // near cube depth-march steps (0 = sphere proxy)
             { "pgiNearTraceFar",     &g_pgiNearTraceFar     },   // ... and its far distance (u)
             { "pgiHiDist",           &g_pgiHiDist           },   // near cube lod by receiver / probe hit distance (0 = off)
@@ -30093,6 +30112,7 @@ namespace {
           t.sliderF("  near reflections: depth-march steps (0 = sphere proxy)", &g_pgiNearTrace, 0.0f, 32.0f, 1.0f, "%.0f");
           t.sliderF("  near reflections: march far distance (u)", &g_pgiNearTraceFar, 128.0f, 8192.0f, 64.0f, "%.0f");
           t.sliderF("  near content (u): player, NPCs, clutter this close to the camera show in the near probes (0 = off)", &g_pgiNearAct, 0.0f, 1024.0f, 25.0f, "%.0f");
+          t.sliderF("  near content in its own layer, at its true distance (0 = merged into the cube's colour)", &g_pgiNearLayer, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("  frames between re-shots of a face whose near content holds still", &g_pgiActEvery, 1.0f, 120.0f, 1.0f, "%.0f");
           t.sliderF("  captures: PBR surfaces reflect the world cube (one level of recursion; 0 = albedo only)", &g_pgiCapRefl, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI BLAME the crosshair (1 = rank the probes lighting the point under it: log [pgi-blame], worst = MAGENTA ball, next four ORANGE; view with DEBUG 33)", &g_pgiBlame, 0.0f, 1.0f, 1.0f, "%.0f");
@@ -69791,11 +69811,11 @@ namespace ForgeRender {
     // renderer's own ambient at each hit, projected to convolved SH9. Receivers: skyamb.h.fsl.
     void pgiTeardown(Renderer* R) {
         if (g_pgi.set) { removeDescriptorSet(R, g_pgi.set); g_pgi.set = nullptr; }
-        Pipeline** pp[9] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                             &g_pgi.pCube, &g_pgi.pCubeMip };
-        Shader**   ss[9] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                             &g_pgi.sCube, &g_pgi.sCubeMip };
-        for (int i = 0; i < 9; ++i) {
+        Pipeline** pp[10] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pCubeFill };
+        Shader**   ss[10] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                              &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sCubeFill };
+        for (int i = 0; i < 10; ++i) {
             if (*pp[i]) { removePipeline(R, *pp[i]); *pp[i] = nullptr; }
             if (*ss[i]) { removeShader(R, *ss[i]); *ss[i] = nullptr; }
         }
@@ -69805,6 +69825,8 @@ namespace ForgeRender {
         }
         for (auto& nc : g_pgi.nearC) { nc = {}; }
         if (g_pgi.nearCubes) { removeResource(g_pgi.nearCubes); g_pgi.nearCubes = nullptr; }
+        if (g_pgi.nearLay)   { removeResource(g_pgi.nearLay);   g_pgi.nearLay = nullptr; }
+        if (g_pgi.nearLayD)  { removeResource(g_pgi.nearLayD);  g_pgi.nearLayD = nullptr; }
         g_pgi.nearInSR = false;
         g_pgi.cubeInSR = g_pgi.cubeBuilt = false;
         g_pgi.worldHiFaces = 0; g_pgi.worldHiNew = false;
@@ -69847,13 +69869,13 @@ namespace ForgeRender {
             LOG::logline("!! [pgi] %s FAILED — probe GI disabled", what);
             pgiTeardown(R); g_pgi.failed = true; return false;
         };
-        const char* files[9] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
-                                 "pgipeeklit.comp", "pgiblame.comp", "pgicube.comp", "pgicubemip.comp" };
-        Shader**   ss[9] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                             &g_pgi.sCube, &g_pgi.sCubeMip };
-        Pipeline** pp[9] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                             &g_pgi.pCube, &g_pgi.pCubeMip };
-        for (int i = 0; i < 9; ++i) {
+        const char* files[10] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
+                                  "pgipeeklit.comp", "pgiblame.comp", "pgicube.comp", "pgicubemip.comp", "pgicubefill.comp" };
+        Shader**   ss[10] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                              &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sCubeFill };
+        Pipeline** pp[10] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pCubeFill };
+        for (int i = 0; i < 10; ++i) {
             ShaderLoadDesc sd = {}; sd.mComp.pFileName = files[i];
             addShader(R, &sd, ss[i]);
             if (!*ss[i]) { return fail(files[i]); }
@@ -69926,6 +69948,14 @@ namespace ForgeRender {
             td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
             td.pName = "pgiNearCubes";
             TextureLoadDesc tn = {}; tn.ppTexture = &g_pgi.nearCubes; tn.pDesc = &td;
+            addResource(&tn, nullptr);
+            // The content layer (pgiNearLayer): colour + coverage, and its own coverage x inverse distance.
+            td.pName = "pgiNearLay";
+            tn.ppTexture = &g_pgi.nearLay;
+            addResource(&tn, nullptr);
+            td.mFormat = TinyImageFormat_R16_SFLOAT;
+            td.pName = "pgiNearLayD";
+            tn.ppTexture = &g_pgi.nearLayD;
             addResource(&tn, nullptr);
             g_pgi.nearInSR = true;
         }
@@ -70061,7 +70091,7 @@ namespace ForgeRender {
         }
         waitForAllResourceLoads();
         if (!g_pgi.gbuf || !g_pgi.gbufE || !g_pgi.gbuf2 || !g_pgi.peek || !g_pgi.sh || !g_pgi.placeBuf || !g_pgi.placeRb || !g_pgi.probes
-            || !g_pgi.ballBuf || !g_pgi.ballRb || !g_pgi.blameBuf || !g_pgi.blameRb || !g_pgi.moveBuf || !g_pgi.moveRb || !g_pgi.vol || !g_pgi.volTag || !g_pgi.lit || !g_pgi.cube || !g_pgi.nearCubes) { return fail("resource alloc"); }
+            || !g_pgi.ballBuf || !g_pgi.ballRb || !g_pgi.blameBuf || !g_pgi.blameRb || !g_pgi.moveBuf || !g_pgi.moveRb || !g_pgi.vol || !g_pgi.volTag || !g_pgi.lit || !g_pgi.cube || !g_pgi.nearCubes || !g_pgi.nearLay || !g_pgi.nearLayD) { return fail("resource alloc"); }
         for (Buffer* b : g_pgi.cbv) { if (!b) { return fail("cbuffer alloc"); } }
         // "No read yet": NaN everywhere, so a lane never written matches no column.
         std::memset(g_pgi.placeRb->pCpuMappedAddress, 0xFF, (size_t)(kPgiPlaceLane * kFrameSlots));
@@ -70149,6 +70179,19 @@ namespace ForgeRender {
             g2.mCount = 1; g2.ppTextures = &g_pgi.gbuf2;
             for (uint32_t i = 0; i < kPgiSetN; ++i) { updateDescriptorSet(R, i, g_pgi.set, 1, &g2); }
         }
+        // The content layer (pgiNearLayer): near CUBE c's instance writes mip k and reads mip k - 1, as gPgiCubeOut /
+        // In; every other instance binds mip 0 and never touches it.
+        for (uint32_t i = 0; i < kPgiSetN; ++i) {
+            const uint32_t k = (i >= kPgiNearMipInst) ? (i - kPgiNearMipInst) % kPgiCubeMips : 0u;
+            const uint16_t in = (uint16_t)((k > 0u) ? k - 1u : 0u);
+            DescriptorData ld[4] = {};
+            ld[0].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiLayOut);  ld[0].ppTextures = &g_pgi.nearLay;  ld[0].mUAVMipSlice = (uint16_t)k;
+            ld[1].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiLayIn);   ld[1].ppTextures = &g_pgi.nearLay;  ld[1].mUAVMipSlice = in;
+            ld[2].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiLayDOut); ld[2].ppTextures = &g_pgi.nearLayD; ld[2].mUAVMipSlice = (uint16_t)k;
+            ld[3].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiLayDIn);  ld[3].ppTextures = &g_pgi.nearLayD; ld[3].mUAVMipSlice = in;
+            for (DescriptorData& x : ld) { x.mCount = 1; }
+            updateDescriptorSet(R, i, g_pgi.set, 4, ld);
+        }
         // The receivers: every set whose lit frags take skyAmbFactor (the GI field's three).
         DescriptorData pf = {};
         pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiSH);
@@ -70168,6 +70211,16 @@ namespace ForgeRender {
         if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
         pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiNearCubes);   // H2: cube c read only once pgiNearC[c].w >= 0
         pf.ppTextures = &g_pgi.nearCubes;
+        if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
+        if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
+        if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
+        pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiNearLay);     // the content layer: read once pgiNearLayF[c] > 0
+        pf.ppTextures = &g_pgi.nearLay;
+        if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
+        if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
+        if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
+        pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiNearLayD);
+        pf.ppTextures = &g_pgi.nearLayD;
         if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
         if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
         if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
@@ -70978,6 +71031,7 @@ namespace ForgeRender {
                     np.actPend = 0; np.actHad = 0;
                     continue;
                 }
+                np.actR = 0.0f;
                 if (np.slot >= 0) {
                     for (size_t a = 0; a + 3 < g_pgi.act.size(); a += 4) {
                         const float v[3] = { g_pgi.act[a]     + g_eyeAbsShadow[0] - np.p[0],
@@ -70985,6 +71039,9 @@ namespace ForgeRender {
                                              g_pgi.act[a + 2] + g_eyeAbsShadow[2] - np.p[2] };
                         const float r = g_pgi.act[a + 3], rk = r * 1.41421356f;
                         const float s = v[0] * 0.37f + v[1] * 0.61f + v[2] * 0.89f + r;
+                        // The layer march's range. A big bound is a building of MW's near set: it is in the static
+                        // shot too, so it never reaches the layer, and it would stretch every march's steps.
+                        if (r <= 128.0f) { np.actR = std::max(np.actR, std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) + r); }
                         for (uint32_t f = 0; f < 6u; ++f) {
                             const uint32_t ax = f >> 1, b = (ax + 1u) % 3u, d = (ax + 2u) % 3u;
                             const float fw = (f & 1u) ? -v[ax] : v[ax];
@@ -71306,8 +71363,10 @@ namespace ForgeRender {
                 ++np.actShots;
                 np.actPend &= (uint8_t)~(1u << f);
                 np.actAge[f] = 0;
+                np.layFaces = (uint8_t)((np.layFaces & ~(1u << f)) | (np.actHad & (1u << f)));
             } else {         // a static shot: the face's near content (if any) goes back over it next
                 np.pend &= (uint8_t)~(1u << f);
+                np.layFaces &= (uint8_t)~(1u << f);
                 if (np.actHad & (1u << f)) { np.actPend |= (uint8_t)(1u << f); }
             }
             return;
@@ -71658,11 +71717,13 @@ namespace ForgeRender {
                 TextureBarrier pb = {};
                 pb.pTexture = g_pgi.peek; pb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; pb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &pb, 0, nullptr);
-                TextureBarrier cb = {};
-                cb.pTexture = g_pgi.nearCubes;
-                cb.mCurrentState = g_pgi.nearInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
-                cb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-                if (!nearUav) { cmdResourceBarrier(cmd, 0, nullptr, 1, &cb, 0, nullptr); }   // else: the last build's UAV barrier
+                TextureBarrier cb[3] = {};   // the cubes and the content layer's two arrays move together
+                cb[0].pTexture = g_pgi.nearCubes;
+                cb[0].mCurrentState = g_pgi.nearInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+                cb[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                cb[1] = cb[0]; cb[1].pTexture = g_pgi.nearLay;
+                cb[2] = cb[0]; cb[2].pTexture = g_pgi.nearLayD;
+                if (!nearUav) { cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr); }   // else: the last build's UAV barrier
                 nearUav = true;
                 g_pgi.nearInSR = false;
                 for (uint32_t k = 0; k < kPgiCubeMips; ++k) {
@@ -71676,26 +71737,44 @@ namespace ForgeRender {
                     // y = the cube's slot in the array (slices 6c .. 6c + 5).
                     // z = the world probe's atlas face side: its lit row's sky replaces this cube's (knob pgiNearSkyW).
                     const float skyWRes = (g_pgiNearSkyW > 0.5f && g_pgi.cubeBuilt) ? (float)g_pgi.peekRes : 0.0f;
-                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, skyWRes, 0.0f);
+                    // w = 1: near content goes to its own layer (knob pgiNearLayer).
+                    Q->capMisc = float4((float)pgiNearStaticY(j), (float)np.cube, skyWRes, g_pgiNearLayer > 0.5f ? 1.0f : 0.0f);
                     Q->place   = float4(laneA[0], laneA[1], laneA[2], laneA[3]);   // pgi.comp pgiCubeFaceLane
                     Q->terrain = float4(laneA[4], laneA[5], 0.0f, 0.0f);
                     cmdBindPipeline(cmd, (k == 0u) ? g_pgi.pCube : g_pgi.pCubeMip);
                     cmdBindDescriptorSet(cmd, inst, g_pgi.set);
                     cmdDispatch(cmd, (n + 7u) / 8u, (n + 7u) / 8u, 6);
-                    cb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; cb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-                    cmdResourceBarrier(cmd, 0, nullptr, 1, &cb, 0, nullptr);   // mip k is mip k + 1's input
+                    for (TextureBarrier& b : cb) { b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b.mNewState = RESOURCE_STATE_UNORDERED_ACCESS; }
+                    cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr);   // mip k is mip k + 1's input
+                }
+                // The content layer's holes, coarsest first (pgi.comp.fsl PGI_CUBEFILL). Instance k holds mip k as Out and
+                // mip k - 1 as In, and its CBV (written above, the same faces and slices) stays good for a second use.
+                if (g_pgiNearLayer > 0.5f) {
+                    for (uint32_t k = kPgiCubeMips - 1u; k > 0u; --k) {
+                        const uint32_t n = 2u * std::max(1u, kPgiCubeRes >> k);
+                        cmdBindPipeline(cmd, g_pgi.pCubeFill);
+                        cmdBindDescriptorSet(cmd, kPgiNearMipInst + (uint32_t)np.cube * kPgiCubeMips + k, g_pgi.set);
+                        cmdDispatch(cmd, (n + 7u) / 8u, (n + 7u) / 8u, 6);
+                        cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr);
+                    }
                 }
                 nc.built = true;
                 nc.p[0] = np.p[0]; nc.p[1] = np.p[1]; nc.p[2] = np.p[2];   // where THIS cube was shot from
                 nc.slot = np.slot;
+                // What the receivers need of the layer travels with the cube: an orphan keeps showing it, frozen.
+                // 128 u floors the range: a shot's content can outlive the frame's list by a moment.
+                nc.layFaces = (uint8_t)((nc.layFaces & ~faces) | (np.layFaces & faces));
+                nc.layR = std::max(np.actR, 128.0f);
                 ++np.builds;
                 cmdEndDebugMarker(cmd);
             }
             if (nearUav) {
-                TextureBarrier cb = {};
-                cb.pTexture = g_pgi.nearCubes;
-                cb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; cb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
-                cmdResourceBarrier(cmd, 0, nullptr, 1, &cb, 0, nullptr);
+                TextureBarrier cb[3] = {};
+                cb[0].pTexture = g_pgi.nearCubes;
+                cb[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; cb[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                cb[1] = cb[0]; cb[1].pTexture = g_pgi.nearLay;
+                cb[2] = cb[0]; cb[2].pTexture = g_pgi.nearLayD;
+                cmdResourceBarrier(cmd, 0, nullptr, 3, cb, 0, nullptr);
                 g_pgi.nearInSR = true;
             }
             // SPLAT (ball mode): the relit probes -> the volume, while the SH is still a UAV.
@@ -71754,6 +71833,25 @@ namespace ForgeRender {
                 if (!fitted) {
                     if (g_pgi.volFitVox > 0.0f) { g_pgi.volFitVox = 0.0f; g_pgi.volInit = false; }
                     centre(g_pgi.volO, g_pgi.volInit, vox);
+                    // THE GROUND UNDER THE CAMERA STAYS IN. The window is half as tall as it is wide, and a camera
+                    // 1500 u up re-centred it off the ground in one step: everything below fell back to the old
+                    // model, with no cube, across a hard line ("is environment probe switching off?", user
+                    // 2026-10-30, ibobalmoradiff1). A voxel under the lowest probe of the 4 x 4 columns around the
+                    // camera, as long as the eye itself stays two voxels inside the top. Near the ground: no effect.
+                    const float iS = 1.0f / std::max(1.0f, g_pgi.spacing);
+                    const int fxV = (int)std::floor(fcbvR[56] * iS + 0.5f), fyV = (int)std::floor(fcbvR[57] * iS + 0.5f);
+                    float ground = 1.0e30f;
+                    for (int y = fyV - 1; y <= fyV + 2; ++y) {
+                        for (int x = fxV - 1; x <= fxV + 2; ++x) {
+                            const PgiColumn& c = g_pgi.col[((y % (int)kPgiG + (int)kPgiG) % (int)kPgiG) * kPgiG
+                                                           + ((x % (int)kPgiG + (int)kPgiG) % (int)kPgiG)];
+                            if (c.ix == x && c.iy == y && c.zValid) { ground = std::min(ground, c.z[0]); }
+                        }
+                    }
+                    if (ground < 1.0e29f) {
+                        const int gz = (int)std::floor(ground / vox) - 1, ez = (int)std::floor(fcbvR[58] / vox);
+                        g_pgi.volO[2] = std::min(g_pgi.volO[2], std::max(gz, ez - (int)kPgiVZ + 2));
+                    }
                 }
                 g_pgi.volVox = vox;
                 const uint32_t period = (uint32_t)std::clamp(g_pgiVolPeriod, 1.0f, 64.0f);
@@ -72067,6 +72165,7 @@ namespace ForgeRender {
             lane[2] = nc.p[2];
             lane[3] = nOn ? (float)nc.slot : -1.0f;
             mp[kPgiNearCFFloat + c] = nOn ? std::clamp(nc.fade, 0.0f, 1.0f) : 0.0f;
+            mp[kPgiNearLayFFloat + c] = (nOn && g_pgiNearLayer > 0.5f && nc.layFaces) ? nc.layR : 0.0f;
         }
         // FINE CASCADE (shadowparams.h.fsl pgiFine0/1; skyamb.h.fsl pgiVolIrradianceW): ON only once its
         // splat has written it, with the coarse window live.

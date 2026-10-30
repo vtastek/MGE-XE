@@ -1343,7 +1343,11 @@ STRUCT(ShadowMaskParams)
 
     float4 pgiNearC[8];
     float4 pgiNearCF[2];
-#line 1148
+
+
+
+    float4 pgiNearLayF[2];
+#line 1152
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
@@ -1486,6 +1490,12 @@ STRUCT(PgiLightData)
 
 
         RWTex2DArray(uint4) gPgiGBuf2 :  register(u33,space2);
+
+
+        RWTex2DArray(float4) gPgiLayOut :  register(u34,space2);
+        RWTex2DArray(float4) gPgiLayIn :  register(u35,space2);
+        RWTex2DArray(float) gPgiLayDOut :  register(u36,space2);
+        RWTex2DArray(float) gPgiLayDIn :  register(u37,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1775,7 +1785,7 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 494 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1071 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1195 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
 
@@ -1830,7 +1840,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1140 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1264 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1850,7 +1860,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1297 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1865,14 +1875,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1282 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1406 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1293 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1417 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1896,7 +1906,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1319 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1443 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -2521,7 +2531,11 @@ NUM_THREADS(8, 8, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 {
     INIT_MAIN;
+
+
+
     const uint N = (uint)gPgiParams.capTile.z;
+
     const uint3 id = DispatchThreadID;
     if (id.x >= N || id.y >= N || id.z >= 6u) { return; }
     if (gPgiParams.capTile.w > 0.5f && pgiCubeFaceLane(id.z) < 0.0f) { return; }
@@ -2572,6 +2586,15 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         skyW = vw.w <= 0.0f && vw.w > -1.5f;
         skyWc = vw.rgb;
     }
+
+
+
+
+
+
+    const bool layer = nearCube && staticY > 0u && gPgiParams.capMisc.w > 0.5f;
+    float3 layC = f3(0.0f);
+    float layA = 0.0f, layI = 0.0f;
     float3 acc = f3(0.0f);
     float wa = 0.0f, ia = 0.0f, wi = 0.0f;
     UNROLL for (int j = 0; j < 2; ++j) {
@@ -2579,11 +2602,15 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             const int2 q = clamp(int2(t0) + int2(i, j), int2(0, 0), int2((int)R - 1, (int)R - 1));
             const float w = ((i == 0) ? 1.0f - fr.x : fr.x) * ((j == 0) ? 1.0f - fr.y : fr.y);
             const float4 v = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)litY + q.y));
-            if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
+            float sd = 0.0f;
             if (staticY > 0u) {
-                const float sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
+                sd = LoadRWTex2D(gPgiPeek, int2((int)(cf * R) + q.x, (int)staticY + q.y)).w;
                 if (sd > -1.5f) { ia += w * ((sd > 0.0f) ? 1.0f / sd : 0.0f); wi += w; }
             } else if (v.w > -1.5f) { ia += w * max(v.w, 0.0f); wi += w; }
+            if (layer && v.w > 0.0f && (sd <= 0.0f || 1.0f / v.w < 0.99f * sd)) {
+                layC += w * v.rgb; layA += w; layI += w * v.w;
+                if (skyW && sd <= 0.0f && sd > -1.5f) { acc += w * skyWc; wa += w; }
+            } else if (v.w > -1.5f) { acc += w * ((skyW && v.w <= 0.0f) ? skyWc : v.rgb); wa += w; }
         }
     }
     const float3 rgb0 = max(acc / max(wa, 1.0e-4f), f3(0.0f));
@@ -2599,7 +2626,17 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         if (prev.a > -0.5f && o0.a > -0.5f) { o0 = lerp(prev, o0, blendA); }
     }
     Write3D(gPgiCubeOut, at, o0);
-#line 1690 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+    if (layer) {
+        float4 lo = float4(max(layC, f3(0.0f)), layA);
+        float li = layI;
+        if (blendA < 0.999f) {
+            lo = lerp(LoadRWTex3D(gPgiLayOut, at), lo, blendA);
+            li = lerp(LoadRWTex3D(gPgiLayDOut, at), li, blendA);
+        }
+        Write3D(gPgiLayOut, at, lo);
+        Write3D(gPgiLayDOut, at, li);
+    }
+#line 1745 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
     return;
 }
 #line 1255 "FSL/shaders.list"

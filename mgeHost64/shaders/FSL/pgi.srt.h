@@ -131,5 +131,11 @@ BEGIN_SRT(PgiSrtData)
         // FAR share of the block's geometry, y normal, w count | plane distance f16 << 16). Slice 1's x.w = 0:
         // one surface, relit from gPgiGBuf as before.
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint4), gPgiGBuf2)
+        // THE NEAR CONTENT LAYER (knob pgiNearLayer; opaque.srt.h gPgiNearLay, gPgiNearLayD): the near cubes' shape, the
+        // mip this dispatch writes and the one it reads, per set instance as gPgiCubeOut / In.
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiLayOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiLayIn)
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float),  gPgiLayDOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float),  gPgiLayDIn)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

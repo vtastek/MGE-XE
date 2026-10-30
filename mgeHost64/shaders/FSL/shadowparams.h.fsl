@@ -1145,4 +1145,8 @@ STRUCT(ShadowMaskParams)
     // Appended last.
     DATA(float4,   pgiNearC[8],      None);
     DATA(float4,   pgiNearCF[2],     None);
+    // THE NEAR CONTENT LAYER (skyamb.h.fsl pgiNearLayerHit, knob pgiNearLayer), cube c in [c / 4][c % 4]: how far from
+    // the cube's probe its content reaches (u), the layer march's range; 0 = no content, the march is not paid for.
+    // Appended last.
+    DATA(float4,   pgiNearLayF[2],   None);
 };

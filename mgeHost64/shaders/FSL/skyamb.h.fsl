@@ -794,6 +794,93 @@ float pgiNearInvDist(uint which, float3 dir, float lod)
     return pgiNearSample(which, dir, lod).a;
 }
 
+// A cube's colour with a hole (a back face) filled from two mips up, as the world cube fills one; a < 0 = still a
+// hole. A layered cube has none left to meet: pgi.comp.fsl PGI_CUBEFILL filled them.
+float4 pgiNearFilled(uint which, float3 dir, float lod)
+{
+    float4 L = pgiNearSample(which, dir, lod);
+    if (L.a < 0.0f) { L = pgiNearSample(which, dir, lod + 2.0f); }
+    return L;
+}
+
+// The content layer's premultiplied colour + coverage (gPgiNearLay, pgi.comp.fsl PGI_CUBE).
+float4 pgiNearLaySample(uint which, float3 dir, float lod)
+{
+    return gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, float4(dir, (float)which), lod);
+}
+
+// Is the point X (probe-relative) inside the content layer? Coverage first: most steps pay one fetch. Mip 1, so a
+// step does not fall between a body's texels. The layer is a thin shell seen from one side: inside = from the
+// stored distance to `shell` behind it. A body has no sign change to find, as pgiNearMarch's opaque field does.
+#define PGI_LAY_STEPS 16
+#define PGI_LAY_SHELL 32.0f
+bool pgiNearLayerIn(float3 X, uint which, float shell)
+{
+    const float lx  = length(X);
+    const float4 q  = float4(X / max(lx, 1.0e-4f), (float)which);
+    const float cov = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).a;
+    if (cov <= 0.25f) { return false; }
+    const float f = lx - cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q, 1.0f).r, 1.0e-6f);
+    return f >= 0.0f && f <= shell;
+}
+
+// The content layer's sphere proxy: pgiNearSphereDir's idea at the distance of the CONTENT, not of the background
+// behind it. Coarse mips and no hit test: smooth in direction, so a blurred body has no hit / miss line to draw, and
+// it lands where the mirror lobe's march puts the sharp one. Two images a band of roughness would blend apart read
+// as a body with a blurry ghost (user 2026-10-30). false = no content near this ray.
+bool pgiNearLaySphereDir(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK)
+{
+    dir = R;
+    hitK = 1.0f;
+    bool found = false;
+    UNROLL for (int it = 0; it < 2; ++it) {
+        const float  lodR = (it == 0) ? PGI_CUBE_LASTMIP : PGI_CUBE_SPHEREMIP;
+        const float4 q    = float4(dir, (float)which);
+        const float  cov  = gPgiNearLay.SampleLevel(gSamplerTrilinearClamp, q, lodR).a;
+        if (cov <= 1.0e-3f) { continue; }
+        const float r = cov / max(gPgiNearLayD.SampleLevel(gSamplerTrilinearClamp, q, lodR).r, 1.0e-6f);
+        const float b = dot(d, R), c = dot(d, d) - r * r, disc = b * b - c;
+        if (c > 0.0f || disc < 0.0f) { continue; }
+        const float t = -b + sqrt(disc);
+        dir   = normalize(d + R * t);
+        hitK  = t / max(r, 1.0f);
+        found = true;
+    }
+    return found;
+}
+
+// THE CONTENT LAYER'S MARCH: the ray X(t) = d + R t in even steps over the part of it inside `range` of the probe,
+// stopping at tMax (a static surface the ray is known to meet first). The shell is never thinner than a step, so a
+// step cannot jump it. A ray that starts inside the layer is a body's own reflection: it leaves before it can hit.
+// true = hit: dir is the direction to look up, hitK = (receiver-to-hit) / (probe-to-hit), as pgiNearMarch's.
+bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, out(float3) dir, out(float) hitK)
+{
+    dir = R;
+    hitK = 1.0f;
+    const float b = dot(d, R), disc = b * b - dot(d, d) + range * range;
+    if (disc <= 0.0f) { return false; }
+    const float sq = sqrt(disc);
+    const float tA = max(-b - sq, 0.0f) + 1.0f, tB = min(-b + sq, tMax);
+    if (tB <= tA) { return false; }
+    const float s = (tB - tA) / (float)(PGI_LAY_STEPS - 1);
+    const float shell = max(PGI_LAY_SHELL, 1.25f * s);
+    bool armed = false;
+    for (int i = 0; i < PGI_LAY_STEPS; ++i) {
+        const float t = tA + s * (float)i;
+        if (!pgiNearLayerIn(d + R * t, which, shell)) { armed = true; continue; }
+        if (!armed) { continue; }
+        // One refinement, back toward where the ray entered.
+        const float tm = t - 0.5f * s;
+        const float tH = pgiNearLayerIn(d + R * tm, which, shell) ? tm : t;
+        const float3 X = d + R * tH;
+        const float lx = length(X);
+        dir  = X / max(lx, 1.0e-4f);
+        hitK = tH / max(lx, 1.0f);
+        return true;
+    }
+    return false;
+}
+
 // THE DEPTH MARCH (knob pgiNearTrace, gShadowParams.pgiTrace; user 2026-10-27): the ray X(t) = d + R t walked
 // through the cube's own stored hit distance r(u) — f(t) = |X| - r(X/|X|) is < 0 while the ray is in front of
 // what the probe saw and crosses 0 where it meets it (a distance impostor, Szirmay-Kalos et al. 2005). Steps
@@ -937,34 +1024,71 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
         }
     }
     if (m <= 0 && use == c) { dir = pgiNearSphereDir(P - nP.xyz, Rn, c, hitK, tHit); }
-    // A far hit is not this cube's to show (pgiNearHitFade): skip the fetches once it has faded out.
-    const float near = pgiNearHitFade(tHit);
-    if (near <= 0.0f) { return f4(0.0f); }
-    // DISTANCE-CORRECTED LOBE (knob pgiHiDist = pgiTrace.w): the lobe's angle is the receiver's, the mips blur by
-    // the probe's — the same footprint on the hit is log2(hitK) mips apart. A contact reflection stays sharp.
-    const float  lod = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hitK, 1.0f / 64.0f, 4.0f)),
-                             0.0f, PGI_CUBE_LASTMIP);
-    float4 L0 = pgiNearSample(use, dir, lod);
-    if (L0.a < 0.0f) {   // a hole (a back face): two mips up, as the world cube fills one
-        L0 = pgiNearSample(use, dir, lod + 2.0f);
-        if (L0.a < 0.0f) { return f4(0.0f); }
-    }
-    const float3 ratio = lerp(f3(1.0f), min(eIrr / max(Ep, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
-    float3 Lr = L0.rgb * ratio;
-    // The roughness band (mw in 0..1) where the march's look-up met something: the sphere proxy's own look-up
-    // of cube c beside it, blended in by 1 - mw.
-    if (mw < 1.0f && (m > 0 || use != c)) {
-        float hkS, tS;
-        const float4 nC  = gShadowParams.pgiNearC[c];
-        const float3 dS  = pgiNearSphereDir(P - nC.xyz, Rn, c, hkS, tS);
-        const float lodS = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)),
-                                 0.0f, PGI_CUBE_LASTMIP);
-        float4 LS = pgiNearSample(c, dS, lodS);
-        if (LS.a < 0.0f) { LS = pgiNearSample(c, dS, lodS + 2.0f); }
-        if (LS.a >= 0.0f) {
-            const float3 ratioS = lerp(f3(1.0f), min(eIrr / max(Ec, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
-            Lr = lerp(LS.rgb * ratioS, Lr, mw);
+    // THE CONTENT LAYER (knob pgiNearLayer; 0 lanes = no content, nothing below moves): what stands nearer than the
+    // static cube, at its OWN distance, over the static result. A mirror lobe takes the colour where its ray meets
+    // the layer; a rough lobe takes it at the layer's own sphere proxy, which has no hit / miss line to draw through
+    // the blur and lands on the same spot. Premultiplied.
+    const float layR = gShadowParams.pgiNearLayF[c >> 2u][c & 3u];
+    float4 Lc = f4(0.0f);
+    if (layR > 0.0f) {
+        const float3 dC = P - gShadowParams.pgiNearC[c].xyz;
+        const float  lobe = pgiCubeLod(rough, cut);
+        float3 dL;
+        float  kL;
+        // An exact static hit stands in front of whatever lies past it; the sphere proxy's is only a guess.
+        if (mw > 0.0f && pgiNearLayerHit(dC, Rn, c, layR, (m > 0 || use != c) ? tHit : PGI_NEAR_NOHIT, dL, kL)) {
+            Lc = pgiNearLaySample(c, dL, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(kL, 1.0f / 64.0f, 4.0f)), 0.0f, PGI_CUBE_LASTMIP));
         }
+        if (mw < 1.0f) {
+            float3 dS;
+            float  hkS;
+            const bool nearC = pgiNearLaySphereDir(dC, Rn, c, dS, hkS);
+            const float4 Ls = nearC ? pgiNearLaySample(c, dS, clamp(lobe + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)), 0.0f, PGI_CUBE_LASTMIP))
+                                    : f4(0.0f);
+            Lc = lerp(Ls, Lc, mw);
+        }
+    }
+    const bool hasLc = Lc.a > 0.0f;
+    // A far hit is not this cube's to show (pgiNearHitFade): skip the fetches once it has faded out.
+    float near = pgiNearHitFade(tHit);
+    if (near <= 0.0f && !hasLc) { return f4(0.0f); }
+    float3 Lr = f3(0.0f);
+    if (near > 0.0f) {
+        // DISTANCE-CORRECTED LOBE (knob pgiHiDist = pgiTrace.w): the lobe's angle is the receiver's, the mips blur by
+        // the probe's — the same footprint on the hit is log2(hitK) mips apart. A contact reflection stays sharp.
+        const float  lod = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hitK, 1.0f / 64.0f, 4.0f)),
+                                 0.0f, PGI_CUBE_LASTMIP);
+        const float4 L0 = pgiNearFilled(use, dir, lod);
+        if (L0.a < 0.0f) {
+            if (!hasLc) { return f4(0.0f); }
+            near = 0.0f;
+        } else {
+            const float3 ratio = lerp(f3(1.0f), min(eIrr / max(Ep, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
+            Lr = L0.rgb * ratio;
+            // The roughness band (mw in 0..1) where the march's look-up met something: the sphere proxy's own look-up
+            // of cube c beside it, blended in by 1 - mw.
+            if (mw < 1.0f && (m > 0 || use != c)) {
+                float hkS, tS;
+                const float4 nC  = gShadowParams.pgiNearC[c];
+                const float3 dS  = pgiNearSphereDir(P - nC.xyz, Rn, c, hkS, tS);
+                const float lodS = clamp(pgiCubeLod(rough, cut) + gShadowParams.pgiTrace.w * log2(clamp(hkS, 1.0f / 64.0f, 4.0f)),
+                                         0.0f, PGI_CUBE_LASTMIP);
+                const float4 LS = pgiNearFilled(c, dS, lodS);
+                if (LS.a >= 0.0f) {
+                    const float3 ratioS = lerp(f3(1.0f), min(eIrr / max(Ec, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
+                    Lr = lerp(LS.rgb * ratioS, Lr, mw);
+                }
+            }
+        }
+    }
+    // Over the static result, and over the base where the static result is faded or missing: the layer keeps its
+    // weight when the static hit is too far to show, so the weight and the colour change together.
+    if (hasLc) {
+        const float3 ratioC = lerp(f3(1.0f), min(eIrr / max(Ec, f3(1.0e-4f)), f3(8.0f)), saturate(gShadowParams.pgiSpec.w));
+        const float  a = saturate(Lc.a);
+        const float  W = near + (1.0f - near) * a;
+        Lr = (Lc.rgb * ratioC + Lr * (1.0f - a) * near) / max(W, 1.0e-4f);
+        near = W;
     }
     return float4(Lr, w * saturate(valid) * near);
 }

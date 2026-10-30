@@ -747,6 +747,11 @@ BEGIN_SRT_NO_AB(SrtData)
         // radius), -1 = a hole. Cube c read only once gShadowParams.pgiNearC[c].w >= 0 (skyamb.h.fsl
         // pgiNearSample: SampleLevel with float4(dir, c) — FSL's SampleLvlTexCubeArray has no LOD).
         DECL_TEXTURE(PerFrame, TexCubeArray(float4), gPgiNearCubes)
+        // THE NEAR CONTENT LAYER (knob pgiNearLayer; pgi.comp.fsl PGI_CUBE): the cubes' shape again, holding only what
+        // stands nearer than the static cube — premultiplied rgb + coverage, and coverage x inverse distance. Cube c
+        // read only once gShadowParams.pgiNearLayF[c >> 2][c & 3] > 0 (skyamb.h.fsl pgiNearLayerHit).
+        DECL_TEXTURE(PerFrame, TexCubeArray(float4), gPgiNearLay)
+        DECL_TEXTURE(PerFrame, TexCubeArray(float),  gPgiNearLayD)
         // THE EYE'S SKY VISIBILITY (skyvis.comp's 1x1 eye texel): (vis, -1, coverage, 1) at the camera,
         // from the K sky-direction maps. The FIRST-PERSON meshes' sky AO (skyamb.h.fsl skyAOTermEye) —
         // they are in no prepass, so gSkyVisScreen never holds them. Bound to the FP set only; read only

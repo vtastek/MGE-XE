@@ -1343,7 +1343,11 @@ STRUCT(ShadowMaskParams)
 
     float4 pgiNearC[8];
     float4 pgiNearCF[2];
-#line 1148
+
+
+
+    float4 pgiNearLayF[2];
+#line 1152
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1802,32 +1806,37 @@ STRUCT(LightData)
 
 
 
-
-        Tex2D(float4) gSkyVisEye :  register(t167,space1);
-
-
-
-
-
-        Tex2D(float4) gAtmosAerial :  register(t168,space1);
+        TexCubeArray(float4) gPgiNearLay :  register(t167,space1);
+        TexCubeArray(float) gPgiNearLayD :  register(t168,space1);
 
 
 
 
-
-        Tex2D(float4) gSpecVis :  register(t169,space1);
-
-
-
-        Tex2D(float4) gLocalVis :  register(t170,space1);
-
-
-        Tex2D(float4) gLocalDir :  register(t171,space1);
+        Tex2D(float4) gSkyVisEye :  register(t169,space1);
 
 
 
-        Tex2D(float2) gSpecVisUv :  register(t172,space1);
-        Tex2D(float4) gSpecVisColorPyr :  register(t173,space1);
+
+
+        Tex2D(float4) gAtmosAerial :  register(t170,space1);
+
+
+
+
+
+        Tex2D(float4) gSpecVis :  register(t171,space1);
+
+
+
+        Tex2D(float4) gLocalVis :  register(t172,space1);
+
+
+        Tex2D(float4) gLocalDir :  register(t173,space1);
+
+
+
+        Tex2D(float2) gSpecVisUv :  register(t174,space1);
+        Tex2D(float4) gSpecVisColorPyr :  register(t175,space1);
 
 
 
@@ -1844,7 +1853,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 809 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 814 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1855,7 +1864,7 @@ STRUCT(LightData)
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 833 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 838 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadow.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/texsample.h.fsl"
