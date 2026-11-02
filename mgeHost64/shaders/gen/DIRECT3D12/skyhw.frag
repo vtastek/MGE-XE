@@ -1319,6 +1319,7 @@ STRUCT(ShadowMaskParams)
 
 
 
+
     float4 pgiFine0;
     float4 pgiFine1;
     float4 pgiNearP;
@@ -1353,7 +1354,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 pgiNearO[8];
-#line 1158
+#line 1159
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2389,12 +2390,6 @@ float3 atmosHazeRadianceAt(float3 dir, float r, float scale)
 
 
     lvl = min(lvl, hl * scale);
-
-
-
-
-
-    lvl = max(lvl, gShadowParams.skyHaze2.w);
     if (!(hl > 1.0e-20f)) { return f3(0.0f); }
 
     float4 h1 = gShadowParams.skyHaze1;
@@ -3589,11 +3584,7 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
 
 
     behind *= fogExtinction(fogAir, skyBehind);
-
-
-
-
-
+#line 599 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     return lerp(fogSkyTarget(s, fogSkyShare(fogAir), fogHazeTarget(worldPosRel, fogAir)), behind, fogAir);
 }
 #line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"

@@ -709,7 +709,7 @@ float4 PS_MAIN( VSOutput In )
     // VERTEX-COLOUR SPLIT (skyamb.h vcolSplitLift): the direct light takes the vertex colour at the mesh's own
     // level; the ambient keeps it whole — its darkness occludes the indirect light only.
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
-    float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + In.Color.rgb * a + emis)
+    float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
 
     // (albedo is sampled ABOVE now, before `lit` — the AO multi-bounce term needs it. The alpha

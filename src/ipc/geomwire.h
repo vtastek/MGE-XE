@@ -196,6 +196,8 @@ namespace IPC {
     // skip the draw without moving any other part's slot. One bit per list:
     // kDrawOffView (casterFlags), kSkinFlagOffView (blendFlags), kMMDrawFlagOffView (drawFlags).
     constexpr std::uint32_t kDrawOffView      = 0x20;
+    // A part of an NPC or creature, rigid or not (the wall map leaves them out, it keeps doors). casterFlags.
+    constexpr std::uint32_t kDrawActorPart    = 0x40;
 
     // M1c per-frame draw item: which uploaded mesh (slot) to draw, with its current
     // model->world transform (D3DXMATRIX bytes, row-major — uploaded straight into the
@@ -499,6 +501,7 @@ namespace IPC {
     // drawFlags instead; the host relays it into the multimap instance Meta word.
     constexpr std::uint32_t kMMDrawFlagEnchantGlow = 2u;   // drawFlags bit1
     constexpr std::uint32_t kMMDrawFlagOffView     = 4u;   // drawFlags bit2 — FP2, see kDrawOffView
+    constexpr std::uint32_t kMMDrawFlagActorPart   = 8u;   // drawFlags bit3 — see kDrawActorPart
 
     // Per-stage word packers (client builds, host/shader unpack).
     constexpr std::uint32_t kMMOpBase  = 0u;

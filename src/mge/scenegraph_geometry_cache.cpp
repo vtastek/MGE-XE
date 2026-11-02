@@ -3314,6 +3314,7 @@ namespace MGE::GeometryCache {
                                       ? LiveKind::None
                                       : (inCharacter ? LiveKind::Mover : referenceLiveKind(geom));
                 e.isLive   = (kind != LiveKind::None);
+                e.isActorPart = (kind == LiveKind::Mover);
                 e.animated = (kind == LiveKind::Mover)
                           || (kind == LiveKind::Ambiguous && hasTransformAnim(geom));
                 }

@@ -1,0 +1,34 @@
+// mgeHost64 — THE WALL MAP, voxelise (pgiwall.srt.h): a whole-cell draw, flat along one axis of the grid.
+#include "pgiwall.srt.h"
+
+STRUCT(VSInput)
+{
+    DATA(float3, Position,  POSITION);
+    DATA(uint,   DrawIndex, TEXCOORD1);   // bit 31 = multi-map
+};
+
+STRUCT(VSOutput)
+{
+    DATA(float4,     Position, SV_Position);
+    DATA(float3,     Grid,     TEXCOORD0);   // in cells
+    DATA(FLAT(uint), Kind,     TEXCOORD1);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN( VSInput In )
+{
+    INIT_MAIN;
+    VSOutput Out;
+    const uint i = In.DrawIndex & 0x7FFFFFFFu;
+    // v * M of the D3DX bytes, row by row, as mul(M, v) of a cbuffer float4x4 reads them.
+    const float3 w = (gPgiWallWorlds[i * 4u] * In.Position.x + gPgiWallWorlds[i * 4u + 1u] * In.Position.y
+                    + gPgiWallWorlds[i * 4u + 2u] * In.Position.z + gPgiWallWorlds[i * 4u + 3u]).xyz;
+    const float3 g = (w - gPgiWallParams.rel.xyz) / gPgiWallParams.rel.w;
+    const float  a = gPgiWallParams.axis.x;
+    const float3 n = float3((float)PGI_WALL_X, (float)PGI_WALL_X, (float)PGI_WALL_Z);
+    const float2 uv = (a < 0.5f) ? g.yz / n.yz : (a < 1.5f) ? g.xz / n.xz : g.xy / n.xy;
+    Out.Position = float4(uv * 2.0f - f2(1.0f), 0.5f, 1.0f);
+    Out.Grid = g;
+    Out.Kind = (In.DrawIndex >> 31u) + 1u;
+    RETURN(Out);
+}

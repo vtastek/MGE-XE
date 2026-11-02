@@ -89,6 +89,9 @@ namespace MGE::GeometryCache {
         // (g_shadowSourceMover on) keeps only isLive && animated rigid casters in the dynamic
         // tile, baking still activators into the cached static tile. Set once at capture.
         bool     animated;
+        // A part of an NPC or creature (LiveKind::Mover), rigid ones included. isLive alone also holds doors and
+        // activators; the wall map wants the doors and not the actors. Ships as kDrawActorPart / kMMDrawFlagActorPart.
+        bool     isActorPart = false;
         // SK1 sky takeover: true for entries walked from skyRoot (atmosphere dome, stars,
         // sun, moons, clouds). Sky is alpha-blended and drawn by the Forge host's dedicated
         // sky pass (depth off, behind the opaque world) — it's EXCLUDED from every opaque

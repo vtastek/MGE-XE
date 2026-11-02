@@ -1,0 +1,19 @@
+// mgeHost64 — THE WALL MAP (pgiwall.srt.h): one triangle over the viewport, for the clear and the debug view.
+#include "pgiwall.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Ndc,      TEXCOORD0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN( SV_VertexID(uint) VertexID )
+{
+    INIT_MAIN;
+    VSOutput Out;
+    const float2 p = float2((float)((VertexID & 1u) * 4u) - 1.0f, (float)((VertexID & 2u) * 2u) - 1.0f);
+    Out.Position = float4(p, 0.5f, 1.0f);
+    Out.Ndc = p;
+    RETURN(Out);
+}

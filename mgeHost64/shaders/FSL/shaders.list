@@ -582,6 +582,27 @@
 #include "pgiview.frag.fsl"
 #end
 
+// THE WALL MAP (pgiwall.srt.h, knob pgiWall): the cell's statics voxelised, its clear, its debug view (pgiDebug 512).
+#vert pgiwall.vert
+#include "pgiwall.vert.fsl"
+#end
+
+#frag pgiwall.frag
+#include "pgiwall.frag.fsl"
+#end
+
+#vert pgiwallfs.vert
+#include "pgiwallfs.vert.fsl"
+#end
+
+#frag pgiwallclear.frag
+#include "pgiwallclear.frag.fsl"
+#end
+
+#frag pgiwallview.frag
+#include "pgiwallview.frag.fsl"
+#end
+
 // Shadow-atlas debug view (F12 mode 11 static / 12 dynamic): fullscreen triangle that blits the
 // whole D32 shadow atlas, tinting tiles by per-slot active/dyn state. Reuses opaque.srt.h /
 // DefaultRootSignature (gFrameData + the two atlas SRVs appended to the PerFrame set). Graphics

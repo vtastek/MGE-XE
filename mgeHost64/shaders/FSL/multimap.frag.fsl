@@ -78,6 +78,11 @@ float4 PS_MAIN( VSOutput In )
                 else               { emC += t.rgb * gShadowParams.sunny16.y; }      // ADD: a glow map, MW family (SUNNY 16)
             }
             if (baseA < cRef) { discard; }
+            // A BACK face, the gather's sentinel, as opaque, statics and terrain: without it a probe inside a multimap wall saw its
+            // back as lit surface, was never judged inside geometry and stayed in the field (user 2026-11-02, "probes inside walls").
+            if (cRef <= 0.0f && dot(cross(ddx(In.WorldPos), ddy(In.WorldPos)), In.Normal) * PGI_BACK_SIGN > 0.0f) {
+                RETURN(float4(4.0f, 0.0f, 4.0f, 1.0f));
+            }
             if (emPx) { RETURN(float4(emC, 1.0f)); }
             const float vkc = vcolSplitLift(cvcs, In.Color.rgb, In.MatAmbient.x, (uint)(gFrameData.debugParams.w + 0.5f));
             RETURN(float4(base * pgiCapTint(cvcs, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
@@ -291,7 +296,7 @@ float4 PS_MAIN( VSOutput In )
     // VERTEX-COLOUR SPLIT (skyamb.h vcolSplitLift): the direct light takes the vertex colour at the mesh's own
     // level; the ambient keeps it whole — its darkness occludes the indirect light only.
     const float vk = vcolSplitLift(vColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
-    float3 lit = (vColSource == 2u) ? ((In.Color.rgb + vk) * d + In.Color.rgb * a + emis)
+    float3 lit = (vColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                     : (In.MatDiffuse * d + In.MatAmbient * a + emis);
     // --- END lit block ---
 

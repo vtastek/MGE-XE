@@ -4778,6 +4778,7 @@ namespace {
             // the host's classify sees no change until a portal is actually on screen.
             item.casterFlags = (e.isLive ? IPC::kDrawCasterLive : 0u)
                              | (e.animated ? IPC::kDrawCasterAnimated : 0u)
+                             | (e.isActorPart ? IPC::kDrawActorPart : 0u)
                              | portalFlags
                              | (g_emitOffView ? IPC::kDrawOffView : 0u);   // FP2 off-view tail
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
@@ -4954,6 +4955,7 @@ namespace {
             item.stageCount = (std::uint32_t)ns;
             item.drawFlags  = (blended ? IPC::kMMDrawFlagBlended : 0u)   // Route C: alpha-stage blend draw
                             | (e.enchantGlow ? IPC::kMMDrawFlagEnchantGlow : 0u)
+                            | (e.isActorPart ? IPC::kMMDrawFlagActorPart : 0u)
                             | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u);   // FP2 off-view tail
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             for (int s = 0; s < ns; ++s) {

@@ -751,7 +751,9 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     // black (census office probe 100, user 2026-10-21: "nudge isn't nudging it correctly").
     const float clr = gPgiParams.emis.z;
     float4 nearF = float4(0.0f, 0.0f, 0.0f, 1.0e9f);
-    const bool fillOld = gPgiParams.place.x > 0.5f;
+    // Knob pgiFillOld: 0 = off, 1 = the old model at missing faces AND at a new probe's hits, 2 = missing faces only, 3 = hits only.
+    const bool fillOld = gPgiParams.place.x > 0.5f && gPgiParams.place.x < 2.5f;
+    const bool seedHit = gPgiParams.place.x > 0.5f && (gPgiParams.place.x < 1.5f || gPgiParams.place.x > 2.5f);
     // MULTI-BOUNCE: the ambient a captured surface is lit by is this probe's OWN previous irradiance
     // for that surface's normal (DDGI's feedback). The sky model alone (no bounce at all) left the
     // field ~23% short of the probe oracle on a grassy castle hillside, while the same relight fed the
@@ -819,6 +821,9 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
             albAcc += dot(as.rgb, float3(0.2126f, 0.7152f, 0.0722f)) * (1.0f - skyF) * dom;
             const uint   nGeoT = gb.w & 0xFFu, nBackT = (gb.w >> 8u) & 0xFFu;
             if (nGeoT > 0u) { backAcc += (float)nBackT / (float)nGeoT * (1.0f - skyF) * dom; }
+            // VOID INDOORS (knob pgiVoidBack, emis.w): a room has no sky, so a texel with no geometry is a surface inside the capture's near
+            // plane. A probe a few units behind a wall sees neither its back faces nor a front to clear off: one face per side comes back empty.
+            else if (clr > 0.0f && gPgiParams.emis.w > 0.5f) { backAcc += dom; }
             if (2u * nBackT > nGeoT) {
                 const float hb = pgiGbDist(gb);
                 if (hb > 0.0f && hb < nearB.w) { nearB = float4(d, hb); }
@@ -874,7 +879,7 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
                     const float sunV = pgiSunVisibility(P, N, S, gPgiParams.place.z > 0.5f);   // the renderer's two sources
                     // No value of its own yet: the old model's ambient at the hit (pgiFillOld 1), or none —
                     // the bounce then builds from the probe's own field over the next relights.
-                    float3 amb = (fillOld || gPgiParams.capMisc.z <= 0.0f)
+                    float3 amb = (seedHit || gPgiParams.capMisc.z <= 0.0f)
                                ? gPgiParams.ambCol.rgb * skyAmbFactorAO(N, skyAOTerm(N, Prel)) : f3(0.0f);
                     if (prevW > 0.0f) {
                         const float Yn[9] = { 0.282095f, 0.488603f * N.y, 0.488603f * N.z, 0.488603f * N.x,
@@ -1404,7 +1409,9 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
             const uint ty = min((uint)((0.5f - v * 0.5f) * (float)PGI_FACE_TEX), PGI_FACE_TEX - 1u);
             const uint4 gb = LoadRWTex2D(gPgiGBuf, int2(cx * 6u * PGI_FACE_TEX + f * PGI_FACE_TEX + tx,
                                                          (layer * G + cy) * PGI_FACE_TEX + ty));
-            const float hd = pgiGbDist(gb);
+            // knob pgiSplatNear (emis.z in the splat): a texel across a depth jump, a wall's edge against the far room, has a MEAN past the wall and
+            // lets the voxel behind it through. The plane distance is near-dominated: the barrier's (user 2026-11-02).
+            const float hd = (gPgiParams.emis.z > 0.5f) ? pgiGbDistPlane(gb) : pgiGbDist(gb);
             if ((gb.w & 0xFFu) != 0u && hd > 0.0f) {
                 const float slack = gPgiParams.capMisc.x * L + gPgiParams.capMisc.y;   // knobs pgiSlackK / pgiSlackC
                 wgt *= saturate((hd + slack - L) / max(slack, 1.0f));
@@ -1487,6 +1494,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
     float sumW = 0.0f, accV = 0.0f;
     float4 accL = f4(0.0f);
+    float3 accD = f3(0.0f);
     float dA = 0.0f, lA = -1.0f;
     if (gPgiParams.capMisc.w > 0.0f) { pgiRepelAnchor(X, R, G, dA, lA); }
     for (uint p = 0u; p < 2u * G * G; ++p) {
@@ -1503,21 +1511,64 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         sumW += wgt * meta.y;
         accV += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;   // premultiplied like the planes
         accL += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));      // the lanterns' L0, likewise
+        accD += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));                 // where this voxel's light stands (skyamb.h pgiDirGate)
     }
-    const float v = saturate(sumW / max(gPgiParams.vol3.w, 1.0e-4f));
-    const float s = (sumW > 1.0e-5f) ? v / sumW : 0.0f;
-    const float alpha = fresh ? 1.0f : gPgiParams.vol2.w;
+    float v = saturate(sumW / max(gPgiParams.vol3.w, 1.0e-4f));
+    float s = (sumW > 1.0e-5f) ? v / sumW : 0.0f;
+    // HOLES ONLY (knob pgiDensHole; place.w = the reach multiple while the indoor ramp runs, else 0): what the normal
+    // reach does not cover here takes real probes from farther off, by exactly the share it lacks. A wider kernel over
+    // the whole room read 2.9x bright; a covered voxel takes nothing from this, and the multiple ends at the ramp's end.
+    if (gPgiParams.place.w > 1.0f && base == 0 && v < 0.999f) {
+        float4 accF[7];
+        UNROLL for (uint k = 0u; k < 7u; ++k) { accF[k] = f4(0.0f); }
+        float sumF = 0.0f, accVF = 0.0f;
+        float4 accLF = f4(0.0f);
+        float3 accDF = f3(0.0f);
+        const float Rf = R * gPgiParams.place.w;
+        for (uint p = 0u; p < 2u * G * G; ++p) {
+            float4 meta;
+            const float wgt = pgiSplatWeight(p, X, Rf, G, meta);
+            if (wgt <= 0.0f) { continue; }
+            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+            UNROLL for (uint k = 0u; k < 7u; ++k) {
+                accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+            }
+            sumF += wgt * meta.y;
+            accVF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
+            accLF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
+            accDF += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
+        }
+        if (sumF > 1.0e-5f) {
+            // Stored = V x (v x the normal mean + (1 - v) x the wide mean), V = the voxel's confidence.
+            const float V = max(v, saturate(sumF / max(gPgiParams.vol3.w, 1.0e-4f)));
+            const float wN = (sumW > 1.0e-5f) ? V * v / sumW : 0.0f;
+            const float wF = V * (1.0f - v) / sumF;
+            UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = acc[k] * wN + accF[k] * wF; }
+            accV = accV * wN + accVF * wF;
+            accL = accL * wN + accLF * wF;
+            accD = accD * wN + accDF * wF;
+            v = V;
+            s = 1.0f;
+        }
+    }
+    float alpha = fresh ? 1.0f : gPgiParams.vol2.w;
+    // DARKENING IS SLOW (knob pgiVolDark, emis.y in the splat; user 2026-11-02): light fading in reads as adaptation, darkness painting in reads
+    // as a blotch and pops as the camera walks. A voxel losing light takes this share of the normal rate. 0 = off.
+    if (!fresh && gPgiParams.emis.y > 0.0f) {
+        const float3 wtL = float3(0.2126f, 0.7152f, 0.0722f);
+        if (dot((acc[0] * s).xyz, wtL) < dot(LoadRWTex3D(gPgiVolOut, int3(id.xy, base * VZ + id.z)).xyz, wtL)) { alpha *= gPgiParams.emis.y; }
+    }
     UNROLL for (uint k = 0u; k < 7u; ++k) {
         const int3 at = int3(id.xy, (base + (int)k) * VZ + id.z);
         Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), acc[k] * s, alpha));
     }
     {
         const int3 at = int3(id.xy, (base + 7) * VZ + id.z);
-        Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(v, accV * s, 0.0f, 0.0f), alpha));   // y = the probes' sky visibility x v
+        Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(v, accV * s, accD.x * s, accD.y * s), alpha));   // y = the probes' sky visibility x v; zw + the lanterns' w = the mean direction to the probes x v
     }
     {
         const int3 at = int3(id.xy, (base + 8) * VZ + id.z);
-        Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(accL.rgb * s, 0.0f), alpha));   // the lanterns' L0 x v
+        Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(accL.rgb * s, accD.z * s), alpha));   // the lanterns' L0 x v
     }
     Write3D(gPgiVolTag, tid, tag);
     RETURN();

@@ -1,0 +1,22 @@
+// mgeHost64 — THE WALL MAP, voxelise (pgiwall.srt.h): every fragment marks its cell. Two draws in one cell race and
+// either kind is fine, so no atomics.
+#include "pgiwall.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,     Position, SV_Position);
+    DATA(float3,     Grid,     TEXCOORD0);
+    DATA(FLAT(uint), Kind,     TEXCOORD1);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+void PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    const int3 c = int3(floor(In.Grid));
+    if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < PGI_WALL_X && c.y < PGI_WALL_X && c.z < PGI_WALL_Z)
+    {
+        Write3D(gPgiWallOut, c, In.Kind);
+    }
+    RETURN();
+}

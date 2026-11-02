@@ -1,0 +1,20 @@
+// mgeHost64 — THE WALL MAP, the clear (pgiwall.srt.h): one pixel per column of cells, drawn at the grid's own size.
+#include "pgiwall.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Ndc,      TEXCOORD0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+void PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    const int2 p = int2(In.Position.xy);
+    for (int z = 0; z < PGI_WALL_Z; ++z)
+    {
+        Write3D(gPgiWallOut, int3(p, z), 0u);
+    }
+    RETURN();
+}

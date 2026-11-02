@@ -1,0 +1,63 @@
+// mgeHost64 — THE WALL MAP, debug view (pgiDebug 512, pgiwall.srt.h): the map alone, marched from the eye over the
+// whole screen. A cell's face is shaded by the axis it faces and checkered by cell, so the blocks read one by one;
+// rigid statics are grey-blue, multi-map walls orange. Where the march leaves the grid: dark green. A hole in a
+// wall shows as that green, or as whatever stands behind it.
+//
+// Scaled by 1 / E (axis.y): the same on screen at any exposure. A whole screen of plain colour would only be metered
+// down to the room's dim target.
+#include "pgiwall.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Ndc,      TEXCOORD0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    // Reverse-Z: 1 = near, 0.1 = well out. Both points in the relative space, then in cells.
+    const float4 a = mul(gPgiWallParams.invVP, float4(In.Ndc, 1.0f, 1.0f));
+    const float4 b = mul(gPgiWallParams.invVP, float4(In.Ndc, 0.1f, 1.0f));
+    const float  cell = gPgiWallParams.rel.w;
+    const float3 ro = (a.xyz / a.w - gPgiWallParams.rel.xyz) / cell;
+    float3 rd = (b.xyz / b.w - gPgiWallParams.rel.xyz) / cell - ro;
+    rd = normalize(rd);
+    rd = float3((abs(rd.x) < 1.0e-5f) ? 1.0e-5f : rd.x, (abs(rd.y) < 1.0e-5f) ? 1.0e-5f : rd.y, (abs(rd.z) < 1.0e-5f) ? 1.0e-5f : rd.z);
+
+    const float3 n = float3((float)PGI_WALL_X, (float)PGI_WALL_X, (float)PGI_WALL_Z);
+    const float3 inv = float3(1.0f / rd.x, 1.0f / rd.y, 1.0f / rd.z);
+    const float3 t0 = -ro * inv, t1 = (n - ro) * inv;
+    const float3 tn = min(t0, t1), tf = max(t0, t1);
+    const float  tEnter = max(max(tn.x, tn.y), max(tn.z, 0.0f));
+    const float  tExit  = min(tf.x, min(tf.y, tf.z));
+    const float3 miss = float3(0.0f, 0.15f, 0.05f);
+    const float  lg = gPgiWallParams.axis.y;
+    if (tExit <= tEnter) { RETURN(float4(miss * lg, 1.0f)); }
+
+    const float3 p = ro + rd * (tEnter + 1.0e-3f);
+    int3 c = int3(floor(p));
+    const int3 s = int3(sign(rd));
+    const float3 dt = abs(inv);
+    float3 tm = (float3(c) + max(float3(s), f3(0.0f)) - ro) * inv;
+    uint axis = 2u;
+    float tHit = tEnter;
+    LOOP for (uint i = 0u; i < 512u; ++i)
+    {
+        if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= PGI_WALL_X || c.y >= PGI_WALL_X || c.z >= PGI_WALL_Z) { break; }
+        const uint v = LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
+        if (v != 0u)
+        {
+            const float3 base = (v == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
+            const float  face = (axis == 2u) ? 1.0f : (axis == 1u) ? 0.72f : 0.5f;
+            const float  chk  = (((c.x + c.y + c.z) & 1) != 0) ? 1.0f : 0.8f;
+            const float  dist = tHit * cell;
+            RETURN(float4(base * face * chk * (0.25f + 0.75f / (1.0f + dist / 1500.0f)) * lg, 1.0f));
+        }
+        if (tm.x < tm.y && tm.x < tm.z)   { tHit = tm.x; c.x += s.x; tm.x += dt.x; axis = 0u; }
+        else if (tm.y < tm.z)             { tHit = tm.y; c.y += s.y; tm.y += dt.y; axis = 1u; }
+        else                              { tHit = tm.z; c.z += s.z; tm.z += dt.z; axis = 2u; }
+    }
+    RETURN(float4(miss * lg, 1.0f));
+}

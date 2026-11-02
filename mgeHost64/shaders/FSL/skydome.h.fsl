@@ -584,6 +584,18 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
     // fogAir and NOT `fog`, so the share follows the same air-only schedule the melt does: a
     // fully submerged fragment (fogAir 1) gets share 0, which is right twice over — it has no line of
     // sight to the sky, and the water fog owns that ray.
+#ifdef PGI_FOG_FIELD
+    // INDOORS THE RAMP STAYS, THE TARGET IS THE ROOM'S LIGHT (knob pgiFogField): MW's flat colour painted a lava
+    // chamber blue past 5000 u. Read at the middle of the fogged part of the ray, which is open air: the eye
+    // sees this surface along it. Where no field reaches, no fog: there is nothing known to scatter, and MW's
+    // colour is what this replaces. The eye under water keeps fogAir 1 and never gets here with an effect.
+    if (pgiFogFieldOn()) {
+        const float dist = length(worldPosRel);
+        const float tMid = 0.5f + 0.5f * saturate(gFrameData.fogParams.x / max(dist, 1.0f));
+        const float4 ff = pgiFogField(worldPosRel * tMid + gFrameData.lodEye.xyz);
+        return lerp(lerp(behind, ff.rgb, ff.a), behind, fogAir);
+    }
+#endif
     return lerp(fogSkyTarget(s, fogSkyShare(fogAir), fogHazeTarget(worldPosRel, fogAir)), behind, fogAir);
 }
 

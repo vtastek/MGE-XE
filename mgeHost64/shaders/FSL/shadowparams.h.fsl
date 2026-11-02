@@ -1102,7 +1102,7 @@ STRUCT(ShadowMaskParams)
     // SKY HAZE (S3.5b/c, moved here from gSkyView by S3.4 so the FOG reads the same haze as the sky;
     // skyradiance.h.fsl atmosHazeTAt / atmosHazeRadianceAt). skyHaze0 = (tauZ 0 = off, H m, horizon air
     // mass, level x cloud anchor); skyHaze1 = (MW fog hue xyz luma 1, its share); skyHaze2 = (anchor
-    // diffuse, beam scale, deck radius m, level floor = MW fog luma x skyHazeMwLevel). All zero = no haze.
+    // diffuse, beam scale, deck radius m, unused). All zero = no haze.
     DATA(float4,   skyHaze0,         None);
     DATA(float4,   skyHaze1,         None);
     DATA(float4,   skyHaze2,         None);
@@ -1117,7 +1117,8 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   pgiSpec,          None);
     // PROBE GI FINE CASCADE (skyamb.h.fsl pgiVolIrradianceW, knob pgiFine; in the H2 near probes' retired
     // pgiNear0/1 lanes): pgiFine0 = (1 / the fine voxel size, the fine window's first voxel xyz, absolute),
-    // pgiFine1 = (1 = on, 0, 0, 0). Its planes are gPgiVol's slices 9 VZ .. 18 VZ.
+    // pgiFine1 = (1 = on, the sky AO ratio the old model counts as open: knob pgiOldGate, skyamb.h.fsl
+    // skyAmbFactorAOpOld, 0 = off, 0, 0). Its planes are gPgiVol's slices 9 VZ .. 18 VZ.
     // H2 NEAR PROBES (skyamb.h.fsl pgiHiSpec, knob pgiHiNear; the cubes' lanes are pgiNearC, appended last).
     // pgiNearP = (strength, reach u: a receiver this far from a near probe takes none of it, the NEAR-HITS
     // fade's start and end: receiver-to-hit distance in u, w <= 0 = off — skyamb.h.fsl pgiNearHitFade).

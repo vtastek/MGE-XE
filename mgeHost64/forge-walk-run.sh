@@ -32,6 +32,10 @@ TRACE="${8:-}"
 SETTLE="${9:-20}"
 KNOBS="${10:-}"
 FLY="${11:-}"
+ROUTE="${12:-}"   # "x,y;x,y": waypoints walked in turn, in place of heading and distance (AutoWalk `route`)
+# Non-empty = the INTERIOR timeline: parked `delay` s, 360, out to a wall or `distance` at `speed`, back,
+# parked `settle` s. "turn=6,back=1,level=0": turn s (0 = none), back=0 parks at the far end, level=1 pitch 0.
+INTERIOR="${13:-}"
 CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR"
 
 MW="/mnt/c/mgem/morrowind64"
@@ -60,9 +64,10 @@ restore() {
 }
 trap restore EXIT
 
-python3 - "$ILCFG" "$SAVE" "$AWCFG" "$DELAY" "$SPEED" "$DISTANCE" "$HEADING" "$SETTLE" "$FLY" <<'PY'
+python3 - "$ILCFG" "$SAVE" "$AWCFG" "$DELAY" "$SPEED" "$DISTANCE" "$HEADING" "$SETTLE" "$FLY" "$ROUTE" "$INTERIOR" <<'PY'
 import json, sys
-il, save, aw, delay, speed, distance, heading, settle, fly = sys.argv[1:10]
+il, save, aw, delay, speed, distance, heading, settle, fly, route, interior = sys.argv[1:12]
+iv = dict(p.split("=") for p in interior.split(",")) if interior else None
 with open(il) as f: cfg = json.load(f)
 cfg["continue"] = False          # else the mod loads the NEWEST save, not ours
 cfg["overrideFile"] = save
@@ -71,6 +76,9 @@ with open(aw, "w") as f:
     json.dump({"enabled": True, "delay": float(delay), "speed": float(speed),
                "distance": float(distance), "heading": float(heading), "settle": float(settle),
                "fly": bool(fly),
+               **({"interior": True, "turnTime": float(iv.get("turn", 6)), "back": iv.get("back", "1") != "0",
+                   "levelView": iv.get("level", "0") != "0"} if iv is not None else {}),
+               **({"route": [[float(v) for v in p.split(",")] for p in route.split(";")]} if route else {}),
                **({"z": float(fly.split(",")[0]), "pitch": float(fly.split(",")[1])} if "," in fly else {})}, f, indent=2)
 PY
 echo "[walk] pinned save=$SAVE | delay=${DELAY}s speed=$SPEED distance=$DISTANCE heading=$HEADING settle=${SETTLE}s"

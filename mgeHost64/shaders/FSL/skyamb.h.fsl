@@ -474,6 +474,13 @@ float3 physAlbedo(float3 a)
 // vcol: the darkness dims the indirect light only. A lift, not a scale (vcol x ref / m): the scale
 // amplified the meaningless hue of a near-black vertex to full brightness (a green doorway in the census
 // office, 2026-10-20). Returns the lift; 0 = no split.
+// knob pgiVcolAmb: the share of that lift the AMBIENT takes too, indoors (pgiParams1.w bits 4-7, eighths). 0 = the
+// ambient keeps the darkness whole. 1 = reflectance as the path tracer sees it: Seyda Neen's lighthouse walls carry
+// vcol ~0.15, so their shadows, lit by ambient alone, sat at a tenth of the truth (user 2026-11-02, "too dark").
+float vcolAmbShare()
+{
+    return (float)((((uint)(gShadowParams.pgiParams1.w + 0.5f)) >> 4u) & 15u) * 0.125f;
+}
 float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 {
     if (vColSource != 2u || (flags & 128u) == 0u || ref <= 1.0e-3f) { return 0.0f; }
@@ -618,7 +625,21 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     const float3 nn = normalize(N);
     float3 bd = lerp(nn, Vd, vk * 0.125f * saturate(1.0f - nn.z));
     bd = (dot(bd, bd) > 1.0e-6f) ? normalize(bd) : Vd;
-    const float3 c = (worldAbs + bd * ((wq - 4.0f * vk) / invVox)) * invVox;   // continuous voxel coordinate (centre = i + 0.5)
+    // FLOORS TOO, indoors (knob pgiFloorView, pgiParams1.w flag 512; Majercik et al 2021 sec 3.4, the query moved back along the view path): a floor
+    // keeps its lift along N and also steps toward the camera, which stands on this side of the wall; N alone leaves a floor at a wall's foot
+    // blending with the voxels behind that wall.
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 512u) != 0u) { bd = nn + Vd; }
+    // NO PUSH DOWN (knob pgiNoDown, pgiParams1.w flag 1024; user 2026-11-02, objects and wall feet lit from below the floor): an underside just over a floor,
+    // a basket's belly, pushed along its own normal lands under that floor and reads the room below. The camera's side stays: it is open air by construction.
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
+    float3 c = (worldAbs + bd * ((wq - 4.0f * vk) / invVox)) * invVox;   // continuous voxel coordinate (centre = i + 0.5)
+    // BACK SNAP (knob pgiBackSnap, pgiParams1.w flag 8): along an axis the normal mostly points down, the lookup sits ON the first voxel
+    // centre in front of the surface, so the hardware blend cannot reach the voxel behind a wall thinner than a voxel. No extra taps.
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 8u) != 0u) {
+        const float3 cs = worldAbs * invVox;
+        const float3 fr = floor(cs - 0.5f + step(f3(0.0f), nn)) + 0.5f;
+        c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nn)));
+    }
     const float3 r = c - o;                                // within the window: [0, dims)
     const float3 e = min(r, float3(VX, VX, VZ) - r);       // distance to the window's faces (voxels)
     const float edge = min(saturate((min(e.x, e.y) - 1.0f) / ((base < 0.5f) ? PGI_EDGE_VOX : 1.0f)), saturate(e.z * 2.0f - 1.0f));
@@ -632,7 +653,16 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     if (m.x < 1.0e-3f) { return f4(0.0f); }
     const float inv = 1.0f / m.x;
     vis = saturate(m.y * inv);   // the probes' sky visibility here (pgi.comp.fsl slice 16 + layer)
-    lan = lerp(PgiSampleArr(gPgiVol, uv, (base + 8.0f) * VZ + s0), PgiSampleArr(gPgiVol, uv, (base + 8.0f) * VZ + s1), t).rgb * inv;   // ...and their lanterns' L0
+    const float4 lanS = lerp(PgiSampleArr(gPgiVol, uv, (base + 8.0f) * VZ + s0), PgiSampleArr(gPgiVol, uv, (base + 8.0f) * VZ + s1), t);
+    lan = lanS.rgb * inv;   // ...and their lanterns' L0
+    // A SURFACE FACING AWAY FROM THE PROBES (knob pgiDirGate, pgiParams1.w flag 256; user 2026-11-02): "any light coming from it is a leak". The
+    // voxel keeps the mean direction to the probes it took (pgi.comp.fsl); a mean behind this surface's plane is light from the far side of it.
+    // Probes all round: the mean is ~0, nothing changes. 1 down to 0 as the mean goes from the surface's plane to half a unit behind it.
+    float dirG = 1.0f;
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {
+        dirG = saturate(1.0f + 2.0f * dot(nn, float3(m.z, m.w, lanS.w) * inv));
+        lan *= dirG;
+    }
     float4 q[7];
     UNROLL for (int k = 0; k < 7; ++k) {
         q[k] = lerp(PgiSampleArr(gPgiVol, uv, (base + (float)k) * VZ + s0), PgiSampleArr(gPgiVol, uv, (base + (float)k) * VZ + s1), t) * inv;
@@ -652,8 +682,8 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
                           1.092548f * n.x * n.z, 0.546274f * (n.x * n.x - n.y * n.y) };
     float3 Ei = f3(0.0f);
     UNROLL for (int b = 0; b < 9; ++b) { Ei += float3(f[3 * b + 0], f[3 * b + 1], f[3 * b + 2]) * Yi[b]; }
-    eIrr = max(Ei, f3(0.0f));
-    return float4(max(E, f3(0.0f)), saturate(m.x) * edge);
+    eIrr = max(Ei, f3(0.0f)) * dirG;
+    return float4(max(E, f3(0.0f)) * dirG, saturate(m.x) * edge);
 }
 // FINE CASCADE (knob pgiFine; pgiFine0 = (1 / voxel, first voxel xyz), pgiFine1.x = on): the camera's own
 // small window, splatted from the denser probes near the camera at a finer kernel, laid OVER the coarse
@@ -680,6 +710,33 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
 {
     float3 eIrr;
     return pgiVolIrradianceW(N, worldAbs, vis, lan, f3(1.0f), eIrr);
+}
+
+// THE FOG'S IN-SCATTER FROM THE FIELD (knob pgiFogField, pgiParams1.w flag 4; interiors). An isotropic medium
+// scatters the MEAN radiance arriving at it, and that is the volume's band 0 alone: no normal, no lobe, four
+// taps. rgb = that radiance in the receivers' units, a = how much field there is at this point.
+#define PGI_FOG_FIELD 1
+bool pgiFogFieldOn()
+{
+    return gShadowParams.pgiParams0.x > 0.0f && (((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4u) != 0u;
+}
+float4 pgiFogField(float3 worldAbs)
+{
+    const float4 P2 = gShadowParams.pgiParams2;
+    const float VX = P2.y, VZ = P2.z;
+    const float3 c = worldAbs * P2.x;
+    const float3 r = c - gShadowParams.pgiParams3.xyz;
+    const float3 e = min(r, float3(VX, VX, VZ) - r);
+    const float edge = min(saturate((min(e.x, e.y) - 1.0f) / PGI_EDGE_VOX), saturate(e.z * 2.0f - 1.0f));
+    if (edge <= 0.0f) { return f4(0.0f); }
+    const float2 uv = c.xy / VX;
+    const float cz = c.z - 0.5f;
+    const float z0 = floor(cz), t = cz - z0;
+    const float s0 = z0 - VZ * floor(z0 / VZ), s1 = (z0 + 1.0f) - VZ * floor((z0 + 1.0f) / VZ);
+    const float m = lerp(PgiSampleArr(gPgiVol, uv, 7.0f * VZ + s0).x, PgiSampleArr(gPgiVol, uv, 7.0f * VZ + s1).x, t);
+    if (m < 1.0e-3f) { return f4(0.0f); }
+    const float3 l0 = lerp(PgiSampleArr(gPgiVol, uv, s0).xyz, PgiSampleArr(gPgiVol, uv, s1).xyz, t) / m;
+    return float4(max(l0 * 0.282095f, f3(0.0f)) * gShadowParams.pgiParams0.x, saturate(m) * edge);
 }
 
 // THE SPECULAR LOBE ON THE PROBES' SH (knob pgiSpecSharp, gShadowParams.pgiSpec.x).
@@ -1282,6 +1339,19 @@ float3 pgiCapSpec(float3 R, float rough)
 // The pre-probe ambient factor (sky SH x sky AO + the GI field / floor). skyAmbFactorAOp below wraps it.
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
+#ifndef PGI_COMPUTE
+    // OPEN GROUND READS 1 IN THE OLD MODEL (knob pgiOldGate = the ratio that counts as open, pgiFine1.y; 0 = off).
+    // Where the world probe answers, the level below is a measured E(N): its normal has already lost the dome behind
+    // its plane. The bare ao then charged open ground a second time, and the maps' compare shades the ground itself
+    // (0.66 on an open slope, 0.83 at bias 256, the probes' own 0.89), so the old model sat 1.44x under the field at
+    // its edge. Linear, NOT the field's squared gate at its 0.25 knee: that one follows a level the probes measured
+    // there, while this level is an open-air probe's, so what is occluded must stay proportionally occluded.
+    const float oldOpen = gShadowParams.pgiFine1.y;
+    if (oldOpen > 0.0f && gShadowParams.pgiParams3.w > 0.0f)
+    {
+        ao = lerp(ao, saturate(ao / ((0.5f + 0.5f * max(normalize(N).z, 0.0f)) * oldOpen)), gShadowParams.pgiParams3.w);
+    }
+#endif
     // OPENNESS, from the POSITION's own sky visibility (before the ground-facing exemption below). The
     // field is a TOP-DOWN map of what the outside reflects; a spot reaches that light only through the
     // same openings it sees sky through. A tunnel's deep end sees neither, so it keeps the constant
