@@ -53,6 +53,8 @@ STRUCT(PgiParams)
     DATA(float4, vol,  None);
     DATA(float4, vol2, None);
     DATA(float4, vol3, None);
+    // VISGATHER (knob pgiVis): place.zw = this probe's data texel in the moments' atlas (pgivis.h.fsl pgiVisTile).
+    // VISLIST: ballsMisc.x = which nearest probe sets the kernel (1-based), y = its multiple, z = the share of a voxel added.
     // RELIGHT: the sky from the atmosphere's sky-view LUT (the field skyhw.frag draws; its MIXED arm,
     // the clouds' mean cover included). x = 1 on (knob pgiSkyLive), y = native -> scene scale
     // (gSkyView.radiance.w), z = the camera's radius in the medium (gSkyView.sunDirW.w).
@@ -65,6 +67,31 @@ STRUCT(PgiParams)
     // fog.w (GATHER + RELIGHT) = knob pgiSplit, the depth ratio that splits a block in two (0 = off; gPgiGBuf2).
     DATA(float4, fog, None);
     DATA(float4, fogCol, None);
+    // THE VOXEL SURFACE CACHE (knob pgiDdgi; pgiddgi.h.fsl): vox xyz = the window's first voxel (absolute index), w = voxel
+    // size (u); vox2 x = VX (= VY), y = VZ, z = GATHER: 1 = also splat this face (PGI_VOXSPLAT), w = VOXSPLAT's carve (the count a
+    // ray passing through takes; 0 = off, knob pgiVoxCarve); vox3 (VOXCLEAR) xyz = the
+    // window's previous first voxel, w = 1 = clear every cell (a new space). Appended last.
+    // VOXCLEAR: place.x = the cascade it clears (0 fine, 1 coarse); vox / vox2 / vox3 then describe THAT cascade's window.
+    DATA(float4, vox,  None);
+    DATA(float4, vox2, None);
+    DATA(float4, vox3, None);
+    // ...its COARSE cascade (gPgiVoxOutC): voxC xyz = the coarse window's first voxel (absolute), w = its voxel size (u);
+    // voxC2 x = CX (= CY), y = CZ. VOXSPLAT writes both, VOXHOLES (and phase 1's trace) march both.
+    DATA(float4, voxC,  None);
+    DATA(float4, voxC2, None);
+    // THE DDGI PROBES (knob pgiDdgi, phase 1; pgiddgi.h.fsl "PHASE 1"): ddgi0 xyz = the probe window's first node (absolute),
+    // w = S (u); ddgi1 xyz = its dims, w = the frame (the list's phase); ddgi2 x = inner groups, y = outer groups, z = hysteresis,
+    // w = bounce gain; ddgiRot0..2 xyz = the frame's random rotation, rows. DDGICLEAR: vox3 xyz = the previous first node,
+    // w = 1 clear every probe. The trace marches the cache with vox / vox2 / voxC / voxC2 as VOXHOLES does.
+    DATA(float4, ddgi0, None);
+    DATA(float4, ddgi1, None);
+    DATA(float4, ddgi2, None);
+    DATA(float4, ddgiRot0, None);
+    DATA(float4, ddgiRot1, None);
+    DATA(float4, ddgiRot2, None);
+    // ddgi3 (blend): x = RTXGI's hysteresis lowering threshold (relative; 0 = off, knob pgiDdgiJump), y = 1 the cage test takes
+    // every ray (knob pgiDdgiCageAll; 0 = the fixed rays only).
+    DATA(float4, ddgi3, None);
 };
 
 // POINT LIGHTS for the relight (knob pgiPoint): the renderer's NEAR live list (pLightCbv), read through
@@ -137,5 +164,25 @@ BEGIN_SRT(PgiSrtData)
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiLayIn)
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float),  gPgiLayDOut)
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float),  gPgiLayDIn)
+        // PER-POINT VISIBILITY (knob pgiVis; pgivis.h.fsl): the depth moments' atlas and each voxel's probe list (opaque.srt.h
+        // gPgiVisAtlas, gPgiVisList).
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float2),      gPgiVisOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint4),  gPgiVisListOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float),  gPgiVisROut)
+        // THE VOXEL SURFACE CACHE (knob pgiDdgi; pgiddgi.h.fsl): the window (lanes x, y stacked in slices) and its stats
+        // lanes. Bound only once pgiVoxEnsure allocated them; null (never read) before.
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint),   gPgiVoxOut)
+        DECL_RWBUFFER (PerBatch, RWBuffer(uint),       gPgiVoxStats)
+        // ...its COARSE cascade (pgiddgi.h.fsl), the same two-lane layout.
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint),   gPgiVoxOutC)
+        // THE DDGI PROBES (knob pgiDdgi, phase 1; pgiddgi.h.fsl): the probe buffer, the two atlases as the trace reads them
+        // (SRV) and as the blend writes them (UAV), and the rays (64 x the frame's list: rgb radiance, w signed distance).
+        // Bound only once pgiDdgiEnsure allocated them.
+        DECL_RWBUFFER (PerBatch, RWBuffer(float4),     gPgiDdgiProbeOut)
+        DECL_TEXTURE  (PerBatch, Tex2D(float4),        gPgiDdgiIrr)
+        DECL_TEXTURE  (PerBatch, Tex2D(float2),        gPgiDdgiDist)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiDdgiIrrOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float2),      gPgiDdgiDistOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiDdgiRays)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

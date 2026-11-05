@@ -85,6 +85,12 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float refZ   = nearZ * (farZ - ma) / (ma * (farZ - nearZ));
     float thresh = refZ * (1.0f + gShadowParams.maskParams.z)
                  + gShadowParams.biasParams.x + 1e-6f;
+    // CONTACT GAP IN TEXELS (knob shadowGap, biasParams.z): shadowmask.comp.fsl's, so the probes' relight and
+    // the captures see the same doors as the screen.
+    if (gShadowParams.biasParams.z > 0.0f) {
+        float maG = max(ma - gShadowParams.biasParams.z * texelW, nearZ * 1.001f);
+        thresh = nearZ * (farZ - maG) / (maG * (farZ - nearZ));
+    }
 
     float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z,
                             tile.y + float(face / 3u) * tile.z);

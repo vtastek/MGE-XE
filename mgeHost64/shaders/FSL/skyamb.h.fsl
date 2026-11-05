@@ -501,6 +501,9 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 uint pgiOracleAsView(uint d) { return (d == PGI_ORACLE_LIGHT || d == PGI_ORACLE_RELIGHT) ? 6u : d == PGI_ORACLE_AMB ? 7u : d; }
 
 #ifndef PGI_COMPUTE
+#include "pgivis.h.fsl"   // pgiVisLookup's atlas
+#define PGI_DDGI_SAMPLED 1
+#include "pgiddgilook.h.fsl"   // the interior DDGI probes' lookup (pgiVolIrradianceW), sampled
 // PROBE GI (pgi.srt.h): E/pi at N from the probe field — the same units ambCol x factor has — and the
 // field's confidence (a). Columns bilinear (WRAP: the grid is toroidal), the two layers of a column
 // blended by height between their probes. Every stored value is premultiplied by validity, so a
@@ -618,7 +621,8 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // probes (the Telvanni root, user 2026-10-15). P2.w = 1 + bias + 4 x round(8 x view share).
     const float wq = P2.w - 1.0f;
     const float vk = floor(wq * 0.25f);
-    const float3 Vd = normalize(gFrameData.lodEye.xyz - worldAbs);
+    const float3 eyeG = gFrameData.lodEye.xyz + gShadowParams.pgiVisEye.xyz;   // the step test moves it, nothing else does
+    const float3 Vd = normalize(eyeG - worldAbs);
     // An UP-facing surface keeps N: straight up from a floor is open air, and a grazing view ray there
     // barely lifts the lookup off the ground (open floors lost 12% to the old-model blend). Walls,
     // edges and ceilings take the view share whole.
@@ -632,7 +636,22 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // NO PUSH DOWN (knob pgiNoDown, pgiParams1.w flag 1024; user 2026-11-02, objects and wall feet lit from below the floor): an underside just over a floor,
     // a basket's belly, pushed along its own normal lands under that floor and reads the room below. The camera's side stays: it is open air by construction.
     if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
-    float3 c = (worldAbs + bd * ((wq - 4.0f * vk) / invVox)) * invVox;   // continuous voxel coordinate (centre = i + 0.5)
+    float3 push = bd * ((wq - 4.0f * vk) / invVox);
+    // THE PUSH STOPS SHORT OF THE EYE (knob pgiEyeCap, pgiParams1.w flag 4096; user 2026-11-05, ibofortancyliseasternpointleak): the
+    // push keeps its direction but is at most 0.75 x the distance to the camera. A wall 55 u in front of the camera pushed N + V
+    // ~190 u, past the eye into the lit cells behind it: an oval centred on the view that moved with the camera. Unlike pgiEyeBox
+    // (per axis), a surface level with the eye on one axis keeps its push.
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4096u) != 0u) {
+        const float pl = length(push), cap = 0.75f * length(eyeG - worldAbs);
+        if (pl > cap) { push *= cap / max(pl, 1.0e-3f); }
+    }
+    float3 c = (worldAbs + push) * invVox;   // continuous voxel coordinate (centre = i + 0.5)
+    // THE LOOKUP STAYS BETWEEN THE SURFACE AND THE EYE (knob pgiEyeBox, pgiParams1.w flag 2048; user 2026-11-02, a barrel lid under a ceiling, baskets over a floor): per
+    // axis, the push may not pass the camera or go behind the surface. N + V reaches 2 voxels straight up from a lid seen from above, through the ceiling; a belly over a
+    // floor goes through the floor. A visible surface shares at least one axis with its view ray, so a wall still leaves its wall.
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 2048u) != 0u) {
+        c = clamp(c, min(worldAbs, eyeG) * invVox, max(worldAbs, eyeG) * invVox);
+    }
     // BACK SNAP (knob pgiBackSnap, pgiParams1.w flag 8): along an axis the normal mostly points down, the lookup sits ON the first voxel
     // centre in front of the surface, so the hardware blend cannot reach the voxel behind a wall thinner than a voxel. No extra taps.
     if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 8u) != 0u) {
@@ -640,7 +659,34 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
         const float3 fr = floor(cs - 0.5f + step(f3(0.0f), nn)) + 0.5f;
         c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nn)));
     }
-    const float3 r = c - o;                                // within the window: [0, dims)
+    // THE EYE'S SPACE (knob pgiEyeVis, pgiParams1.w flag 8192; pgi.comp.fsl PGI_EYEVIS, plane 18 = seen from the eye; user
+    // 2026-11-05: "we are in the dark hall and can see the full depth geometry, no leak can be here"). A receiver on screen
+    // stands in the camera's open space, so the blend takes only the corners that space reaches. Trilinear weights w_i over
+    // the 8 corners, seen s_i: per axis the seen weight on its high side over all the seen weight is the new fraction, so the
+    // hardware blend lands on the seen side. A wall along an axis (every hidden corner on one side) is exact. No corner seen:
+    // unchanged (a point seen through a gap narrower than the voxels). Flag 16384 (debug, pgiEyeVis 2): the HIDDEN corners
+    // only - what the mask takes away.
+    const uint evF = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+    if (base < 0.5f && (evF & 8192u) != 0u) {
+        const float3 g = c - 0.5f;
+        const float3 i0 = floor(g), fr3 = g - i0;
+        const bool inv = (evF & 16384u) != 0u;
+        float3 hi = f3(0.0f);
+        float tot = 0.0f;
+        UNROLL for (uint b = 0u; b < 8u; ++b) {
+            const float3 bb = float3((float)(b & 1u), (float)((b >> 1u) & 1u), (float)((b >> 2u) & 1u));
+            const float3 ic = i0 + bb;
+            const float3 sc = ic - float3(VX, VX, VZ) * floor(ic / float3(VX, VX, VZ));
+            const float sv = gPgiVol.Load(int4((int)sc.x, (int)sc.y, (int)(18.0f * VZ + sc.z), 0)).x;
+            const float3 wa = lerp(f3(1.0f) - fr3, fr3, bb);
+            const float wv = wa.x * wa.y * wa.z * (inv ? (1.0f - sv) : sv);
+            hi += bb * wv;
+            tot += wv;
+        }
+        if (tot > 1.0e-4f) { c = i0 + 0.5f + hi / tot; }
+        else if (inv) { return f4(0.0f); }
+    }
+    const float3 r = c - o;                              // within the window: [0, dims)
     const float3 e = min(r, float3(VX, VX, VZ) - r);       // distance to the window's faces (voxels)
     const float edge = min(saturate((min(e.x, e.y) - 1.0f) / ((base < 0.5f) ? PGI_EDGE_VOX : 1.0f)), saturate(e.z * 2.0f - 1.0f));
     if (base < 0.5f) { sPgiVolEdge = edge; }
@@ -689,7 +735,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 // small window, splatted from the denser probes near the camera at a finer kernel, laid OVER the coarse
 // window as a layer over a layer: a = 1 - (1 - aC)(1 - aF), and E, eIrr, vis, lan the same over-mix, so
 // past the fine window (or where it is not confident) the coarse answers exactly as before.
-float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr)
+float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr)
 {
     const float4 P2 = gShadowParams.pgiParams2;
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
@@ -706,10 +752,268 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
     eIrr = (wC * eIrr + wF * eIrrF) * ia;
     return float4((wC * C.rgb + wF * F.rgb) * ia, a);
 }
+// PER-POINT PROBE VISIBILITY (knob pgiVis, indoors; McGuire et al 2017 sec 5.2). The point tests its voxel's nearest probes
+// itself, in world space: E = sum(w_i E_i(N)) / sum(w_i), w_i = kernel x back face x Chebyshev on the probe's depth moments
+// toward the point. No view term anywhere, so one world point has one answer from any camera. Blending the probes' SH with
+// w_i and evaluating once equals evaluating each probe and blending, for the same 7 loads a probe. a = how far the probes
+// cover this point; the caller hands the rest to the volume, so no black holes.
+// PROTOTYPE COST: 8 x (position + moments + 8 SH loads).
+float4 pgiVisLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
+{
+    eIrr = f3(0.0f);
+    const float3 n = normalize(N);
+    const float4 V0 = gShadowParams.pgiVis0;
+    const float4 P2 = gShadowParams.pgiParams2;
+    const float3 Q = worldAbs + n * V0.y;
+    // Q's voxel, the splat's cell: world voxel w lives at w mod dims.
+    const float3 c = floor(Q * P2.x);
+    const float3 r = c - gShadowParams.pgiParams3.xyz;
+    const float3 dims = float3(P2.y, P2.y, P2.z);
+    if (any(r < f3(0.0f)) || any(r >= dims)) { return f4(0.0f); }
+    const int3 id = int3(c - dims * floor(c / dims));
+    const uint4 l0 = gPgiVisList.Load(int4(id.xy, id.z, 0));
+    const uint4 l1 = gPgiVisList.Load(int4(id.xy, id.z + (int)P2.z, 0));
+    const uint list[8] = { l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w };
+    // R is sampled, the list is not: R is what keeps a voxel face from showing (pgi.comp.fsl PGI_VISLIST).
+    const float cz = Q.z * P2.x - 0.5f, z0 = floor(cz);
+    const float s0 = z0 - P2.z * floor(z0 / P2.z), s1 = (z0 + 1.0f) - P2.z * floor((z0 + 1.0f) / P2.z);
+    const float2 uvR = Q.xy * P2.x / P2.y;
+    const float R = lerp(PgiSampleArr(gPgiVisR, uvR, s0).r, PgiSampleArr(gPgiVisR, uvR, s1).r, cz - z0);
+    const float dbg = gShadowParams.pgiVis1.y;
+    float4 acc[7];
+    UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
+    float sumW = 0.0f, nList = 0.0f, nSeen = 0.0f;
+    const float G = gShadowParams.pgiParams0.w;
+    const uint uG = (uint)G;
+    const float2 atlas = float2((float)(PGI_VIS_COLS * PGI_VIS_TILE), (float)(PGI_VIS_ROWS * PGI_VIS_TILE));
+    float3 dbgC = f3(0.0f);
+    for (uint i = 0u; i < 8u; ++i) {
+        const uint p = list[i];
+        if (p >= PGI_VIS_NONE) { break; }
+        const float4 pr = gPgiVisProbes[p];
+        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }           // gone since the list was built
+        nList += 1.0f;
+        const float3 toP = pr.xyz - Q;
+        const float dd = dot(toP, toP);
+        if (dd >= R * R) { continue; }
+        const float dist = sqrt(max(dd, 1.0e-4f));
+        const float3 dir = toP / dist;
+        const float k1 = 1.0f - dd / (R * R);
+        float wgt = k1 * k1;
+        const float bf = 0.5f + 0.5f * dot(dir, n);             // DDGI's wrapped back face: the far side of this surface
+        wgt *= bf * bf + 0.2f;
+        // Chebyshev toward the point. A face not captured yet says nothing, as in the splat.
+        const float3 aP = abs(dir);
+        const uint f = (aP.x >= aP.y && aP.x >= aP.z) ? (dir.x < 0.0f ? 0u : 1u)
+                     : (aP.y >= aP.z) ? (dir.y < 0.0f ? 2u : 3u) : (dir.z < 0.0f ? 4u : 5u);
+        const uint fmask = (uint)(frac(pr.w) * 128.0f + 0.5f) & 63u;
+        float seen = 1.0f;
+        float mean = 0.0f;
+        if ((fmask & (1u << f)) != 0u) {
+            const float2 t = (pgiOctEncode(-dir) * 0.5f + 0.5f) * (float)PGI_VIS_RES;
+            const float2 m = SampleLvlTex2D(gPgiVisAtlas, gSamplerBilinearClamp, (float2(pgiVisTile(p)) + t) / atlas, 0).rg;
+            const float dU = dist / PGI_VIS_UNIT;
+            mean = m.x;
+            if (dU > m.x) {
+                const float floorV = V0.z * dU;
+                const float var = max(abs(m.y - m.x * m.x), floorV * floorV);
+                const float gap = dU - m.x;
+                seen = pow(saturate(var / (var + gap * gap)), V0.w);
+            }
+        }
+        // DEBUG 2 (pgiVisDebug): the list's nearest probe alone: green = it sees this point, red = something stands between,
+        // blue = its depth there, a log ramp. Tests the moments' directions against the frame's own geometry.
+        if (dbg > 1.5f && dbg < 2.5f && nList < 1.5f) {
+            dbgC = float3(1.0f - seen, seen, saturate(log2(max(mean, 0.125f) + 1.0f) / 6.0f));
+        }
+        wgt *= seen;
+        nSeen += seen;
+        const uint layer = p / (uG * uG), slot = p % (uG * uG), cx = slot % uG, cy = slot / uG;
+        const float4 meta = gPgiSH.Load(int4((int)cx, (int)cy, (int)(14u + layer), 0));
+        float4 q[7];
+        UNROLL for (uint k = 0u; k < 7u; ++k) { q[k] = gPgiSH.Load(int4((int)cx, (int)cy, (int)(layer * 7u + k), 0)); }
+        if (q[6].w > 0.5f) { continue; }                        // rejected since the list was built
+        // The planes are premultiplied by the probe's validity: sum(w plane) / sum(w valid), a fading-in probe counts partly.
+        UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] += wgt * q[k]; }
+        sumW += wgt * meta.y;
+    }
+    // DEBUG 1: how many probes the voxel lists (blue 0, black 8), and how many of them see this point (green), of the listed.
+    if (dbg > 0.5f && dbg < 1.5f) { eIrr = float3(1.0f - nList / 8.0f, nSeen / max(nList, 1.0f), (nList < 0.5f) ? 1.0f : 0.0f); return float4(eIrr, 1.0f); }
+    if (dbg > 1.5f && dbg < 2.5f) { eIrr = dbgC; return float4(dbgC, 1.0f); }
+    if (sumW < 1.0e-6f) { return f4(0.0f); }
+    const float inv = 1.0f / sumW;
+    const float Y[9] = { bw.x * 0.282095f, bw.y * 0.488603f * n.y, bw.y * 0.488603f * n.z, bw.y * 0.488603f * n.x,
+                         bw.z * 1.092548f * n.x * n.y, bw.z * 1.092548f * n.y * n.z, bw.z * 0.315392f * (3.0f * n.z * n.z - 1.0f),
+                         bw.z * 1.092548f * n.x * n.z, bw.z * 0.546274f * (n.x * n.x - n.y * n.y) };
+    const float Yi[9] = { 0.282095f, 0.488603f * n.y, 0.488603f * n.z, 0.488603f * n.x,
+                          1.092548f * n.x * n.y, 1.092548f * n.y * n.z, 0.315392f * (3.0f * n.z * n.z - 1.0f),
+                          1.092548f * n.x * n.z, 0.546274f * (n.x * n.x - n.y * n.y) };
+    const float fl[28] = { acc[0].x, acc[0].y, acc[0].z, acc[0].w, acc[1].x, acc[1].y, acc[1].z, acc[1].w,
+                           acc[2].x, acc[2].y, acc[2].z, acc[2].w, acc[3].x, acc[3].y, acc[3].z, acc[3].w,
+                           acc[4].x, acc[4].y, acc[4].z, acc[4].w, acc[5].x, acc[5].y, acc[5].z, acc[5].w,
+                           acc[6].x, acc[6].y, acc[6].z, acc[6].w };
+    float3 E = f3(0.0f), Ei = f3(0.0f);
+    UNROLL for (uint b = 0u; b < 9u; ++b) {
+        const float3 cf = float3(fl[3u * b + 0u], fl[3u * b + 1u], fl[3u * b + 2u]) * inv;
+        E  += cf * Y[b];
+        Ei += cf * Yi[b];
+    }
+    eIrr = max(Ei, f3(0.0f));
+    return float4(max(E, f3(0.0f)), saturate(sumW / max(gShadowParams.pgiVis1.x, 1.0e-4f)));
+}
+// THE PROBE GRID (knob pgiGrid; DDGI's lookup, Majercik et al 2019 / RTXGI DDGIGetVolumeIrradiance). Indoors the pool's
+// probes stand on world grid nodes (forgerender: a ball asks for its cage's nodes on its open side), so a point blends
+// exactly its 8 surrounding nodes: weight = trilinear x wrapped back face x Chebyshev (floored at .05, then DDGI's crush
+// under .2). No list, no radius, no view term: one world point has one answer from any camera, and the 8 nodes change
+// together with the point, so there are no voxel seams. A node with no probe drops out and the rest renormalise (DDGI's
+// inactive probe); a node whose probe is still capturing hands its trilinear share to the volume (a), so a room warming
+// up is never black. Prototype cost: 8 x (map + position + moments + 8 SH loads).
+float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
+{
+    eIrr = f3(0.0f);
+    const float3 n = normalize(N);
+    const float4 V0 = gShadowParams.pgiVis0;
+    const float4 G0 = gShadowParams.pgiGrid0;
+    const float S = G0.x;
+    const float3 Q = worldAbs + n * V0.y;
+    const float3 g = Q / S;
+    const float3 base = floor(g);
+    const float3 al = g - base;
+    const float3 rel = base - G0.yzw;
+    const float3 dims = float3((float)PGI_GRID_X, (float)PGI_GRID_Y, (float)PGI_GRID_Z);
+    if (any(rel < f3(0.0f)) || any(rel >= dims - 1.0f)) { return f4(0.0f); }
+    const int3 b = int3(rel);
+    const float dbg = gShadowParams.pgiVis1.y;
+    const float G = gShadowParams.pgiParams0.w;
+    const uint uG = (uint)G;
+    const float2 atlas = float2((float)(PGI_VIS_COLS * PGI_VIS_TILE), (float)(PGI_VIS_ROWS * PGI_VIS_TILE));
+    float4 acc[7];
+    UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
+    float sumW = 0.0f, triIn = 0.0f, triReady = 0.0f, nIn = 0.0f, bestTri = -1.0f;
+    float3 dbgC = float3(0.0f, 0.0f, 1.0f);
+    for (uint i = 0u; i < 8u; ++i) {
+        const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        const int3 c = b + o;
+        const uint e = gPgiGridMap[(uint)c.x + PGI_GRID_X * ((uint)c.y + PGI_GRID_Y * (uint)c.z)];
+        if (e == 0u) { continue; }                                   // no probe asked for here: drops out, the rest renormalise
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
+        const float tri = t3.x * t3.y * t3.z;
+        triIn += tri; nIn += 1.0f;
+        const uint p = e - 1u;
+        const float4 pr = gPgiVisProbes[p];
+        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }               // still capturing: its share goes to the volume
+        const uint layer = p / (uG * uG), slot = p % (uG * uG), cx = slot % uG, cy = slot / uG;
+        float4 q[7];
+        UNROLL for (uint k = 0u; k < 7u; ++k) { q[k] = gPgiSH.Load(int4((int)cx, (int)cy, (int)(layer * 7u + k), 0)); }
+        triReady += tri;
+        if (q[6].w > 0.5f) { continue; }                             // inside geometry (classified off): covered, no light
+        const float3 toP = pr.xyz - Q;
+        const float dist = sqrt(max(dot(toP, toP), 1.0e-4f));
+        const float3 dir = toP / dist;
+        float wgt = 1.0f;
+        const float bf = 0.5f + 0.5f * dot(normalize(pr.xyz - worldAbs), n);   // DDGI: wrap from the true point, Chebyshev from Q
+        wgt *= bf * bf + 0.2f;
+        const float3 aP = abs(dir);
+        const uint f = (aP.x >= aP.y && aP.x >= aP.z) ? (dir.x < 0.0f ? 0u : 1u)
+                     : (aP.y >= aP.z) ? (dir.y < 0.0f ? 2u : 3u) : (dir.z < 0.0f ? 4u : 5u);
+        const uint fmask = (uint)(frac(pr.w) * 128.0f + 0.5f) & 63u;
+        float seen = 1.0f, mean = 0.0f;
+        if ((fmask & (1u << f)) != 0u) {
+            const float2 t = (pgiOctEncode(-dir) * 0.5f + 0.5f) * (float)PGI_VIS_RES;
+            const float2 m = SampleLvlTex2D(gPgiVisAtlas, gSamplerBilinearClamp, (float2(pgiVisTile(p)) + t) / atlas, 0).rg;
+            const float dU = dist / PGI_VIS_UNIT;
+            mean = m.x;
+            if (dU > m.x) {
+                const float floorV = V0.z * dU;
+                const float var = max(abs(m.y - m.x * m.x), floorV * floorV);
+                const float gap = dU - m.x;
+                seen = pow(saturate(var / (var + gap * gap)), V0.w);
+            }
+        }
+        if (tri > bestTri) { bestTri = tri; dbgC = float3(1.0f - seen, seen, saturate(log2(max(mean, 0.125f) + 1.0f) / 6.0f)); }
+        wgt *= max(seen, 0.05f);
+        wgt = max(wgt, 1.0e-6f);
+        if (wgt < 0.2f) { wgt *= wgt * wgt * 25.0f; }               // DDGI's crush: (w / .2)^2 below .2
+        wgt *= tri;
+        UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] += wgt * q[k]; }
+        const float4 meta = gPgiSH.Load(int4((int)cx, (int)cy, (int)(14u + layer), 0));
+        sumW += wgt * meta.y;
+    }
+    // DEBUG 1 (pgiVisDebug): red = share of the 8 nodes with no probe, green = the ready share of those asked for, blue = none.
+    // DEBUG 2: the nearest node's verdict (green sees this point, red something between; blue its depth, a log ramp).
+    if (dbg > 0.5f && dbg < 1.5f) { eIrr = float3(1.0f - nIn / 8.0f, triReady / max(triIn, 1.0e-6f), (nIn < 0.5f) ? 1.0f : 0.0f); return float4(eIrr, 1.0f); }
+    if (dbg > 1.5f && dbg < 2.5f) { eIrr = dbgC; return float4(dbgC, 1.0f); }
+    if (sumW < 1.0e-9f || triIn < 1.0e-6f) { return f4(0.0f); }
+    const float inv = 1.0f / sumW;
+    const float Y[9] = { bw.x * 0.282095f, bw.y * 0.488603f * n.y, bw.y * 0.488603f * n.z, bw.y * 0.488603f * n.x,
+                         bw.z * 1.092548f * n.x * n.y, bw.z * 1.092548f * n.y * n.z, bw.z * 0.315392f * (3.0f * n.z * n.z - 1.0f),
+                         bw.z * 1.092548f * n.x * n.z, bw.z * 0.546274f * (n.x * n.x - n.y * n.y) };
+    const float Yi[9] = { 0.282095f, 0.488603f * n.y, 0.488603f * n.z, 0.488603f * n.x,
+                          1.092548f * n.x * n.y, 1.092548f * n.y * n.z, 0.315392f * (3.0f * n.z * n.z - 1.0f),
+                          1.092548f * n.x * n.z, 0.546274f * (n.x * n.x - n.y * n.y) };
+    const float fl[28] = { acc[0].x, acc[0].y, acc[0].z, acc[0].w, acc[1].x, acc[1].y, acc[1].z, acc[1].w,
+                           acc[2].x, acc[2].y, acc[2].z, acc[2].w, acc[3].x, acc[3].y, acc[3].z, acc[3].w,
+                           acc[4].x, acc[4].y, acc[4].z, acc[4].w, acc[5].x, acc[5].y, acc[5].z, acc[5].w,
+                           acc[6].x, acc[6].y, acc[6].z, acc[6].w };
+    float3 E = f3(0.0f), Ei = f3(0.0f);
+    UNROLL for (uint k = 0u; k < 9u; ++k) {
+        const float3 cf = float3(fl[3u * k + 0u], fl[3u * k + 1u], fl[3u * k + 2u]) * inv;
+        E  += cf * Y[k];
+        Ei += cf * Yi[k];
+    }
+    eIrr = max(Ei, f3(0.0f));
+    return float4(max(E, f3(0.0f)), saturate(triReady / triIn));
+}
+// THE INTERIOR DDGI PROBES (knob pgiDdgiRecv; pgiddgilook.h.fsl; tasks/forge-gi.md "DDGI PHASE 2"): E/pi at N, and how
+// far to trust it (a). a = the window's fade (1 inside, to 0 over the outer ddgiR1.w node layers) x the cage's summed
+// weight against a full one: an open cage of active probes sums ~.4-1 (the near half's wrap ~.8-1.2, the far half's .2,
+// the far half often off behind the wall), so PGI_DDGI_WFULL = .25 keeps any real cage at 1 and hands a cage of mostly
+// off probes back to the volume. The irradiance is the probes' own cosine convolution: no SH band weights (bw) apply.
+#define PGI_DDGI_WFULL 0.25f
+float4 pgiDdgiReceive(float3 N, float3 worldAbs)
+{
+    const float4 R0 = gShadowParams.ddgiR0, R1 = gShadowParams.ddgiR1;
+    if (R0.w <= 0.0f) { return f4(0.0f); }
+    const float3 n = normalize(N);
+    float wSum;
+    const float3 E = pgiDdgiIrradiance(worldAbs, n, R0, float4(R1.xyz, 0.0f), wSum);
+    if (wSum <= 0.0f) { return f4(0.0f); }
+    // The fade, from the biased point's place in the window (nodes): its cage spans [r, r + 1] of [0, dims - 1].
+    const float3 r = (worldAbs + n * (0.225f * R0.w)) / R0.w - R0.xyz;
+    const float3 e = min(r, R1.xyz - 1.0f - r);
+    const float fade = saturate(min(e.x, min(e.y, e.z)) / max(R1.w, 1.0e-3f));
+    return float4(E, fade * saturate(wSum / PGI_DDGI_WFULL));
+}
+// The field a receiver reads. vis and lan stay the volume's: only the irradiance moved to the per-point test so far.
+// spec = a SPECULAR lookup (N = the reflection, skyAmbientAOpW hiRough >= 0): the DDGI probes answer it only when
+// ddgiR2.x > 0 (knob pgiDdgiSpec); else it stays the volume's.
+float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr, bool spec)
+{
+    float4 C = pgiVolCascades(N, worldAbs, vis, lan, bw, eIrr);
+    if (gShadowParams.pgiVis0.x > 0.5f) {
+        float3 eV;
+        const float4 V = (gShadowParams.pgiGrid0.x > 0.0f) ? pgiGridLookup(N, worldAbs, bw, eV) : pgiVisLookup(N, worldAbs, bw, eV);
+        if (V.a > 0.0f) {
+            const float k = (C.a > 0.0f) ? V.a : 1.0f;   // no volume here to lean on: the probes as they are
+            C.rgb = lerp(C.rgb, V.rgb, k);
+            eIrr  = lerp(eIrr, eV, k);
+            C.a   = max(C.a, V.a * sPgiVolEdge);
+        }
+    }
+    // The DDGI probes last: where their cage answers they win (the specular normalisation follows the same light).
+    float4 D = f4(0.0f);
+    if (!spec || gShadowParams.ddgiR2.x > 0.0f) { D = pgiDdgiReceive(N, worldAbs); }   // an if: HLSL's ?: runs both sides
+    if (D.a > 0.0f) {
+        C.rgb = lerp(C.rgb, D.rgb, D.a);
+        eIrr  = lerp(eIrr, D.rgb, D.a);
+        C.a   = max(C.a, D.a);
+    }
+    return C;
+}
 float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan)
 {
     float3 eIrr;
-    return pgiVolIrradianceW(N, worldAbs, vis, lan, f3(1.0f), eIrr);
+    return pgiVolIrradianceW(N, worldAbs, vis, lan, f3(1.0f), eIrr, false);
 }
 
 // THE FOG'S IN-SCATTER FROM THE FIELD (knob pgiFogField, pgiParams1.w flag 4; interiors). An isotropic medium
@@ -1476,7 +1780,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         float3 plan = f3(0.0f);
         float3 eIrr = f3(0.0f);   // the same lookup as irradiance (pgiHiSpec's normalization; dropped elsewhere)
         if (gShadowParams.pgiParams2.w > 0.5f) {
-            pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr);
+            pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr, hiRough >= 0.0f);
             // The arms stand in the passage's open middle, where the probes do: they take the probes'
             // sky visibility through their own plane (the gate below then passes the probes' light
             // whole), blended to the march by the volume's confidence. The march cannot see a tunnel's

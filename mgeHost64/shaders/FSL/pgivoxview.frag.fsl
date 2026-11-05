@@ -1,0 +1,131 @@
+// mgeHost64 — THE VOXEL SURFACE CACHE, debug view (knob pgiDdgiDebug, pgivox.srt.h): the cache alone, marched from the eye
+// over the whole screen. The frame should read as a blocky copy of the room.
+//   1  the hit voxel's albedo, shaded by the axis it was entered through (so the blocks read one by one)
+//   4  its normal (rgb = n * .5 + .5; grey = none stored)
+//   5  its hit count, a ramp (blue few .. red PGI_VOX_CNT_MAX = 32)
+//   2  THE DDGI PROBES' irradiance at the hit (P, N): pgiddgi.h.fsl pgiDdgiIrradiance, the receivers' lookup (E / pi);
+//      dark blue = no probe answered (knob pgiDdgi off: views 2 / 3 / 6 show the albedo)
+//   3  the nearest probe's state at the hit (green active, red off, grey untraced), and a dot where the ray passes within
+//      .1 S of a probe's (relocated) position: where the probes stand, coloured by their state
+//   6  albedo x (2): the hit relit by the probes alone (the bounce a receiver would get)
+//   (2 and 6 are radiance: exposed as the frame, not scaled by 1 / E as the codes above)
+// A voxel seen only from behind (the inside of a wall): magenta. The march leaving both windows: dark green. A hole in a wall
+// shows as that green, or as whatever stands behind it. Past the FINE window the march continues in the COARSE cascade
+// (pgiddgi.h.fsl pgiVoxMarch, the compute's own): those hits are darker (x .75) with blue voxel edges.
+// Scaled by 1 / E (misc.z): the same on screen at any exposure.
+#include "pgivox.srt.h"
+#include "pgiddgi.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Ndc,      TEXCOORD0);
+};
+
+float3 pgivvNormal(uint p)
+{
+    p &= 0xFFFFFFu;
+    if (p == 0u) { return f3(0.0f); }
+    float2 e = (float2(float(p & 0xFFFu), float(p >> 12)) - 1.0f) / 4094.0f * 2.0f - 1.0f;
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    if (n.z < 0.0f) { n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f); }
+    return normalize(n);
+}
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    // Reverse-Z: 1 = near, 0.1 = well out. Both points in the relative space (u).
+    const float4 a = mul(gPgiVoxViewParams.invVP, float4(In.Ndc, 1.0f, 1.0f));
+    const float4 b = mul(gPgiVoxViewParams.invVP, float4(In.Ndc, 0.1f, 1.0f));
+    const float3 ro = a.xyz / a.w;
+    const float3 rd = normalize(b.xyz / b.w - ro);
+    const float3 miss = float3(0.0f, 0.15f, 0.05f);
+    const float  lg = gPgiVoxViewParams.misc.z;
+    const float  mode = gPgiVoxViewParams.org.w;
+
+    const int3 dimsF = int3((int)gPgiVoxViewParams.misc.x, (int)gPgiVoxViewParams.misc.x, (int)gPgiVoxViewParams.misc.y);
+    const int3 dimsC = int3((int)gPgiVoxViewParams.miscC.x, (int)gPgiVoxViewParams.miscC.x, (int)gPgiVoxViewParams.miscC.y);
+    uint kh = 0u, x = 0u, axis = 2u;
+    int3 sc = int3(0, 0, 0);
+    float th = 0.0f;
+    if (!pgiVoxMarch(ro, rd, 1.0e9f, gPgiVoxViewParams.rel, int3(gPgiVoxViewParams.org.xyz), dimsF,
+                     gPgiVoxViewParams.relC, int3(gPgiVoxViewParams.orgC.xyz), dimsC, kh, sc, x, th, axis))
+    {
+        RETURN(float4(miss * lg, 1.0f));
+    }
+    const uint f = x >> 24u;
+    const int  zc = (kh == 0u) ? dimsF.z : dimsC.z;
+    const uint y = pgiVoxFetch(kh, int3(sc.xy, sc.z + zc));
+    const float face = (axis == 2u) ? 1.0f : (axis == 1u) ? 0.72f : 0.5f;
+    float3 col;
+    if ((f & PGI_VOX_FRONT) == 0u) { col = float3(1.0f, 0.0f, 1.0f) * face; }
+    else if (mode > 4.5f && mode < 5.5f) {
+        const float k = saturate(log2((float)(y >> 24u) + 1.0f) / log2((float)PGI_VOX_CNT_MAX + 1.0f));
+        col = float3(k, 1.0f - abs(2.0f * k - 1.0f), 1.0f - k);
+    }
+    else if (mode > 3.5f) {
+        const float3 nn = pgivvNormal(y);
+        col = (dot(nn, nn) > 0.5f) ? nn * 0.5f + 0.5f : f3(0.3f);
+    }
+    else { col = pgiVoxUnpackAlbedo(x) * face; }
+    // THE DDGI PROBES (views 2 / 3 / 6): the hit's absolute point and its normal (none stored: facing the eye).
+    const float4 d0 = gPgiVoxViewParams.ddgi0, d1 = gPgiVoxViewParams.ddgi1;
+    const bool probesOn = d0.w > 0.0f && (f & PGI_VOX_FRONT) != 0u;
+    if (probesOn && ((mode > 1.5f && mode < 3.5f) || mode > 5.5f)) {
+        const float3 P = gPgiVoxViewParams.ddgiEye.xyz + ro + rd * th;
+        float3 Nh = pgivvNormal(y);
+        if (dot(Nh, Nh) < 0.5f) { Nh = -rd; }
+        if (mode < 2.5f || mode > 5.5f) {
+            float wS = 0.0f;
+            const float3 E = pgiDdgiIrradiance(P, Nh, d0, d1, wS);
+            // RADIANCE, not a 0..1 code: exposed as the frame is (no 1 / E), so it reads as the scene would.
+            if (wS <= 0.0f) { RETURN(float4(float3(0.0f, 0.0f, 0.25f) * lg, 1.0f)); }
+            RETURN(float4((mode > 5.5f) ? pgiVoxUnpackAlbedo(x) * E : E, 1.0f));
+        } else {
+            const float S = d0.w;
+            const int3 dims = int3(d1.xyz), org = int3(d0.xyz);
+            const int3 nn = int3(floor(P / S + 0.5f));
+            const int3 r = nn - org;
+            float3 sc3 = float3(0.0f, 0.0f, 0.25f);                  // outside the probe window
+            if (r.x >= 0 && r.y >= 0 && r.z >= 0 && r.x < dims.x && r.y < dims.y && r.z < dims.z) {
+                const uint st = pgiDdgiState(pgiDdgiFetchProbe(pgiDdgiIndex(pgiVoxCell(nn, dims), dims)).w);
+                sc3 = (st == 1u) ? float3(0.1f, 0.8f, 0.1f) : (st == 2u) ? float3(0.8f, 0.1f, 0.1f) : f3(0.35f);
+            }
+            col = sc3 * (0.4f + 0.6f * dot(pgiVoxUnpackAlbedo(x), float3(0.2126f, 0.7152f, 0.0722f)) / 0.5f) * face;
+            // THE DOTS: step S / 2 along the ray to the hit, test the 8 nodes of the cell holding each sample (a probe within
+            // .1 S of the ray is within .8 S of its node per axis at the nearest sample, so its node is one of them).
+            const float3 eye = gPgiVoxViewParams.ddgiEye.xyz;
+            const float tEnd = min(th, 64.0f * S);
+            float bestT = 1.0e9f;
+            uint bestSt = 0u;
+            LOOP for (float t = 0.0f; t < tEnd; t += 0.5f * S) {
+                const int3 b = int3(floor((eye + ro + rd * t) / S));
+                for (uint k = 0u; k < 8u; ++k) {
+                    const int3 n2 = b + int3((int)(k & 1u), (int)((k >> 1u) & 1u), (int)(k >> 2u));
+                    const int3 r2 = n2 - org;
+                    if (r2.x < 0 || r2.y < 0 || r2.z < 0 || r2.x >= dims.x || r2.y >= dims.y || r2.z >= dims.z) { continue; }
+                    const float4 pr = pgiDdgiFetchProbe(pgiDdgiIndex(pgiVoxCell(n2, dims), dims));
+                    const float3 q = float3(n2) * S + pr.xyz - eye - ro;  // the probe, from the ray's origin
+                    const float tq = dot(q, rd);
+                    if (tq <= 0.0f || tq >= th || tq >= bestT) { continue; }
+                    const float3 e = q - rd * tq;
+                    if (dot(e, e) < 0.01f * S * S) { bestT = tq; bestSt = pgiDdgiState(pr.w); }
+                }
+            }
+            if (bestT < 1.0e8f) {
+                col = (bestSt == 1u) ? float3(0.3f, 1.0f, 0.3f) : (bestSt == 2u) ? float3(1.0f, 0.25f, 0.25f) : f3(0.9f);
+            }
+        }
+    }
+    // A COARSE hit: darker, and a blue line on its voxel's edges, so the switch to the 64 u cascade reads on screen.
+    if (kh == 1u) {
+        col *= 0.75f;
+        const float3 q = (ro + rd * th - gPgiVoxViewParams.relC.xyz) / gPgiVoxViewParams.relC.w;
+        const float3 e = min(frac(q), 1.0f - frac(q));
+        const float  edge = (axis == 0u) ? min(e.y, e.z) : (axis == 1u) ? min(e.x, e.z) : min(e.x, e.y);
+        if (edge < 0.04f) { col = float3(0.1f, 0.3f, 1.0f); }
+    }
+    RETURN(float4(col * lg, 1.0f));
+}

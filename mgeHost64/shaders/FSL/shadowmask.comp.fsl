@@ -111,6 +111,35 @@ float shadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot
     return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
 }
 
+// FLICKER PARALLAX (knob flickParallax, maskProf.w): the nearest caster's major-axis distance along
+// light->receiver vector d, over the receiver's own (t: 1 = nothing between, ~0 = a caster at the light).
+// One texel, nearest, static + dynamic. A flame that moves by delta shifts the shadow of a caster at o
+// by delta (1/o - 1/d) in angle, so the wobble's ROTATION (the same angle for every caster) is scaled
+// by (1 - t) / t: a caster half-way gets the old amplitude, a candle holder near the flame dances more,
+// and a door frame right beside its receiver (t ~ 1) stays put. The rotation let a light behind a wall
+// reach round that edge into the frame and corners on this side (user 2026-11-04).
+float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot)
+{
+    float3 ad = abs(d);
+    uint face; float ma; float u; float v;
+    if (ad.x >= ad.y && ad.x >= ad.z) { ma = ad.x; face = d.x > 0.0f ? 0u : 1u;
+                                        u  = d.x > 0.0f ? -d.z :  d.z; v = -d.y; }
+    else if (ad.y >= ad.z)            { ma = ad.y; face = d.y > 0.0f ? 2u : 3u;
+                                        u  = d.x; v = d.y > 0.0f ? d.z : -d.z; }
+    else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
+                                        u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
+    if (ma <= nearZ) { return 1.0f; }
+    float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z, tile.y + float(face / 3u) * tile.z);
+    int2   tmin = int2(faceOrg);
+    int2   tp   = clamp(int2(faceOrg + (float2(u, v) / ma * (0.5f * uvScale) + 0.5f) * tile.z),
+                        tmin, tmin + int2((int)tile.z - 1, (int)tile.z - 1));
+    float z = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
+    if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+    if (z <= 1.0e-6f) { return 1.0f; }                               // cleared: nothing in this direction
+    float maO = nearZ * farZ / (z * (farZ - nearZ) + nearZ);         // refZ inverted
+    return saturate(maO / ma);
+}
+
 // Separable PCF tap grid of radius R (in bilinear taps) around the fractional atlas position.
 //
 // This is the ONLY real filter in the mask, and it is what produces the penumbra — a single
@@ -402,6 +431,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float horiz = length(d.xy) / max(length(d), 1e-4f);   // 0 straight up/down .. 1 horizontal
                 wvec.x *= horiz;
                 wvec.y *= horiz;
+                if (gShadowMaskParams.maskProf.w > 0.5f)
+                {
+                    float t = shadowCasterT(d, tile, uvScale, gShadowMaskParams.maskParams.y, farZ, dynSlot);
+                    wvec *= min((1.0f - t) / max(t, 1.0e-3f), 4.0f);   // shadowCasterT: parallax, not rotation
+                }
                 d = d + cross(wvec, d);    // first-order small rotation: |offset| proportional to |d|
             }
             float  nearZ  = gShadowMaskParams.maskParams.y;
@@ -427,6 +461,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float refZ   = nearZ * (farZ - ma) / (ma * (farZ - nearZ));
                 float thresh = refZ * (1.0f + gShadowMaskParams.maskParams.z)
                              + gShadowMaskParams.biasParams.x + 1e-6f;
+                // CONTACT GAP IN TEXELS (knob shadowGap, biasParams.z; 0 = the slack + bias above). Those two are
+                // reverse-Z, so the gap they leave grows with ma^2: ~12 u at 300 u from a 300-radius light, 22 u at
+                // 500 — a door a few u in front of its frame did not count, and the lamp behind it lit the frame.
+                // A caster counts when it is more than shadowGap texels (world size at this receiver) nearer.
+                if (gShadowMaskParams.biasParams.z > 0.0f)
+                {
+                    float maG = max(ma - gShadowMaskParams.biasParams.z * texelW, nearZ * 1.001f);
+                    thresh = nearZ * (farZ - maG) / (maG * (farZ - nearZ));
+                }
 
                 // Face sub-tile origin + integer bounds. Every PCF tap is clamped into
                 // [tmin, tmax] so the kernel can never sample a neighbouring face's texels —

@@ -781,6 +781,24 @@ BEGIN_SRT_NO_AB(SrtData)
         // (svcolorpyr.srt.h), read there at the lobe's width. Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(float2), gSpecVisUv)
         DECL_TEXTURE(PerFrame, Tex2D(float4), gSpecVisColorPyr)
+        // PER-POINT PROBE VISIBILITY (knob pgiVis; skyamb.h.fsl pgiVisLookup, pgivis.h.fsl): the probes' depth moments
+        // (one octahedral tile per slot), each voxel's nearest probes over gPgiVol's window, the probes' positions + states
+        // (pgi.srt.h gPgiProbes). Read only when gShadowParams.pgiVis0.x > 0. Bound with gPgiVol (main, mirror geo, FP).
+        // Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float2), gPgiVisAtlas)
+        DECL_TEXTURE(PerFrame, Tex2DArray(uint4), gPgiVisList)
+        DECL_BUFFER(PerFrame, Buffer(float4), gPgiVisProbes)
+        // ...and the kernel radius per voxel, sampled (xy wrap, z by hand, as gPgiVol), so it is continuous across voxel faces.
+        DECL_TEXTURE(PerFrame, Tex2DArray(float), gPgiVisR)
+        // THE PROBE GRID's node -> slot + 1 map (knob pgiGrid; pgivis.h.fsl). Read only when gShadowParams.pgiGrid0.x > 0.
+        // Appended last.
+        DECL_BUFFER(PerFrame, Buffer(uint), gPgiGridMap)
+        // THE INTERIOR DDGI PROBES (knob pgiDdgiRecv; pgiddgilook.h.fsl, skyamb.h.fsl pgiDdgiReceive): the probe buffer and
+        // the irradiance / distance atlases, the trace's own. Read only when gShadowParams.ddgiR0.w > 0. Bound by
+        // pgiDdgiEnsure (main, mirror geo, FP). Appended last.
+        DECL_BUFFER(PerFrame, Buffer(float4), gPgiDdgiProbeV)
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gPgiDdgiIrrV)
+        DECL_TEXTURE(PerFrame, Tex2D(float2), gPgiDdgiDistV)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

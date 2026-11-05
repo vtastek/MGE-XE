@@ -1,0 +1,46 @@
+// mgeHost64 — PER-POINT PROBE VISIBILITY (knob pgiVis; McGuire et al 2017 sec 5.2): the depth moments' atlas, shared by
+// the gather that writes it (pgi.comp.fsl PGI_VISGATHER) and the receivers that read it (skyamb.h.fsl pgiVisLookup).
+//
+// A 2D ATLAS, not a cube array: D3D12 caps an array at 2048 slices, 341 cubes, and the probes are 1152. One octahedral
+// tile per probe slot, a texel of gutter all round so bilinear stays inside the tile. The gutter holds real data: the
+// octahedral decode continues across a tile's edge onto the right part of the sphere, so no copy pass.
+// RG16F: (E[r], E[r^2]), r in PGI_VIS_UNIT u, because a half tops out at 65504 and r^2 would stop at 255 u. r is clamped
+// to PGI_VIS_RMAX: a receiver only ever asks about a probe within its kernel, so "farther than that" is all that matters.
+#ifndef PGIVIS_H
+#define PGIVIS_H
+
+#define PGI_VIS_RES   32u           // texels per tile side, MUST match forgerender kPgiVisRes
+#define PGI_VIS_TILE  34u           // ...with the gutter
+#define PGI_VIS_COLS  48u           // tiles across (G x 2), kPgiN = 1152 = 48 x 24
+#define PGI_VIS_ROWS  24u
+#define PGI_VIS_UNIT  64.0f
+#define PGI_VIS_RMAX  16000.0f
+#define PGI_VIS_NONE  2047u         // an empty entry of a voxel's probe list
+
+// THE PROBE GRID (knob pgiGrid; DDGI's placement): indoors the pool's probes stand on world grid nodes, node i at i x S
+// (+ its relocation). gPgiGridMap holds, over a window of nodes around the eye, slot + 1 per node (0 = none), node
+// (x, y, z) - origin at x + PGI_GRID_X (y + PGI_GRID_Y z). MUST match forgerender kPgiGridX / Y / Z.
+#define PGI_GRID_X    32u
+#define PGI_GRID_Y    32u
+#define PGI_GRID_Z    16u
+
+// A unit direction -> octahedral coordinates in [-1, 1]^2.
+float2 pgiOctEncode(float3 d)
+{
+    const float2 e = d.xy / (abs(d.x) + abs(d.y) + abs(d.z));
+    if (d.z >= 0.0f) { return e; }
+    return (1.0f - abs(e.yx)) * float2(e.x >= 0.0f ? 1.0f : -1.0f, e.y >= 0.0f ? 1.0f : -1.0f);
+}
+// ...and back. Past the square's edge it carries on over the sphere, which is what fills the gutter.
+float3 pgiOctDecode(float2 e)
+{
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    if (n.z < 0.0f) { n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f); }
+    return normalize(n);
+}
+// Probe p's first data texel in the atlas (the gutter is one texel up and left of it).
+int2 pgiVisTile(uint p)
+{
+    return int2((int)((p % PGI_VIS_COLS) * PGI_VIS_TILE) + 1, (int)((p / PGI_VIS_COLS) * PGI_VIS_TILE) + 1);
+}
+#endif

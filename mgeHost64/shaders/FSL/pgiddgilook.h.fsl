@@ -1,0 +1,142 @@
+// mgeHost64 — INTERIOR DDGI, THE LOOKUP (tasks/forge-gi.md "DDGI PHASE 2"): the probe window's layout and the irradiance
+// lookup, shared by the trace's bounce (pgi.comp.fsl, through pgiddgi.h.fsl), the debug view (pgivoxview.frag.fsl) and every
+// lit receiver (skyamb.h.fsl pgiVolIrradianceW). Needs only pgivis.h.fsl's octahedral code, so a receiver never sees the
+// voxel cache.
+//
+// A regular volume of PGI_DDGI_X x Y x Z probes at spacing S (knob pgiDdgiS), toroidal around the eye: world node n stands
+// at n x S + its relocation offset, stored at pgiVoxCell(n, dims).
+// The probe buffer, float4 per probe: xyz = the relocation offset (u, |.| <= .45 S per axis), w = state + 4 x visits
+// (state 0 untraced, 1 active, 2 off; visits wrap at 8192). Exact small integers in a float.
+// ATLASES, tile = the storage index (s % 128, s / 128): IRRADIANCE RGBA16F 8 x 8 per probe (6 x 6 + a one-texel border),
+// rgb = cosine-weighted mean radiance = E / pi (the units a lit frag's ambient term has); DISTANCE RG16F 16 x 16 per probe
+// (14 x 14 + border), the mean and mean square of the hit distance (u) around each direction. Octahedral (pgivis.h.fsl).
+//
+// THE FETCHES: compute reads the probe buffer RW (beside the blend's writes) and Loads the atlases; the debug view Loads
+// them through SRVs; a RECEIVER (PGI_DDGI_SAMPLED) samples them bilinearly at the texel-centre uv the manual path takes,
+// so one tap replaces four. The borders exist for exactly that. The trace's numbers do not move.
+#ifndef PGIDDGILOOK_H
+#define PGIDDGILOOK_H
+
+#include "pgivis.h.fsl"
+#define PGI_DDGI_X      32u
+#define PGI_DDGI_Y      32u
+#define PGI_DDGI_Z      16u
+#define PGI_DDGI_N      16384u   // MUST match forgerender kPgiDdgiN
+#define PGI_DDGI_COLS   128u     // tiles across both atlases
+#define PGI_DDGI_IRR_T  8u       // irradiance tile side (6 + border)
+#define PGI_DDGI_DIST_T 16u      // distance tile side (14 + border)
+
+// World cell -> its storage cell (toroidal), dims = the window's.
+int3 pgiVoxCell(int3 w, int3 dims)
+{
+    return ((w % dims) + dims) % dims;
+}
+
+uint pgiDdgiState(float w)  { return ((uint)w) & 3u; }
+uint pgiDdgiVisits(float w) { return ((uint)w) >> 2u; }
+// SLEEP (RTXGI): an off probe is traced on every 8th visit only. The trace and the blend both evaluate this from the probe
+// buffer before the blend writes it, so they agree without a flag.
+bool pgiDdgiAsleep(float w) { return pgiDdgiState(w) == 2u && (pgiDdgiVisits(w) & 7u) != 0u; }
+uint pgiDdgiIndex(int3 c, int3 dims) { return (uint)c.x + (uint)dims.x * ((uint)c.y + (uint)dims.y * (uint)c.z); }
+// Probe s's tile origin in an atlas of tile side t.
+int2 pgiDdgiTile(uint s, uint t) { return int2((int)((s % PGI_DDGI_COLS) * t), (int)((s / PGI_DDGI_COLS) * t)); }
+
+#if defined(PGI_COMPUTE)
+float4 pgiDdgiFetchProbe(uint s) { return gPgiDdgiProbeOut[s]; }
+float3 pgiDdgiFetchIrr(int2 p)   { return LoadTex2D(gPgiDdgiIrr, NO_SAMPLER, p, 0).rgb; }
+float2 pgiDdgiFetchDist(int2 p)  { return LoadTex2D(gPgiDdgiDist, NO_SAMPLER, p, 0).rg; }
+#else
+float4 pgiDdgiFetchProbe(uint s) { return gPgiDdgiProbeV[s]; }
+float3 pgiDdgiFetchIrr(int2 p)   { return LoadTex2D(gPgiDdgiIrrV, NO_SAMPLER, p, 0).rgb; }
+float2 pgiDdgiFetchDist(int2 p)  { return LoadTex2D(gPgiDdgiDistV, NO_SAMPLER, p, 0).rg; }
+#endif
+// Over a tile's interior, at t = the tile-texel coordinate whose integer part is the first tap and fraction its weight:
+// the border texels make the +-half-texel taps exact. Sampled: the same two-by-two at uv = (tile + t + .5) / atlas.
+#if defined(PGI_DDGI_SAMPLED) && !defined(PGI_COMPUTE)
+float3 pgiDdgiIrrAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 6.0f + 0.5f;
+    const float2 atlas = float2((float)(PGI_DDGI_COLS * PGI_DDGI_IRR_T), (float)((PGI_DDGI_N / PGI_DDGI_COLS) * PGI_DDGI_IRR_T));
+    const float2 uv = (float2(pgiDdgiTile(s, PGI_DDGI_IRR_T)) + clamp(t, f2(0.5f), f2(6.5f)) + 0.5f) / atlas;
+    return SampleLvlTex2D(gPgiDdgiIrrV, gSamplerBilinearClamp, uv, 0).rgb;
+}
+float2 pgiDdgiDistAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 14.0f + 0.5f;
+    const float2 atlas = float2((float)(PGI_DDGI_COLS * PGI_DDGI_DIST_T), (float)((PGI_DDGI_N / PGI_DDGI_COLS) * PGI_DDGI_DIST_T));
+    const float2 uv = (float2(pgiDdgiTile(s, PGI_DDGI_DIST_T)) + clamp(t, f2(0.5f), f2(14.5f)) + 0.5f) / atlas;
+    return SampleLvlTex2D(gPgiDdgiDistV, gSamplerBilinearClamp, uv, 0).rg;
+}
+#else
+float3 pgiDdgiIrrAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 6.0f + 0.5f;
+    const float2 f = clamp(floor(t), f2(0.0f), f2(6.0f));
+    const float2 a = saturate(t - f);
+    const int2 o = pgiDdgiTile(s, PGI_DDGI_IRR_T) + int2(f);
+    return lerp(lerp(pgiDdgiFetchIrr(o), pgiDdgiFetchIrr(o + int2(1, 0)), a.x),
+                lerp(pgiDdgiFetchIrr(o + int2(0, 1)), pgiDdgiFetchIrr(o + int2(1, 1)), a.x), a.y);
+}
+float2 pgiDdgiDistAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 14.0f + 0.5f;
+    const float2 f = clamp(floor(t), f2(0.0f), f2(14.0f));
+    const float2 a = saturate(t - f);
+    const int2 o = pgiDdgiTile(s, PGI_DDGI_DIST_T) + int2(f);
+    return lerp(lerp(pgiDdgiFetchDist(o), pgiDdgiFetchDist(o + int2(1, 0)), a.x),
+                lerp(pgiDdgiFetchDist(o + int2(0, 1)), pgiDdgiFetchDist(o + int2(1, 1)), a.x), a.y);
+}
+#endif
+
+// THE LOOKUP (RTXGI DDGIGetVolumeIrradiance): irradiance / pi at an ABSOLUTE point P with normal N from its 8 cage probes.
+// Weight = trilinear x wrapped back face ((.5 + .5 dirToProbe.N)^2 + .2) x Chebyshev from the distance moments (cubed,
+// floored at .05), crushed below .2 — pgiGridLookup's weights. Untraced (0) and off (2) probes drop out and the rest
+// renormalise. Bias = N x .3 x .75 S (normal only). wSum = the weights' sum (0 = no probe answered: the caller falls back).
+float3 pgiDdgiIrradiance(float3 P, float3 N, float4 d0, float4 d1, out float wSum)
+{
+    wSum = 0.0f;
+    const float S = d0.w;
+    if (S <= 0.0f) { return f3(0.0f); }
+    const int3 dims = int3(d1.xyz), org = int3(d0.xyz);
+    const float3 Q = P + N * (0.225f * S);
+    const float3 g = Q / S;
+    const float3 base = floor(g);
+    const float3 al = g - base;
+    const int3 b = int3(base);
+    const int3 r = b - org;
+    if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= dims.x - 1 || r.y >= dims.y - 1 || r.z >= dims.z - 1) { return f3(0.0f); }
+    float3 acc = f3(0.0f);
+    // UNROLLED, every probe's fetches unconditional: the 8 cages' loads issue together instead of one probe's state
+    // gating the next's. An inactive probe's taps are fetched and dropped by the select below (its atlas texels may be
+    // anything, NaN included, and 0 x NaN is NaN), so the sum is the same as skipping it.
+    UNROLL for (uint i = 0u; i < 8u; ++i) {
+        const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        const int3 n = b + o;
+        const uint s = pgiDdgiIndex(pgiVoxCell(n, dims), dims);
+        const float4 pr = pgiDdgiFetchProbe(s);
+        const bool live = pgiDdgiState(pr.w) == 1u;
+        const float3 pp = float3(n) * S + pr.xyz;
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
+        const float tri = t3.x * t3.y * t3.z;
+        const float bf = 0.5f + 0.5f * dot(normalize(pp - P), N);   // wrap from the true point, Chebyshev from Q
+        float wgt = bf * bf + 0.2f;
+        const float3 v = Q - pp;
+        const float dist = sqrt(max(dot(v, v), 1.0e-4f));
+        const float2 m = pgiDdgiDistAt(s, v / dist);
+        if (dist > m.x) {
+            const float var = abs(m.y - m.x * m.x);
+            const float gap = dist - m.x;
+            float ch = var / max(var + gap * gap, 1.0e-6f);
+            ch = ch * ch * ch;
+            wgt *= max(ch, 0.05f);
+        }
+        wgt = max(wgt, 1.0e-6f);
+        if (wgt < 0.2f) { wgt *= wgt * wgt * 25.0f; }               // DDGI's crush: (w / .2)^2 below .2
+        wgt *= tri;
+        const float3 irr = pgiDdgiIrrAt(s, N);
+        if (live) { acc += wgt * irr; wSum += wgt; }
+    }
+    if (wSum < 1.0e-6f) { wSum = 0.0f; return f3(0.0f); }
+    return acc / wSum;
+}
+#endif

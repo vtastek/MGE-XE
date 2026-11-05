@@ -1,0 +1,256 @@
+// mgeHost64 — INTERIOR DDGI (tasks/forge-gi.md "DDGI over a capture-fed voxel cache"): layouts shared by the compute that
+// writes them (pgi.comp.fsl PGI_VOXSPLAT / PGI_VOXCLEAR / PGI_VOXHOLES) and the views that read them (pgivoxview.frag.fsl).
+//
+// THE VOXEL SURFACE CACHE, two cascades, each a toroidal window of VX x VX x VZ voxels around the eye, world voxel w stored
+// at w mod dims, as gPgiVol. R32_UINT, two planes stacked in slices: slice z = lane x, slice z + VZ = lane y.
+//   x: albedo rgb8 (sqrt-encoded: the dark end keeps its steps) | flags8 << 24
+//   y: normal oct 12 + 12 (pgi.comp.fsl pgiPackNormal; 0 = none) | hit count8 << 24 (saturating)
+//   cascade 0 (gPgiVox / gPgiVoxOut):   FINE, 16 u voxels, 192 x 192 x 96 (knobs pgiVoxSize / X / Z)
+//   cascade 1 (gPgiVoxC / gPgiVoxOutC): COARSE, 64 u voxels, 128 x 128 x 64 (pgiVoxCSize / CX / CZ): any MW interior
+// Fed by every capture face's pixels: world position = probe + ray x length. A back-face pixel is the inside of a wall,
+// so it marks the voxel occupied too: a ray hits a wall from either side. Both cascades take every pixel.
+// ALBEDO is a running mean (pgiVoxMeanAlbedo): one voxel spans texels of different albedo seen from different probes, and
+// last-writer-wins flickered with every new shot.
+#ifndef PGIDDGI_H
+#define PGIDDGI_H
+
+#define PGI_VOX_OCC    1u    // something was seen here
+#define PGI_VOX_FRONT  2u    // ...its front (albedo valid)
+#define PGI_VOX_BACK   4u    // ...a back face (the inside of geometry)
+#define PGI_VOX_EMIS   8u    // reserved: emission seen (phase 1's emission plane)
+
+#define PGI_VOX_MEAN_N 16u   // the albedo mean's window: a voxel's first 16 samples average, later ones move it 1/16
+#define PGI_VOX_CNT_MAX 32u  // the hit count saturates here (was 255): the mean needs 16, and CARVING takes 1 per ray passing
+                             // through, so a door seen for minutes drains in 32 passes, not 255 (pgi.comp.fsl pgiVoxCarve)
+
+// The stats lanes (gPgiVoxStats, cumulative, wrap at 2^32; the host takes deltas).
+#define PGI_VOXS_NEW       0u  // FINE voxels that became occupied (exact: the occupancy bit is set atomically)
+#define PGI_VOXS_CLEARED   1u  // ...occupied fine voxels cleared (scroll or a new space)
+#define PGI_VOXS_SPLATS    2u  // capture pixels splatted
+#define PGI_VOXS_BACKS     3u  // ...of which back faces
+#define PGI_VOXS_TESTED    4u  // HOLES: camera rays tested
+#define PGI_VOXS_OK        5u  // ...first hit (a FINE voxel) within 2 voxels of the frame's own surface
+#define PGI_VOXS_GRAZE     6u  // ...hit a fine voxel nearer than that, the ray grazing its surface (|rd.n| < .5): expected
+#define PGI_VOXS_NEARER    7u  // ...hit a fine voxel nearer, face on (or no normal): a stale or fat voxel
+#define PGI_VOXS_HOLE      8u  // ...PAST the frame's surface: hit something farther, or nothing in the windows
+#define PGI_VOXS_C_OK      9u  // the same three for a first hit in the COARSE cascade (2 coarse voxels' tolerance)
+#define PGI_VOXS_C_GRAZE  10u
+#define PGI_VOXS_C_NEARER 11u
+#define PGI_VOXS_C_NEW    12u  // COARSE voxels that became occupied
+#define PGI_VOXS_C_CLEARED 13u // ...and cleared
+// PHASE 1, the probes (PGI_DDGIBLEND / PGI_DDGICLEAR; one count per listed probe, from the blend's thread 0):
+#define PGI_DDGIS_LISTED   14u // groups that mapped to a probe (slept ones included)
+#define PGI_DDGIS_ACTIVE   15u // ...classified active by this visit
+#define PGI_DDGIS_OFF      16u // ...classified off (inside geometry, or no surface in its cage)
+#define PGI_DDGIS_UNTRACED 17u // ...that were untraced (state 0) before it: their first visit since a clear
+#define PGI_DDGIS_SLEPT    18u // ...off and asleep this visit (not traced)
+#define PGI_DDGIS_MOVED    19u // ...relocated
+#define PGI_DDGIS_IRR      20u // the inner box's active probes: mean irradiance luminance x 1024 (fixed point), summed
+#define PGI_DDGIS_IRR_N    21u // ...and how many
+#define PGI_DDGIS_CLEARED  22u // probes the scroll / a new space reset (DDGICLEAR)
+#define PGI_DDGIS_FLIPS    23u // ...visits that flipped a traced probe active <-> off
+#define PGI_DDGIS_DELTA    24u // the inner box's active probes: |mean irradiance change| / old x 1024 per update (the flicker)
+#define PGI_DDGIS_DELTA_N  25u // ...and how many
+#define PGI_VOXS_CARVED    26u // FINE voxels CARVED empty: capture rays passed through them (a door that swung away)
+#define PGI_VOXS_N        27u  // MUST fit forgerender kPgiVoxStatsLane (128 bytes)
+
+uint pgiVoxPackAlbedo(float3 a)
+{
+    const uint3 q = uint3(sqrt(saturate(a)) * 255.0f + 0.5f);
+    return q.x | (q.y << 8u) | (q.z << 16u);
+}
+float3 pgiVoxUnpackAlbedo(uint x)
+{
+    const float3 s = float3(float(x & 0xFFu), float((x >> 8u) & 0xFFu), float((x >> 16u) & 0xFFu)) * (1.0f / 255.0f);
+    return s * s;
+}
+// THE RUNNING MEAN: the voxel's albedo (old x, valid when hadFront) moved toward this sample by 1 / min(count, 16), in linear
+// space; count = the voxel's hits including this one. Racing threads each step from the same old value and the last store
+// wins: still a step toward the mean. Where 8 bits round the step to 0 but the sample differs, one LSB toward it, so a
+// voxel past its 16th sample does not stall short of the mean.
+uint pgiVoxMeanAlbedo(uint oldX, bool hadFront, float3 col, uint count)
+{
+    const uint qs = pgiVoxPackAlbedo(col);
+    if (!hadFront) { return qs; }
+    const float  w = 1.0f / (float)max(min(count, PGI_VOX_MEAN_N), 1u);
+    const uint   qm = pgiVoxPackAlbedo(lerp(pgiVoxUnpackAlbedo(oldX), saturate(col), w));
+    uint r = 0u;
+    for (uint k = 0u; k < 24u; k += 8u)
+    {
+        const int o = (int)((oldX >> k) & 0xFFu), s = (int)((qs >> k) & 0xFFu);
+        int m = (int)((qm >> k) & 0xFFu);
+        if (m == o && s != o) { m = o + ((s > o) ? 1 : -1); }
+        r |= ((uint)m) << k;
+    }
+    return r;
+}
+// pgiVoxCell (world voxel -> its storage cell, toroidal), the probe layout and the irradiance lookup live in
+// pgiddgilook.h.fsl, the part a receiver includes.
+#include "pgiddgilook.h.fsl"
+
+// ─── THE TWO-LEVEL MARCH: one function for VOXHOLES, the view and phase 1's trace, so they cannot drift ───────────────────
+// Lane x of cascade k at storage cell c (lane y: c.z + VZ). The compute writes the cache (RW), the view reads it (SRV).
+#if defined(PGI_COMPUTE)
+uint pgiVoxFetch(uint k, int3 c)
+{
+    if (k == 0u) { return LoadRWTex3D(gPgiVoxOut, c); }
+    return LoadRWTex3D(gPgiVoxOutC, c);
+}
+void pgiVoxStore(uint k, int3 c, uint v)
+{
+    if (k == 0u) { Write3D(gPgiVoxOut, c, v); }
+    else         { Write3D(gPgiVoxOutC, c, v); }
+}
+uint pgiVoxOr(uint k, int3 c, uint v)
+{
+    uint old = 0u;
+    if (k == 0u) { AtomicOr(gPgiVoxOut[uint3(c)], v, old); }
+    else         { AtomicOr(gPgiVoxOutC[uint3(c)], v, old); }
+    return old;
+}
+#else
+uint pgiVoxFetch(uint k, int3 c)
+{
+    if (k == 0u) { return LoadTex3D(gPgiVox, NO_SAMPLER, c, 0).x; }
+    return LoadTex3D(gPgiVoxC, NO_SAMPLER, c, 0).x;
+}
+#endif
+
+// A ray from ro (u, unit rd) in any frame, to tMax (u). Cascade k's window: corner[k] = its first corner in that frame (u),
+// w = its voxel size; org[k] = its first voxel (absolute index: the toroidal key); dims[k] = (VX, VX, VZ). An origin inside
+// the fine window marches it to its exit, then the coarse window from there to ITS edge; an origin outside the fine one
+// marches the coarse window alone. The hit: cascade, storage cell, lane x, the entry distance (u) and the axis it came in by
+// (0 x, 1 y, 2 z). False = nothing occupied before tMax or the coarse window's edge.
+bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, int3 dimsF, float4 cornerC, int3 orgC, int3 dimsC,
+                 out uint kHit, out int3 scHit, out uint xHit, out float tHit, out uint axisHit)
+{
+    kHit = 0u; scHit = int3(0, 0, 0); xHit = 0u; tHit = 0.0f; axisHit = 2u;
+    rd = float3((abs(rd.x) < 1.0e-6f) ? 1.0e-6f : rd.x, (abs(rd.y) < 1.0e-6f) ? 1.0e-6f : rd.y, (abs(rd.z) < 1.0e-6f) ? 1.0e-6f : rd.z);
+    const float3 inv = float3(1.0f / rd.x, 1.0f / rd.y, 1.0f / rd.z);
+    const int3   s = int3(sign(rd));
+    const float3 dt = abs(inv);
+    float tFrom = 0.0f;   // u: where the next cascade takes over
+    uint  axisFrom = 2u;  // ...and the axis the ray left the fine window by
+    LOOP for (uint k = 0u; k < 2u; ++k)
+    {
+        const float4 cr = (k == 0u) ? cornerF : cornerC;
+        const int3   o  = (k == 0u) ? orgF : orgC;
+        const int3   dm = (k == 0u) ? dimsF : dimsC;
+        const float  vs = cr.w;
+        const float3 rov = (ro - cr.xyz) / vs;                     // window-relative, voxels
+        const float3 n = float3(dm);
+        const float3 t0 = -rov * inv, t1 = (n - rov) * inv;
+        const float3 tn = min(t0, t1), tf = max(t0, t1);
+        const float  tEnter = max(max(tn.x, tn.y), tn.z);
+        const float  tExit  = min(tf.x, min(tf.y, tf.z));
+        if (k == 0u && tEnter > 0.0f) { continue; }                // the origin outside the fine window: the coarse alone
+        const float  tA = max(max(tEnter, 0.0f), tFrom / vs);
+        const float  tB = min(tExit, tMax / vs);
+        if (tB > tA)
+        {
+            const float3 p = rov + rd * (tA + 1.0e-3f);
+            int3 c = clamp(int3(floor(p)), int3(0, 0, 0), dm - 1);
+            float3 tm = (float3(c) + max(float3(s), f3(0.0f)) - rov) * inv;
+            float tc = tA;                                         // this cell's entry distance (voxels)
+            uint axis = 2u;
+            if (tA > 0.0f) {                                       // entered through a window face, or where the fine one left
+                axis = (tA == tn.x) ? 0u : (tA == tn.y) ? 1u : (tA == tn.z) ? 2u : axisFrom;
+            }
+            LOOP for (uint i = 0u; i < 768u; ++i)
+            {
+                if (tc > tB) { break; }
+                if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= dm.x || c.y >= dm.y || c.z >= dm.z) { break; }
+                const int3 sc = pgiVoxCell(o + c, dm);
+                const uint x = pgiVoxFetch(k, sc);
+                if (((x >> 24u) & PGI_VOX_OCC) != 0u)
+                {
+                    kHit = k; scHit = sc; xHit = x; tHit = tc * vs; axisHit = axis;
+                    return true;
+                }
+                if (tm.x < tm.y && tm.x < tm.z) { tc = tm.x; c.x += s.x; tm.x += dt.x; axis = 0u; }
+                else if (tm.y < tm.z)           { tc = tm.y; c.y += s.y; tm.y += dt.y; axis = 1u; }
+                else                            { tc = tm.z; c.z += s.z; tm.z += dt.z; axis = 2u; }
+            }
+        }
+        tFrom = max(tFrom, tExit * vs);                            // the coarse takes over where the fine left off
+        axisFrom = (tExit == tf.x) ? 0u : (tExit == tf.y) ? 1u : 2u;
+        if (tFrom >= tMax) { break; }
+    }
+    return false;
+}
+
+// ═══ PHASE 1: THE PROBES (knob pgiDdgi; tasks/forge-gi.md "DDGI PHASE 1") ═══════════════════════════════════════════════
+// A regular volume of PGI_DDGI_X x Y x Z probes at spacing S (knob pgiDdgiS), toroidal around the eye like the cache: world
+// node n stands at n x S + its relocation offset, stored at pgiVoxCell(n, dims). Lanes (PgiParams / PgiVoxViewParams):
+//   ddgi0 xyz = the window's first node (absolute), w = S;  ddgi1 xyz = dims, w = the frame (the list's phase)
+//   ddgi2 (trace / blend) x = inner groups, y = outer groups, z = hysteresis, w = bounce gain
+//   ddgiRot0..2 xyz = the frame's random rotation, rows (rays 16-63)
+// The probe buffer, the atlases, the state word and the lookup: pgiddgilook.h.fsl (included above).
+#define PGI_DDGI_RAYS   64u      // rays per probe: 0-15 FIXED (classify / relocate), 16-63 rotated (blended)
+#define PGI_DDGI_FIXED  16u
+#define PGI_DDGI_MISS   1.0e4f   // a ray's w when it left the windows
+#define PGI_DDGI_BOX_X  16       // THE INNER BOX: the eye's 16 x 16 x 8 nodes, every 2 frames at the default budget
+#define PGI_DDGI_BOX_Y  16
+#define PGI_DDGI_BOX_Z  8
+
+// THE FRAME'S LIST, derived on the GPU: group g of the trace and of the blend -> its probe (storage index s, world node).
+// Groups [0, inner) walk the INNER BOX (the 16 x 16 x 8 nodes around the eye's), groups [inner, inner + outer) the whole
+// window, both round-robin from the frame. An outer group landing in the inner box skips (the box has its own lane), so
+// a probe is never listed twice in one frame. False = no probe for this group.
+bool pgiDdgiListProbe(uint g, float4 d0, float4 d1, float4 d2, float3 eye, out uint s, out int3 node)
+{
+    s = 0u; node = int3(0, 0, 0);
+    const int3 dims = int3(d1.xyz), org = int3(d0.xyz);
+    const uint frame = (uint)d1.w, inner = (uint)d2.x, outer = (uint)d2.y;
+    const int3 box = int3(PGI_DDGI_BOX_X, PGI_DDGI_BOX_Y, PGI_DDGI_BOX_Z);
+    const int3 boxO = int3(floor(eye / d0.w)) - box / 2;
+    if (g < inner) {
+        const uint nBox = (uint)(box.x * box.y * box.z);
+        const uint j = (frame * inner + g) % nBox;
+        node = boxO + int3((int)(j % (uint)box.x), (int)((j / (uint)box.x) % (uint)box.y), (int)(j / (uint)(box.x * box.y)));
+        const int3 r = node - org;
+        if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= dims.x || r.y >= dims.y || r.z >= dims.z) { return false; }
+    } else {
+        if (g >= inner + outer) { return false; }
+        const uint nAll = (uint)(dims.x * dims.y * dims.z);
+        const uint j = (frame * outer + (g - inner)) % nAll;
+        node = org + int3((int)(j % (uint)dims.x), (int)((j / (uint)dims.x) % (uint)dims.y), (int)(j / (uint)(dims.x * dims.y)));
+        const int3 b = node - boxO;
+        if (inner > 0u && b.x >= 0 && b.y >= 0 && b.z >= 0 && b.x < box.x && b.y < box.y && b.z < box.z) { return false; }
+    }
+    s = pgiDdgiIndex(pgiVoxCell(node, dims), dims);
+    return true;
+}
+
+// Spherical Fibonacci point i of n (RTXGI's ray set).
+float3 pgiDdgiFib(float i, float n)
+{
+    const float phi = 6.2831853f * frac(i * 0.6180340f);
+    const float cosT = 1.0f - (2.0f * i + 1.0f) / n;
+    const float sinT = sqrt(saturate(1.0f - cosT * cosT));
+    return float3(cos(phi) * sinT, sin(phi) * sinT, cosT);
+}
+// Ray i of a probe: 0-15 the FIXED set (a stable verdict for classification and relocation), 16-63 the frame's rotated set.
+float3 pgiDdgiRayDir(uint i, float4 r0, float4 r1, float4 r2)
+{
+    if (i < PGI_DDGI_FIXED) { return pgiDdgiFib((float)i, (float)PGI_DDGI_FIXED); }
+    const float3 d = pgiDdgiFib((float)(i - PGI_DDGI_FIXED), (float)(PGI_DDGI_RAYS - PGI_DDGI_FIXED));
+    return normalize(float3(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d)));
+}
+// THE BORDER RULE (RTXGI): border texel b of a tile with n x n interior (tile coords 0..n+1) -> the interior texel it copies:
+// edges flipped, corners the opposite corner. Interior texels map to themselves.
+int2 pgiDdgiInterior(int2 b, int n)
+{
+    const bool bx = b.x == 0 || b.x == n + 1, by = b.y == 0 || b.y == n + 1;
+    if (bx && by) { return int2((b.x == 0) ? n : 1, (b.y == 0) ? n : 1); }
+    if (by)       { return int2(n + 1 - b.x, (b.y == 0) ? 1 : n); }
+    if (bx)       { return int2((b.x == 0) ? 1 : n, n + 1 - b.y); }
+    return b;
+}
+// ...and an interior texel's direction (its centre, octahedral).
+float3 pgiDdgiTexelDir(int2 it, int n)
+{
+    return pgiOctDecode((float2(it - int2(1, 1)) + 0.5f) / (float)n * 2.0f - 1.0f);
+}
+
+#endif

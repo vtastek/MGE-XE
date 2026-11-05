@@ -44,6 +44,9 @@
 --   levelView  true = pitch 0 from `loaded`, held every frame. For a save that looks at the floor.
 --   turnTime   seconds for the 360; 0 = no turn.
 --   back       false = stay at the far end: parks the eye at a truth site `distance` along the walk.
+--   activate   seconds; > 0 = every that many seconds after `delay`, activate the door the player faces, else the nearest
+--              door within 400 units. LOAD doors (a destination) never: the run must stay in its cell. A swinging door
+--              while parked (the DDGI voxel cache's carving, tasks/forge-gi.md).
 
 local defaults = {
     enabled = false,
@@ -57,6 +60,7 @@ local defaults = {
     levelView = false,
     turnTime = 6.0,
     back = true,
+    activate = 0.0,
 }
 
 local cfg = mwse.loadConfig("AutoWalk", defaults)
@@ -357,6 +361,27 @@ local function ivSimulate(e)
     if iv.frame == 30 then log("frame 30: %s", ivCam()) end
 end
 
+-- The door to swing: the player's target if it is a non-load door, else the nearest one within 400 units.
+local function ivDoor()
+    local t = tes3.getPlayerTarget()
+    if t and t.object.objectType == tes3.objectType.door and not t.destination then return t end
+    local best, bestD = nil, 400.0
+    for ref in tes3.player.cell:iterateReferences(tes3.objectType.door) do
+        if not ref.destination and not ref.disabled then
+            local d = ref.position:distance(tes3.player.position)
+            if d < bestD then best, bestD = ref, d end
+        end
+    end
+    return best
+end
+local function ivActivate()
+    local door = ivDoor()
+    if not door then log("activate: no non-load door within 400 units") return end
+    tes3.player:activate(door)
+    local p = door.position
+    log("activate: %s at (%.0f, %.0f, %.0f), frame %d", door.object.id, p.x, p.y, p.z, iv and iv.frame or -1)
+end
+
 local function beginInterior()
     if not tes3.player.cell.isInterior then
         log("!! interior timeline asked for in an exterior - nothing moved")
@@ -376,6 +401,12 @@ local function beginInterior()
         floor and string.format("%.0f", floor) or "none", math.deg(iv.head) % 360, tostring(cfg.levelView),
         cfg.delay, cfg.turnTime, cfg.speed, cfg.distance, tostring(cfg.back), cfg.settle)
     event.register("simulate", ivSimulate)
+    if cfg.activate and cfg.activate > 0.0 then
+        timer.start({ type = timer.real, duration = math.max(cfg.delay, 0.001), iterations = 1, callback = function()
+            ivActivate()
+            timer.start({ type = timer.real, duration = cfg.activate, iterations = -1, callback = ivActivate })
+        end })
+    end
     timer.start({
         type = timer.real, duration = math.max(cfg.delay, 0.001), iterations = 1,
         callback = function()

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1236 "FSL/shaders.list"
+#line 1245 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -1354,7 +1354,24 @@ STRUCT(ShadowMaskParams)
 
 
     float4 pgiNearO[8];
-#line 1159
+
+
+
+    float4 pgiVis0;
+    float4 pgiVis1;
+
+    float4 pgiVisEye;
+
+
+    float4 pgiGrid0;
+
+
+
+    float4 ddgiR0;
+    float4 ddgiR1;
+
+    float4 ddgiR2;
+#line 1176
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
@@ -1422,6 +1439,8 @@ STRUCT(PgiParams)
 
 
 
+
+
     float4 skyLive;
 
 
@@ -1431,7 +1450,32 @@ STRUCT(PgiParams)
 
     float4 fog;
     float4 fogCol;
-#line 68
+
+
+
+
+
+    float4 vox;
+    float4 vox2;
+    float4 vox3;
+
+
+    float4 voxC;
+    float4 voxC2;
+
+
+
+
+    float4 ddgi0;
+    float4 ddgi1;
+    float4 ddgi2;
+    float4 ddgiRot0;
+    float4 ddgiRot1;
+    float4 ddgiRot2;
+
+
+    float4 ddgi3;
+#line 95
 };
 
 
@@ -1452,7 +1496,7 @@ STRUCT(PgiLightData)
     float4 froxelDimsNear;
     float4 froxelZNear;
     float4 goboNear[ 128  / 2];
-#line 88
+#line 115
 };
 
         CBUFFER(PgiParams) gPgiParams :  register(b0,space2);
@@ -1503,6 +1547,26 @@ STRUCT(PgiLightData)
         RWTex2DArray(float4) gPgiLayIn :  register(u35,space2);
         RWTex2DArray(float) gPgiLayDOut :  register(u36,space2);
         RWTex2DArray(float) gPgiLayDIn :  register(u37,space2);
+
+
+        RWTex2D(float2) gPgiVisOut :  register(u38,space2);
+        RWTex2DArray(uint4) gPgiVisListOut :  register(u39,space2);
+        RWTex2DArray(float) gPgiVisROut :  register(u40,space2);
+
+
+        RWTex2DArray(uint) gPgiVoxOut :  register(u41,space2);
+        RWBuffer(uint) gPgiVoxStats :  register(u42,space2);
+
+        RWTex2DArray(uint) gPgiVoxOutC :  register(u43,space2);
+
+
+
+        RWBuffer(float4) gPgiDdgiProbeOut :  register(u44,space2);
+        Tex2D(float4) gPgiDdgiIrr :  register(t45,space2);
+        Tex2D(float2) gPgiDdgiDist :  register(t46,space2);
+        RWTex2D(float4) gPgiDdgiIrrOut :  register(u47,space2);
+        RWTex2D(float2) gPgiDdgiDistOut :  register(u48,space2);
+        RWTex2D(float4) gPgiDdgiRays :  register(u49,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1788,10 +1852,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1340 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1644 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 1360 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1664 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1839,7 +1903,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1422 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1726 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1859,7 +1923,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1455 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1759 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1874,14 +1938,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1570 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1874 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1581 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1885 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1905,7 +1969,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1607 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1911 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -2404,6 +2468,12 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float thresh = refZ * (1.0f +  gPgiShadow .maskParams.z)
                  +  gPgiShadow .biasParams.x + 1e-6f;
 
+
+    if ( gPgiShadow .biasParams.z > 0.0f) {
+        float maG = max(ma -  gPgiShadow .biasParams.z * texelW, nearZ * 1.001f);
+        thresh = nearZ * (farZ - maG) / (maG * (farZ - nearZ));
+    }
+
     float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z,
                             tile.y + float(face / 3u) * tile.z);
     int2 tmin = int2(faceOrg);
@@ -2432,6 +2502,300 @@ float capSlotVisibility(float3 P, float3 N, float3 lightPos)
     return 1.0f;
 }
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
+#line 28 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
+float2 pgiOctEncode(float3 d)
+{
+    const float2 e = d.xy / (abs(d.x) + abs(d.y) + abs(d.z));
+    if (d.z >= 0.0f) { return e; }
+    return (1.0f - abs(e.yx)) * float2(e.x >= 0.0f ? 1.0f : -1.0f, e.y >= 0.0f ? 1.0f : -1.0f);
+}
+
+float3 pgiOctDecode(float2 e)
+{
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    if (n.z < 0.0f) { n.xy = (1.0f - abs(n.yx)) * float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f); }
+    return normalize(n);
+}
+
+int2 pgiVisTile(uint p)
+{
+    return int2((int)((p %  48u ) *  34u ) + 1, (int)((p /  48u ) *  34u ) + 1);
+}
+#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 57 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+uint pgiVoxPackAlbedo(float3 a)
+{
+    const uint3 q = uint3(sqrt(saturate(a)) * 255.0f + 0.5f);
+    return q.x | (q.y << 8u) | (q.z << 16u);
+}
+float3 pgiVoxUnpackAlbedo(uint x)
+{
+    const float3 s = float3(float(x & 0xFFu), float((x >> 8u) & 0xFFu), float((x >> 16u) & 0xFFu)) * (1.0f / 255.0f);
+    return s * s;
+}
+
+
+
+
+uint pgiVoxMeanAlbedo(uint oldX, bool hadFront, float3 col, uint count)
+{
+    const uint qs = pgiVoxPackAlbedo(col);
+    if (!hadFront) { return qs; }
+    const float w = 1.0f / (float)max(min(count,  16u ), 1u);
+    const uint qm = pgiVoxPackAlbedo(lerp(pgiVoxUnpackAlbedo(oldX), saturate(col), w));
+    uint r = 0u;
+    for (uint k = 0u; k < 24u; k += 8u)
+    {
+        const int o = (int)((oldX >> k) & 0xFFu), s = (int)((qs >> k) & 0xFFu);
+        int m = (int)((qm >> k) & 0xFFu);
+        if (m == o && s != o) { m = o + ((s > o) ? 1 : -1); }
+        r |= ((uint)m) << k;
+    }
+    return r;
+}
+#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
+#line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
+#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
+
+
+
+
+
+
+
+
+
+int3 pgiVoxCell(int3 w, int3 dims)
+{
+    return ((w % dims) + dims) % dims;
+}
+
+uint pgiDdgiState(float w) { return ((uint)w) & 3u; }
+uint pgiDdgiVisits(float w) { return ((uint)w) >> 2u; }
+
+
+bool pgiDdgiAsleep(float w) { return pgiDdgiState(w) == 2u && (pgiDdgiVisits(w) & 7u) != 0u; }
+uint pgiDdgiIndex(int3 c, int3 dims) { return (uint)c.x + (uint)dims.x * ((uint)c.y + (uint)dims.y * (uint)c.z); }
+
+int2 pgiDdgiTile(uint s, uint t) { return int2((int)((s %  128u ) * t), (int)((s /  128u ) * t)); }
+
+
+float4 pgiDdgiFetchProbe(uint s) { return gPgiDdgiProbeOut[s]; }
+float3 pgiDdgiFetchIrr(int2 p) { return LoadTex2D(gPgiDdgiIrr, NO_SAMPLER, p, 0).rgb; }
+float2 pgiDdgiFetchDist(int2 p) { return LoadTex2D(gPgiDdgiDist, NO_SAMPLER, p, 0).rg; }
+#line 71 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
+float3 pgiDdgiIrrAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 6.0f + 0.5f;
+    const float2 f = clamp(floor(t), f2(0.0f), f2(6.0f));
+    const float2 a = saturate(t - f);
+    const int2 o = pgiDdgiTile(s,  8u ) + int2(f);
+    return lerp(lerp(pgiDdgiFetchIrr(o), pgiDdgiFetchIrr(o + int2(1, 0)), a.x),
+                lerp(pgiDdgiFetchIrr(o + int2(0, 1)), pgiDdgiFetchIrr(o + int2(1, 1)), a.x), a.y);
+}
+float2 pgiDdgiDistAt(uint s, float3 d)
+{
+    const float2 t = (pgiOctEncode(d) * 0.5f + 0.5f) * 14.0f + 0.5f;
+    const float2 f = clamp(floor(t), f2(0.0f), f2(14.0f));
+    const float2 a = saturate(t - f);
+    const int2 o = pgiDdgiTile(s,  16u ) + int2(f);
+    return lerp(lerp(pgiDdgiFetchDist(o), pgiDdgiFetchDist(o + int2(1, 0)), a.x),
+                lerp(pgiDdgiFetchDist(o + int2(0, 1)), pgiDdgiFetchDist(o + int2(1, 1)), a.x), a.y);
+}
+
+
+
+
+
+
+float3 pgiDdgiIrradiance(float3 P, float3 N, float4 d0, float4 d1, out float wSum)
+{
+    wSum = 0.0f;
+    const float S = d0.w;
+    if (S <= 0.0f) { return f3(0.0f); }
+    const int3 dims = int3(d1.xyz), org = int3(d0.xyz);
+    const float3 Q = P + N * (0.225f * S);
+    const float3 g = Q / S;
+    const float3 base = floor(g);
+    const float3 al = g - base;
+    const int3 b = int3(base);
+    const int3 r = b - org;
+    if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= dims.x - 1 || r.y >= dims.y - 1 || r.z >= dims.z - 1) { return f3(0.0f); }
+    float3 acc = f3(0.0f);
+
+
+
+    UNROLL for (uint i = 0u; i < 8u; ++i) {
+        const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        const int3 n = b + o;
+        const uint s = pgiDdgiIndex(pgiVoxCell(n, dims), dims);
+        const float4 pr = pgiDdgiFetchProbe(s);
+        const bool live = pgiDdgiState(pr.w) == 1u;
+        const float3 pp = float3(n) * S + pr.xyz;
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
+        const float tri = t3.x * t3.y * t3.z;
+        const float bf = 0.5f + 0.5f * dot(normalize(pp - P), N);
+        float wgt = bf * bf + 0.2f;
+        const float3 v = Q - pp;
+        const float dist = sqrt(max(dot(v, v), 1.0e-4f));
+        const float2 m = pgiDdgiDistAt(s, v / dist);
+        if (dist > m.x) {
+            const float var = abs(m.y - m.x * m.x);
+            const float gap = dist - m.x;
+            float ch = var / max(var + gap * gap, 1.0e-6f);
+            ch = ch * ch * ch;
+            wgt *= max(ch, 0.05f);
+        }
+        wgt = max(wgt, 1.0e-6f);
+        if (wgt < 0.2f) { wgt *= wgt * wgt * 25.0f; }
+        wgt *= tri;
+        const float3 irr = pgiDdgiIrrAt(s, N);
+        if (live) { acc += wgt * irr; wSum += wgt; }
+    }
+    if (wSum < 1.0e-6f) { wSum = 0.0f; return f3(0.0f); }
+    return acc / wSum;
+}
+#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+
+
+
+
+uint pgiVoxFetch(uint k, int3 c)
+{
+    if (k == 0u) { return LoadRWTex3D(gPgiVoxOut, c); }
+    return LoadRWTex3D(gPgiVoxOutC, c);
+}
+void pgiVoxStore(uint k, int3 c, uint v)
+{
+    if (k == 0u) { Write3D(gPgiVoxOut, c, v); }
+    else { Write3D(gPgiVoxOutC, c, v); }
+}
+uint pgiVoxOr(uint k, int3 c, uint v)
+{
+    uint old = 0u;
+    if (k == 0u) { AtomicOr(gPgiVoxOut[uint3(c)], v, old); }
+    else { AtomicOr(gPgiVoxOutC[uint3(c)], v, old); }
+    return old;
+}
+#line 124 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, int3 dimsF, float4 cornerC, int3 orgC, int3 dimsC,
+                 out uint kHit, out int3 scHit, out uint xHit, out float tHit, out uint axisHit)
+{
+    kHit = 0u; scHit = int3(0, 0, 0); xHit = 0u; tHit = 0.0f; axisHit = 2u;
+    rd = float3((abs(rd.x) < 1.0e-6f) ? 1.0e-6f : rd.x, (abs(rd.y) < 1.0e-6f) ? 1.0e-6f : rd.y, (abs(rd.z) < 1.0e-6f) ? 1.0e-6f : rd.z);
+    const float3 inv = float3(1.0f / rd.x, 1.0f / rd.y, 1.0f / rd.z);
+    const int3 s = int3(sign(rd));
+    const float3 dt = abs(inv);
+    float tFrom = 0.0f;
+    uint axisFrom = 2u;
+    LOOP for (uint k = 0u; k < 2u; ++k)
+    {
+        const float4 cr = (k == 0u) ? cornerF : cornerC;
+        const int3 o = (k == 0u) ? orgF : orgC;
+        const int3 dm = (k == 0u) ? dimsF : dimsC;
+        const float vs = cr.w;
+        const float3 rov = (ro - cr.xyz) / vs;
+        const float3 n = float3(dm);
+        const float3 t0 = -rov * inv, t1 = (n - rov) * inv;
+        const float3 tn = min(t0, t1), tf = max(t0, t1);
+        const float tEnter = max(max(tn.x, tn.y), tn.z);
+        const float tExit = min(tf.x, min(tf.y, tf.z));
+        if (k == 0u && tEnter > 0.0f) { continue; }
+        const float tA = max(max(tEnter, 0.0f), tFrom / vs);
+        const float tB = min(tExit, tMax / vs);
+        if (tB > tA)
+        {
+            const float3 p = rov + rd * (tA + 1.0e-3f);
+            int3 c = clamp(int3(floor(p)), int3(0, 0, 0), dm - 1);
+            float3 tm = (float3(c) + max(float3(s), f3(0.0f)) - rov) * inv;
+            float tc = tA;
+            uint axis = 2u;
+            if (tA > 0.0f) {
+                axis = (tA == tn.x) ? 0u : (tA == tn.y) ? 1u : (tA == tn.z) ? 2u : axisFrom;
+            }
+            LOOP for (uint i = 0u; i < 768u; ++i)
+            {
+                if (tc > tB) { break; }
+                if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= dm.x || c.y >= dm.y || c.z >= dm.z) { break; }
+                const int3 sc = pgiVoxCell(o + c, dm);
+                const uint x = pgiVoxFetch(k, sc);
+                if (((x >> 24u) &  1u ) != 0u)
+                {
+                    kHit = k; scHit = sc; xHit = x; tHit = tc * vs; axisHit = axis;
+                    return true;
+                }
+                if (tm.x < tm.y && tm.x < tm.z) { tc = tm.x; c.x += s.x; tm.x += dt.x; axis = 0u; }
+                else if (tm.y < tm.z) { tc = tm.y; c.y += s.y; tm.y += dt.y; axis = 1u; }
+                else { tc = tm.z; c.z += s.z; tm.z += dt.z; axis = 2u; }
+            }
+        }
+        tFrom = max(tFrom, tExit * vs);
+        axisFrom = (tExit == tf.x) ? 0u : (tExit == tf.y) ? 1u : 2u;
+        if (tFrom >= tMax) { break; }
+    }
+    return false;
+}
+#line 200 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+bool pgiDdgiListProbe(uint g, float4 d0, float4 d1, float4 d2, float3 eye, out uint s, out int3 node)
+{
+    s = 0u; node = int3(0, 0, 0);
+    const int3 dims = int3(d1.xyz), org = int3(d0.xyz);
+    const uint frame = (uint)d1.w, inner = (uint)d2.x, outer = (uint)d2.y;
+    const int3 box = int3( 16 ,  16 ,  8 );
+    const int3 boxO = int3(floor(eye / d0.w)) - box / 2;
+    if (g < inner) {
+        const uint nBox = (uint)(box.x * box.y * box.z);
+        const uint j = (frame * inner + g) % nBox;
+        node = boxO + int3((int)(j % (uint)box.x), (int)((j / (uint)box.x) % (uint)box.y), (int)(j / (uint)(box.x * box.y)));
+        const int3 r = node - org;
+        if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= dims.x || r.y >= dims.y || r.z >= dims.z) { return false; }
+    } else {
+        if (g >= inner + outer) { return false; }
+        const uint nAll = (uint)(dims.x * dims.y * dims.z);
+        const uint j = (frame * outer + (g - inner)) % nAll;
+        node = org + int3((int)(j % (uint)dims.x), (int)((j / (uint)dims.x) % (uint)dims.y), (int)(j / (uint)(dims.x * dims.y)));
+        const int3 b = node - boxO;
+        if (inner > 0u && b.x >= 0 && b.y >= 0 && b.z >= 0 && b.x < box.x && b.y < box.y && b.z < box.z) { return false; }
+    }
+    s = pgiDdgiIndex(pgiVoxCell(node, dims), dims);
+    return true;
+}
+
+
+float3 pgiDdgiFib(float i, float n)
+{
+    const float phi = 6.2831853f * frac(i * 0.6180340f);
+    const float cosT = 1.0f - (2.0f * i + 1.0f) / n;
+    const float sinT = sqrt(saturate(1.0f - cosT * cosT));
+    return float3(cos(phi) * sinT, sin(phi) * sinT, cosT);
+}
+
+float3 pgiDdgiRayDir(uint i, float4 r0, float4 r1, float4 r2)
+{
+    if (i <  16u ) { return pgiDdgiFib((float)i, (float) 16u ); }
+    const float3 d = pgiDdgiFib((float)(i -  16u ), (float)( 64u  -  16u ));
+    return normalize(float3(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d)));
+}
+
+
+int2 pgiDdgiInterior(int2 b, int n)
+{
+    const bool bx = b.x == 0 || b.x == n + 1, by = b.y == 0 || b.y == n + 1;
+    if (bx && by) { return int2((b.x == 0) ? n : 1, (b.y == 0) ? n : 1); }
+    if (by) { return int2(n + 1 - b.x, (b.y == 0) ? 1 : n); }
+    if (bx) { return int2((b.x == 0) ? 1 : n, n + 1 - b.y); }
+    return b;
+}
+
+float3 pgiDdgiTexelDir(int2 it, int n)
+{
+    return pgiOctDecode((float2(it - int2(1, 1)) + 0.5f) / (float)n * 2.0f - 1.0f);
+}
+#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 
 
 
@@ -2502,6 +2866,50 @@ float pgiGbDist(uint4 g)
 {
     const float hp = f16tof32(g.w >> 16u);
     return (hp > 0.0f) ? hp * exp2((float)(g.y >> 24u) * (1.0f / 32.0f) - 1.0f) : hp;
+}
+
+
+
+
+
+
+
+
+
+float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, float qn, float qd, float zn)
+{
+    if (p.x + 1 >= (int)res || p.y + 1 >= (int)res) { return f3(0.0f); }
+    const float dr = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(1, 0), 0).r;
+    const float dd = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(0, 1), 0).r;
+    if (!(dr > 0.0f && dd > 0.0f)) { return f3(0.0f); }
+    const float zr = qn / (dr * qd + zn), zd = qn / (dd * qd + zn);
+    const float px = 2.0f / (float)res;
+    const float3 P0 = float3(fx * zv, fy * zv, zv);
+    float3 n = f3(0.0f);
+    if (abs(zr - zv) <= 0.03f * zv && abs(zd - zv) <= 0.03f * zv) {
+        const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
+        const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
+        n = cross(Pr - P0, Pd - P0);
+    } else if (p.x > 0 && p.y > 0) {
+        const float dl = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(1, 0), 0).r;
+        const float du = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(0, 1), 0).r;
+        if (dl > 0.0f && du > 0.0f) {
+
+            const float sx = abs(dr - d) + abs(d - dl), sy = abs(dd - d) + abs(d - du);
+            if (abs(dl + dr - 2.0f * d) <= 0.1f * sx + 1.0e-7f && abs(du + dd - 2.0f * d) <= 0.1f * sy + 1.0e-7f) {
+                const float zl = qn / (dl * qd + zn), zu = qn / (du * qd + zn);
+                const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
+                const float3 Pl = float3((fx - px) * zl, fy * zl, zl);
+                const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
+                const float3 Pu = float3(fx * zu, (fy + px) * zu, zu);
+                n = cross(Pr - Pl, Pd - Pu);
+            }
+        }
+    }
+    const float nl = length(n);
+    if (!(nl > 1.0e-20f)) { return f3(0.0f); }
+    n /= nl;
+    return (dot(n, P0) > 0.0f) ? -n : n;
 }
 
 
@@ -2596,4 +3004,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     gPgiPlaceOut[s] = (lo > 1.0e8f) ? float4( -20000.0f  * 2.0f,  -20000.0f  * 2.0f, ix, iy) : float4(lo, hi, ix, iy);
     return;
 }
-#line 1237 "FSL/shaders.list"
+#line 1246 "FSL/shaders.list"

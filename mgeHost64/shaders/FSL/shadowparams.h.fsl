@@ -38,7 +38,7 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   slotTile[MAX_SHADOW_SLOTS],   None);   // xy = 3x2 face-block origin (atlas px), z = face size (px), w = temporal fade-in
     // biasParams: x = ABSOLUTE reverse-Z compare bias (contact/interpenetration knob, live).
     //             y = NORMAL-OFFSET bias in atlas texels (live).
-    //             z = base-rate flame phase (diagnostic only).
+    //             z = CONTACT GAP in atlas texels (knob shadowGap; 0 = x + maskParams.z decide).
     //             w = BASE flicker wobble amplitude in radians (0 = off). HOST-SIDE ONLY now — it is
     //                 folded into slotFlick's wobble vector before publication; no shader reads it.
     DATA(float4,   biasParams,   None);
@@ -759,7 +759,7 @@ STRUCT(ShadowMaskParams)
     //   z = FILTER FORCE. 0 = the gridMix gate decides. 1 = every in-range pixel takes the single
     //       bilinear tap; 2 = every one takes the full grid. The gate blends two filters of
     //       different width, so these are its two endpoints and their gap is what the gate is buying.
-    //   w = spare.
+    //   w = FLICKER PARALLAX (knob flickParallax): 1 = the wobble scaled by its caster's parallax.
     DATA(float4,   maskProf,         None);
     // AO MULTI-BOUNCE LOOK DIALS (aomultibounce.h.fsl). Both are IDENTITY AT 1.0, so the defaults
     // reproduce the Activision fit exactly and every measurement taken against it stays valid.
@@ -1156,4 +1156,21 @@ STRUCT(ShadowMaskParams)
     // (origin xyz, absolute): only what lies within w of it reads the cube. w < 0 = the camera's point (xyz = the cube):
     // a receiver within -w of it reads the cube. w = 0 = no limit, ranked from the cube (the pool's holds). Appended last.
     DATA(float4,   pgiNearO[8],      None);
+    // PER-POINT PROBE VISIBILITY (skyamb.h.fsl pgiVisLookup, knob pgiVis). pgiVis0 = (1 = on, the query point's offset along N in
+    // u, the variance floor as a share of the distance, Chebyshev's power). pgiVis1 = (the summed weight that counts as fully
+    // covered, debug view, 0, 0). Appended last.
+    DATA(float4,   pgiVis0,          None);
+    DATA(float4,   pgiVis1,          None);
+    // The STEP TEST's offset on the GI's idea of the eye (forgerender pgiStepPose; 0 = the real eye), xyz. Appended last.
+    DATA(float4,   pgiVisEye,        None);
+    // THE PROBE GRID (knob pgiGrid; skyamb.h.fsl pgiGridLookup): (node spacing S in u, 0 = off; the map window's first
+    // node x, y, z). Appended last.
+    DATA(float4,   pgiGrid0,         None);
+    // THE INTERIOR DDGI PROBES' receivers (knob pgiDdgiRecv; skyamb.h.fsl pgiDdgiReceive): ddgiR0 = (the probe window's
+    // first node x, y, z (absolute), spacing S in u; 0 = off), ddgiR1 = (the window's dims x, y, z, the edge fade in node
+    // layers). Appended last.
+    DATA(float4,   ddgiR0,           None);
+    DATA(float4,   ddgiR1,           None);
+    // ...ddgiR2 x = 1: the SPECULAR lookups take the probes too (knob pgiDdgiSpec; 0 = diffuse only), yzw reserved.
+    DATA(float4,   ddgiR2,           None);
 };

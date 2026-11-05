@@ -603,6 +603,15 @@
 #include "pgiwallview.frag.fsl"
 #end
 
+// THE VOXEL SURFACE CACHE's debug view (pgivox.srt.h, knob pgiDdgiDebug): the cache marched from the eye.
+#vert pgivoxfs.vert
+#include "pgivoxfs.vert.fsl"
+#end
+
+#frag pgivoxview.frag
+#include "pgivoxview.frag.fsl"
+#end
+
 // Shadow-atlas debug view (F12 mode 11 static / 12 dynamic): fullscreen triangle that blits the
 // whole D32 shadow atlas, tinting tiles by per-slot active/dyn state. Reuses opaque.srt.h /
 // DefaultRootSignature (gFrameData + the two atlas SRVs appended to the PerFrame set). Graphics
@@ -1254,6 +1263,56 @@
 
 #comp pgisplat.comp
 #define PGI_SPLAT 1
+#include "pgi.comp.fsl"
+#end
+
+// ...and PER-POINT VISIBILITY (knob pgiVis, pgivis.h.fsl): a captured face -> the probe's depth moments, and each voxel's probe list.
+#comp pgivisgather.comp
+#define PGI_VISGATHER 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgivislist.comp
+#define PGI_VISLIST 1
+#include "pgi.comp.fsl"
+#end
+
+// ...and the INTERIOR DDGI's voxel surface cache (knob pgiDdgi, pgiddgi.h.fsl): a captured face -> the cache, the window's
+// scroll clear, the phase-0 hole measure.
+#comp pgivoxsplat.comp
+#define PGI_VOXSPLAT 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgivoxclear.comp
+#define PGI_VOXCLEAR 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgivoxholes.comp
+#define PGI_VOXHOLES 1
+#include "pgi.comp.fsl"
+#end
+
+// ...and EYEVIS (knob pgiEyeVis): which cells of the probe volume the camera sees, marched through the cache.
+#comp pgieyevis.comp
+#define PGI_EYEVIS 1
+#include "pgi.comp.fsl"
+#end
+
+// ...and its PROBES (phase 1, knob pgiDdgi): the scroll's reset, the software rays, the atlas blend + classification.
+#comp pgiddgiclear.comp
+#define PGI_DDGICLEAR 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiddgitrace.comp
+#define PGI_DDGITRACE 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiddgiblend.comp
+#define PGI_DDGIBLEND 1
 #include "pgi.comp.fsl"
 #end
 

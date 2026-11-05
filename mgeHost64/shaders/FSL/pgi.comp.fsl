@@ -17,6 +17,8 @@
 #define gShadowAtlas    gPgiShadowAtlas
 #define gShadowAtlasDyn gPgiShadowAtlasDyn
 #include "fpshadow.h.fsl"     // fpShadowVisibility — the point lights' shadows at a hit (pgiPointLight)
+#include "pgivis.h.fsl"       // the depth moments' atlas (PGI_VISGATHER, PGI_VISLIST)
+#include "pgiddgi.h.fsl"      // the voxel surface cache (PGI_VOXSPLAT, PGI_VOXCLEAR, PGI_VOXHOLES) + its probes (PGI_DDGI*)
 
 #define PGI_FACE_TEX 8u      // texels per face side in the G-buffer
 #define PGI_THREADS  64u     // RELIGHT group size
@@ -87,6 +89,50 @@ float pgiGbDist(uint4 g)
 {
     const float hp = f16tof32(g.w >> 16u);
     return (hp > 0.0f) ? hp * exp2((float)(g.y >> 24u) * (1.0f / 32.0f) - 1.0f) : hp;
+}
+
+// THE SURFACE NORMAL at capture pixel p (its device depth d, view depth zv, face coords fx fy) from its depth neighbours,
+// in face space (right, up, fwd), toward the probe; 0 = none. The GATHER's block normal and the VOXSPLAT's per pixel.
+// The right and down neighbours, when both continue this surface (view depth within 3%)...
+// ...or, where the 3% fails, a FLAT neighbourhood: 1 / depth is linear across a plane in screen space at any angle, so its
+// second difference left-centre-right and up-centre-down is ~0 on a plane and of the slope's order at a crease. The 3%
+// alone dropped every surface seen beyond ~60° off its normal (depth changes faster than that per pixel), and the relight's
+// fallback N = -d lit those blocks as if they faced the probe: 0.84x of the frame's direct over a quarter of the light,
+// whole blocks black at grazing (census office, the oracle's full-resolution relight, 10-21).
+float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, float qn, float qd, float zn)
+{
+    if (p.x + 1 >= (int)res || p.y + 1 >= (int)res) { return f3(0.0f); }
+    const float dr = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(1, 0), 0).r;
+    const float dd = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(0, 1), 0).r;
+    if (!(dr > 0.0f && dd > 0.0f)) { return f3(0.0f); }
+    const float zr = qn / (dr * qd + zn), zd = qn / (dd * qd + zn);
+    const float px = 2.0f / (float)res;
+    const float3 P0 = float3(fx * zv, fy * zv, zv);
+    float3 n = f3(0.0f);
+    if (abs(zr - zv) <= 0.03f * zv && abs(zd - zv) <= 0.03f * zv) {
+        const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
+        const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
+        n = cross(Pr - P0, Pd - P0);
+    } else if (p.x > 0 && p.y > 0) {
+        const float dl = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(1, 0), 0).r;
+        const float du = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(0, 1), 0).r;
+        if (dl > 0.0f && du > 0.0f) {
+            // 1 / z = (d qd + zn) / qn: the device depths' second differences, against their slopes.
+            const float sx = abs(dr - d) + abs(d - dl), sy = abs(dd - d) + abs(d - du);
+            if (abs(dl + dr - 2.0f * d) <= 0.1f * sx + 1.0e-7f && abs(du + dd - 2.0f * d) <= 0.1f * sy + 1.0e-7f) {
+                const float zl = qn / (dl * qd + zn), zu = qn / (du * qd + zn);
+                const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
+                const float3 Pl = float3((fx - px) * zl, fy * zl, zl);
+                const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
+                const float3 Pu = float3(fx * zu, (fy + px) * zu, zu);
+                n = cross(Pr - Pl, Pd - Pu);
+            }
+        }
+    }
+    const float nl = length(n);
+    if (!(nl > 1.0e-20f)) { return f3(0.0f); }
+    n /= nl;
+    return (dot(n, P0) > 0.0f) ? -n : n;
 }
 
 #if defined(PGI_PLACE)
@@ -289,51 +335,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             dist += zv * sqrt(1.0f + fx * fx + fy * fy);
             ++nGeo;
             ++nGeoS[sd];
-            // Normal: the right and down neighbours, when both continue this surface (view depth
-            // within 3%), oriented toward the probe. Face space (right, up, fwd).
-            // ...or, where the 3% fails, a FLAT neighbourhood: 1 / depth is linear across a plane in screen
-            // space at any angle, so its second difference left-centre-right and up-centre-down is ~0 on a
-            // plane and of the slope's order at a crease. The 3% alone dropped every surface seen beyond ~60°
-            // off its normal (depth changes faster than that per pixel), and the relight's fallback N = -d lit
-            // those blocks as if they faced the probe: 0.84x of the frame's direct over a quarter of the
-            // light, whole blocks black at grazing (census office, the oracle's full-resolution relight, 10-21).
-            if (p.x + 1 < (int)res && p.y + 1 < (int)res) {
-                const float dr = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(1, 0), 0).r;
-                const float dd = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p + int2(0, 1), 0).r;
-                if (dr > 0.0f && dd > 0.0f) {
-                    const float zr = qn / (dr * qd + zn), zd = qn / (dd * qd + zn);
-                    const float px = 2.0f / (float)res;
-                    const float3 P0 = float3(fx * zv, fy * zv, zv);
-                    float3 n = f3(0.0f);
-                    if (abs(zr - zv) <= 0.03f * zv && abs(zd - zv) <= 0.03f * zv) {
-                        const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
-                        const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
-                        n = cross(Pr - P0, Pd - P0);
-                    } else if (p.x > 0 && p.y > 0) {
-                        const float dl = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(1, 0), 0).r;
-                        const float du = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p - int2(0, 1), 0).r;
-                        if (dl > 0.0f && du > 0.0f) {
-                            // 1 / z = (d qd + zn) / qn: the device depths' second differences, against their slopes.
-                            const float sx = abs(dr - d) + abs(d - dl), sy = abs(dd - d) + abs(d - du);
-                            if (abs(dl + dr - 2.0f * d) <= 0.1f * sx + 1.0e-7f && abs(du + dd - 2.0f * d) <= 0.1f * sy + 1.0e-7f) {
-                                const float zl = qn / (dl * qd + zn), zu = qn / (du * qd + zn);
-                                const float3 Pr = float3((fx + px) * zr, fy * zr, zr);
-                                const float3 Pl = float3((fx - px) * zl, fy * zl, zl);
-                                const float3 Pd = float3(fx * zd, (fy - px) * zd, zd);
-                                const float3 Pu = float3(fx * zu, (fy + px) * zu, zu);
-                                n = cross(Pr - Pl, Pd - Pu);
-                            }
-                        }
-                    }
-                    const float nl = length(n);
-                    if (nl > 1.0e-20f) {
-                        n /= nl;
-                        if (dot(n, P0) > 0.0f) { n = -n; }
-                        nAcc += n;
-                        nAccS[sd] += n;
-                    }
-                }
-            }
+            // Normal: from the depth neighbours (pgiCapNormal), face space; 0 = none, which adds nothing.
+            const float3 nPx = pgiCapNormal(p, d, zv, fx, fy, res, qn, qd, zn);
+            nAcc += nPx;
+            nAccS[sd] += nPx;
         }
     }
     const float  inv = 1.0f / max((float)nGeo, 1.0f);
@@ -390,7 +395,563 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     RETURN();
 }
 
-#elif defined(PGI_RELIGHT) || defined(PGI_PEEKLIT)
+#elif defined(PGI_VISGATHER)
+// ─── VISGATHER (knob pgiVis): the just-resolved face -> its part of the probe's depth moments ────────────
+// One thread per texel of the probe's atlas tile, gutter included; a texel belongs to the face its centre looks
+// through, so each face fills its own texels and a tile completes as the faces land. Sixteen taps over two texels:
+// the spread of depths under a texel is what lets Chebyshev soften an edge instead of drawing the tile's grid.
+#define PGI_VIS_TAPS 4u
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    if (DispatchThreadID.x >= PGI_VIS_TILE || DispatchThreadID.y >= PGI_VIS_TILE) { return; }
+    const uint  face = (uint)gPgiParams.capPos.w;
+    const uint  res  = (uint)gPgiParams.capTile.z;
+    const float zn = gPgiParams.capTile.w, zf = gPgiParams.capMisc.x;
+    const float qn = zn * zf, qd = zf - zn;
+    const int2  t = int2(DispatchThreadID.xy) - int2(1, 1);   // -1 and PGI_VIS_RES are the gutter
+    const float tx2 = 2.0f / (float)PGI_VIS_RES;   // a texel in octahedral units
+    const float2 e = (float2(t) + 0.5f) * tx2 - 1.0f;
+    const float3 dc = pgiOctDecode(e);
+    const float3 ac = abs(dc);
+    const uint fc = (ac.x >= ac.y && ac.x >= ac.z) ? (dc.x > 0.0f ? 0u : 1u)
+                  : (ac.y >= ac.z) ? (dc.y > 0.0f ? 2u : 3u) : (dc.z > 0.0f ? 4u : 5u);
+    if (fc != face) { return; }
+    float3 fwd, up, right;
+    pgiFaceBasis(face, fwd, up, right);
+    // PREFILTER (knob pgiVisLobe = grid.z, DDGI's distance blend): > 0 = the moments under a cos^lobe lobe around the texel
+    // (DDGI uses 50), 8 x 8 taps over +-3 texels, the taps past this face's edge left out (the lobe is cut there, its weight
+    // renormalised). 0 = the plain 4 x 4 box over two texels.
+    const float lobe = gPgiParams.grid.z;
+    const uint  taps = (lobe > 0.0f) ? 8u : PGI_VIS_TAPS;
+    const float span = (lobe > 0.0f) ? 6.0f : 2.0f;            // footprint in texels
+    float m1 = 0.0f, m2 = 0.0f, n = 0.0f;
+    for (uint j = 0u; j < taps; ++j) {
+        for (uint i = 0u; i < taps; ++i) {
+            const float2 o = (float2((float)i, (float)j) + 0.5f) / (float)taps - 0.5f;   // -.5 .. .5
+            const float3 d = pgiOctDecode(e + o * span * tx2);
+            const float  fz = dot(d, fwd);
+            if (fz < 0.05f) { continue; }                       // across a fold of the octahedron
+            const float a0 = dot(d, right) / fz, b0 = dot(d, up) / fz;
+            float w = 1.0f;
+            if (lobe > 0.0f) {
+                if (abs(a0) > 1.0f || abs(b0) > 1.0f) { continue; }   // another face's texels: not captured in this shot
+                w = pow(saturate(dot(d, dc)), lobe);
+            }
+            const float a = clamp(a0, -1.0f, 1.0f), b = clamp(b0, -1.0f, 1.0f);
+            const int2 p = clamp(int2((int)((a * 0.5f + 0.5f) * (float)res), (int)((0.5f - b * 0.5f) * (float)res)),
+                                 int2(0, 0), int2((int)res - 1, (int)res - 1));
+            const float dz = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
+            float r = PGI_VIS_RMAX;                             // sky, the void: nothing in the way
+            if (dz > 0.0f) { r = min(qn / (dz * qd + zn) * sqrt(1.0f + a * a + b * b), PGI_VIS_RMAX); }
+            r /= PGI_VIS_UNIT;
+            m1 += w * r; m2 += w * r * r; n += w;
+        }
+    }
+    if (n > 1.0e-6f) { Write2D(gPgiVisOut, int2(gPgiParams.place.zw) + t, float2(m1 / n, m2 / n)); }
+    RETURN();
+}
+
+#elif defined(PGI_VISLIST)
+// ─── VISLIST (knob pgiVis): each voxel's nearest probes, nearest first ───────────────────────────────────
+// Same cells, same 1/period cadence as the splat (read gPgiVolTag BEFORE the splat writes it). Pure distance, no sight
+// test: sight is the pixel's job now. Nothing here depends on the camera. slice z = entries 0-3, z + VZ = 4-7.
+// THE KERNEL R IS SET BY A NEARER PROBE THAN THE LIST'S LAST, and the receivers sample it filtered: a pixel takes one voxel's
+// list, so a probe's weight has to reach 0 before it leaves that list, or every voxel face draws a step (first build:
+// R from the 8th probe, per voxel, hard blocks on the floor).
+#define PGI_VIS_K 8u
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(4, 4, 4)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
+    const int3 id = int3(DispatchThreadID);
+    if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const int3 dims = int3(VX, VX, VZ);
+    const int3 o = int3(gPgiParams.vol.xyz);
+    const int3 m = ((o % dims) + dims) % dims;
+    const int3 w = o + ((id - m + dims) % dims);
+    const uint tag = ((uint)w.x & 1023u) | (((uint)w.y & 1023u) << 10u) | (((uint)w.z & 1023u) << 20u) | (1u << 30u);
+    const bool fresh = LoadRWTex3D(gPgiVolTag, id) != tag;
+    const uint period = max((uint)gPgiParams.vol2.z, 1u);
+    const uint lin = (uint)(id.x + id.y * VX + id.z * VX * VX);
+    if (!fresh && (lin % period) != (uint)gPgiParams.vol3.x) { return; }
+
+    const float vs = gPgiParams.vol.w;
+    const float3 X = (float3(w) + 0.5f) * vs;
+    const uint G = (uint)gPgiParams.grid.y;
+    float dk[PGI_VIS_K];
+    uint  ik[PGI_VIS_K];
+    UNROLL for (uint k = 0u; k < PGI_VIS_K; ++k) { dk[k] = 1.0e30f; ik[k] = PGI_VIS_NONE; }
+    uint n = 0u;
+    for (uint p = 0u; p < 2u * G * G; ++p) {
+        const float4 pr = gPgiProbes[p];
+        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }           // empty, being cleared, not a field probe
+        const float3 v = X - pr.xyz;
+        const float dd = dot(v, v);
+        if (dd >= dk[PGI_VIS_K - 1u]) { continue; }
+        const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { continue; }
+        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { continue; }   // rejected
+        uint at = PGI_VIS_K - 1u;
+        for (; at > 0u && dk[at - 1u] > dd; --at) { dk[at] = dk[at - 1u]; ik[at] = ik[at - 1u]; }
+        dk[at] = dd; ik[at] = p;
+        n = min(n + 1u, PGI_VIS_K);
+    }
+    const uint rk = min(min((uint)gPgiParams.ballsMisc.x, PGI_VIS_K), n);
+    const float R = (n > 0u) ? sqrt(dk[max(rk, 1u) - 1u]) * gPgiParams.ballsMisc.y + gPgiParams.ballsMisc.z * vs : 0.0f;
+    Write3D(gPgiVisROut, id, R);
+    Write3D(gPgiVisListOut, id, uint4(ik[0], ik[1], ik[2], ik[3]));
+    Write3D(gPgiVisListOut, int3(id.xy, id.z + VZ), uint4(ik[4], ik[5], ik[6], ik[7]));
+    RETURN();
+}
+
+#elif defined(PGI_VOXSPLAT)
+// ─── VOXSPLAT (knob pgiDdgi; pgiddgi.h.fsl): the just-resolved face -> the voxel surface cache ───────────────────────────
+// One thread per capture pixel, after the gather, on the gather's cbuffer. The pixel's world point = probe + view depth x
+// (fwd + fx right + fy up), its own ray at the depth it holds, into BOTH cascades. Stores race benignly: the albedo is a
+// running mean (pgiVoxMeanAlbedo) and racing threads each step from the same old value; the occupancy bit is set
+// atomically, so the heartbeat's "became occupied" is exact.
+// Cascade k's voxel holding W (vs, org, dims = its window): occupied, its count, and for a front face the albedo mean and
+// this pixel's normal (nP, 0 = none: the stored one kept).
+void pgiVoxSplatInto(uint k, float3 W, float vs, int3 org, int3 dims, bool back, float3 col, uint nP)
+{
+    const int3 w = int3(floor(W / vs));
+    const int3 r = w - org;
+    if (r.x < 0 || r.y < 0 || r.z < 0 || r.x >= dims.x || r.y >= dims.y || r.z >= dims.z) { return; }
+    const int3 c = pgiVoxCell(w, dims);
+    uint o2 = 0u;
+    const uint old = pgiVoxOr(k, c, (PGI_VOX_OCC | (back ? PGI_VOX_BACK : PGI_VOX_FRONT)) << 24u);
+    if (((old >> 24u) & PGI_VOX_OCC) == 0u) { AtomicAdd(gPgiVoxStats[(k == 0u) ? PGI_VOXS_NEW : PGI_VOXS_C_NEW], 1u, o2); }
+    const int3 cy = int3(c.xy, c.z + dims.z);
+    const uint y = pgiVoxFetch(k, cy);
+    const uint cnt = min((y >> 24u) + 1u, PGI_VOX_CNT_MAX);
+    if (back) {                                                  // the inside of a wall: occupied, no albedo, no normal
+        pgiVoxStore(k, cy, (y & 0xFFFFFFu) | (cnt << 24u));
+        return;
+    }
+    // A FRONT face: the albedo mean (a back face never writes one), the flags it already had kept. A FRONT flag whose albedo
+    // is still 0 is a racing first writer's OR seen before its store: start from this sample, not from black.
+    const uint a = old & 0xFFFFFFu;
+    const bool hadFront = ((old >> 24u) & PGI_VOX_FRONT) != 0u && a != 0u;
+    pgiVoxStore(k, c, pgiVoxMeanAlbedo(a, hadFront, col, cnt) | ((((old >> 24u) | PGI_VOX_OCC | PGI_VOX_FRONT) & 0xFFu) << 24u));
+    pgiVoxStore(k, cy, ((nP != 0u) ? nP : (y & 0xFFFFFFu)) | (cnt << 24u));
+}
+// CARVING (knob pgiVoxCarve = vox2.w, the count a pass takes; 0 = off; 1 = a pass weighs what a hit adds, so a voxel half
+// surface, half gap (a shelf plank) survives while one nothing hits any more (a door that swung away) drains). The cache only ever ADDED: a door that swung left its
+// whole arc behind as voxels ("all of its swing is frozen", user 2026-11-04). The space between the probe and a pixel's hit is
+// empty, so every occupied FINE voxel the pixel's ray crosses on the way loses dec from its hit count, and is cleared at 0 — a
+// surface still there is re-splatted by the pixels that hit it. Not the last 2 voxels before the hit (the hit's own surface and
+// its neighbours), not a voxel whose stored surface the ray grazes (|rd.n| < .3: a ray skimming a floor crosses the floor's voxel
+// layer without proving it empty), not the COARSE cascade (a 64 u voxel holds a floor the ray passes over inside it).
+void pgiVoxCarve(float3 ro, float3 W, float vs, int3 org, int3 dims, uint dec)
+{
+    const float3 dv = W - ro;
+    const float L = length(dv);
+    const float tE = (L - 2.0f * vs) / vs;                         // voxels
+    if (tE <= 1.0f) { return; }
+    float3 rd = dv / L;
+    const float3 p0 = ro / vs - float3(org);
+    if (p0.x < 0.0f || p0.y < 0.0f || p0.z < 0.0f || p0.x >= (float)dims.x || p0.y >= (float)dims.y || p0.z >= (float)dims.z) { return; }
+    const float3 rs = float3((abs(rd.x) < 1.0e-6f) ? 1.0e-6f : rd.x, (abs(rd.y) < 1.0e-6f) ? 1.0e-6f : rd.y, (abs(rd.z) < 1.0e-6f) ? 1.0e-6f : rd.z);
+    const float3 inv = float3(1.0f / rs.x, 1.0f / rs.y, 1.0f / rs.z);
+    const int3 st = int3(sign(rs));
+    const float3 dt = abs(inv);
+    int3 c = int3(floor(p0));
+    float3 tm = (float3(c) + max(float3(st), f3(0.0f)) - p0) * inv;
+    float tc = 0.0f;
+    uint o2 = 0u;
+    LOOP for (uint i = 0u; i < 512u; ++i) {
+        // Step first: the probe's own cell is never carved.
+        if (tm.x < tm.y && tm.x < tm.z) { tc = tm.x; c.x += st.x; tm.x += dt.x; }
+        else if (tm.y < tm.z)           { tc = tm.y; c.y += st.y; tm.y += dt.y; }
+        else                            { tc = tm.z; c.z += st.z; tm.z += dt.z; }
+        if (tc >= tE) { break; }
+        if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= dims.x || c.y >= dims.y || c.z >= dims.z) { break; }
+        const int3 sc = pgiVoxCell(org + c, dims);
+        const uint x = pgiVoxFetch(0u, sc);
+        if (((x >> 24u) & PGI_VOX_OCC) == 0u) { continue; }
+        const int3 cy = int3(sc.xy, sc.z + dims.z);
+        const uint y = pgiVoxFetch(0u, cy);
+        const float3 n = pgiUnpackNormal(y);
+        if (dot(n, n) > 0.5f && abs(dot(n, rd)) < 0.3f) { continue; }   // grazing its surface: no proof
+        const uint cnt = y >> 24u;
+        if (cnt <= dec) {
+            uint old = 0u;                                         // exchange: two pixels carving one voxel count it once
+            AtomicExchange(gPgiVoxOut[uint3(sc)], 0u, old);
+            pgiVoxStore(0u, cy, 0u);
+            if (((old >> 24u) & PGI_VOX_OCC) != 0u) { AtomicAdd(gPgiVoxStats[PGI_VOXS_CARVED], 1u, o2); }
+        } else {
+            pgiVoxStore(0u, cy, (y & 0xFFFFFFu) | ((cnt - dec) << 24u));
+        }
+    }
+}
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint res = (uint)gPgiParams.capTile.z;
+    if (DispatchThreadID.x >= res || DispatchThreadID.y >= res) { return; }
+    const int2  p = int2(DispatchThreadID.xy);
+    const float d = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
+    if (d <= 0.0f) { return; }                                   // sky, the void past the cell's shell
+    const uint  face = (uint)gPgiParams.capPos.w;
+    const float zn = gPgiParams.capTile.w, zf = gPgiParams.capMisc.x;
+    const float qn = zn * zf, qd = zf - zn;
+    const float zv = qn / (d * qd + zn);
+    const float fx = ((float)p.x + 0.5f) / (float)res * 2.0f - 1.0f;
+    const float fy = 1.0f - ((float)p.y + 0.5f) / (float)res * 2.0f;
+    float3 fwd, up, right;
+    pgiFaceBasis(face, fwd, up, right);
+    const float3 W = gPgiParams.capPos.xyz + zv * (fwd + fx * right + fy * up);
+    const float3 col = LoadTex2D(gPgiReflColor, NO_SAMPLER, p, 0).rgb;
+    // P2 CHECKERBOARD (PGI_CAPTURE_EMIS): odd pixels hold the emitted radiance. Its green is 0 only on a back face.
+    const bool emPx = gPgiParams.emis.x > 0.5f && ((((uint)p.x) ^ ((uint)p.y)) & 1u) != 0u;
+    const bool back = col.r > PGI_BACK_SENTINEL && col.b > PGI_BACK_SENTINEL && (!emPx || col.g <= 0.0f);
+    if (emPx && !back) { return; }                               // emission: its albedo neighbour covers the voxel
+    uint o2 = 0u;
+    AtomicAdd(gPgiVoxStats[PGI_VOXS_SPLATS], 1u, o2);
+    if (back) { AtomicAdd(gPgiVoxStats[PGI_VOXS_BACKS], 1u, o2); }
+    uint nP = 0u;
+    if (!back) {
+        const float3 nF = pgiCapNormal(p, d, zv, fx, fy, res, qn, qd, zn);
+        nP = pgiPackNormal(nF.x * right + nF.y * up + nF.z * fwd);
+    }
+    pgiVoxSplatInto(0u, W, gPgiParams.vox.w, int3(gPgiParams.vox.xyz),
+                    int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y), back, col, nP);
+    pgiVoxSplatInto(1u, W, gPgiParams.voxC.w, int3(gPgiParams.voxC.xyz),
+                    int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y), back, col, nP);
+    if (gPgiParams.vox2.w > 0.5f) {
+        pgiVoxCarve(gPgiParams.capPos.xyz, W, gPgiParams.vox.w, int3(gPgiParams.vox.xyz),
+                    int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y), (uint)gPgiParams.vox2.w);
+    }
+    RETURN();
+}
+
+#elif defined(PGI_VOXCLEAR)
+// ─── VOXCLEAR (knob pgiDdgi): the cells whose world voxel changed as the window scrolled -> empty ──────────────────────────
+// Storage cell id held world voxel wOld under the previous origin (vox3.xyz) and stands for wNew under this one (vox.xyz);
+// equal = kept. vox3.w = 1: every cell (a new space). place.x = the cascade (0 fine, 1 coarse): vox / vox2 / vox3 are its.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(4, 4, 4)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint k = (gPgiParams.place.x > 0.5f) ? 1u : 0u;
+    const int3 dims = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+    const int3 id = int3(DispatchThreadID);
+    if (id.x >= dims.x || id.y >= dims.y || id.z >= dims.z) { return; }
+    if (gPgiParams.vox3.w < 0.5f) {
+        const int3 o = int3(gPgiParams.vox.xyz), po = int3(gPgiParams.vox3.xyz);
+        const int3 wNew = o  + ((id - pgiVoxCell(o,  dims) + dims) % dims);
+        const int3 wOld = po + ((id - pgiVoxCell(po, dims) + dims) % dims);
+        if (wNew.x == wOld.x && wNew.y == wOld.y && wNew.z == wOld.z) { return; }
+    }
+    const uint x = pgiVoxFetch(k, id);
+    if (((x >> 24u) & PGI_VOX_OCC) != 0u) { uint o2 = 0u; AtomicAdd(gPgiVoxStats[(k == 0u) ? PGI_VOXS_CLEARED : PGI_VOXS_C_CLEARED], 1u, o2); }
+    pgiVoxStore(k, id, 0u);
+    pgiVoxStore(k, int3(id.xy, id.z + dims.z), 0u);
+    RETURN();
+}
+
+#elif defined(PGI_VOXHOLES)
+// ─── VOXHOLES (knob pgiDdgi, the phase-0 measure): camera rays through the cache against the frame's own depth ──────────────
+// A sample grid (place.xy) over the camera depth; each ray marches from the eye (lodEye) through both cascades (pgiVoxMarch)
+// to the frame's surface. First hit within 2 of its cascade's voxels of it = OK; nearer = GRAZING (|rd.n| < .5 at the hit
+// voxel's stored normal: expected) or NEARER (face on: a stale or fat voxel); past it or none = HOLE: a ray a probe's rays
+// would leak through. Fine and coarse first hits count apart. Actors are not in the captures: a ray on an NPC is a hole.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint2 grid = uint2(gPgiParams.place.xy);
+    if (DispatchThreadID.x >= grid.x || DispatchThreadID.y >= grid.y) { return; }
+    const float2 dimsD = float2(GetDimensions(gPgiCamDepth, NO_SAMPLER));
+    const int2 px = int2((float2(DispatchThreadID.xy) + 0.5f) / float2(grid) * dimsD);
+    const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, px, 0).r;
+    if (dz <= 0.0f) { return; }                                  // sky
+    const float2 ndc = float2(((float)px.x + 0.5f) / dimsD.x * 2.0f - 1.0f, 1.0f - ((float)px.y + 0.5f) / dimsD.y * 2.0f);
+    const float4 wv = mul(gPgiShadow.invViewProj, float4(ndc, dz, 1.0f));
+    const float3 Prel = wv.xyz / wv.w;                            // camera-relative
+    const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
+    const float D = length(Prel);                                 // u
+    if (D < 2.0f * vsF) { return; }                               // the first-person meshes, a wall at the nose
+    const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+    const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
+    const float4 cF = float4(gPgiParams.vox.xyz * vsF, vsF);     // the windows' corners, absolute (u)
+    const float4 cC = float4(gPgiParams.voxC.xyz * vsC, vsC);
+    const float3 eye = gPgiParams.lodEye.xyz;
+    // The eye inside the fine window (the march's own case), the surface inside the coarse one (else nothing to find).
+    const float3 ef = (eye - cF.xyz) / vsF, sc3 = (eye + Prel - cC.xyz) / vsC;
+    if (ef.x < 0.0f || ef.y < 0.0f || ef.z < 0.0f || ef.x >= (float)dimsF.x || ef.y >= (float)dimsF.y || ef.z >= (float)dimsF.z) { return; }
+    if (sc3.x < 0.0f || sc3.y < 0.0f || sc3.z < 0.0f || sc3.x >= (float)dimsC.x || sc3.y >= (float)dimsC.y || sc3.z >= (float)dimsC.z) { return; }
+    const float3 rd = Prel / D;
+    uint kh = 0u, xh = 0u, axh = 0u;
+    int3 sch = int3(0, 0, 0);
+    float th = 0.0f;
+    const bool hit = pgiVoxMarch(eye, rd, D + 2.0f * vsC, cF, int3(gPgiParams.vox.xyz), dimsF, cC, int3(gPgiParams.voxC.xyz), dimsC,
+                                 kh, sch, xh, th, axh);
+    uint o2 = 0u;
+    AtomicAdd(gPgiVoxStats[PGI_VOXS_TESTED], 1u, o2);
+    uint cls = PGI_VOXS_HOLE;
+    if (hit) {
+        const float tol = 2.0f * ((kh == 0u) ? vsF : vsC);
+        if (th > D + tol)       { cls = PGI_VOXS_HOLE; }
+        else if (th >= D - tol) { cls = (kh == 0u) ? PGI_VOXS_OK : PGI_VOXS_C_OK; }
+        else {
+            // NEARER, split by the hit voxel's normal: a ray grazing its surface is expected to clip a voxel early.
+            const int zc = (kh == 0u) ? dimsF.z : dimsC.z;
+            const float3 nv = pgiUnpackNormal(pgiVoxFetch(kh, int3(sch.xy, sch.z + zc)));
+            const bool graze = dot(nv, nv) > 0.5f && abs(dot(rd, nv)) < 0.5f;
+            cls = graze ? ((kh == 0u) ? PGI_VOXS_GRAZE : PGI_VOXS_C_GRAZE) : ((kh == 0u) ? PGI_VOXS_NEARER : PGI_VOXS_C_NEARER);
+        }
+    }
+    AtomicAdd(gPgiVoxStats[cls], 1u, o2);
+    RETURN();
+}
+
+#elif defined(PGI_EYEVIS)
+// ─── EYEVIS (knob pgiEyeVis; user 2026-11-05: "we are in the dark hall and can see the full depth geometry, no leak can be
+// here"): which cells of the coarse volume's window the CAMERA sees. Every receiver on screen stands in the eye's open space,
+// so its light can only come from cells that space reaches; a cell past a wall (the cavity between back-to-back wall kits,
+// the lit room behind it) is another space's, whatever the splat put in it. One ray per cell from the eye (lodEye) to its
+// centre through the voxel cache (pgiVoxMarch, both cascades): a hit nearer than the centre by more than a voxel of its
+// cascade = HIDDEN. Nothing in the cache (unbuilt, past the windows) says nothing: seen. -> plane 18 of the volume:
+// (seen 0/1, distance u, -, -). Same storage as the splat (world voxel w at w mod dims). Every frame: it follows the eye.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(4, 4, 4)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
+    const int3 id = int3(DispatchThreadID);
+    if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const int3 dims = int3(VX, VX, VZ);
+    const int3 o = int3(gPgiParams.vol.xyz);
+    const int3 m = ((o % dims) + dims) % dims;
+    const int3 w = o + ((id - m + dims) % dims);
+    const float3 X = (float3(w) + 0.5f) * gPgiParams.vol.w;
+    const float3 eye = gPgiParams.lodEye.xyz;
+    const float D = length(X - eye);
+    float seen = 1.0f;
+    if (D > 1.0f) {
+        const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
+        const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+        const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
+        uint kh = 0u, xh = 0u, axh = 0u;
+        int3 sch = int3(0, 0, 0);
+        float th = 0.0f;
+        if (pgiVoxMarch(eye, (X - eye) / D, D, float4(gPgiParams.vox.xyz * vsF, vsF), int3(gPgiParams.vox.xyz), dimsF,
+                        float4(gPgiParams.voxC.xyz * vsC, vsC), int3(gPgiParams.voxC.xyz), dimsC, kh, sch, xh, th, axh)) {
+            if (th < D - gPgiParams.place.x * ((kh == 0u) ? vsF : vsC)) { seen = 0.0f; }
+        }
+    }
+    Write3D(gPgiVolOut, int3(id.xy, 18 * VZ + id.z), float4(seen, D, 0.0f, 0.0f));
+    RETURN();
+}
+
+#elif defined(PGI_DDGICLEAR)
+// ─── DDGICLEAR (knob pgiDdgi, phase 1): the probes whose world node changed as the window scrolled -> untraced ────────────
+// VOXCLEAR's compare over the probe storage: storage s held node nOld under the previous first node (vox3.xyz) and stands for
+// nNew under this one (ddgi0.xyz); equal = kept. vox3.w = 1: every probe (a new space). A reset probe gets offset 0, state 0,
+// visits 0; its atlas texels stay stale — state 0 makes every reader drop them, and its first blend takes no history.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(64, 1, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int3 dims = int3(gPgiParams.ddgi1.xyz);
+    const uint id = DispatchThreadID.x;
+    if (id >= (uint)(dims.x * dims.y * dims.z)) { return; }
+    const int3 c = int3((int)(id % (uint)dims.x), (int)((id / (uint)dims.x) % (uint)dims.y), (int)(id / (uint)(dims.x * dims.y)));
+    if (gPgiParams.vox3.w < 0.5f) {
+        const int3 o = int3(gPgiParams.ddgi0.xyz), po = int3(gPgiParams.vox3.xyz);
+        const int3 nNew = o  + ((c - pgiVoxCell(o,  dims) + dims) % dims);
+        const int3 nOld = po + ((c - pgiVoxCell(po, dims) + dims) % dims);
+        if (nNew.x == nOld.x && nNew.y == nOld.y && nNew.z == nOld.z) { return; }
+    }
+    if (pgiDdgiState(gPgiDdgiProbeOut[id].w) != 0u) { uint o2 = 0u; AtomicAdd(gPgiVoxStats[PGI_DDGIS_CLEARED], 1u, o2); }
+    gPgiDdgiProbeOut[id] = f4(0.0f);
+    RETURN();
+}
+
+#elif defined(PGI_DDGIBLEND)
+// ─── DDGIBLEND (knob pgiDdgi, phase 1): the frame's rays -> each listed probe's atlas tiles, then its verdict ───────────────
+// One group of 64 per listed probe (pgiDdgiListProbe, the trace's own list). Each thread blends 5 of the probe's 320 texels
+// (8 x 8 irradiance, then 16 x 16 distance); a BORDER texel blends the interior texel it mirrors (pgiDdgiInterior), computed
+// directly, so the copy needs no second pass. Rays 16-63 only (the rotated set):
+//   irradiance = sum max(0, n.d) L / sum max(0, n.d), back-face rays skipped;
+//   distance   = max(0, n.d)^50-weighted mean of (d, d^2), d = min(|w|, 1.5 S sqrt 3);
+//   hysteresis ddgi2.z, 0 unless the probe was ACTIVE (a fresh or just-woken probe takes no stale history), lowered by .75
+//   when a channel moved > 25% (RTXGI).
+// Then thread 0 CLASSIFIES and RELOCATES from the fixed rays 0-15 (a stable verdict): a back-face share > .25 = inside
+// geometry: off, moved through the closest back face; else off when no front hit of any ray lies inside the probe's cage
+// (|hit - node| < S on every axis: no receiver can use it; the void outside a room); else active, moved off a front face
+// nearer than .2 S. Offset clamped to .45 S per axis; an off probe that moved is traced again at its next visit.
+GroupShared(float4, g_ddgiRay[PGI_DDGI_RAYS]);
+GroupShared(float4, g_ddgiDir[PGI_DDGI_RAYS]);
+GroupShared(float,  g_ddgiLum[PGI_DDGI_RAYS]);
+GroupShared(float,  g_ddgiLumOld[PGI_DDGI_RAYS]);
+GroupShared(float4, g_ddgiPr);
+// RTXGI's lowering (-.75) when a channel jumps past ddgi3.x (relative; knob pgiDdgiJump, 0 = off). OFF by default: with 48
+// rays an update in a dim room routinely moves 25%, and the lowering then took the hysteresis to .22 every frame (the disco).
+float pgiDdgiHyst(float h, float3 v, float3 old)
+{
+    const float th = gPgiParams.ddgi3.x;
+    if (th <= 0.0f) { return h; }
+    const float3 rel = abs(v - old) / max(max(abs(v), abs(old)), f3(1.0e-4f));
+    return (max(rel.x, max(rel.y, rel.z)) > th) ? max(0.0f, h - 0.75f) : h;
+}
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(64, 1, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+    const uint g = GroupID.x, i = GroupThreadID.x;
+    uint s = 0u;
+    int3 node = int3(0, 0, 0);
+    if (!pgiDdgiListProbe(g, gPgiParams.ddgi0, gPgiParams.ddgi1, gPgiParams.ddgi2, gPgiParams.lodEye.xyz, s, node)) { return; }
+    // Thread 0 reads the probe for the group and it is broadcast: a second wave reading the buffer itself could see thread
+    // 0's write below (it is a different wave) and disagree on the sleep.
+    if (i == 0u) { g_ddgiPr = gPgiDdgiProbeOut[s]; }
+    GroupMemoryBarrier();
+    const float4 pr = g_ddgiPr;
+    const uint st = pgiDdgiState(pr.w), visits = pgiDdgiVisits(pr.w);
+    uint o2 = 0u;
+    if (pgiDdgiAsleep(pr.w)) {                                   // not traced: only the visit counts
+        if (i == 0u) {
+            gPgiDdgiProbeOut[s] = float4(pr.xyz, (float)(st + 4u * ((visits + 1u) & 8191u)));
+            AtomicAdd(gPgiVoxStats[PGI_DDGIS_LISTED], 1u, o2);
+            AtomicAdd(gPgiVoxStats[PGI_DDGIS_SLEPT], 1u, o2);
+        }
+        return;
+    }
+    const float S = gPgiParams.ddgi0.w;
+    g_ddgiRay[i] = LoadRWTex2D(gPgiDdgiRays, int2((int)i, (int)g));
+    g_ddgiDir[i] = float4(pgiDdgiRayDir(i, gPgiParams.ddgiRot0, gPgiParams.ddgiRot1, gPgiParams.ddgiRot2), 0.0f);
+    GroupMemoryBarrier();
+    const float h0 = (st == 1u) ? gPgiParams.ddgi2.z : 0.0f;
+    const float dMax = 1.5f * S * 1.7320508f;
+    float lum = 0.0f, lumOld = 0.0f;
+    UNROLL for (uint k = 0u; k < 5u; ++k) {
+        const uint t = i + 64u * k;
+        if (k == 0u) {                                           // IRRADIANCE texel t of 8 x 8
+            const int2 bt = int2((int)(t % PGI_DDGI_IRR_T), (int)(t / PGI_DDGI_IRR_T));
+            const int2 it = pgiDdgiInterior(bt, 6);
+            const float3 n = pgiDdgiTexelDir(it, 6);
+            float3 acc = f3(0.0f);
+            float ws = 0.0f;
+            for (uint r = PGI_DDGI_FIXED; r < PGI_DDGI_RAYS; ++r) {
+                const float4 R = g_ddgiRay[r];
+                if (R.w < 0.0f) { continue; }                    // a back face: no light from inside a wall
+                const float c = max(0.0f, dot(n, g_ddgiDir[r].xyz));
+                acc += c * R.rgb;
+                ws += c;
+            }
+            if (ws > 1.0e-6f) {
+                float3 v = acc / ws;
+                const int2 p = pgiDdgiTile(s, PGI_DDGI_IRR_T) + bt;
+                if (h0 > 0.0f) {                                 // a branch, not a lerp by 0: a stale texel may be NaN
+                    const float3 old = LoadRWTex2D(gPgiDdgiIrrOut, p).rgb;
+                    v = lerp(v, old, pgiDdgiHyst(h0, v, old));
+                    if (bt.x == it.x && bt.y == it.y) { lumOld = dot(old, float3(0.2126f, 0.7152f, 0.0722f)); }
+                }
+                Write2D(gPgiDdgiIrrOut, p, float4(v, 1.0f));
+                if (bt.x == it.x && bt.y == it.y) { lum = dot(v, float3(0.2126f, 0.7152f, 0.0722f)); }
+            }
+        } else {                                                 // DISTANCE texel t - 64 of 16 x 16
+            const uint u = t - 64u;
+            const int2 bt = int2((int)(u % PGI_DDGI_DIST_T), (int)(u / PGI_DDGI_DIST_T));
+            const int2 it = pgiDdgiInterior(bt, 14);
+            const float3 n = pgiDdgiTexelDir(it, 14);
+            float2 acc = f2(0.0f);
+            float ws = 0.0f;
+            for (uint r = PGI_DDGI_FIXED; r < PGI_DDGI_RAYS; ++r) {
+                const float c = dot(n, g_ddgiDir[r].xyz);
+                if (c <= 0.0f) { continue; }
+                const float w = pow(c, 50.0f);
+                const float d = min(abs(g_ddgiRay[r].w), dMax);
+                acc += w * float2(d, d * d);
+                ws += w;
+            }
+            if (ws > 1.0e-6f) {
+                float2 v = acc / ws;
+                const int2 p = pgiDdgiTile(s, PGI_DDGI_DIST_T) + bt;
+                if (h0 > 0.0f) {
+                    const float2 old = LoadRWTex2D(gPgiDdgiDistOut, p).rg;
+                    v = lerp(v, old, pgiDdgiHyst(h0, float3(v, v.x), float3(old, old.x)));
+                }
+                Write2D(gPgiDdgiDistOut, p, v);
+            }
+        }
+    }
+    g_ddgiLum[i] = lum;
+    g_ddgiLumOld[i] = lumOld;
+    GroupMemoryBarrier();
+    if (i != 0u) { return; }
+    // CLASSIFY + RELOCATE (thread 0).
+    uint nBack = 0u;
+    float dB = 1.0e9f, dF = 1.0e9f;
+    float3 dirB = f3(0.0f), dirF = f3(0.0f);
+    bool inCage = false;
+    for (uint r = 0u; r < PGI_DDGI_RAYS; ++r) {
+        const float4 R = g_ddgiRay[r];
+        const float3 d = g_ddgiDir[r].xyz;
+        if (R.w < 0.0f) {
+            if (r < PGI_DDGI_FIXED) {
+                ++nBack;
+                const float db = -R.w * 5.0f;                    // the trace stored -.2 x the distance
+                if (db < dB) { dB = db; dirB = d; }
+            }
+            continue;
+        }
+        if (R.w >= 0.5f * PGI_DDGI_MISS) { continue; }           // left the windows
+        if (r < PGI_DDGI_FIXED && R.w < dF) { dF = R.w; dirF = d; }
+        const float3 hRel = pr.xyz + d * R.w;                    // the hit, relative to the node
+        // The cage test on the FIXED rays only (a stable verdict); ddgi3.y = 1 (knob pgiDdgiCageAll): every ray, the first
+        // version — the rotated rays flipped borderline probes active / off from visit to visit.
+        if ((r < PGI_DDGI_FIXED || gPgiParams.ddgi3.y > 0.5f) && abs(hRel.x) < S && abs(hRel.y) < S && abs(hRel.z) < S) { inCage = true; }
+    }
+    float3 off = pr.xyz;
+    uint ns = 1u;
+    if (nBack * 4u > PGI_DDGI_FIXED) {                           // inside: through the closest back face, one fine voxel past it,
+        ns = 2u;                                                 // only when that lands inside the probe's box — one that cannot
+        const float3 to = off + dirB * (dB + gPgiParams.vox.w);  // get out stays put (and asleep), not creeping along the clamp
+        if (all(abs(to) <= f3(0.45f * S))) { off = to; }
+    }
+    else if (!inCage)                 { ns = 2u; }
+    else if (dF < 0.2f * S)           { off -= dirF * (0.2f * S - dF); }
+    off = clamp(off, f3(-0.45f * S), f3(0.45f * S));
+    const float3 dOff = off - pr.xyz;
+    const bool moved = dot(dOff, dOff) > 1.0e-4f;
+    // An off probe that moved: its next visit traces (visits' a multiple of 8), so a relocation does not wait out a sleep.
+    const uint nv = (moved && ns == 2u) ? (((visits + 8u) & ~7u) & 8191u) : ((visits + 1u) & 8191u);
+    gPgiDdgiProbeOut[s] = float4(off, (float)(ns + 4u * nv));
+    AtomicAdd(gPgiVoxStats[PGI_DDGIS_LISTED], 1u, o2);
+    AtomicAdd(gPgiVoxStats[(ns == 1u) ? PGI_DDGIS_ACTIVE : PGI_DDGIS_OFF], 1u, o2);
+    if (st == 0u) { AtomicAdd(gPgiVoxStats[PGI_DDGIS_UNTRACED], 1u, o2); }
+    if (moved)    { AtomicAdd(gPgiVoxStats[PGI_DDGIS_MOVED], 1u, o2); }
+    if (st != 0u && ns != st) { AtomicAdd(gPgiVoxStats[PGI_DDGIS_FLIPS], 1u, o2); }
+    if (g < (uint)gPgiParams.ddgi2.x && ns == 1u) {             // the inner box's mean irradiance (the convergence line)
+        float sum = 0.0f, sumOld = 0.0f;
+        for (uint r = 0u; r < 64u; ++r) { sum += g_ddgiLum[r]; sumOld += g_ddgiLumOld[r]; }
+        AtomicAdd(gPgiVoxStats[PGI_DDGIS_IRR], (uint)min(sum / 36.0f * 1024.0f, 1048576.0f), o2);
+        AtomicAdd(gPgiVoxStats[PGI_DDGIS_IRR_N], 1u, o2);
+        // THE FLICKER: this update's relative change of the probe's mean (x 1024), for probes that were active and kept history.
+        if (st == 1u && sumOld > 1.0e-6f) {
+            AtomicAdd(gPgiVoxStats[PGI_DDGIS_DELTA], (uint)min(abs(sum - sumOld) / sumOld * 1024.0f, 65536.0f), o2);
+            AtomicAdd(gPgiVoxStats[PGI_DDGIS_DELTA_N], 1u, o2);
+        }
+    }
+    RETURN();
+}
+
+#elif defined(PGI_RELIGHT) || defined(PGI_PEEKLIT) || defined(PGI_DDGITRACE)
 // ─── RELIGHT: one group per probe; radiance per texel -> SH9 -> convolved planes ─────────────────
 // Reduction lanes per thread: 0-6 the SH9 RGB (27) + back share; 7-9 the MISSING faces' basis weights
 // (9) + the captured faces' radiance x solid angle (rgb); 10 the captured solid angle; 11 .x the LANTERNS'
@@ -655,8 +1216,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         UNROLL for (uint b = 0u; b < 9u; ++b) { amb += float3(fp[3u * b], fp[3u * b + 1u], fp[3u * b + 2u]) * Yn[b]; }
         amb = max(amb, f3(0.0f));
     }
-    const float3 E = gPgiParams.sunCol.rgb * (max(dot(N, S), 0.0f) * sunV) + amb
-                   + pgiPointLight(P - gPgiParams.lodEye.xyz, N);
+    // TERM SPLIT (debug knob pgiPeekTerm, capPos.w; the peek rows only, never the world row): 1 = the point lights
+    // alone, 2 = the probe's own previous irradiance (the multi-bounce feedback) alone, 3 = the sun alone; 0 = all.
+    const float3 eSun = gPgiParams.sunCol.rgb * (max(dot(N, S), 0.0f) * sunV);
+    const float3 ePt  = pgiPointLight(P - gPgiParams.lodEye.xyz, N);
+    const uint term = worldRow ? 0u : (uint)(gPgiParams.capPos.w + 0.5f);
+    const float3 E = (term == 1u) ? ePt : (term == 2u) ? amb : (term == 3u) ? eSun : (eSun + amb + ePt);
     // P2 CHECKERBOARD: the albedo and the emission of a pixel pair (this one and its horizontal neighbour,
     // the other parity) — lit albedo plus what it emits, so the view reads as the relight's radiance.
     float3 albP = pv.rgb, emP = f3(0.0f);
@@ -671,6 +1236,64 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                                     worldRow ? 1.0f / max(length(P - pos), 1.0f) : 1.0f));
     RETURN();
 }
+#elif defined(PGI_DDGITRACE)
+// ─── DDGITRACE (knob pgiDdgi, phase 1): software rays through the voxel cache, one group of 64 per listed probe ────────────
+// Ray i of probe s from its relocated position (node x S + offset), through both cascades (pgiVoxMarch, VOXHOLES' march)
+// to the coarse window's edge -> gPgiDdgiRays (i, g): rgb radiance, w signed distance.
+//   miss: w = PGI_DDGI_MISS, rgb 0 (indoors there is no sky);
+//   BACK FACE (a voxel with no front seen, or whose stored normal faces along the ray): w = -.2 x distance, rgb 0 (RTXGI);
+//   front: P = the entry point, N = the voxel's normal (none: -rd), albedo = its mean; radiance = albedo x (sun x N.S x the
+//   relight's sun visibility + the relight's point lights + the bounce: last frame's probes at (P, N) x ddgi2.w) — the
+//   relight's own terms, so the units match (E / pi).
+// An off probe asleep this visit is skipped (pgiDdgiAsleep: the blend skips it too).
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(64, 1, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+    const uint g = GroupID.x, i = GroupThreadID.x;
+    uint s = 0u;
+    int3 node = int3(0, 0, 0);
+    if (!pgiDdgiListProbe(g, gPgiParams.ddgi0, gPgiParams.ddgi1, gPgiParams.ddgi2, gPgiParams.lodEye.xyz, s, node)) { return; }
+    const float4 pr = gPgiDdgiProbeOut[s];
+    if (pgiDdgiAsleep(pr.w)) { return; }
+    const float S = gPgiParams.ddgi0.w;
+    const float3 ro = float3(node) * S + pr.xyz;
+    const float3 rd = pgiDdgiRayDir(i, gPgiParams.ddgiRot0, gPgiParams.ddgiRot1, gPgiParams.ddgiRot2);
+    const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
+    const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+    const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
+    uint kh = 0u, xh = 0u, axh = 0u;
+    int3 sch = int3(0, 0, 0);
+    float th = 0.0f;
+    float4 o = float4(0.0f, 0.0f, 0.0f, PGI_DDGI_MISS);
+    if (pgiVoxMarch(ro, rd, 1.0e9f, float4(gPgiParams.vox.xyz * vsF, vsF), int3(gPgiParams.vox.xyz), dimsF,
+                    float4(gPgiParams.voxC.xyz * vsC, vsC), int3(gPgiParams.voxC.xyz), dimsC, kh, sch, xh, th, axh))
+    {
+        const int zc = (kh == 0u) ? dimsF.z : dimsC.z;
+        float3 N = pgiUnpackNormal(pgiVoxFetch(kh, int3(sch.xy, sch.z + zc)));
+        const bool hasN = dot(N, N) > 0.5f;
+        const bool front = ((xh >> 24u) & PGI_VOX_FRONT) != 0u && !(hasN && dot(N, rd) > 0.2f);
+        if (!front) {
+            o = float4(0.0f, 0.0f, 0.0f, -0.2f * max(th, 0.01f));
+        } else {
+            if (!hasN) { N = -rd; }
+            const float3 P = ro + rd * th;
+            const float3 Sd = -normalize(gPgiParams.sunDir.xyz);
+            const float nl = max(dot(N, Sd), 0.0f);
+            float3 E = pgiPointLight(P - gPgiParams.lodEye.xyz, N);
+            if (nl > 0.0f) { E += gPgiParams.sunCol.rgb * (nl * pgiSunVisibility(P, N, Sd, false)); }
+            if (gPgiParams.ddgi2.w > 0.0f) {
+                float wb = 0.0f;
+                E += pgiDdgiIrradiance(P, N, gPgiParams.ddgi0, gPgiParams.ddgi1, wb) * gPgiParams.ddgi2.w;
+            }
+            o = float4(pgiVoxUnpackAlbedo(xh) * E, th);
+        }
+    }
+    Write2D(gPgiDdgiRays, int2((int)i, (int)g), o);
+    RETURN();
+}
+
 #else
 // NUDGE (DDGI's probe relocation): each thread's nearest BACK-FACE texel (direction, distance), reduced
 // to the group's nearest. A rejected probe reports it (gPgiMoveOut) and the host moves the ball through
@@ -1078,7 +1701,7 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     }
     RETURN();
 }
-#endif   // PGI_PEEKLIT / PGI_RELIGHT
+#endif   // PGI_PEEKLIT / PGI_DDGITRACE / PGI_RELIGHT
 
 #elif defined(PGI_BALLS)
 // ─── BALLS: first hits of rays shot from the SUN and the CAMERA (tasks/forge-gi.md, user 2026-10-12) ──
@@ -1269,7 +1892,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             const uint4 gb = LoadRWTex2D(gPgiGBuf, int2(cx * 6u * PGI_FACE_TEX + f * PGI_FACE_TEX + tx,
                                                          (layer * G + cy) * PGI_FACE_TEX + ty));
             const uint nGeo = gb.w & 0xFFu, nBack = (gb.w >> 8u) & 0xFFu;
-            const float hd = pgiGbDist(gb);
+            // place.z (knob pgiBounceNear): the texel's NEAR (plane) distance, not its mean. A texel across a closed
+            // door's edge or slit averaged the door with the lit room behind it, and the ball landed past the door,
+            // in that room, carrying its lamp into this one (ibofortancylismoreleak, 2026-11-04).
+            const float hd = (gPgiParams.place.z > 0.5f) ? pgiGbDistPlane(gb) : pgiGbDist(gb);
             if (nGeo == 0u || hd <= 0.0f || 2u * nBack > nGeo) { break; }   // sky, nothing, or inside geometry
             float3 fwd, up, right;
             pgiFaceBasis(f, fwd, up, right);
@@ -1616,7 +2242,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     }
     const float wv2 = wgt * meta.y;
     gPgiBlameOut[2u * p]      = float4(wv2 * lum, wv2, lum, pv);
-    gPgiBlameOut[2u * p + 1u] = float4(X, pa);   // w = the probe's sky share over all directions
+    // COLOUR CENSUS (user 2026-11-05, with lightDebugColor: "which probes carry the light from below"): every probe but slot 0
+    // also hands back its irradiance DC colour (E/pi), whether it reaches the point or not; slot 0 keeps the point.
+    float3 dcRgb = f3(0.0f);
+    if (p != 0u) {
+        const float4 pr = gPgiProbes[p];
+        if (pr.w >= 0.5f && pr.w <= 2.5f) {
+            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+            const float4 mq = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
+            if (mq.y >= 1.0e-3f) { dcRgb = max(LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))).xyz / mq.y, f3(0.0f)); }
+        }
+    }
+    gPgiBlameOut[2u * p + 1u] = (p == 0u) ? float4(X, pa) : float4(dcRgb, pa);   // w = the probe's sky share over all directions
     RETURN();
 }
 #endif   // PGI_SPLAT / PGI_BLAME
