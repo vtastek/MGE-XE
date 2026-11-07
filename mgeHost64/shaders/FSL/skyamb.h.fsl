@@ -500,10 +500,36 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 #define PGI_ORACLE_SPEC 71u
 uint pgiOracleAsView(uint d) { return (d == PGI_ORACLE_LIGHT || d == PGI_ORACLE_RELIGHT) ? 6u : d == PGI_ORACLE_AMB ? 7u : d; }
 
+// PGI_DDGI_RECV: the DDGI receiver lookup compiled into the frags (0 = out; receivers were dropped 2026-11-04). TEST
+// 2026-11-07: does the dead branch alone cost the near pass (+1.9 ms vs the 11-02 build)? Compute keeps it.
+#ifndef PGI_DDGI_RECV
+#ifdef PGI_COMPUTE
+#define PGI_DDGI_RECV 1
+#else
+#define PGI_DDGI_RECV 0
+#endif
+#endif
+// DEFAULT-OFF EXPERIMENTS, COMPILED OUT OF THE RECEIVERS (2026-11-07, perf). The near pass is register-bound (Nsight: warp
+// launch stalled on register allocation 98% of cycles), and a branch that never runs still sizes every thread's registers:
+// the dead DDGI receiver alone cost 1.3 ms. 1 = the knob works again (recompile).
+//   PGI_VIS_RECV   knobs pgiVis / pgiGrid (default 0): the per-point probe visibility lookups in pgiVolIrradianceW.
+//   PGI_NEAR_MARCH knob pgiNearTrace (default 0): the near cubes' depth march (pgiNearOne).
+//   PGI_NEAR_LAYER knob pgiNearLayer (default 0): the near cubes' content layer (pgiNearOne).
+#ifndef PGI_VIS_RECV
+#define PGI_VIS_RECV 0
+#endif
+#ifndef PGI_NEAR_MARCH
+#define PGI_NEAR_MARCH 0
+#endif
+#ifndef PGI_NEAR_LAYER
+#define PGI_NEAR_LAYER 0
+#endif
 #ifndef PGI_COMPUTE
 #include "pgivis.h.fsl"   // pgiVisLookup's atlas
+#if PGI_DDGI_RECV
 #define PGI_DDGI_SAMPLED 1
 #include "pgiddgilook.h.fsl"   // the interior DDGI probes' lookup (pgiVolIrradianceW), sampled
+#endif
 // PROBE GI (pgi.srt.h): E/pi at N from the probe field — the same units ambCol x factor has — and the
 // field's confidence (a). Columns bilinear (WRAP: the grid is toroidal), the two layers of a column
 // blended by height between their probes. Every stored value is premultiplied by validity, so a
@@ -970,6 +996,7 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
 // the far half often off behind the wall), so PGI_DDGI_WFULL = .25 keeps any real cage at 1 and hands a cage of mostly
 // off probes back to the volume. The irradiance is the probes' own cosine convolution: no SH band weights (bw) apply.
 #define PGI_DDGI_WFULL 0.25f
+#if PGI_DDGI_RECV
 float4 pgiDdgiReceive(float3 N, float3 worldAbs)
 {
     const float4 R0 = gShadowParams.ddgiR0, R1 = gShadowParams.ddgiR1;
@@ -984,12 +1011,14 @@ float4 pgiDdgiReceive(float3 N, float3 worldAbs)
     const float fade = saturate(min(e.x, min(e.y, e.z)) / max(R1.w, 1.0e-3f));
     return float4(E, fade * saturate(wSum / PGI_DDGI_WFULL));
 }
+#endif
 // The field a receiver reads. vis and lan stay the volume's: only the irradiance moved to the per-point test so far.
 // spec = a SPECULAR lookup (N = the reflection, skyAmbientAOpW hiRough >= 0): the DDGI probes answer it only when
 // ddgiR2.x > 0 (knob pgiDdgiSpec); else it stays the volume's.
 float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr, bool spec)
 {
     float4 C = pgiVolCascades(N, worldAbs, vis, lan, bw, eIrr);
+#if PGI_VIS_RECV
     if (gShadowParams.pgiVis0.x > 0.5f) {
         float3 eV;
         const float4 V = (gShadowParams.pgiGrid0.x > 0.0f) ? pgiGridLookup(N, worldAbs, bw, eV) : pgiVisLookup(N, worldAbs, bw, eV);
@@ -1000,7 +1029,9 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
             C.a   = max(C.a, V.a * sPgiVolEdge);
         }
     }
+#endif
     // The DDGI probes last: where their cage answers they win (the specular normalisation follows the same light).
+#if PGI_DDGI_RECV
     float4 D = f4(0.0f);
     if (!spec || gShadowParams.ddgiR2.x > 0.0f) { D = pgiDdgiReceive(N, worldAbs); }   // an if: HLSL's ?: runs both sides
     if (D.a > 0.0f) {
@@ -1008,6 +1039,7 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
         eIrr  = lerp(eIrr, D.rgb, D.a);
         C.a   = max(C.a, D.a);
     }
+#endif
     return C;
 }
 float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan)
@@ -1426,8 +1458,9 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
     // fades out over rough 0.08..0.2; the sphere proxy (smooth in direction) takes the rest, both looked up
     // and blended across the band so the change has no edge.
     const float mw = 1.0f - smoothstep(0.08f, 0.2f, rough);
-    const int m = (mw > 0.0f) ? pgiNearMarch(P - nP.xyz, Rn, c, dir, hitK, tHit) : 0;
     const float3 Ec = Ep;   // cube c's own normalization (the blend's sphere half reads c, whatever the march used)
+#if PGI_NEAR_MARCH
+    const int m = (mw > 0.0f) ? pgiNearMarch(P - nP.xyz, Rn, c, dir, hitK, tHit) : 0;
     if (m < 0 && alt >= 0) {
         const float4 nA = gShadowParams.pgiNearC[(uint)alt];
         float  validA, hitKA, tHitA;
@@ -1437,13 +1470,17 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
             use = (uint)alt; nP = nA; Ep = EpA; valid = validA; dir = dirA; hitK = hitKA; tHit = tHitA;
         }
     }
+#else
+    const int m = 0;   // pgiNearMarch returns 0 at pgiTrace.x = 0 (its default): the sphere proxy below
+#endif
     if (m <= 0 && use == c) { dir = pgiNearSphereDir(P - nP.xyz, Rn, c, hitK, tHit); }
     // THE CONTENT LAYER (knob pgiNearLayer; 0 lanes = no content, nothing below moves): what stands nearer than the
     // static cube, at its OWN distance, over the static result. A mirror lobe takes the colour where its ray meets
     // the layer; a rough lobe takes it at the layer's own sphere proxy, which has no hit / miss line to draw through
     // the blur and lands on the same spot. Premultiplied.
-    const float layR = gShadowParams.pgiNearLayF[c >> 2u][c & 3u];
     float4 Lc = f4(0.0f);
+#if PGI_NEAR_LAYER
+    const float layR = gShadowParams.pgiNearLayF[c >> 2u][c & 3u];
     if (layR < 0.0f) {
         Lc = pgiNearLayCard(P - gShadowParams.pgiNearC[c].xyz, Rn, c, pgiCubeLod(rough, cut));
     } else if (layR > 0.0f) {
@@ -1464,6 +1501,7 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
             Lc = lerp(Ls, Lc, mw);
         }
     }
+#endif
     const bool hasLc = Lc.a > 0.0f;
     // A far hit is not this cube's to show (pgiNearHitFade): skip the fetches once it has faded out.
     float near = pgiNearHitFade(tHit);
@@ -1589,14 +1627,17 @@ float3 pgiHiSpec(float3 R, float rough, float3 E, float3 eIrr, float3 P)
                     if ((int)c != i1 && dd[c] < b1) { b1 = dd[c]; n1 = (int)c; }
                 }
             }
-            const float s0 = e0 / eSum;
-            const float4 m0 = pgiNearOne((uint)i0, n0, P, R, rough, cut, eIrr, s0);
-            float3 acc = m0.rgb * m0.a;
-            float  wa = m0.a, sFetched = s0, K = s0 * k0;
-            if (sPgiNearObj.w <= 0.0f && i1 >= 0 && e1 / eSum >= 0.1f) {
-                const float s1 = e1 / eSum;
-                const float4 m1 = pgiNearOne((uint)i1, n1, P, R, rough, cut, eIrr, s1);
-                acc += m1.rgb * m1.a; wa += m1.a; sFetched += s1; K += s1 * k1;
+            // ONE pgiNearOne in a LOOP of one or two trips (2026-11-07, perf): it inlines whole, and two call sites
+            // doubled the receivers' code and their register allocation (the near pass is register-bound). Same sums,
+            // same order: acc / wa / sFetched / K start at 0 and the first trip adds exactly what the old first call set.
+            const uint nLook = (sPgiNearObj.w <= 0.0f && i1 >= 0 && e1 / eSum >= 0.1f) ? 2u : 1u;
+            float3 acc = f3(0.0f);
+            float  wa = 0.0f, sFetched = 0.0f, K = 0.0f;
+            LOOP for (uint j = 0u; j < nLook; ++j) {
+                const int   ic = (j == 0u) ? i0 : i1;
+                const float sj = ((j == 0u) ? e0 : e1) / eSum;
+                const float4 m = pgiNearOne((uint)ic, (j == 0u) ? n0 : n1, P, R, rough, cut, eIrr, sj);
+                acc += m.rgb * m.a; wa += m.a; sFetched += sj; K += sj * ((j == 0u) ? k0 : k1);
             }
             if (wa > 0.0f) { hi = lerp(hi, acc / wa, saturate(K / sFetched * saturate(F) * (wa / sFetched))); }
         }
@@ -1854,14 +1895,20 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         // SEVERED: pg.rgb is already the probes' NORMALIZED irradiance (the splat weight divides out in
         // pgiVolWindow); pg.a is only how much of it there is. Blending toward ambCol by it put MW's
         // ambient back wherever a probe's reach thinned — it is the field alone, up to the window's edge.
-        const float wF = (pg.a <= 0.0f) ? 0.0f : ((pgiFl & 2u) != 0u) ? sPgiVolEdge : pg.a;
+        float wF = (pg.a <= 0.0f) ? 0.0f : ((pgiFl & 2u) != 0u) ? sPgiVolEdge : pg.a;
+        // THIN COVER (indoors, with pgiNoFieldDark): a voxel a probe barely reaches is normalized to that probe's whole light. One
+        // lamp-side light probe at weight ~0.01 lit the stair for ~30 frames while the field was half built (user 2026-11-07).
+        // Under a quarter of a full weight it fades to the dark that no field means; covered voxels are untouched.
+        if ((pgiFl & 32768u) != 0u && sPgiVolEdge > 0.0f) { wF *= saturate(pg.a / (0.25f * sPgiVolEdge)); }
         float3 E  = pg.rgb * gShadowParams.pgiParams0.x;
         float3 Ei = eIrr * gShadowParams.pgiParams0.x;
         // Where NO probe reaches (past the window: the far land outdoors, terrain / statics through
         // skyAmbFactorAOpW) the old model still answers — there it is the only light there is. It is smooth
         // and positive at R, so it is its own normalization.
+        // INDOORS (flag 32768, knob pgiNoFieldDark) no probe here means nothing known lights it, as the fog: MW's ambient at the
+        // field's exposure (~100x MW's) painted the spaces past the unfitted start-up window white.
         if (wF < 0.999f) {
-            const float3 old = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
+            const float3 old = ((pgiFl & 32768u) != 0u) ? f3(0.0f) : gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
             E  = lerp(old, E, wF);
             Ei = lerp(old, Ei, wF);
         }

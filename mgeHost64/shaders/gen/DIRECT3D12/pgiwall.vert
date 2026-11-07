@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 587 "FSL/shaders.list"
+#line 593 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwall.vert.fsl"
 #line 2 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwall.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwall.srt.h"
@@ -1027,4 +1027,4 @@ VSOutput VS_MAIN( VSInput In )
     Out.Kind = (In.DrawIndex >> 31u) + 1u;
     return (Out);
 }
-#line 588 "FSL/shaders.list"
+#line 594 "FSL/shaders.list"

@@ -40,6 +40,12 @@
 #include "opaque.frag.fsl"
 #end
 
+// The FULL build (opaque.frag.fsl TWO BUILDS): + SPECVIS and the debug views. The host swaps it in while one is on.
+#frag opaque_full.frag
+#define OPAQUE_FULL
+#include "opaque.frag.fsl"
+#end
+
 #frag depthonly.frag
 #include "depthonly.frag.fsl"
 #end
@@ -840,6 +846,23 @@
 // prepass depth (pLinearDepth) — no MSAA variants needed — plus the shadow atlas; writes the
 // R32G32_UINT per-slot mask the forward frags load. Hot-reloadable (rides the gtao mtime poll).
 #comp shadowmask.comp
+#include "shadowmask.comp.fsl"
+#end
+
+// ...and the SHADOW ORIGIN GAP (knob shadowOriginGap): the nearest static caster per requested slot.
+#comp shadoworigin.comp
+#define SHADOW_ORIGIN 1
+#include "shadowmask.comp.fsl"
+#end
+
+// ...and the CASTER MAP (flickParallax 1): block max, then dilated inside each face.
+#comp shadowcmapdown.comp
+#define SHADOW_CMAP_DOWN 1
+#include "shadowmask.comp.fsl"
+#end
+
+#comp shadowcmapdil.comp
+#define SHADOW_CMAP_DILATE 1
 #include "shadowmask.comp.fsl"
 #end
 

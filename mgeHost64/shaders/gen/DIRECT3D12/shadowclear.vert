@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 183 "FSL/shaders.list"
+#line 189 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowclear.vert.fsl"
 
 
@@ -1001,4 +1001,4 @@ VSOut VS_MAIN( uint VertexID : SV_VERTEXID )
     Out.Position = position;
     return (Out);
 }
-#line 184 "FSL/shaders.list"
+#line 190 "FSL/shaders.list"

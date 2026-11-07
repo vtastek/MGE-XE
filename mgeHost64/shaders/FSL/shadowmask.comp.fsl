@@ -66,6 +66,16 @@
 // between. Lower FADE = wider, gentler band (and more pixels paying for the grid).
 #define SHADOW_PCF_GATE_FADE 0.5f
 
+// FLICKER PARALLAX TEST ARMS (knob flickParallax 1-5, maskProf.w). OFF since 2026-11-06 (plain rotation = the slide the user
+// wants). Compiled out: a uniform branch that never runs still sizes the register allocation of every thread, and this pass
+// was register-bound (Nsight 2026-11-07: warp launch stalled on register allocation 96% of cycles). 1 = the knob works again.
+// NOT DONE (2026-11-07): skipping the filter where the depth normal faces away from the light. alpha.frag lights two-sided
+// cutouts with abs(N.L) plus transmission, so a backlit leaf or banner needs the mask's answer while facing away.
+
+#ifndef SHADOW_FLICK_PARALLAX
+#define SHADOW_FLICK_PARALLAX 0
+#endif
+
 // SOFT slots (host slotBits.w): the slot's atlas tile was baked at HALF resolution (a lantern's
 // diffused light, or a big light), so its texels are 2x wider in world space and its shadow is
 // genuinely soft — in the atlas, not in a post-hoc fade. The bit exists so the gate above can give
@@ -118,8 +128,58 @@ float shadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot
 // by (1 - t) / t: a caster half-way gets the old amplitude, a candle holder near the flame dances more,
 // and a door frame right beside its receiver (t ~ 1) stays put. The rotation let a light behind a wall
 // reach round that edge into the frame and corners on this side (user 2026-11-04).
-float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot)
+// visS (out): the STEADY bilinear visibility at d from the same four texels (the mask's compare, contact gap included, texelW =
+// one texel's world size at the receiver) - the flicker clamp's reference, for no extra loads. 1 when d is inside the near plane.
+float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot, float texelW, out float visS)
 {
+    visS = 1.0f;
+    float3 ad = abs(d);
+    uint face; float ma; float u; float v;
+    if (ad.x >= ad.y && ad.x >= ad.z) { ma = ad.x; face = d.x > 0.0f ? 0u : 1u;
+                                        u  = d.x > 0.0f ? -d.z :  d.z; v = -d.y; }
+    else if (ad.y >= ad.z)            { ma = ad.y; face = d.y > 0.0f ? 2u : 3u;
+                                        u  = d.x; v = d.y > 0.0f ? d.z : -d.z; }
+    else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
+                                        u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
+    if (ma <= nearZ) { return 1.0f; }
+    // BILINEAR over the 2x2 texels around the lookup (the PCF's own), not the nearest one: a point-sampled t made the wobble
+    // jump by a different amount at every texel boundary and tore the smooth PCF edge into a hard sawtooth, with shadow
+    // pixels thrown into the light (user 2026-11-05, ibofortancyliseasternkeepjag; flickShadowMove=0 was smooth). An empty
+    // texel (nothing this way) counts as t = 1.
+    float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z, tile.y + float(face / 3u) * tile.z);
+    int2   tmin = int2(faceOrg);
+    int2   tmax = tmin + int2((int)tile.z - 1, (int)tile.z - 1);
+    float2 p    = faceOrg + (float2(u, v) / ma * (0.5f * uvScale) + 0.5f) * tile.z - 0.5f;
+    int2   b    = int2(floor(p));
+    float2 fr   = p - float2(b);
+    // The mask's own threshold for this receiver (slack + bias, or the contact gap in texels).
+    float thresh = nearZ * (farZ - ma) / (ma * (farZ - nearZ)) * (1.0f + gShadowMaskParams.maskParams.z)
+                 + gShadowMaskParams.biasParams.x + 1e-6f;
+    if (gShadowMaskParams.biasParams.z > 0.0f)
+    {
+        float maG = max(ma - gShadowMaskParams.biasParams.z * texelW, nearZ * 1.001f);
+        thresh = nearZ * (farZ - maG) / (maG * (farZ - nearZ));
+    }
+    float  tq[4], lq[4];
+    UNROLL for (uint k = 0u; k < 4u; ++k)
+    {
+        int2  tp = clamp(b + int2((int)(k & 1u), (int)(k >> 1u)), tmin, tmax);
+        float z  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
+        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+        float maO = (z > 1.0e-6f) ? nearZ * farZ / (z * (farZ - nearZ) + nearZ) : ma;   // refZ inverted; empty = the receiver
+        tq[k] = saturate(maO / ma);
+        lq[k] = (z > thresh) ? 0.0f : 1.0f;                                           // shadowLitAt's compare
+    }
+    visS = lerp(lerp(lq[0], lq[1], fr.x), lerp(lq[2], lq[3], fr.x), fr.y);
+    return lerp(lerp(tq[0], tq[1], fr.x), lerp(tq[2], tq[3], fr.x), fr.y);
+}
+
+// FIRST-CASTER t (flickParallax 1): over the 2x2 texels at d, the bilinear-weighted t of the CASTER texels only (t < .99: nearer
+// the light than this receiver), wC = their bilinear weight (0 = no caster under this lookup, t = 1). Edge pixels no longer blend in
+// the floor beside their caster (the own 2x2 read's smaller factor there tore a lit stripe into a moving shadow).
+float shadowCasterTC(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot, out float wC)
+{
+    wC = 0.0f;
     float3 ad = abs(d);
     uint face; float ma; float u; float v;
     if (ad.x >= ad.y && ad.x >= ad.z) { ma = ad.x; face = d.x > 0.0f ? 0u : 1u;
@@ -131,13 +191,50 @@ float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float far
     if (ma <= nearZ) { return 1.0f; }
     float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z, tile.y + float(face / 3u) * tile.z);
     int2   tmin = int2(faceOrg);
-    int2   tp   = clamp(int2(faceOrg + (float2(u, v) / ma * (0.5f * uvScale) + 0.5f) * tile.z),
-                        tmin, tmin + int2((int)tile.z - 1, (int)tile.z - 1));
-    float z = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
-    if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
-    if (z <= 1.0e-6f) { return 1.0f; }                               // cleared: nothing in this direction
-    float maO = nearZ * farZ / (z * (farZ - nearZ) + nearZ);         // refZ inverted
-    return saturate(maO / ma);
+    int2   tmax = tmin + int2((int)tile.z - 1, (int)tile.z - 1);
+    float2 p    = faceOrg + (float2(u, v) / ma * (0.5f * uvScale) + 0.5f) * tile.z - 0.5f;
+    int2   b    = int2(floor(p));
+    float2 fr   = p - float2(b);
+    float  acc = 0.0f;
+    UNROLL for (uint k = 0u; k < 4u; ++k)
+    {
+        int2  tp = clamp(b + int2((int)(k & 1u), (int)(k >> 1u)), tmin, tmax);
+        float z  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
+        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+        const float tq = (z > 1.0e-6f) ? saturate(nearZ * farZ / (z * (farZ - nearZ) + nearZ) / ma) : 1.0f;
+        const float wq = ((k & 1u) != 0u ? fr.x : 1.0f - fr.x) * ((k >> 1u) != 0u ? fr.y : 1.0f - fr.y);
+        if (tq < 0.99f) { acc += wq * tq; wC += wq; }
+    }
+    return (wC > 0.0f) ? acc / wC : 1.0f;
+}
+
+// The caster map's t at d (flickParallax 1): Map1 bilinear inside the face, the nearest caster within ~2 blocks of the lookup over
+// the receiver's own major-axis distance. 1 = nothing near this way.
+float shadowCasterTMap(float3 d, float4 tile, float uvScale, float nearZ, float farZ)
+{
+    float3 ad = abs(d);
+    uint face; float ma; float u; float v;
+    if (ad.x >= ad.y && ad.x >= ad.z) { ma = ad.x; face = d.x > 0.0f ? 0u : 1u;
+                                        u  = d.x > 0.0f ? -d.z :  d.z; v = -d.y; }
+    else if (ad.y >= ad.z)            { ma = ad.y; face = d.y > 0.0f ? 2u : 3u;
+                                        u  = d.x; v = d.y > 0.0f ? d.z : -d.z; }
+    else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
+                                        u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
+    if (ma <= nearZ) { return 1.0f; }
+    const float nb = max(floor(tile.z / 8.0f), 1.0f);
+    const float2 f0 = float2(tile.x + float(face % 3u) * tile.z, tile.y + float(face / 3u) * tile.z) / 8.0f;   // face's first block
+    const float2 p  = f0 + (float2(u, v) / ma * (0.5f * uvScale) + 0.5f) * nb - 0.5f;
+    const int2   b  = int2(floor(p));
+    const float2 fr = p - float2(b);
+    const int2   bmin = int2(f0), bmax = bmin + int2((int)nb - 1, (int)nb - 1);
+    float tq[4];
+    UNROLL for (uint k = 0u; k < 4u; ++k)
+    {
+        const float z = LoadRWTex2D(gShadowCasterMap1, clamp(b + int2((int)(k & 1u), (int)(k >> 1u)), bmin, bmax));
+        const float maO = (z > 1.0e-6f) ? nearZ * farZ / (z * (farZ - nearZ) + nearZ) : ma;
+        tq[k] = saturate(maO / ma);
+    }
+    return lerp(lerp(tq[0], tq[1], fr.x), lerp(tq[2], tq[3], fr.x), fr.y);
 }
 
 // Separable PCF tap grid of radius R (in bilinear taps) around the fractional atlas position.
@@ -185,6 +282,142 @@ float3 reconstructWorldPx(int2 p, float dz, float2 invScreen)
     return wp.xyz / wp.w;
 }
 
+// CONTACT SHADOWS (knob contactShadow; the mask's slot loop): march from O toward the light L over min(cLen, half the
+// distance), contactParams.y steps, against the depth buffer. Blocked when a step lands 0.25..contactParams.z u behind the
+// visible surface at its pixel (reverse-Z: that surface is nearer the eye than the step).
+bool contactBlocked(float3 O, float3 L, float cLen, float2 invScreen)
+{
+    const float3 Lc  = L - O;
+    const float  dl  = length(Lc);
+    const float3 dir = Lc / max(dl, 1.0e-3f);
+    const uint   nSt = (uint)clamp(gShadowMaskParams.contactParams.y, 1.0f, 32.0f);
+    const float  len = min(cLen, dl * 0.5f);
+    const float  thk = gShadowMaskParams.contactParams.z;
+    // The projection is linear in Q, so clip(Q) along the ray is the lerp of its two ends: two matrix products per
+    // ray instead of one per step (2026-11-07, perf).
+    const float4 clipO = mul(gShadowMaskParams.contactVP, float4(O, 1.0f));
+    const float4 clipE = mul(gShadowMaskParams.contactVP, float4(O + dir * len, 1.0f));
+    for (uint st = 1u; st <= nSt; ++st)
+    {
+        const float  ts   = (float)st / (float)nSt;
+        const float3 Q    = O + dir * (len * ts);
+        const float4 clip = lerp(clipO, clipE, ts);
+        if (clip.w <= 1.0e-3f) { return false; }
+        const float3 ndc = clip.xyz / clip.w;
+        const float2 uvq = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+        if (any(uvq < f2(0.0f)) || any(uvq >= f2(1.0f))) { return false; }
+        const int2  pq = int2(uvq * gShadowMaskParams.screenParams.xy);
+        const float sz = LoadTex2D(gShadowLinDepth, NO_SAMPLER, pq, 0).r;
+        if (sz > ndc.z)
+        {
+            const float dz = length(Q) - length(reconstructWorldPx(pq, sz, invScreen));
+            if (dz > 0.25f && dz < thk) { return true; }
+        }
+    }
+    return false;
+}
+
+#if defined(SHADOW_ORIGIN)
+// ─── SHADOW ORIGIN GAP (knob shadowOriginGap; host shadowOriginRecord) ───────────────────────────────────────────────────
+// One group per requested slot (shadowOrg.xy bits): the nearest STATIC caster in EACH of the slot's six faces (distance u
+// from the shadow origin; 1e9 = none). A light a few units from geometry magnifies that geometry's texels onto everything
+// behind it (distance over gap: 200 u / 4 u = 50x; the half-res lantern tile staircased the tunnel crates, 2026-10-28). Per
+// axis the host centres the shadow ORIGIN (not the light) between the two sides, or pushes it off one close side, then
+// re-bakes once. Per face, not the single nearest: a light in a tube has walls 4 u away on both sides, and pushing off the
+// nearest only put the origin against the other (measured 2026-11-05). <= 128^2 texels sampled a face.
+GroupShared(float, g_org[256 * 6]);
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(256, 1, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint tid = DispatchThreadID.x & 255u, s = DispatchThreadID.x >> 8u;
+    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.shadowOrg.x) >> s) & 1u)
+                               : ((((uint)gShadowMaskParams.shadowOrg.y) >> (s - 24u)) & 1u);
+    float best[6] = { 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f };
+    if (req != 0u && s < MAX_SHADOW_SLOTS)
+    {
+        const float4 tile = gShadowMaskParams.slotTile[s];
+        float uvScale = gShadowMaskParams.slotFlick[s].z;
+        uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
+        const float nearZ = gShadowMaskParams.maskParams.y;
+        const float farZ  = 2.0f * gShadowMaskParams.slotPosRad[s].w;
+        const uint  n = max((uint)tile.z, 1u);
+        const uint  stride = max(n / 128u, 1u);
+        const uint  per = (n + stride - 1u) / stride;
+        const uint  total = 6u * per * per;
+        for (uint i = tid; i < total; i += 256u)
+        {
+            const uint f = i / (per * per), r = i % (per * per);
+            const uint ix = (r % per) * stride, iy = (r / per) * stride;
+            const int2 tp = int2((int)tile.x + (int)((f % 3u) * n + ix), (int)tile.y + (int)((f / 3u) * n + iy));
+            const float z = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
+            if (z <= 1.0e-6f) { continue; }                               // cleared: nothing this way
+            const float ma = nearZ * farZ / (z * (farZ - nearZ) + nearZ);
+            const float2 uv = ((float2((float)ix, (float)iy) + 0.5f) / (float)n - 0.5f) * (2.0f / uvScale);
+            const float L = ma * sqrt(1.0f + dot(uv, uv));                // |(1, u, v)| x major-axis distance
+            UNROLL for (uint q = 0u; q < 6u; ++q) { if (q == f) { best[q] = min(best[q], L); } }
+        }
+    }
+    UNROLL for (uint q = 0u; q < 6u; ++q) { g_org[q * 256u + tid] = best[q]; }
+    GroupMemoryBarrier();
+    for (uint w = 128u; w > 0u; w >>= 1u)
+    {
+        if (tid < w) { UNROLL for (uint q = 0u; q < 6u; ++q) { g_org[q * 256u + tid] = min(g_org[q * 256u + tid], g_org[q * 256u + tid + w]); } }
+        GroupMemoryBarrier();
+    }
+    if (tid == 0u && req != 0u)
+    {
+        gShadowOriginOut[2u * s]      = float4(g_org[0], g_org[256], g_org[512], g_org[768]);   // faces +X -X +Y -Y
+        gShadowOriginOut[2u * s + 1u] = float4(g_org[1024], g_org[1280], 0.0f, 0.0f);         // +Z -Z
+    }
+    RETURN();
+}
+#elif defined(SHADOW_CMAP_DOWN) || defined(SHADOW_CMAP_DILATE)
+// ─── THE CASTER MAP (flickParallax 1): one thread per 8x8 block of a slot's 3x2 face block, slots in shadowOrg.zw bits ──────────
+// DOWN: Map0 = the nearest caster (largest reverse-Z, static atlas) of the block. DILATE: Map1 = Map0's max over +-2 blocks, never
+// across a face edge. A pixel on either side of a shadow edge then reads the same caster, and the wobble moves the shadow as a piece.
+#define SHADOW_CMAP_R 2
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint s = DispatchThreadID.z;
+    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.shadowOrg.z) >> s) & 1u)
+                               : ((((uint)gShadowMaskParams.shadowOrg.w) >> (s - 24u)) & 1u);
+    if (req == 0u || s >= MAX_SHADOW_SLOTS) { return; }
+    const float4 tile = gShadowMaskParams.slotTile[s];
+    const int nb = max((int)tile.z / 8, 1);                       // blocks per face side
+    const int2 id = int2(DispatchThreadID.xy);
+    if (id.x >= 3 * nb || id.y >= 2 * nb) { return; }
+    const int2 org = int2((int)tile.x, (int)tile.y) / 8;          // the slot's first block
+#if defined(SHADOW_CMAP_DOWN)
+    float m = 0.0f;
+    for (int y = 0; y < 8; ++y)
+    {
+        for (int x = 0; x < 8; ++x)
+        {
+            m = max(m, LoadTex2D(gShadowAtlas, NO_SAMPLER, (org + id) * 8 + int2(x, y), 0).r);
+        }
+    }
+    Write2D(gShadowCasterMap0, org + id, m);
+#else
+    const int2 f0 = (id / nb) * nb;                               // this face's first block (within the slot)
+    float m = 0.0f;
+    for (int y = -SHADOW_CMAP_R; y <= SHADOW_CMAP_R; ++y)
+    {
+        for (int x = -SHADOW_CMAP_R; x <= SHADOW_CMAP_R; ++x)
+        {
+            const int2 q = clamp(id + int2(x, y), f0, f0 + nb - 1);
+            m = max(m, LoadRWTex2D(gShadowCasterMap0, org + q));
+        }
+    }
+    Write2D(gShadowCasterMap1, org + id, m);
+#endif
+    RETURN();
+}
+#else
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
@@ -407,6 +640,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // atlas is never re-baked, only re-aimed. The amplitude and the flame's rate are both
             // PER-SLOT (host slotFlick[s]), so a carried torch dances harder and faster than the
             // sconce beside it.
+            // THE FLICKER CLAMP (user 2026-11-05: "shadows should not ever make anything brighter"): the wobbled visibility may never
+            // exceed the steady one. The per-pixel parallax sent pixels inside a shadow far into the light while lit pixels barely
+            // moved, so the steady shadow's inside flickered ~15% brighter on average (keepjag) and its outline stayed as a faint
+            // edge. visSteady comes from shadowCasterT's own four reads (no extra loads); 1 = no clamp (steady or parallax off).
+            float visSteady = 1.0f, visDummy = 1.0f;
             uint flickerBits = gShadowMaskParams.slotBits.z;
             if (((flickerBits >> s) & 1u) != 0u)
             {
@@ -431,12 +669,78 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float horiz = length(d.xy) / max(length(d), 1e-4f);   // 0 straight up/down .. 1 horizontal
                 wvec.x *= horiz;
                 wvec.y *= horiz;
+#if SHADOW_FLICK_PARALLAX
                 if (gShadowMaskParams.maskProf.w > 0.5f)
                 {
-                    float t = shadowCasterT(d, tile, uvScale, gShadowMaskParams.maskParams.y, farZ, dynSlot);
-                    wvec *= min((1.0f - t) / max(t, 1.0e-3f), 4.0f);   // shadowCasterT: parallax, not rotation
+                    // The wobble's scale = the caster's parallax (1 - t) / t, cap 4. Read at the pixel's own texels only, a LIT pixel
+                    // reads itself (t ~ 1, no wobble): the shadow retreated but never advanced past its steady edge, a faint fixed edge
+                    // under every flicker (user 2026-11-05). flickParallax 3 (TEST): t = the MINIMUM over the own read and the reads
+                    // 1, 2, 4 wobbles along the motion, for every pixel. Pixels on both sides of an edge then find the same caster and
+                    // share one factor, so the shadow moves as a piece (a per-pixel catch tore a lit stripe into it). Continuous: every
+                    // read is bilinear. A door frame touching its receiver still reads t ~ 1 and stays put.
+                    const float nZ = gShadowMaskParams.maskParams.y;
+                    // flickParallax 1 (default): the CASTER MAP - the nearest caster around the lookup, shared by both sides of an edge,
+                    // so the shadow moves as a piece (the own-texel read let the inside jump while the outside stayed: a bright seam).
+                    // 2: the own 2x2 read (A/B). 3 / 4: TESTS (below).
+                    // flickParallax 1 (default): the FIRST CASTER. A pixel with a caster under its lookup takes that caster's t
+                    // (shadowCasterTC). One without walks the motion (0.5, 1, 2, 4 wobbles, each sample put back on this receiver's
+                    // plane so a floor never reads itself) and takes the FIRST caster it meets: beside a door jamb's base that is the
+                    // base (t ~ 1, stays attached); beside the far end of its shadow, that shadow's own caster, so lit and shadowed
+                    // pixels share one factor and the shadow moves as a piece (no bright seam). The 11-05 caster map (5, TEST) took the
+                    // NEAREST caster in a window, the jamb's top, and slid whole shadows off their bases (user: "wildly detaches").
+                    // 2: the own 2x2 read (A/B). 3 / 4: TESTS.
+                    const float pm = gShadowMaskParams.maskProf.w;
+                    float t = 1.0f;
+                    if (pm > 4.5f) { t = shadowCasterTMap(d, tile, uvScale, nZ, farZ); }
+                    else if (pm < 1.5f)
+                    {
+                        // THE LANDING FACTOR (user 2026-11-05, keepjag at amplitude .095: a jagged piece of shadow stayed on the old
+                        // boundary after the shadow had swung away). A shadow point's motion belongs to the CASTER the moved lookup
+                        // lands on, not to the texels under the pixel. Two fixed-point steps from k0: k1 = factor where k0 lands,
+                        // k2 = factor where k1 lands; the lookup moves by k2. Inside: lands on its caster, keeps it. Near the old
+                        // edge: k0 lands on floor (k1 = 0), back on its caster (k2 = its factor), and the final lookup leaves the
+                        // caster: lit, the piece is gone. Ahead of a shadow (no caster under it): k0 = the cap, lands on the caster,
+                        // keeps its factor: the shadow advances. Contact: t ~ 1 throughout, stays attached. Each read bilinear and on
+                        // this receiver's plane (a floor never reads itself).
+                        float wC = 0.0f;
+                        const float tc = shadowCasterTC(d, tile, uvScale, nZ, farZ, dynSlot, wC);
+                        float k = (wC > 0.0f) ? min((1.0f - tc) / max(tc, 1.0e-3f), 4.0f) : 4.0f;
+                        const float3 swm = cross(wvec, d);
+                        const float  nd0 = dot(N, d);
+                        UNROLL for (uint j = 0u; j < 2u; ++j)
+                        {
+                            float3 dk = d + swm * k;
+                            const float nk = dot(N, dk);
+                            const float sk = (abs(nk) > 1.0e-4f) ? nd0 / nk : 1.0f;
+                            dk *= (sk > 0.5f && sk < 2.0f) ? sk : 1.0f;
+                            float vDummy = 1.0f;
+                            const float tk = shadowCasterT(dk, tile, uvScale, nZ, farZ, dynSlot, texelW, vDummy);
+                            k = min((1.0f - tk) / max(tk, 1.0e-3f), 4.0f);
+                        }
+                        t = 1.0f / (1.0f + k);   // so the shared kw line below gives back k
+                    }
+                    else { t = shadowCasterT(d, tile, uvScale, nZ, farZ, dynSlot, texelW, visSteady); }
+                    if (gShadowMaskParams.maskProf.w > 2.5f && gShadowMaskParams.maskProf.w < 3.5f)   // 3 only
+                    {
+                        const float3 sw = cross(wvec, d);
+                        t = min(t, shadowCasterT(d + sw,        tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
+                        t = min(t, shadowCasterT(d + sw * 2.0f, tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
+                        t = min(t, shadowCasterT(d + sw * 4.0f, tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
+                    }
+                    const float kw = min((1.0f - t) / max(t, 1.0e-3f), 4.0f);
+                    wvec *= kw;   // shadowCasterT: parallax, not rotation
                 }
-                d = d + cross(wvec, d);    // first-order small rotation: |offset| proportional to |d|
+#endif
+                const float3 dRot = d + cross(wvec, d);    // first-order small rotation: |offset| proportional to |d|
+#if SHADOW_FLICK_PARALLAX
+                // ON THE RECEIVER'S PLANE (flickParallax 1): the moved lookup is taken where its ray meets this receiver's own plane, so a
+                // floor compares against itself and cannot self-shadow as its lookup moves (the 4x search darkened the hallway floor ~40%).
+                const float nd = dot(N, d), nr = dot(N, dRot);
+                const float sc = ((gShadowMaskParams.maskProf.w > 0.5f && gShadowMaskParams.maskProf.w < 1.5f) || gShadowMaskParams.maskProf.w > 4.5f) && abs(nr) > 1.0e-4f ? nd / nr : 1.0f;
+                d = dRot * ((sc > 0.5f && sc < 2.0f) ? sc : 1.0f);
+#else
+                d = dRot;
+#endif
             }
             float  nearZ  = gShadowMaskParams.maskParams.y;
             float3 ad     = abs(d);
@@ -530,6 +834,54 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // Temporal fade-IN (host-driven per slot): slotTile[s].w ramps 0→1 when a FAR light
                 // newly pops into this slot (a reclaim), 1.0 in steady state / for near lights. Lerp
                 // vis toward LIT (1.0) so the far shadow eases in place instead of snapping on.
+                // the flicker clamp (above), TEST only (maskProf.w >= 4, flickParallax 4): a moving shadow never lights what the steady one
+                // shades. Rejected 2026-11-05: the 2x2 steady reference is narrower than the PCF, so edges went hard again, and a shadow
+                // that can only grow lost most of its motion (user).
+#if SHADOW_FLICK_PARALLAX
+                if (gShadowMaskParams.maskProf.w > 3.5f) { vis = min(vis, visSteady); }
+#endif
+                // CONTACT SHADOWS (knob contactShadow = march length u; user 2026-11-07: "the leak is mere few pixels here"): the
+                // atlas texel is coarser than a door's few-unit overlap with its frame, so a lamp behind the door lights a sliver of
+                // the jamb. The depth buffer holds the door at screen resolution: march from the pixel toward the light and call it
+                // shadowed when the ray passes just behind a surface (within contactParams.z). GATE first: only where the atlas shows
+                // a caster within the march length (4 texels one march length out), so open lit floor never marches.
+                const float cLen = gShadowMaskParams.contactParams.x;
+                if (cLen > 0.0f && vis > 0.02f)
+                {
+                    const float3 Lc = posRad.xyz - P;
+                    const float  dl = length(Lc);
+                    const float3 dirL = Lc / max(dl, 1.0e-3f);
+                    bool cNear = false;
+                    if (dot(N, dirL) > 0.02f)
+                    {
+                        const int  r  = (int)clamp(cLen / max(texelW, 1.0e-3f), 1.0f, 16.0f);
+                        const int2 a0 = int2(floor(ap));
+                        cNear = shadowLitAt(a0 + int2( r, 0), tmin, tmax, thresh, dynSlot) < 0.5f
+                            || shadowLitAt(a0 + int2(-r, 0), tmin, tmax, thresh, dynSlot) < 0.5f
+                            || shadowLitAt(a0 + int2(0,  r), tmin, tmax, thresh, dynSlot) < 0.5f
+                            || shadowLitAt(a0 + int2(0, -r), tmin, tmax, thresh, dynSlot) < 0.5f;
+                    }
+                    if (cNear)
+                    {
+                        // THE CLOSE FILTER'S FOOTPRINT (user 2026-11-07: "blur them with the same close filter"): five marches, the
+                        // pixel and four origins across the surface at the PCF kernel's half-width here (grid R texels near the eye,
+                        // half a texel for the bilinear arm, blended by the same gridMix), so the contact edge is as soft as the
+                        // atlas edge beside it. Visibility = the share that get through; it only ever darkens (min with the PCF).
+                        const float Rk = (((softBits >> s) & 1u) != 0u) ? (float)SHADOW_PCF_R_SOFT : (float)SHADOW_PCF_R;
+                        const float wC = lerp(0.5f, Rk + 0.5f, gridMix) * texelW;
+                        float3 T1 = cross(N, abs(N.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f));
+                        T1 = normalize(T1);
+                        const float3 T2 = cross(N, T1);
+                        const float3 Pc = P + N * 0.5f;
+                        float lit = 0.0f;
+                        LOOP for (uint k = 0u; k < 5u; ++k)
+                        {
+                            const float3 Ok = Pc + ((k == 1u) ? T1 : (k == 2u) ? -T1 : (k == 3u) ? T2 : (k == 4u) ? -T2 : f3(0.0f)) * wC;
+                            lit += contactBlocked(Ok, posRad.xyz, cLen, invScreen) ? 0.0f : 1.0f;
+                        }
+                        vis = min(vis, lit * 0.2f);
+                    }
+                }
                 vis = lerp(1.0f, vis, saturate(tile.w));
                 nib = (uint)(saturate(vis) * 15.0f + 0.5f);
             }
@@ -566,3 +918,4 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     }
     RETURN();
 }
+#endif

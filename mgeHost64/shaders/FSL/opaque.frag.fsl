@@ -8,6 +8,22 @@
 // The base map is the bindless gTextures[TexIndex] (slot 0 = white), MODULATE'd over the material.
 
 #include "opaque.srt.h"
+// TWO BUILDS (shaders.list; host OpaqueTwin, forgerender.cpp): opaque.frag is the LEAN one every frame of play runs;
+// opaque_full.frag (OPAQUE_FULL) adds what only debugging and SPECVIS read, and the host swaps it in while one is on.
+// The pass is register-bound (Nsight 2026-11-07: warp launch stalled on register allocation 98% of cycles), and code that
+// never runs still sizes every thread's registers: lean = -0.35 ms colour on keepjag.
+//   OPAQUE_DEBUG_VIEWS: the F12 / probe-oracle / path-traced comparison views at the end. They keep lit, a, d, aoSample,
+//                       dbgSpec, the svView terms and the parallax uv alive through the specular and the fog.
+//   OPAQUE_SPECVIS:     SPECVIS (knob specVis): its diffuse half inlines a THIRD copy of the whole ambient + near-cube
+//                       chain (skyAmbientSpecPx along the hit direction), its specular half the hit-cone lookups.
+// The probe captures (codes 64-66) return near the top and run in both.
+#ifdef OPAQUE_FULL
+#define OPAQUE_DEBUG_VIEWS 1
+#define OPAQUE_SPECVIS 1
+#else
+#define OPAQUE_DEBUG_VIEWS 0
+#define OPAQUE_SPECVIS 0
+#endif
 #include "gobosample.h.fsl" // fixtureGoboNear() — the near light's fixture self-shadow when it has no slot (G3)
 #include "texsample.h.fsl"   // sampleBase() — MW address mode + AF level
 #include "pbrmaterial.h.fsl" // _paramh PBR: height-derived normals + GGX (tasks/forge-pbr-materials.md)
@@ -659,6 +675,7 @@ float4 PS_MAIN( VSOutput In )
         const float4x4 oM = gBatch.worlds[In.DrawIdx];
         sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
     }
+#if OPAQUE_SPECVIS
     if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
     {
         float  svRough;
@@ -670,15 +687,18 @@ float4 PS_MAIN( VSOutput In )
             a = max(a + (svLv.rgb - svLv.a * svLp) * (pbrTAmb * gFrameData.dbgScales.x), f3(0.0f));
         }
     }
+#endif
     if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
     const float3 svViewAmb = a;      // specVisView 1: the ambient incident, before kd / albedo
     // The UNITS PROBE (occSplit bit 4, specvis.h.fsl): hits' mean radiance vs the probe's along them,
     // as a checkerboard so one dump holds both. Raw (pre-fog) values; black where nothing was hit.
+#if OPAQUE_SPECVIS
     if ((aoFlags & AO_FLAG_SV_UNITS) != 0u && aoValid)
     {
         const bool odd = ((uint(In.Position.x) + uint(In.Position.y)) & 1u) != 0u;
         RETURN(float4(svLvHit ? (odd ? svLp : svLv.rgb / svLv.a) : f3(0.0f), 1.0f));
     }
+#endif
 
     // EON's MULTIPLE-SCATTER lobe, which lands here because rho_ms needs the ALBEDO and the albedo
     // is only now in scope. Before the metallic kill on purpose: this is diffuse energy, and a metal
@@ -757,6 +777,7 @@ float4 PS_MAIN( VSOutput In )
         float3 env = skyAmbientSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * pbrTAmb * gFrameData.dbgScales.x;
         // SPECVIS: what the mirror ray hit past the AO radius replaces the probe along it
         // (specvis.h.fsl) — BEFORE GTSO, which owns the range inside the radius and multiplies on top.
+#if OPAQUE_SPECVIS
         if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
         {
             if (svLvHit)
@@ -767,6 +788,7 @@ float4 PS_MAIN( VSOutput In )
                                                    min(length(pbrDPdx), length(pbrDPdy))),
                                pbrRough, pbrTAmb * gFrameData.dbgScales.x);
         }
+#endif
         float envOcc = 1.0f;
         if ((aoFlags & 64u) != 0u && aoValid && !svNear)
         {
@@ -794,12 +816,14 @@ float4 PS_MAIN( VSOutput In )
         }
     }
     // The PATH-TRACED COMPARISON views (specvis.h.fsl): raw, after the alpha test, before fog.
+#if OPAQUE_DEBUG_VIEWS
     {
         const uint svView = specVisView(aoFlags);
         if (svView == SV_VIEW_AMBIENT) { RETURN(float4(svViewAmb, 1.0f)); }
         if (svView == SV_VIEW_ENV)     { RETURN(float4(svViewEnv, 1.0f)); }
         if (svView == SV_VIEW_DIRECT)  { RETURN(float4(svViewDirect, 1.0f)); }
     }
+#endif
     // MW's enchanted-item glow. MW draws the item a second time as base*caustic*DIFFUSE and blends
     // it over the ordinary draw; summed, that is c*(1 + caustic*tint) — so this is multiplicative
     // on the already-shaded colour, which carries the item's base map and its lighting for free.
@@ -818,6 +842,7 @@ float4 PS_MAIN( VSOutput In )
     // views (5 albedo / 6 lit / 7 ambient) output one shading component so surfaces Forge does NOT
     // draw stay unchanged — a quick way to spot what's still going through MW's own path.
     // (Probe captures never reach here: they leave at the top, PROBE CAPTURE, LEAN.)
+#if OPAQUE_DEBUG_VIEWS
     const uint dbg = (uint)(gFrameData.debugParams.x + 0.5f);
     if (dbg == 3u || dbg == 4u) {
         // mode 4: the gAO bend term, remapped *0.5+0.5 so zero reads as mid grey. It is not a
@@ -908,5 +933,6 @@ float4 PS_MAIN( VSOutput In )
         float g = saturate(dist * (1.0f / 8192.0f));  // near=black, far=white; range tunable
         RETURN(float4(g, g, g, 1.0f));
     }
+#endif
     RETURN(float4(c, 1.0f));
 }

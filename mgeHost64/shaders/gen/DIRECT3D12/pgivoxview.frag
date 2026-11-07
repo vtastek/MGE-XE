@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 612 "FSL/shaders.list"
+#line 618 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivoxview.frag.fsl"
 #line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivoxview.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivox.srt.h"
@@ -1409,4 +1409,4 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     return (float4(col * lg, 1.0f));
 }
-#line 613 "FSL/shaders.list"
+#line 619 "FSL/shaders.list"

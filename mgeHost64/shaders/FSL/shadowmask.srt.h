@@ -27,5 +27,12 @@ BEGIN_SRT(ShadowMaskSrtData)
         // C4b composite: the parallel DYNAMIC atlas (same block layout as gShadowAtlas —
         // movers only, re-rendered per frame). Appended LAST so existing indices stay put.
         DECL_TEXTURE(PerBatch, Tex2D(float), gShadowAtlasDyn)
+        // SHADOW ORIGIN GAP (SHADOW_ORIGIN variant only): per slot (direction to the nearest static caster, its distance u). Appended last.
+        DECL_RWBUFFER(PerBatch, RWBuffer(float4), gShadowOriginOut)
+        // THE CASTER MAP (flickParallax 1; shadowmask.comp.fsl SHADOW_CMAP_*): the static atlas at 1/8 per side, each texel the NEAREST
+        // caster (largest reverse-Z) of its 8x8 block (Map0), then dilated over +-2 blocks inside its face (Map1). Rebuilt for a slot the
+        // frame its static tile bakes; the mask reads Map1 for the flicker wobble's parallax. Kept UAV (read with LoadRWTex2D). Appended last.
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float), gShadowCasterMap0)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float), gShadowCasterMap1)
     END_SRT_SET(PerBatch)
 END_SRT(ShadowMaskSrtData)
