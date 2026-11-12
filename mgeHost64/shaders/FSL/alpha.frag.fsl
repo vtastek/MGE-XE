@@ -65,6 +65,8 @@ float4 PS_MAIN( VSOutput In )
         }
     }
     float3 N = normalize(In.Normal);
+    sPgiSmoothN = N;   // the link gate's own-cell pick (skyamb.h.fsl): the smooth vertex normal, before bump
+    sPgiSkinned = In.DrawIdx == 0xFFFFFFFFu;   // skinned.vert pins DrawIdx to ~0: the corner mask stands down on bodies
 
     // Alpha lighting toggles (gFrameData.alphaParams): .z = transmission strength (0 disables),
     // .w = bitmask (1 = receive point-light shadows, 2 = two-sided LIGHTING). The per-DRAW two-sided

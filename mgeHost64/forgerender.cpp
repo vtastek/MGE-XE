@@ -1034,6 +1034,7 @@ namespace {
     // where they were taken rather than by when. 0 = the one-shot behaviour.
     float    g_dumpEvery      = 0.0f;
     float    g_dumpCount      = 0.0f;
+    float    g_dumpClampSeq   = 0.0f;   // harness knob dumpClampSeq (0 = off): each later dump of a dumpEvery series takes pgiWallClamp from the next decimal digit, lowest first (26 = 6, then 2, then 0): one run, one volume placement, every arm
     uint32_t g_dumpSeriesDone = 0;
     // Knob "dumpBurst": K > 0 dumps K CONSECUTIVE frames each time the near/far ownership key changes
     // (MW's grid shifted, a cell finished loading, the held-reference list moved) — the one-frame
@@ -6898,6 +6899,7 @@ namespace {
     float g_pgiFade    = 1.0f;     // knob pgiFade: a probe's change (a new face) blends in over ~this many s
     float g_pgiBounce  = 1.0f;     // knob pgiBounce: hits lit by the probe's own previous field (multi-bounce)
     float g_pgiBounceGain = 1.0f;  // knob pgiBounceGain (test): that bounce's share
+    float g_pgiBounceVol  = 0.0f;  // knob pgiBounceVol (test): the bounce at a hit reads the splatted VOLUME there (DDGI's), not the probe's own field (pgi.comp.fsl pgiBounceVolAt)
     float g_pgiFaceRank = 1.0f;    // knob pgiFaceRank: each face a probe already has costs it this many
                                    // columns of distance in the capture order (0 = finish near probes first)
     float g_pgiDepthFirst = 1.0f;  // knob pgiDepthFirst: a started probe takes every capture until it is whole
@@ -6962,7 +6964,7 @@ namespace {
     static_assert(kPgiDdgiN == 16384 && kPgiDdgiN % kPgiDdgiCols == 0, "pgiddgi.h.fsl PGI_DDGI_N / COLS");
     // BALLS (tasks/forge-gi.md "probes placed by shooting balls", phase 1 = placement only, drawn by
     // pgiDebug 32; the field still comes from the columns).
-    constexpr uint32_t kPgiBallMax = 512;   // balls per frame (camera + sun), 2 float4 each
+    constexpr uint32_t kPgiBallMax = 1088;  // balls per frame (camera + sun / light + bounce), 2 float4 each (512 -> 1088 2026-11-10: interior world balls 4x: 32 + 512 + 512)
     constexpr uint64_t kPgiBallLane = 32ull * kPgiBallMax;
     constexpr uint32_t kPgiPoolCap = 4096;  // hard cap on the pool (knob pgiPool is clamped to it)
     // PHASE 2 (knob pgiBalls): the pool drives the probe SLOTS (kPgiN, the columns' capture / relight
@@ -6978,6 +6980,9 @@ namespace {
     float g_pgiVolTau    = 0.5f;    // knob pgiVolTau: the volume's temporal smoothing (s)
     float g_pgiVolPeriod = 4.0f;    // knob pgiVolPeriod: each voxel re-splatted every N frames
     float g_pgiBlame     = 0.0f;    // knob pgiBlame (debug): rank the probes lighting the crosshair's point; worst = magenta ball
+    float g_pgiEventAlways = 1.0f;  // knob pgiEventAlways (2026-11-11): a moved part (a door) re-shoots nearby probes indoors without the voxel cache (0 = cache only, as before)
+    float g_pgiSeenRej   = 1.0f;    // knob pgiSeenRej (2026-11-10): rejected probes neither see for the merge nor shoot bounce balls (0 = as before)
+    float g_pgiCover     = 0.0f;    // knob pgiCover (diag, 2026-11-10): camera-free COVERAGE of the probes' own hits by the volume -> [pgi-cover]
     // NUDGE (DDGI relocation, user 2026-10-15: "there are already two red probes in vicinity ... the nudge
     // is not working"): a REJECTED ball (inside geometry) is moved through its nearest back face, plus a
     // margin, and recaptured; up to pgiNudgeTries times, each move at most pgiNudgeMax. A ball still
@@ -7005,6 +7010,9 @@ namespace {
     float g_pgiNudgeKeep  = 32.0f;    // knob pgiNudgeKeep: a given-up rejected ball absorbs new balls only this near
     float g_pgiBlameU     = 0.5f;     // knob pgiBlameU / pgiBlameV: the screen point BLAME scores (0.5 0.5 = the crosshair)
     float g_pgiBlameV     = 0.5f;
+    float g_pgiBlameAt[3] = { 0.0f, 0.0f, 0.0f };   // knobs pgiBlameAtX/Y/Z: BLAME a WORLD point instead (all 0 = the screen point)
+    float g_pgiBlameLinks = 0.0f;     // knob pgiBlameLinks (debug): probe-to-probe sight by captured depth, grouped into rooms, logged [pgi-links]
+    float g_pgiBlamePush  = 0.0f;     // knob pgiBlamePush: blame the voxel the screen point's lookup READS (the receiver's N + view push), not the surface
     float g_pgiPoint      = 1.0f;     // knob pgiPoint: the near point lights in the relight, their gain (pgi.comp.fsl pgiPointLight; 0 = off)
     // The gain the relight is handed: 0 unless the light list and both shadow atlases exist (the probe
     // set binds stand-ins for them otherwise).
@@ -7035,8 +7043,16 @@ namespace {
     // camera looking; a ball merges only into a probe that SEES it; the pool holds (no eviction by camera
     // distance, new balls wait once it is full); the volume fits the pool's extent.
     float g_pgiIntSun     = 0.0f;     // knob pgiIntSun: keep MW's interior directional "sun" under probe GI (0 = dropped, the GI carries the bounce)
-    float g_pgiBallsLight = 128.0f;   // knob pgiBallsLight: light balls per frame (indoors)
-    float g_pgiBallsBounce = 128.0f;  // knob pgiBallsBounce: bounce balls per frame (indoors)
+    float g_pgiBallsLight = 512.0f;   // (4x, user 2026-11-10: "double world" twice; interiors only) knob pgiBallsLight: light balls per frame (indoors)
+    float g_pgiBallsBounce = 512.0f;  // (4x, user 2026-11-10; interiors only) knob pgiBallsBounce: bounce balls per frame (indoors)
+    float g_pgiBounceHold  = 1.0f;    // (default 1, user 2026-11-10: "I remember light first helped"; the stair glow that turned it down was a bad measure) knob pgiBounceHold: no bounce balls while the indoor density ramp runs (light balls claim the room first)
+    float g_pgiPlaceTrace  = 0.0f;    // knob pgiPlaceTrace (diag): log every ball readback's placement for this many frames after a pool reset
+    // knob pgiPlaceLag (test, 0 = off): balls land on the pool exactly this many frames after their dispatch. Off, they land when
+    // their frame slot drains, 1 or 2 frames later by the GPU's pace; probe captures land by frame count, so the same ball met a
+    // captured probe in one run and an uncaptured one in the next, and the greedy pool forked (hallway d7, 1 run in 6, 2026-11-08).
+    // Every lane has drained by dispatch + 3 (its slot is settled before frame dispatch + 2 records into it).
+    float g_pgiPlaceLag    = 0.0f;
+    uint32_t g_pgiShadowBits = 0;     // the frame's active point-shadow slots (slotBits.x), for pgiPlaceTrace: the LIGHT balls' input
     float g_pgiDensFrom   = 512.0f;     // knob pgiDensFrom: indoors, start at this radius and step down to pgiPoolR0In as each pool finishes (0 = off, try 256)
     float g_pgiDensStep   = 64.0f;    // knob pgiDensStep: u per finished pool
     float g_pgiDensWait   = 180.0f;   // knob pgiDensWait: frames at least between steps
@@ -7049,7 +7065,12 @@ namespace {
     float g_pgiSightNbr   = 1.0f;     // knob pgiSightNbr: sight = the farthest of 3 x 3 texels (0 = the one texel's mean)
     float g_pgiBlindLog   = 0.0f;     // knob pgiBlindLog (diag): log the first 40 indoor joins sight refused
     float g_pgiVolFit     = 1.0f;     // knob pgiVolFit: indoors the volume fits the pool (0 = camera-centred pgiVoxel)
-    float g_pgiWall       = 0.0f;     // knob pgiWall (STARTUP): the wall map, the cell's statics voxelised over the field's window; nothing reads it yet but pgiDebug 512
+    float g_pgiWall       = 1.0f;     // (default 1 2026-11-11: the wall clamp reads it) knob pgiWall (STARTUP): the wall map, the cell's statics voxelised over the field's window; read by pgiWallVis and pgiDebug 512
+    float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
+    float g_pgiWallMinR   = 0.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
+    float g_pgiWallClamp  = 2.0f;     // (default 2 2026-11-11: hallway leak -40% vs path-traced truth, no blocks on U-hall / stair / moreleak; 3 drew blocks) knob pgiWallClamp: indoors the lookup stays on this side of the nearest wall per axis (wall map's distances; needs pgiWall)
+    float g_pgiWallSplat  = 0.0f;     // knob pgiWallSplat (2026-11-11, test): the splat drops a probe whose straight line to the voxel crosses the wall map (needs pgiWall)
+    float g_pgiWallVis    = 0.0f;     // knob pgiWallVis (2026-11-11, test): indoors the lookup drops the volume corners a wall stands between the surface and (needs pgiWall)
     float g_pgiVoxelIn    = 896.0f;     // knob pgiVoxelIn: indoors the fit may grow to this voxel (u) before giving up on the room (0 = pgiVoxel). The chamber needs ~640
     // knob pgiBounceNear (1 = on; 0 = the mean, the A/B): a bounce ball stands at its texel's NEAR (plane) distance.
     // The mean across a closed door's edge put it past the door, in the lit room (pgi.comp.fsl PGI_BALLS, place.z).
@@ -7061,10 +7082,12 @@ namespace {
     float g_pgiPeekFrom  = 0.0f;   // knob pgiPeekFrom: the debug peek captures nothing before this host frame
     float g_pgiPeekBlame = 0.0f;   // knob pgiPeekBlame: the debug peek shows the two probes pgiBlame ranks first   // knobs pgiPeekBX/BY/BZ: row 1
     float g_pgiSplatNear  = 0.0f;     // knob pgiSplatNear: indoors the splat's sight test reads a texel's near (plane) distance, not its mean
-    float g_pgiDirGate    = 1.0f;     // knob pgiDirGate: indoors a surface facing away from the probes a voxel took loses their light (skyamb.h.fsl pgiVolWindow)
+    float g_pgiDirGate    = 2.0f;     // knob pgiDirGate: indoors a surface facing away from the probes a voxel took loses their light (skyamb.h.fsl pgiVolWindow);
+                                      // 2 (default, user 2026-11-08) = judged at the surface's own voxel; 1 = at the camera-pushed lookup (blotches that moved with the camera)
     float g_pgiVolDark    = 0.15f;     // knob pgiVolDark: indoors a voxel losing light takes this share of the normal update rate (1 = off; pgi.comp.fsl splat)
     float g_pgiVolDarkRamp = 1.0f;    // knob pgiVolDarkRamp: 1 = full-rate darkening while the density ramp runs (0 = pgiVolDark always)
-    float g_pgiBackSnap   = 0.0f;     // knob pgiBackSnap: indoors a lookup sits on the first voxel centre in front of its surface (skyamb.h.fsl pgiVolWindow)
+    float g_pgiBackSnapSoft = 1.0f;   // knob pgiBackSnapSoft: the snap target slides to the next voxel centre over the last quarter voxel instead of jumping (user 2026-11-10: hard snap left faint seams)
+    float g_pgiBackSnap   = 1.0f;     // (default 1, user 2026-11-10, at WALL level: "fixed the wall mostly") knob pgiBackSnap: indoors a lookup sits on the first voxel centre in front of its surface (skyamb.h.fsl pgiVolWindow)
     float g_pgiVcolAmb    = 1.0f;     // knob pgiVcolAmb: indoors, the share of the vertex-colour split's lift the ambient takes too (skyamb.h.fsl vcolAmbShare, eighths)
     float g_pgiFogField   = 1.0f;     // knob pgiFogField: indoors MW's fog ramp melts toward the probe field's mean radiance, not MW's flat colour (skydome.h.fsl applyFog)
     float g_pgiNoFieldDark = 1.0f;    // knob pgiNoFieldDark: indoors a receiver no probe reaches takes NO ambient, not MW's (skyamb.h.fsl skyAmbientAOpW, flag 32768).
@@ -7080,6 +7103,9 @@ namespace {
     inline float4 pgiEmisLane() { return float4(pgiEmisOn() ? 1.0f : 0.0f, std::max(0.0f, g_pgiEmisGain), 0.0f, g_pgiVoidBack > 0.5f ? 1.0f : 0.0f); }
     float g_pgiSunTap     = 2.0f;     // knob pgiSunTap: the relight's sun-map test (0 renderer offsets + 3x3, 1 one exact tap, 2 = 1 x the long-range map)
     float g_pgiRepel      = 4.0f;     // knob pgiRepel: DARK REPELS LIT exponent in the splat (pgi.comp.fsl pgiRepel; 0 = off). OFF: the leak saves read zero without it once the sun test and view bias were fixed, and it costs +0.14 ms (castle 0.37 -> 0.52 ms gpu pgi); 4 = the tested strength
+    float g_pgiRepelVis   = 0.0f;     // knob pgiRepelVis (test): a probe repel would cut is marched through the voxel cache to the voxel first: hidden = cut whole, seen = pgiRepelSeenK (pgi.comp.fsl pgiRepelSight)
+    float g_pgiRepelSeenK = 0.0f;     // knob pgiRepelSeenK: the repel exponent left on a probe the cache says SEES the voxel (0 = kept whole)
+    float g_pgiRepelVisTol = 0.5f;    // knob pgiRepelVisTol: repel by sight counts a march hit this many volume voxels (+ a cache voxel) short of the voxel as SEEN
     float g_pgiRecvKnee  = 0.25f;    // knob pgiRecvKnee: receiver / probe visibility ratio below which it darkens
     float g_pgiOldGate   = 0.0f;     // knob pgiOldGate: sky AO / plane term that counts as open in the old model, where the world probe answers (0 = off, try 0.75)
     // knob pgiSpecSharp: the PBR environment reads the probe volume through the surface's OWN lobe instead
@@ -7180,12 +7206,19 @@ namespace {
                                     // (1 also darkens a tunnel, but the receivers' own sky visibility does it
                                     // without narrowing the probes' reach: pgiRecvVis)
     float g_pgiVolFull   = 0.75f;   // knob pgiVolFull: summed kernel weight that counts as a fully covered voxel
-    float g_pgiNormalBias = 1.0f;   // knob pgiNormalBias: receiver lookup pushed out by this x a voxel
+    float g_pgiNormalBias = 0.2f;   // knob pgiNormalBias: receiver lookup pushed out by this x a voxel; 0.2 (default, user 2026-11-10: with back snap it fixed the U-hall wall's curved top and bottom; 0 removed the blotch, 1 looked bad)
     float g_pgiViewBias   = 1.0f;   // knob pgiViewBias: that push's direction, 0 = along N .. 1 = toward the camera (skyamb.h.fsl)
     float g_pgiFloorView  = 1.0f;   // knob pgiFloorView: indoors the push is N + toward the camera on every surface, floors included
     float g_pgiNoDown     = 1.0f;   // knob pgiNoDown: indoors the push loses its downward part, an underside over a floor stays above that floor
-    float g_pgiEyeVis     = 1.0f;   // knob pgiEyeVis: indoors the volume lookup blends only corners the CAMERA sees (pgi.comp.fsl PGI_EYEVIS, needs the voxel cache, which it turns on); 2 = debug, the hidden corners only
+    float g_pgiEyeVis     = 0.0f;   // (default 0, user 2026-11-10: with no push its pick jumped as the camera strafed) knob pgiEyeVis: indoors the volume lookup blends only corners the CAMERA sees (pgi.comp.fsl PGI_EYEVIS, needs the voxel cache, which it turns on); 2 = debug, the hidden corners only
     float g_pgiEyeVisTol  = 1.0f;   // knob pgiEyeVisTol: a hit this many voxels (of its cascade) short of a cell centre still counts the cell seen
+    float g_pgiLinkGate   = 0.0f;   // (default 0, user 2026-11-10: "rectangular seams everywhere") knob pgiLinkGate ("probe to probe depth"): the lookup drops a cell whose brightest probe and the receiver's cell's brightest probe cannot see each other by their captured depth
+    bool  g_pgiLinksLive  = false;  // the link table (pgiblame.comp, links mode) was built at least once
+    bool  g_pgiLinkMaskLive = false; // plane 19's keep masks were written this frame (the receivers' flag 262144)
+    float g_pgiLinkSplat  = 0.0f;   // knob pgiLinkSplat (test): the splat takes a probe into a cell only if it and the cell's anchor see each other (the directional leak)
+    float g_pgiLinkEvery  = 8.0f;
+    uint32_t g_pgiLinkBuilds = 0, g_pgiMaskRuns = 0, g_pgiMaskSkips = 0, g_pgiGateFlagFrames = 0, g_pgiGateFrames = 0;   // heartbeat [pgi-gate]   // knob pgiLinkEvery: the link table is rebuilt every this many frames (probes move slowly)
+    float g_pgiEyeVisBack = 0.0f;   // knob pgiEyeVisBack (test): a lookup whose 8 corners the eye sees none of (a push through a thin wall) restarts half a voxel toward the camera
     float g_pgiEyeCap     = 0.0f;   // knob pgiEyeCap: indoors the receiver push is at most 0.75 x the distance to the eye (skyamb.h.fsl). OFF: fixes the pointleak oval but a thin wall beside the camera reads behind it (forge-gi.md LEAK HUNT)
     float g_pgiEyeBox     = 0.0f;   // knob pgiEyeBox: indoors the lookup stays in the box between the surface and the eye, per axis
     float g_pgiVis        = 0.0f;   // knob pgiVis: indoors each shaded point tests its nearest probes itself (skyamb.h.fsl pgiVisLookup)
@@ -7247,7 +7280,9 @@ namespace {
     float g_pgiSlackK     = 0.02f;   // knob pgiSlackK: splat visibility slack = K x distance ...
     float g_pgiSlackC     = 4.0f;  // knob pgiSlackC: ... + C (u)
     float g_pgiUncapReach = 1.0e9f; // knob pgiUncapReach: a probe face not captured yet passes visibility to this distance (u)
-    float g_pgiBallsCam   = 128.0f;   // knob pgiBallsCam: camera balls per frame
+    float g_pgiBallsCam   = 128.0f;   // knob pgiBallsCam: camera balls per frame OUTDOORS (interiors: pgiBallsCamIn)
+    bool  g_pgiResetPend  = false;   // panel button: start the probe pool over next frame, as a new space (pgiSchedule)
+    float g_pgiBallsCamIn = 32.0f;    // knob pgiBallsCamIn: camera balls per frame INDOORS (128 -> 32, user 2026-11-10: "half camera probes" twice, "all for interiors")
     float g_pgiBallsSun   = 128.0f;   // knob pgiBallsSun: sun balls per frame
     float g_pgiPool       = 2048.0f;  // knob pgiPool: ball probes kept (farthest from the camera evicted)
     float g_pgiPoolR0     = 192.0f;   // knob pgiPoolR0: merge radius at the camera (u) ...
@@ -7261,10 +7296,10 @@ namespace {
     // OFF (2026-10-29, tunnel truth at frame 3000): 384 fine probes at 48 u / a 120 u kernel flattened the
     // near field ~3x hot and starved the far tunnel of probes (lcorr 0.727 -> 0.443); at the coarse kernel it
     // tracked off (0.711). The user prefers the coarse pool as tuned (fine probes also update slower).
-    float g_pgiFine       = 0.0f;     // knob pgiFine: 1 = the fine cascade on (0 = off; its probes retire)
+    float g_pgiFine       = 0.0f;     // (0 again 2026-11-10, user: "interiors are small, keep the probes"; its retiring emptied walked corridors, ~95% of the pool was fine) knob pgiFine: 1 = the fine cascade on (0 = off; its probes retire)
     float g_pgiFineReach  = 350.0f;   // knob pgiFineReach: a ball born this near the camera is fine (u); retired past 1.5 x
     float g_pgiFineR0     = 48.0f;    // knob pgiFineR0: the fine merge radius (u); the fine kernel = pgiKernK x this
-    float g_pgiFineVox    = 24.0f;    // knob pgiFineVox: the fine window's voxel size (u): 32 x 32 x 16 of them
+    float g_pgiFineVox    = 64.0f;    // (64 u default, 2026-11-10 test) knob pgiFineVox: the fine window's voxel size (u): 32 x 32 x 16 of them
     float g_pgiFineMax    = 384.0f;   // knob pgiFineMax: fine probes kept (the farthest retired first)
     float g_pgiBallSpread = 0.25f;    // knob pgiBallSpread: camera balls' screen Gaussian sigma (uv)
     // THE WORLD PROBE (ball mode; skyamb.h.fsl pgiWorldFactor): the reserved LAST slot, one probe in open
@@ -7321,7 +7356,9 @@ namespace {
         int32_t node[3] = {};
     };
     constexpr uint64_t kPgiPlaceLane = 16ull * kPgiG * kPgiG;   // one readback lane per frame slot
-    constexpr uint64_t kPgiBlameLane = 32ull * kPgiN;           // BLAME: 2 float4 per probe slot
+    constexpr uint32_t kPgiBlameCorners = 32u;                 // BLAME push: 8 lookup cells x 3 float4 + the lookup points (pgi.comp.fsl)
+    constexpr uint64_t kPgiBlameLinkRow = 18ull;                // BLAME links: 18 float4 a probe = 72 x 16 bits
+    constexpr uint64_t kPgiBlameLane = 32ull * kPgiN + 16ull * kPgiBlameCorners + 16ull * kPgiBlameLinkRow * kPgiN;   // BLAME: 2 float4 per probe slot, the cells, the link rows
     constexpr uint64_t kPgiMoveLane  = 32ull * kPgiN;           // NUDGE: 2 float4 per probe slot
     // The field's readback (probeOracleAtProbes): 16 slices of G x G RGBA16F, rows padded to 256 B.
     constexpr uint64_t kPgiShRowPitch = 256, kPgiShSlice = kPgiShRowPitch * kPgiG, kPgiShLane = kPgiShSlice * 20ull;   // + 16-19 for pgiTrace
@@ -7374,8 +7411,14 @@ namespace {
         Shader*        sBalls = nullptr;
         Pipeline*      pBalls = nullptr;
         bool           ballsOn = false;       // dispatched this frame
-        uint32_t       ballSeed = 0;
+        uint32_t       ballSeed = 0;          // the balls' random pattern, per dispatch; restarts with the pool (same space, same pattern)
         uint32_t       ballN[kFrameSlots] = {};   // balls written into each readback lane (0 = none)
+        uint32_t       ballF[kFrameSlots] = {}, ballBits[kFrameSlots] = {};   // pgiPlaceTrace: each lane's dispatch number + shadow slots
+        uint32_t       ballFrame[kFrameSlots] = {};   // g_renderFrame each lane was dispatched (pgiPlaceLag)
+        struct BallLane { uint32_t frame = 0, F = 0, bits = 0, n = 0; std::vector<float> e; };
+        std::deque<BallLane> ballQ;           // pgiPlaceLag: drained lanes waiting for their landing frame
+        uint32_t       moveFrame[kFrameSlots] = {};   // ...and the nudge verdicts' (moveRb) dispatch frames + queue
+        std::deque<BallLane> moveQ;
         std::vector<PgiBall> pool;
         uint32_t       ballIn = 0, ballMerged = 0, ballEvicted = 0;   // heartbeat counters
         uint32_t       ballFull = 0;          // indoors: balls turned away by a full pool (heartbeat)
@@ -7494,6 +7537,13 @@ namespace {
         Buffer*        wallInst = nullptr;    // one uint per draw (bit 31 = multi-map)
         Texture*       wall = nullptr;        // R8_UINT array, PGI_WALL_X^2 x PGI_WALL_Z
         bool           wallInSR = false;
+        Texture*       wallDist = nullptr;    // R32_UINT, the same cells: directional distances (pgiWallClamp; pgi.comp.fsl PGI_WALLDIST)
+        Shader*        sWallDist = nullptr;
+        Pipeline*      pWallDist = nullptr;
+        Shader*        sWallDil[2] = { nullptr, nullptr };   // the corner mask's spread, A (64 -> 128) and B (128 -> 64)
+        Pipeline*      pWallDil[2] = { nullptr, nullptr };
+        bool           wallDistInSR = false;
+        bool           wallDistLive = false;  // written for the current build
         bool           wallLive = false;
         int            wallO[3] = {};         // the field window it was built over
         float          wallVox = 0.0f;
@@ -21603,6 +21653,8 @@ namespace {
     // Forwarded mouse from the MW client (set in renderScene, pushed to UI.cpp::uiSetExternalInput).
     float         g_inMouseX = 0.0f, g_inMouseY = 0.0f, g_inWheel = 0.0f;
     bool          g_inLBtn = false, g_inRBtn = false, g_inMBtn = false;
+    std::string   g_devTextPend;               // typed keys for the panel (setDevText), fed to ImGui in drawDevUI
+    uint32_t      g_devKeysPend = 0;
     int32_t       g_uiDropdownMode = 0;        // DebugTexturesWidget/Dropdown mirror of g_debugMode
     // Phase 0 live-stats readout: a DynamicTextWidget backed by a fixed char array (Forge pattern,
     // 01_Transformations). drawDevUI bformat()s the current per-frame counts into it each frame.
@@ -26905,7 +26957,8 @@ namespace {
             // judged at midnight and the harness cannot click a checkbox at midnight either.
             { "dumpAtFrame",        &g_dumpAtFrame        },
             { "dumpEvery",          &g_dumpEvery          },   // re-arm the dump this many frames later...
-            { "dumpCount",          &g_dumpCount          },   // ...until this many were taken
+            { "dumpCount",          &g_dumpCount          },
+            { "dumpClampSeq",       &g_dumpClampSeq       },   // ...until this many were taken
             { "goboFadeBand",       &g_goboFadeBand       },
             // Async texture stream fault injection (see g_streamFailEvery).
             { "streamFailEvery",    &g_streamFailEvery    },
@@ -27307,6 +27360,7 @@ namespace {
             { "pgiCapMinR",          &g_pgiCapMinR          },
             { "pgiCapNear",          &g_pgiCapNear          },
             { "pgiBallsCam",         &g_pgiBallsCam         },
+            { "pgiBallsCamIn",       &g_pgiBallsCamIn       },
             { "pgiBallsSun",         &g_pgiBallsSun         },
             { "pgiPool",             &g_pgiPool             },
             { "pgiPoolR0",           &g_pgiPoolR0           },
@@ -27322,6 +27376,10 @@ namespace {
             { "pgiSplit",            &g_pgiSplit            },
             { "pgiTrace",            &g_pgiTrace            },
             { "pgiBounceGain",       &g_pgiBounceGain       },
+            { "pgiBounceVol",        &g_pgiBounceVol        },
+            { "pgiBounceHold",       &g_pgiBounceHold       },
+            { "pgiPlaceTrace",       &g_pgiPlaceTrace       },
+            { "pgiPlaceLag",         &g_pgiPlaceLag         },
             { "pgiCapStop",          &g_pgiCapStop          },
             { "pgiLiveSky",          &g_pgiLiveSky          },
             { "pgiFillOld",          &g_pgiFillOld          },
@@ -27357,11 +27415,17 @@ namespace {
             { "pgiBlindLog",         &g_pgiBlindLog         },
             { "pgiVolFit",           &g_pgiVolFit           },
             { "pgiWall",             &g_pgiWall             },
+            { "pgiWallVis",          &g_pgiWallVis          },
+            { "pgiWallSplat",        &g_pgiWallSplat        },
+            { "pgiWallClamp",        &g_pgiWallClamp        },
+            { "pgiWallMinR",         &g_pgiWallMinR         },
+            { "pgiWallSpread",       &g_pgiWallSpread       },
             { "pgiVoxelIn",          &g_pgiVoxelIn          },
             { "pgiVolMargin",        &g_pgiVolMargin        },
             { "pgiFogField",         &g_pgiFogField         },
             { "pgiVcolAmb",          &g_pgiVcolAmb          },
             { "pgiBackSnap",         &g_pgiBackSnap         },
+            { "pgiBackSnapSoft",     &g_pgiBackSnapSoft     },
             { "pgiNoFieldDark",      &g_pgiNoFieldDark      },
             { "pgiVolDark",          &g_pgiVolDark          },
             { "pgiVolDarkRamp",      &g_pgiVolDarkRamp      },   // full-rate darkening during the density ramp
@@ -27400,6 +27464,9 @@ namespace {
             { "pgiCapRefl",          &g_pgiCapRefl          },
             { "pgiCapReflNear",      &g_pgiCapReflNear      },
             { "pgiBlame",            &g_pgiBlame            },
+            { "pgiCover",            &g_pgiCover            },
+            { "pgiSeenRej",          &g_pgiSeenRej          },
+            { "pgiEventAlways",      &g_pgiEventAlways      },
             { "pgiNudge",            &g_pgiNudge            },
             { "pgiNudgeMargin",      &g_pgiNudgeMargin      },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
@@ -27414,6 +27481,9 @@ namespace {
             { "pgiNudgeMax",         &g_pgiNudgeMax         },
             { "pgiNudgeKeep",        &g_pgiNudgeKeep        },
             { "pgiRepel",            &g_pgiRepel            },
+            { "pgiRepelVis",         &g_pgiRepelVis         },
+            { "pgiRepelSeenK",       &g_pgiRepelSeenK       },
+            { "pgiRepelVisTol",      &g_pgiRepelVisTol      },
             { "pgiPoint",            &g_pgiPoint            },
             { "pgiEmis",             &g_pgiEmis             },
             { "pgiEmisGain",         &g_pgiEmisGain         },
@@ -27425,6 +27495,7 @@ namespace {
             { "wbMaxStops",          &g_wbMaxStops          },   // auto white balance: max correction per channel (stops)
             { "pgiSunTap",           &g_pgiSunTap           },
             { "pgiBlameU",           &g_pgiBlameU           },
+            { "pgiBlamePush", &g_pgiBlamePush }, { "pgiBlameLinks", &g_pgiBlameLinks }, { "pgiBlameAtX", &g_pgiBlameAt[0] }, { "pgiBlameAtY", &g_pgiBlameAt[1] }, { "pgiBlameAtZ", &g_pgiBlameAt[2] },
             { "pgiBlameV",           &g_pgiBlameV           },
             { "pgiVolFull",          &g_pgiVolFull          },
             { "pgiNormalBias",       &g_pgiNormalBias       },
@@ -27435,6 +27506,10 @@ namespace {
             { "pgiEyeCap",           &g_pgiEyeCap           },
             { "pgiEyeVis",           &g_pgiEyeVis           },   // the lookup takes only the volume corners the camera sees (2 = the hidden ones, debug)
             { "pgiEyeVisTol",        &g_pgiEyeVisTol        },
+            { "pgiEyeVisBack",       &g_pgiEyeVisBack       },
+            { "pgiLinkGate",         &g_pgiLinkGate         },
+            { "pgiLinkEvery",        &g_pgiLinkEvery        },
+            { "pgiLinkSplat",        &g_pgiLinkSplat        },
             { "pgiVis",              &g_pgiVis              },
             { "pgiVisOffset",        &g_pgiVisOffset        },
             { "pgiVisVar",           &g_pgiVisVar           },
@@ -30980,8 +31055,9 @@ namespace {
           t.sliderF("Probe GI: BALL placement + volume (1) / columns (0)", &g_pgiBalls, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI: in INTERIORS (whole-cell captures)", &g_pgiInterior, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: keep MW's directional 'sun' (0 = dropped under GI)", &g_pgiIntSun, 0.0f, 1.0f, 1.0f, "%.0f");
-          t.sliderF("Probe GI indoors: light balls per frame", &g_pgiBallsLight, 0.0f, 256.0f, 16.0f, "%.0f");
-          t.sliderF("Probe GI indoors: bounce balls per frame", &g_pgiBallsBounce, 0.0f, 256.0f, 16.0f, "%.0f");
+          t.button("Probe GI: RESET the probes (start the pool over, as on a fresh load)", [](void*) { g_pgiResetPend = true; });
+          t.sliderF("Probe GI indoors: light balls per frame", &g_pgiBallsLight, 0.0f, 1024.0f, 16.0f, "%.0f");
+          t.sliderF("Probe GI indoors: bounce balls per frame", &g_pgiBallsBounce, 0.0f, 1024.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI indoors: merge radius at the camera (u)", &g_pgiPoolR0In, 32.0f, 512.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI indoors: density ramp starts at radius (u; 0 = off; next load)", &g_pgiDensFrom, 0.0f, 512.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI indoors: density ramp step per finished pool (u)", &g_pgiDensStep, 8.0f, 128.0f, 8.0f, "%.0f");
@@ -31005,8 +31081,10 @@ namespace {
           t.sliderF("Probe GI indoors: no probe here = no ambient, not MW's (0/1)", &g_pgiNoFieldDark, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: ambient takes the vertex-colour lift (0 = keeps MW's baked darkness)", &g_pgiVcolAmb, 0.0f, 1.0f, 0.125f, "%.3f");
           t.sliderF("Probe GI indoors: lookups snap to the voxel in front of the surface", &g_pgiBackSnap, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: WALL CLAMP, the lookup stays this side of the nearest wall (0 off, 1 every axis, 2 up/down only, 3 up/down + sideways on floors; needs the wall map)", &g_pgiWallClamp, 0.0f, 3.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: that snap SLIDES over the last quarter voxel instead of jumping (no seams) (0/1)", &g_pgiBackSnapSoft, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: darkening rate, share of normal (1 = off)", &g_pgiVolDark, 0.01f, 1.0f, 0.01f, "%.2f");
-          t.sliderF("Probe GI indoors: surfaces facing away from their probes lose that light", &g_pgiDirGate, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: surfaces facing away from their probes lose that light (1 = at the lookup, 2 = at the surface's own voxel)", &g_pgiDirGate, 0.0f, 2.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: splat sight reads the near side of a depth jump", &g_pgiSplatNear, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI: bounce probes stand at the near side of a depth jump (0 = the mean, leaks past doors)", &g_pgiBounceNear, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: empty faces count as inside geometry", &g_pgiVoidBack, 0.0f, 1.0f, 1.0f, "%.0f");
@@ -31022,7 +31100,8 @@ namespace {
           t.sliderF("Probe GI: probes' sky from the atmosphere sky-view (1) / captured (0)", &g_pgiSkyLive, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI balls: merge radius at the camera (u)", &g_pgiPoolR0, 32.0f, 512.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI balls: merge radius growth per u of distance", &g_pgiPoolRk, 0.0f, 1.0f, 0.05f, "%.2f");
-          t.sliderF("Probe GI balls: camera balls per frame", &g_pgiBallsCam, 0.0f, 256.0f, 16.0f, "%.0f");
+          t.sliderF("Probe GI balls: camera balls per frame (outdoors)", &g_pgiBallsCam, 0.0f, 256.0f, 16.0f, "%.0f");
+          t.sliderF("Probe GI balls: camera balls per frame (indoors)", &g_pgiBallsCamIn, 0.0f, 256.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI balls: sun balls per frame", &g_pgiBallsSun, 0.0f, 256.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI volume: temporal smoothing (s)", &g_pgiVolTau, 0.0f, 4.0f, 0.1f, "%.1f");
           t.sliderF("Probe GI volume: splat kernel (x the merge radius)", &g_pgiKernK, 0.5f, 6.0f, 0.25f, "%.2f");
@@ -31071,8 +31150,23 @@ namespace {
           t.sliderF("Probe GI clearance: the move keeps its good faces (0/1)", &g_pgiClearKeep, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI steady lights: flicker mean time constant (s; 0 = live)", &g_pgiLightTau, 0.0f, 8.0f, 2.0f, "%.1f");
           t.sliderF("Probe GI DARK REPELS LIT (exponent: a probe brighter than the one a point leans on, and farther, is cut; 0 = off)", &g_pgiRepel, 0.0f, 16.0f, 0.5f, "%.1f");
+          t.sliderF("Probe GI repel by SIGHT (test): a cut probe is marched through the voxel cache, hidden = cut, seen = kept (0/1)", &g_pgiRepelVis, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI repel by sight: exponent left on SEEN probes (0 = kept whole)", &g_pgiRepelSeenK, 0.0f, 16.0f, 0.5f, "%.1f");
+          t.sliderF("Probe GI repel by sight: a hit this many volume voxels short counts as seen", &g_pgiRepelVisTol, 0.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("Probe GI multi-bounce reads the FIELD at the hit, not the probe's own light (test, 0/1)", &g_pgiBounceVol, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: LIGHT FIRST, no bounce probes while the room fills (test, 0/1; from the next pool)", &g_pgiBounceHold, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI placement lands this many frames after dispatch: same pool every load (0 = off, 3; from the next pool)", &g_pgiPlaceLag, 0.0f, 3.0f, 3.0f, "%.0f");
           t.sliderF("Probe GI relight sun test (0 renderer offsets + 3x3, 1 one exact tap, 2 = 1 x the long-range map)", &g_pgiSunTap, 0.0f, 2.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI receiver bias toward the camera (0 = along N; floors keep N)", &g_pgiViewBias, 0.0f, 1.0f, 0.125f, "%.3f");
+          t.sliderF("Probe GI receiver push (voxels; 0 = look up at the surface itself, no push)", &g_pgiNormalBias, 0.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("Probe GI indoors: floors push toward the camera too (0/1)", &g_pgiFloorView, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: lookup blends only corners the CAMERA sees (0/1, 2 = debug: hidden only)", &g_pgiEyeVis, 0.0f, 2.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI eye-vis: a hit this many voxels short of a cell still counts it seen", &g_pgiEyeVisTol, 0.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("Probe GI eye-vis: no corner seen (push went through a wall) -> restart toward the camera (0/1)", &g_pgiEyeVisBack, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI link gate: drop cells whose probes cannot see this surface's probes (probe-to-probe depth) (0/1)", &g_pgiLinkGate, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI link splat: a cell takes only probes its anchor probe sees (needs the gate) (0/1)", &g_pgiLinkSplat, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: push at most 0.75 x the distance to the eye (0/1)", &g_pgiEyeCap, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: lookup stays in the box between surface and eye (0/1)", &g_pgiEyeBox, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("GI DEBUG: share of objects painted a pure colour (bounce inspection, 0 = off)", &g_giTint, 0.0f, 1.0f, 0.01f, "%.2f");
           t.sliderF("GI DEBUG: painted albedo", &g_giTintLevel, 0.0f, 1.0f, 0.05f, "%.2f");
           t.flush(); }
@@ -31517,6 +31611,15 @@ namespace {
 
         uiSetExternalInput(g_inMouseX, g_inMouseY, g_inWheel, g_inLBtn, g_inRBtn, g_inMBtn, g_uiVisible);
         uiSetComponentActive(g_uiPanel, g_uiVisible);
+        // Typed keys (setDevText) into ImGui's event queue: characters, and backspace / delete as a press + release.
+        if (ImGui::GetCurrentContext() && (!g_devTextPend.empty() || g_devKeysPend)) {
+            ImGuiIO& io = ImGui::GetIO();
+            for (char ch : g_devTextPend) { io.AddInputCharacter((unsigned)(unsigned char)ch); }
+            if (g_devKeysPend & 1u) { io.AddKeyEvent(ImGuiKey_Backspace, true); io.AddKeyEvent(ImGuiKey_Backspace, false); }
+            if (g_devKeysPend & 2u) { io.AddKeyEvent(ImGuiKey_Delete, true); io.AddKeyEvent(ImGuiKey_Delete, false); }
+        }
+        g_devTextPend.clear();
+        g_devKeysPend = 0;
 
         const double now = hostNowMs();
         const float  dt  = (g_uiLastMs > 0.0) ? (float)((now - g_uiLastMs) / 1000.0) : 0.016f;
@@ -42828,6 +42931,12 @@ void destroyHostWindow(Renderer* R);
             tilesText(g_live.rippleFine, fineTilesText, sizeof(fineTilesText));
             LOG::logline(">> [forge-hb] weather: wet=%.2f puddle=%.2f snow=%.2f (rain=%.0f snowCount=%.0f)",
                          g_weatherWet, g_weatherPuddle, g_weatherSnow, g_rainWetRain, g_rainWetSnow);
+            if (g_pgiLinkGate > 0.5f) {
+                LOG::logline(">> [forge-hb] [pgi-gate] since last hb: link table builds %u | mask pass ran %u, skipped %u | surfaces got the gate flag on %u of %u frames | linksLive %d maskLive %d eyeVis %d voxReady %d",
+                             g_pgiLinkBuilds, g_pgiMaskRuns, g_pgiMaskSkips, g_pgiGateFlagFrames, g_pgiGateFrames,
+                             (int)g_pgiLinksLive, (int)g_pgiLinkMaskLive, (int)(g_pgiEyeVis > 0.5f), (int)g_pgi.voxReady);
+                g_pgiLinkBuilds = g_pgiMaskRuns = g_pgiMaskSkips = g_pgiGateFlagFrames = g_pgiGateFrames = 0;
+            }
             LOG::logline(">> [forge-hb] sun: blur=%.2f (%s) actorDraws=%u",
                          g_lastGpuPhaseMs[kGpuPhaseSunBlur], g_live.sunBlurFused ? "fused" : "two-pass",
                          g_lastSunActorDraws);
@@ -47282,6 +47391,7 @@ void destroyHostWindow(Renderer* R);
             // slotBits (uint4): the 32-bit slot masks as REAL uints — a float lane is exact only
             // to 24 bits, so at 32 slots the top-8 would silently vanish.
             reinterpret_cast<uint32_t*>(mp)[284] = activeBits;   // slotBits.x
+            g_pgiShadowBits = activeBits;
             // Heartbeat: popcount(activeBits) is the INDEPENDENT VARIABLE of the mask dispatch —
             // it loops the active slots per pixel. The heartbeat used to expose only shadowCasters
             // (a geometry count) and the froxel near-light count, and NEITHER tracks mask cost: a
@@ -54821,6 +54931,11 @@ void destroyHostWindow(Renderer* R);
             if (g_dumpEvery >= 1.0f && (float)(++g_dumpSeriesDone) < g_dumpCount) {
                 g_dumpAtFrame = (float)(g_renderFrame + (uint32_t)g_dumpEvery);
             }
+            if (g_dumpEvery >= 1.0f && g_dumpClampSeq >= 1.0f) {
+                uint32_t s = (uint32_t)g_dumpClampSeq;
+                for (uint32_t i = 1u; i < g_dumpSeriesDone; ++i) { s /= 10u; }
+                g_pgiWallClamp = (float)(s % 10u);
+            }
             // ...and with dumpBurst set (no proximity radius) the frame starts a run of consecutive
             // dumps instead: the only way to catch a flicker that exists BETWEEN frames.
             if (g_dumpBurst > 1.0f && g_dumpBurstR <= 0.0f) { g_dumpBurstLeft = (uint32_t)g_dumpBurst - 1u; }
@@ -54938,6 +55053,21 @@ void destroyHostWindow(Renderer* R);
         g_inMBtn   = (buttons & 0x4u) != 0;
         g_inWheel  = wheel;
         g_uiVisible = (uiVisible != 0);
+    }
+
+    // DEV PANEL TYPING: keys the client saw pressed while the panel was up, queued here and fed to ImGui right
+    // before the next UI frame (drawDevUI), so the filter box can be typed into.
+    void setDevText(const char* text, unsigned len, unsigned keys) {
+        if (!g_uiVisible) { return; }
+        static unsigned s_typedLog = 0;
+        if ((len || keys) && s_typedLog < 8u) {
+            ++s_typedLog;
+            LOG::logline(">> [devui] panel typing: got %u char(s) '%.*s' keys %u", len, (int)std::min(len, 16u), text, keys);
+        }
+        for (unsigned i = 0; i < len && i < 16u; ++i) {
+            if (text[i] >= 32 && text[i] < 127 && g_devTextPend.size() < 64u) { g_devTextPend.push_back(text[i]); }
+        }
+        g_devKeysPend |= keys;
     }
 
     // Perf A/B (numpad -, one-shot edge from the client): flip the baked distant point-light loop.
@@ -70634,7 +70764,15 @@ namespace ForgeRender {
         if (g_pgi.wallWorlds) { removeFrameBuf(g_pgi.wallWorlds); g_pgi.wallWorlds = nullptr; }
         if (g_pgi.wallInst)   { removeFrameBuf(g_pgi.wallInst);   g_pgi.wallInst = nullptr; }
         if (g_pgi.wall)       { removeResource(g_pgi.wall);       g_pgi.wall = nullptr; }
+        if (g_pgi.wallDist)   { removeResource(g_pgi.wallDist);   g_pgi.wallDist = nullptr; }
+        if (g_pgi.pWallDist)  { removePipeline(R, g_pgi.pWallDist); g_pgi.pWallDist = nullptr; }
+        if (g_pgi.sWallDist)  { removeShader(R, g_pgi.sWallDist);   g_pgi.sWallDist = nullptr; }
+        for (int k = 0; k < 2; ++k) {
+            if (g_pgi.pWallDil[k]) { removePipeline(R, g_pgi.pWallDil[k]); g_pgi.pWallDil[k] = nullptr; }
+            if (g_pgi.sWallDil[k]) { removeShader(R, g_pgi.sWallDil[k]);   g_pgi.sWallDil[k] = nullptr; }
+        }
         g_pgi.wallLive = g_pgi.wallInSR = false;
+        g_pgi.wallDistLive = g_pgi.wallDistInSR = false;
     }
 
     // THE WALL MAP's resources, pre-beginCmd with the rest of pgiEnsure. Optional: a failure only loses the map.
@@ -70705,6 +70843,31 @@ namespace ForgeRender {
         td.pName = "pgiWall";
         TextureLoadDesc tl = {}; tl.ppTexture = &g_pgi.wall; tl.pDesc = &td;
         addResource(&tl, nullptr);
+        // ...its directional distances (knob pgiWallClamp; pgi.comp.fsl PGI_WALLDIST), 4 MB, written once per build.
+        {
+            TextureDesc dd = td;
+            dd.mFormat = TinyImageFormat_R32_UINT;
+            dd.mArraySize = PGI_WALL_Z * 3u;   // layers Z..2Z-1 = the corner mask (pgiWallClamp 5), 2Z..3Z-1 = its spread's scratch
+            dd.pName = "pgiWallDist";
+            TextureLoadDesc dl = {}; dl.ppTexture = &g_pgi.wallDist; dl.pDesc = &dd;
+            addResource(&dl, nullptr);
+            ShaderLoadDesc sd = {}; sd.mComp.pFileName = "pgiwalldist.comp";
+            addShader(R, &sd, &g_pgi.sWallDist);
+            if (g_pgi.sWallDist) {
+                PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                pd.mComputeDesc.pShaderProgram = g_pgi.sWallDist;
+                addPipeline(R, &pd, &g_pgi.pWallDist);
+            }
+            for (int k = 0; k < 2; ++k) {
+                ShaderLoadDesc s2 = {}; s2.mComp.pFileName = k ? "pgiwalldilb.comp" : "pgiwalldila.comp";
+                addShader(R, &s2, &g_pgi.sWallDil[k]);
+                if (g_pgi.sWallDil[k]) {
+                    PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                    pd.mComputeDesc.pShaderProgram = g_pgi.sWallDil[k];
+                    addPipeline(R, &pd, &g_pgi.pWallDil[k]);
+                }
+            }
+        }
         for (Buffer*& b : g_pgi.wallCbv) {
             BufferLoadDesc d = {};
             d.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -70758,6 +70921,32 @@ namespace ForgeRender {
             for (DescriptorData& x : d) { x.mCount = 1; }
             updateDescriptorSet(R, i, g_pgi.wallSet, 4, d);
         }
+        // The splat (knob pgiWallSplat, pgi.comp.fsl pgiSplatWeight): every pgi set instance, read only under capPos.y.
+        {
+            DescriptorData ws = {};
+            ws.mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiWallS);
+            ws.mCount = 1; ws.ppTextures = &g_pgi.wall;
+            for (uint32_t i = 0; i < kPgiSetN; ++i) { updateDescriptorSet(R, i, g_pgi.set, 1, &ws); }
+            if (g_pgi.wallDist) {
+                ws.mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiWallDistOut);
+                ws.ppTextures = &g_pgi.wallDist;
+                for (uint32_t i = 0; i < kPgiSetN; ++i) { updateDescriptorSet(R, i, g_pgi.set, 1, &ws); }
+            }
+        }
+        // The receivers (knob pgiWallVis, skyamb.h.fsl pgiWallCorners): read only under flag 1048576, i.e. once the map is live.
+        DescriptorData pf = {};
+        pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiWallV);
+        pf.mCount = 1; pf.ppTextures = &g_pgi.wall;
+        if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
+        if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
+        if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
+        if (g_pgi.wallDist) {
+            pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiWallDistV);
+            pf.ppTextures = &g_pgi.wallDist;
+            if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
+            if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
+            if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
+        }
     }
 
     // THE DDGI PROBES (phase 1, knob pgiDdgi): their own teardown, so a failed ensure only loses the probes. The cache's
@@ -70808,6 +70997,7 @@ namespace ForgeRender {
         Shader**   ss[4] = { &g_pgi.sVoxSplat, &g_pgi.sVoxClear, &g_pgi.sVoxHoles, &g_pgi.sEyeVis };
         Pipeline** pp[4] = { &g_pgi.pVoxSplat, &g_pgi.pVoxClear, &g_pgi.pVoxHoles, &g_pgi.pEyeVis };
         for (int i = 0; i < 4; ++i) {
+            if (*pp[i]) { continue; }   // EYEVIS may exist already: the link gate builds it alone (pgiEyeVisEnsure)
             ShaderLoadDesc sd = {}; sd.mComp.pFileName = files[i];
             addShader(R, &sd, ss[i]);
             if (!*ss[i]) { return fail(files[i]); }
@@ -71174,7 +71364,7 @@ namespace ForgeRender {
         {   // the VOLUME (7 SH planes + meta, stacked in slices) and its per-cell world tags; x 2 = the
             // coarse window, then the FINE CASCADE's (pgiFine; planes 9-17, tags VZ-2VZ)
             TextureDesc td = {};
-            td.mWidth = kPgiVX; td.mHeight = kPgiVX; td.mDepth = 1; td.mArraySize = 19u * kPgiVZ;   // planes 0-6 SH, 7 (v, sky vis, -, -), 8 the lanterns' L0 (rgb); 9-17 fine; 18 EYEVIS
+            td.mWidth = kPgiVX; td.mHeight = kPgiVX; td.mDepth = 1; td.mArraySize = 20u * kPgiVZ;   // planes 0-6 SH, 7 (v, sky vis, -, -), 8 the lanterns' L0 (rgb); 9-17 fine; 18 EYEVIS; 19 LINKS (mask lo, hi, anchor + 1, its light)
             td.mMipLevels = 1; td.mSampleCount = SAMPLE_COUNT_1;
             td.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;
             td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -71254,7 +71444,7 @@ namespace ForgeRender {
             addResource(&br, nullptr);
             // BLAME (debug): 2 float4 per probe slot, and its readback.
             BufferLoadDesc lb = b;
-            lb.mDesc.mElementCount = 2ull * kPgiN;
+            lb.mDesc.mElementCount = 2ull * kPgiN + kPgiBlameCorners + kPgiBlameLinkRow * kPgiN;
             lb.mDesc.mSize         = kPgiBlameLane;
             lb.mDesc.pName         = "pgiBlame";
             lb.ppBuffer            = &g_pgi.blameBuf;
@@ -71265,6 +71455,7 @@ namespace ForgeRender {
             lr.ppBuffer          = &g_pgi.blameRb;
             addResource(&lr, nullptr);
             BufferLoadDesc mb = lb;
+            mb.mDesc.mElementCount = 2ull * kPgiN;
             mb.mDesc.mSize         = kPgiMoveLane;
             mb.mDesc.pName         = "pgiMove";
             mb.ppBuffer            = &g_pgi.moveBuf;
@@ -71527,10 +71718,30 @@ namespace ForgeRender {
     }
     inline bool pgiVoxWanted() { return g_pgi.voxReady && g_pgi.voxInit && pgiVoxOn() && !g_dlExterior; }
 
+    // THE EYEVIS PIPELINE ALONE, for the link gate (knob pgiLinkGate): its keep masks need the pass but not the voxel cache, and the
+    // cache's ensure (the only builder until 2026-11-10) runs only with pgiEyeVis / DDGI on - so with the eye pick off from boot the
+    // gate never ran ("gate only at first load doesn't fix the wall leak", user 2026-11-10). Pre-beginCmd, like the cache's.
+    void pgiEyeVisEnsure(Renderer* R) {
+        static bool s_failed = false;
+        if (g_pgi.pEyeVis || s_failed || !R) { return; }
+        if (!g_pgi.sEyeVis) {
+            ShaderLoadDesc sd = {}; sd.mComp.pFileName = "pgieyevis.comp";
+            addShader(R, &sd, &g_pgi.sEyeVis);
+        }
+        if (g_pgi.sEyeVis) {
+            PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+            pd.mComputeDesc.pShaderProgram = g_pgi.sEyeVis;
+            addPipeline(R, &pd, &g_pgi.pEyeVis);
+        }
+        if (!g_pgi.pEyeVis) { s_failed = true; LOG::logline("!! [pgi] link gate: the EYEVIS pipeline FAILED - the gate is off"); }
+        else { LOG::logline("-- [pgi] link gate: EYEVIS pipeline built on its own (no voxel cache)"); }
+    }
+
     // PRE-beginCmd (pgiSchedule, every frame): place the window. It moves in steps, once the eye is an eighth of it off
     // centre, so a scroll clears a slab instead of a sliver every frame. A new space (a door to the next interior, the
     // first frame, the knob just turned on) clears it whole. Exteriors leave it alone; coming back in is a new space.
     void pgiVoxWindow(const float* fcbvR, bool newSpace) {
+        if (g_pgiLinkGate > 0.5f && !g_pgi.pEyeVis) { pgiEyeVisEnsure(g_live.pRenderer); }
         if (pgiVoxOn() && !g_pgi.voxReady && !g_pgi.voxFailed) { pgiVoxEnsure(g_live.pRenderer); }
         if (!g_pgi.voxReady || !pgiVoxOn() || g_dlExterior) { g_pgi.voxInit = false; g_pgi.ddgiInit = false; return; }
         // Each cascade centred on the eye, stepping once it is an eighth of its window off centre.
@@ -71721,8 +71932,21 @@ namespace ForgeRender {
     // EYEVIS (knob pgiEyeVis; pgi.comp.fsl PGI_EYEVIS): every frame, the cells of the coarse volume's window the camera sees ->
     // the volume's plane 18, which the receivers' lookup reads (skyamb.h.fsl pgiVolWindow, flag 8192). After the splat (the
     // volume rests SR), in the cache's record: SR -> UAV -> SR around one dispatch over the window.
+    // The same pass builds THE LINK GATE's per-cell keep masks (plane 19, knob pgiLinkGate) with or without the eye's rays: the gate
+    // must not depend on the camera ("static lightmap quality", user 2026-11-10), so it also runs with pgiEyeVis off and the voxel
+    // cache asleep (then from pgiFrameRecord directly).
     void pgiEyeVisRecord(const float* fcbvR) {
-        if (g_pgiEyeVis < 0.5f || !g_pgi.pEyeVis || !g_pgi.volLive || !g_pgi.volInSR || g_pgi.volVox <= 0.0f) { g_pgi.eyeVisLive = false; return; }
+        const bool eye  = g_pgiEyeVis > 0.5f && pgiVoxWanted();
+        const bool gate = g_pgiLinkGate > 0.5f && g_pgiLinksLive && !g_dlExterior;
+        if ((!eye && !gate) || !g_pgi.pEyeVis || !g_pgi.volLive || !g_pgi.volInSR || g_pgi.volVox <= 0.0f) {
+            if (g_pgiLinkGate > 0.5f) { ++g_pgiMaskSkips; }
+            g_pgi.eyeVisLive = false; g_pgiLinkMaskLive = false; return;
+        }
+        // Gate only (no eye rays): the masks follow the link table and the anchors, both slow - run one frame after each table
+        // build (pgiLinkEvery), not every frame (user 2026-11-10: "mostly static geometry with occasional doors"). Plane 19 keeps them.
+        const uint32_t every = (uint32_t)std::clamp(g_pgiLinkEvery, 1.0f, 64.0f);
+        if (!eye && g_pgiLinkMaskLive && (g_renderFrame % every) != (1u % every)) { return; }
+        if (gate) { ++g_pgiMaskRuns; }
         Cmd* cmd = g_live.pCmd;
         PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiEyeVisInst]);
         std::memset(P, 0, sizeof(PgiParams));
@@ -71733,7 +71957,8 @@ namespace ForgeRender {
         P->vox2   = pgiVoxLane2(0.0f);
         P->voxC   = pgiVoxCLane();
         P->voxC2  = pgiVoxCLane2();
-        P->place  = float4(std::max(0.0f, g_pgiEyeVisTol), 0.0f, 0.0f, 0.0f);
+        // y = the link gate's masks (plane 19) wanted, z = the probe grid (the link table's rows), w = the eye's rays (plane 18)
+        P->place  = float4(std::max(0.0f, g_pgiEyeVisTol), gate ? 1.0f : 0.0f, (float)kPgiG, eye ? 1.0f : 0.0f);
         TextureBarrier vb = {};
         vb.pTexture = g_pgi.vol;
         vb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; vb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -71743,7 +71968,8 @@ namespace ForgeRender {
         cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u);
         vb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; vb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
         cmdResourceBarrier(cmd, 0, nullptr, 1, &vb, 0, nullptr);
-        g_pgi.eyeVisLive = true;
+        g_pgi.eyeVisLive = eye;
+        g_pgiLinkMaskLive = gate;
     }
 
     // pgiFrameRecord: the clear if no face came, the hole measure every pgiVoxHoles frames, the DDGI probes, the stats to this
@@ -72007,9 +72233,12 @@ namespace ForgeRender {
     // its hits from the live light list every visit), so this is what "rare but should update quick" needs captures for.
     // A new space re-primes it: the whole list changing is not a hundred doors.
     void pgiVoxEventScan(const float* eye, bool newSpace) {
-        if (g_pgiVoxEventR <= 0.0f || !pgiVoxWanted() || newSpace) {
+        // pgiEventAlways (2026-11-11, user: "opening a door, letting light in, probes stay dark"): the scan and its re-shoots need
+        // no voxel cache — only the carve weight is the cache's — and with pgiEyeVis off the cache is off, so a door did nothing.
+        const bool on = g_pgiVoxEventR > 0.0f && (g_pgiEventAlways > 0.5f ? (g_pgi.ballMode && pgiIndoor()) : pgiVoxWanted());
+        if (!on || newSpace) {
             g_pgi.voxEvPrimed = false; g_pgi.voxEv.clear(); g_pgi.voxEvPrev.clear();
-            if (g_pgiVoxEventR <= 0.0f || !pgiVoxWanted()) { return; }
+            if (!on) { return; }
         }
         static std::unordered_map<uint64_t, uint64_t> s_cur;
         s_cur.clear();
@@ -72071,6 +72300,7 @@ namespace ForgeRender {
             const float dx = fcbvR[56] - g_pgi.spaceEye[0], dy = fcbvR[57] - g_pgi.spaceEye[1], dz = fcbvR[58] - g_pgi.spaceEye[2];
             newSpace = g_pgi.spaceSeen && (g_dlExterior != g_pgi.spaceExt
                                            || (!g_dlExterior && dx * dx + dy * dy + dz * dz > 2048.0f * 2048.0f));
+            if (g_pgiResetPend) { newSpace = g_pgi.spaceSeen; g_pgiResetPend = false; }   // the panel's RESET button
             g_pgi.spaceSeen = true;
             g_pgi.spaceExt  = g_dlExterior;
             g_pgi.spaceEye[0] = fcbvR[56]; g_pgi.spaceEye[1] = fcbvR[57]; g_pgi.spaceEye[2] = fcbvR[58];
@@ -72151,6 +72381,9 @@ namespace ForgeRender {
                 for (auto& nc : g_pgi.nearC) { nc.built = false; nc.fade = 0.0f; nc.owner = nc.from = nc.succ = -1; nc.slot = -1; }
                 g_pgi.nearBadN = g_pgi.nearBadAt = 0;
                 g_pgi.pool.clear();
+                // The balls' pattern restarts too: it counted dispatches since the host began, so a load a few frames
+                // longer shot the same room with a different pattern, and the greedy pool forked from its first probes.
+                if (g_pgiPlaceLag > 0.5f) { g_pgi.ballSeed = 0; }   // with the deterministic placement only: off = the baseline
                 g_pgi.densR = std::max(0.0f, g_pgiDensFrom);   // a new space starts sparse again
                 for (int& s : g_pgi.slotOwner) { s = -1; }
                 for (bool& c : g_pgi.slotClear) { c = true; }
@@ -72167,6 +72400,8 @@ namespace ForgeRender {
                 g_pgi.worldHiFaces = 0; g_pgi.worldHiNew = false;
                 // Readbacks still in flight were measured in the old space: their balls and verdicts go.
                 for (auto& n : g_pgi.ballN) { n = 0; }
+                g_pgi.ballQ.clear();
+                g_pgi.moveQ.clear();
                 for (auto& n : g_pgi.moveN) { n = false; }
             }
         }
@@ -72289,9 +72524,25 @@ namespace ForgeRender {
         }
         // NUDGE: the relight's verdicts. A report names the position it judged; one about a ball that has
         // moved since (or a slot with a new owner) matches no ball and is dropped.
-        if (g_pgi.ballMode && g_pgi.moveRb && g_pgi.moveRb->pCpuMappedAddress && g_pgi.moveN[g_readSlot % kFrameSlots]) {
-            g_pgi.moveN[g_readSlot % kFrameSlots] = false;
-            const float* r = (const float*)((const uint8_t*)g_pgi.moveRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiMoveLane);
+        // pgiPlaceLag: the verdicts too land at dispatch + lag (a nudge moved a probe a frame early or late, d220 2026-11-08).
+        const uint32_t moveLag = (uint32_t)std::max(0.0f, g_pgiPlaceLag);
+        const bool moveIn = g_pgi.ballMode && g_pgi.moveRb && g_pgi.moveRb->pCpuMappedAddress && g_pgi.moveN[g_readSlot % kFrameSlots];
+        if (moveLag > 0u && moveIn) {
+            const uint32_t s = g_readSlot % kFrameSlots;
+            const float* src = (const float*)((const uint8_t*)g_pgi.moveRb->pCpuMappedAddress + (uint64_t)s * kPgiMoveLane);
+            decltype(g_pgi.moveQ)::value_type L;
+            L.frame = g_pgi.moveFrame[s];
+            L.e.assign(src, src + kPgiMoveLane / sizeof(float));
+            g_pgi.moveN[s] = false;
+            g_pgi.moveQ.push_back(std::move(L));
+        }
+        decltype(g_pgi.moveQ)::value_type moveL;
+        const bool haveMoveQ = g_pgi.ballMode && moveLag > 0u && !g_pgi.moveQ.empty() && g_renderFrame - g_pgi.moveQ.front().frame >= moveLag;
+        if (haveMoveQ) { moveL = std::move(g_pgi.moveQ.front()); g_pgi.moveQ.pop_front(); }
+        if (haveMoveQ || (moveLag == 0u && moveIn)) {
+            if (!haveMoveQ) { g_pgi.moveN[g_readSlot % kFrameSlots] = false; }
+            const float* r = haveMoveQ ? moveL.e.data()
+                                       : (const float*)((const uint8_t*)g_pgi.moveRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiMoveLane);
             for (uint32_t k = 0; k < kPgiPoolSlots; ++k) {
                 const int bi = g_pgi.slotOwner[k];
                 if (bi < 0 || bi >= (int)g_pgi.pool.size()) { continue; }
@@ -72354,6 +72605,32 @@ namespace ForgeRender {
                 }
             }
         }
+        // COVERAGE (diag, pgiCover): the blame pass's mode 6 (pgi.comp.fsl) summed -> [pgi-cover] every ~2 s, with the time since
+        // the space began (a load, a cell change, the RESET button) for convergence.
+        if (g_pgiCover > 0.5f && g_pgi.blameRb && g_pgi.blameRb->pCpuMappedAddress && g_pgi.blameN[g_readSlot % kFrameSlots]) {
+            g_pgi.blameN[g_readSlot % kFrameSlots] = false;
+            const float* r = (const float*)((const uint8_t*)g_pgi.blameRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiBlameLane);
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            static uint32_t s_resets = ~0u;
+            static double s_t0 = 0.0, s_last = 0.0;
+            if (g_pgi.spaceResets != s_resets) { s_resets = g_pgi.spaceResets; s_t0 = now; s_last = 0.0; }
+            if (now - s_last >= 2.0) {
+                s_last = now;
+                double h = 0, hu = 0, hw = 0, ho = 0, a = 0, au = 0, aw = 0;
+                uint32_t done = 0;
+                for (uint32_t k = 0; k < kPgiN; ++k) {
+                    const float* e = r + 8u * k;
+                    h += e[0]; hu += e[1]; hw += e[2]; ho += e[3]; a += e[4]; au += e[5]; aw += e[6]; done += e[7] > 0.5f ? 1u : 0u;
+                }
+                uint32_t byT[6] = {}, nFine = 0;
+                for (const PgiBall& b : g_pgi.pool) { ++byT[std::min(b.type, 5u)]; nFine += b.fine ? 1u : 0u; }
+                LOG::logline(">> [pgi-cover] t %.1f s | pool %zu (camera %u, light %u, bounce %u, fine %u), complete %u | hits %.0f (+%.0f outside the window):"
+                             " uncovered (v<.5) %.1f%% weak (v<.9) %.1f%% | by area: uncovered %.1f%% weak %.1f%% | volume voxel %.0f u",
+                             now - s_t0, g_pgi.pool.size(), byT[1], byT[4], byT[5], nFine, done, h, ho,
+                             h > 0 ? 100.0 * hu / h : 0.0, h > 0 ? 100.0 * hw / h : 0.0,
+                             a > 0 ? 100.0 * au / a : 0.0, a > 0 ? 100.0 * aw / a : 0.0, (double)g_pgi.volVox);
+            }
+        }
         // BLAME (debug, pgiBlame): rank the probes lighting the crosshair's point (pgiblame.comp).
         if (g_pgi.blameRb && g_pgi.blameRb->pCpuMappedAddress && g_pgi.blameN[g_readSlot % kFrameSlots]) {
             g_pgi.blameN[g_readSlot % kFrameSlots] = false;
@@ -72386,15 +72663,130 @@ namespace ForgeRender {
                     const int bi = (k < kPgiN) ? g_pgi.slotOwner[k] : -1;
                     const PgiBall* b = (bi >= 0 && bi < (int)g_pgi.pool.size()) ? &g_pgi.pool[bi] : nullptr;
                     o += std::snprintf(line + o, sizeof(line) - (size_t)o,
-                                       " #%d slot %u %.0f%% w%.2f L%.3g V%.2f skyAll %.4f %s(%.0f,%.0f,%.0f) %s hits %u faces %02x%s;",
+                                       " #%d slot %u %.0f%% w%.2f L%.3g rgb %.2g/%.2g/%.2g V%.2f skyAll %.4f %s(%.0f,%.0f,%.0f) %s hits %u faces %02x%s;",
                                        t + 1, k, (sum > 0.0) ? 100.0 * (double)r[8u * k] / sum : 0.0,
-                                       (double)r[8u * k + 1u], (double)r[8u * k + 2u], (double)r[8u * k + 3u], (double)r[8u * k + 7u],
+                                       (double)r[8u * k + 1u], (double)r[8u * k + 2u],
+                                       (double)r[8u * k + 4u], (double)r[8u * k + 5u], (double)r[8u * k + 6u],   // the probe's irradiance colour (census lanes)
+                                       (double)r[8u * k + 3u], (double)r[8u * k + 7u],
                                        b ? "at " : "", b ? (double)b->p[0] : 0.0, b ? (double)b->p[1] : 0.0, b ? (double)b->p[2] : 0.0,
                                        b ? (b->type == 1u ? "camera" : b->type == 2u ? "sun" : b->type == 3u ? "zenith"
                                                 : b->type == 4u ? "light" : b->type == 5u ? "bounce" : "?") : "no ball",
                                        b ? b->hits : 0u, b ? (unsigned)b->faces : 0u, b && b->done ? " done" : "");
                 }
                 LOG::logline("%s", line);
+                // THE LOOKUP'S 8 CELLS (pgiBlamePush, screen point): what the receiver's blend actually reads (pgi.comp.fsl BLAME).
+                if (g_pgiBlamePush > 0.5f && g_pgiBlameAt[0] == 0.0f && g_pgiBlameAt[1] == 0.0f && g_pgiBlameAt[2] == 0.0f) {
+                    const float* cz = r + 8u * kPgiN;
+                    const char* pk[4] = { "eye pick off", "seen corners found", "seen corners found on pass 2", "NO corner seen" };
+                    const int pi = std::clamp((int)std::lround(cz[96 + 3]), 0, 3);
+                    {
+                        const float* oc = cz + 104;   // the surface's own cell (pgi.comp.fsl BLAME, L0 + 26 / 27)
+                        const int an = (int)std::lround(oc[3]) - 1;
+                        const int ab = (an >= 0 && an < (int)kPgiN) ? g_pgi.slotOwner[an] : -1;
+                        const PgiBall* ap = (ab >= 0 && ab < (int)g_pgi.pool.size()) ? &g_pgi.pool[ab] : nullptr;
+                        const uint32_t mk = (uint32_t)std::lround(oc[4]) | ((uint32_t)std::lround(oc[5]) << 14u);
+                        LOG::logline(">> [pgi-blame-own] surface's own cell (%.0f,%.0f,%.0f) blocked sides %02x (-x +x -y +y -z +z bits) normal z %.2f | its light rgb %.2g/%.2g/%.2g weight %.2f | anchor %d at (%.0f,%.0f,%.0f) rgb %.2g/%.2g/%.2g | keep mask %07x (%d of 27 neighbours kept)",
+                                     (double)oc[0], (double)oc[1], (double)oc[2], (unsigned)std::lround(oc[6]), (double)oc[7],
+                                     (double)oc[8], (double)oc[9], (double)oc[10], (double)oc[11], an,
+                                     ap ? (double)ap->p[0] : 0.0, ap ? (double)ap->p[1] : 0.0, ap ? (double)ap->p[2] : 0.0,
+                                     an >= 0 ? (double)r[8u * (uint32_t)an + 4u] : 0.0, an >= 0 ? (double)r[8u * (uint32_t)an + 5u] : 0.0,
+                                     an >= 0 ? (double)r[8u * (uint32_t)an + 6u] : 0.0, mk, (int)__popcnt(mk));
+                    }
+                    char cl[2600]; int co = std::snprintf(cl, sizeof(cl), ">> [pgi-blame-cells] pushed (%.0f,%.0f,%.0f) final (%.0f,%.0f,%.0f) %s | cell centre / seen / DC rgb / weight m / trilinear w / in window:",
+                                                         (double)cz[96], (double)cz[97], (double)cz[98], (double)cz[100], (double)cz[101], (double)cz[102], pk[pi]);
+                    for (uint32_t b = 0; b < 8u && co < (int)sizeof(cl) - 300; ++b) {
+                        const float* e = cz + 12u * b;
+                        const int an = (int)std::lround(e[10]) - 1;   // the cell's anchor probe slot (plane 19.z - 1), -1 = none
+                        const int ab = (an >= 0 && an < (int)kPgiN) ? g_pgi.slotOwner[an] : -1;
+                        const PgiBall* ap = (ab >= 0 && ab < (int)g_pgi.pool.size()) ? &g_pgi.pool[ab] : nullptr;
+                        co += std::snprintf(cl + co, sizeof(cl) - (size_t)co, " [%u] (%.0f,%.0f,%.0f) s%.2f rgb %.2g/%.2g/%.2g m%.2f w%.2f%s anchor %d%s(%.0f,%.0f,%.0f) rgb %.2g/%.2g/%.2g %s;",
+                                            b, (double)e[0], (double)e[1], (double)e[2], (double)e[3], (double)e[4], (double)e[5], (double)e[6],
+                                            (double)e[7], (double)e[8], e[9] > 0.5f ? "" : " OUT", an, ap ? " at " : " ",
+                                            ap ? (double)ap->p[0] : 0.0, ap ? (double)ap->p[1] : 0.0, ap ? (double)ap->p[2] : 0.0,
+                                            an >= 0 ? (double)r[8u * (uint32_t)an + 4u] : 0.0, an >= 0 ? (double)r[8u * (uint32_t)an + 5u] : 0.0,
+                                            an >= 0 ? (double)r[8u * (uint32_t)an + 6u] : 0.0, e[11] > 0.5f ? "KEPT" : "DROPPED");
+                    }
+                    LOG::logline("%s", cl);
+                }
+                // PROBE LINKS (pgiBlameLinks): two probes see each other both ways by their captured depth = one room; rooms by union-find.
+                if (g_pgiBlameLinks > 0.5f) {
+                    const float* lk = r + 8u * kPgiN + 4u * kPgiBlameCorners;
+                    auto sees = [&](uint32_t a, uint32_t b) -> bool {
+                        const uint32_t w = (uint32_t)lk[(uint64_t)a * 72u + b / 16u];
+                        return ((w >> (b % 16u)) & 1u) != 0u;
+                    };
+                    std::vector<int> par(kPgiN, -1);
+                    std::vector<bool> alive(kPgiN, false);
+                    for (uint32_t k = 1; k < kPgiN; ++k) {
+                        const int bi = g_pgi.slotOwner[k];
+                        alive[k] = bi >= 0 && bi < (int)g_pgi.pool.size();
+                        if (alive[k]) { par[k] = (int)k; }
+                    }
+                    auto root = [&](int a) -> int { while (par[a] != a) { par[a] = par[par[a]]; a = par[a]; } return a; };
+                    uint32_t both = 0, oneWay = 0;
+                    for (uint32_t a = 1; a < kPgiN; ++a) {
+                        if (!alive[a]) { continue; }
+                        for (uint32_t b = a + 1; b < kPgiN; ++b) {
+                            if (!alive[b]) { continue; }
+                            const bool ab = sees(a, b), ba = sees(b, a);
+                            if (ab && ba) { ++both; const int ra = root((int)a), rb = root((int)b); if (ra != rb) { par[ra] = rb; } }
+                            else if (ab || ba) { ++oneWay; }
+                        }
+                    }
+                    struct Room { int n = 0; float mn[3] = { 1e9f, 1e9f, 1e9f }, mx[3] = { -1e9f, -1e9f, -1e9f }; double rgb[3] = { 0, 0, 0 }; };
+                    std::vector<Room> rooms(kPgiN);
+                    for (uint32_t k = 1; k < kPgiN; ++k) {
+                        if (!alive[k]) { continue; }
+                        Room& rm = rooms[root((int)k)];
+                        const PgiBall& b = g_pgi.pool[g_pgi.slotOwner[k]];
+                        ++rm.n;
+                        for (int a = 0; a < 3; ++a) { rm.mn[a] = std::min(rm.mn[a], b.p[a]); rm.mx[a] = std::max(rm.mx[a], b.p[a]); rm.rgb[a] += r[8u * k + 4u + (uint32_t)a]; }
+                    }
+                    std::vector<std::pair<int, int>> ord;
+                    for (uint32_t k = 0; k < kPgiN; ++k) { if (rooms[k].n > 0) { ord.push_back({ rooms[k].n, (int)k }); } }
+                    std::sort(ord.begin(), ord.end(), [](auto& x, auto& y) { return x.first > y.first; });
+                    // the room of the probe nearest the blamed point
+                    const float* xp = r + 4;
+                    int nearK = -1; float nearD = 1e30f;
+                    for (uint32_t k = 1; k < kPgiN; ++k) {
+                        if (!alive[k]) { continue; }
+                        const PgiBall& b = g_pgi.pool[g_pgi.slotOwner[k]];
+                        const float dx = b.p[0] - xp[0], dy = b.p[1] - xp[1], dz = b.p[2] - xp[2], d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < nearD) { nearD = d2; nearK = (int)k; }
+                    }
+                    const int nearRoot = nearK >= 0 ? root(nearK) : -1;
+                    char ll[2400]; int lo = std::snprintf(ll, sizeof(ll), ">> [pgi-links] %d probes, %u links both ways, %u one way only, %d rooms | room: probes / box min..max / mean DC rgb:",
+                                                         (int)std::count(alive.begin(), alive.end(), true), both, oneWay, (int)ord.size());
+                    int shown = 0;
+                    for (auto& o2 : ord) {
+                        if (lo > (int)sizeof(ll) - 220) { break; }
+                        if (shown >= 12 && o2.second != nearRoot) { continue; }
+                        const Room& rm = rooms[o2.second];
+                        lo += std::snprintf(ll + lo, sizeof(ll) - (size_t)lo, " {%s%d (%.0f,%.0f,%.0f)..(%.0f,%.0f,%.0f) rgb %.2g/%.2g/%.2g}",
+                                            o2.second == nearRoot ? "BLAMED POINT'S ROOM " : "", rm.n, rm.mn[0], rm.mn[1], rm.mn[2], rm.mx[0], rm.mx[1], rm.mx[2],
+                                            rm.rgb[0] / rm.n, rm.rgb[1] / rm.n, rm.rgb[2] / rm.n);
+                        ++shown;
+                    }
+                    LOG::logline("%s", ll);
+                    // every live probe and every pair with a link either way, for offline study (hdrdump\pgi_links.csv, overwritten)
+                    if (FILE* lf = std::fopen("hdrdump\\pgi_links.csv", "w")) {
+                        for (uint32_t k = 1; k < kPgiN; ++k) {
+                            if (!alive[k]) { continue; }
+                            const PgiBall& b = g_pgi.pool[g_pgi.slotOwner[k]];
+                            std::fprintf(lf, "P,%u,%.1f,%.1f,%.1f,%.5g,%.5g,%.5g,%d,%u\n", k, b.p[0], b.p[1], b.p[2],
+                                         r[8u * k + 4u], r[8u * k + 5u], r[8u * k + 6u], (int)b.type, (unsigned)b.faces);
+                        }
+                        for (uint32_t a = 1; a < kPgiN; ++a) {
+                            if (!alive[a]) { continue; }
+                            for (uint32_t b = a + 1; b < kPgiN; ++b) {
+                                if (!alive[b]) { continue; }
+                                const bool ab = sees(a, b), ba = sees(b, a);
+                                if (ab || ba) { std::fprintf(lf, "L,%u,%u,%d,%d\n", a, b, ab ? 1 : 0, ba ? 1 : 0); }
+                            }
+                        }
+                        std::fclose(lf);
+                    }
+                }
                 // COLOUR CENSUS (lightDebugColor): the probes whose irradiance is mostly GREEN (or the knob pgiCensusHue picks:
                 // 0 red, 1 green, 2 blue), brightest first: where the light of the debug-coloured lamps went.
                 {
@@ -72428,10 +72820,33 @@ namespace ForgeRender {
         } else if (g_pgiBlame <= 0.5f) {
             for (int& t : g_pgi.blameTop) { t = -1; }
         }
-        if (g_pgi.ballRb && g_pgi.ballRb->pCpuMappedAddress && g_pgi.ballN[g_readSlot % kFrameSlots]) {
-            const uint32_t nb = std::min(g_pgi.ballN[g_readSlot % kFrameSlots], kPgiBallMax);
-            g_pgi.ballN[g_readSlot % kFrameSlots] = 0;
-            const float* r = (const float*)((const uint8_t*)g_pgi.ballRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiBallLane);
+        // PLACE LAG (knob pgiPlaceLag): a drained lane is copied out and waits for its landing frame, dispatch + lag.
+        const uint32_t placeLag = (uint32_t)std::max(0.0f, g_pgiPlaceLag);
+        const bool laneIn = g_pgi.ballRb && g_pgi.ballRb->pCpuMappedAddress && g_pgi.ballN[g_readSlot % kFrameSlots];
+        if (placeLag > 0u && laneIn) {
+            const uint32_t s = g_readSlot % kFrameSlots;
+            decltype(g_pgi.ballQ)::value_type L;
+            L.frame = g_pgi.ballFrame[s]; L.F = g_pgi.ballF[s]; L.bits = g_pgi.ballBits[s];
+            L.n = std::min(g_pgi.ballN[s], kPgiBallMax);
+            const float* src = (const float*)((const uint8_t*)g_pgi.ballRb->pCpuMappedAddress + (uint64_t)s * kPgiBallLane);
+            L.e.assign(src, src + (size_t)L.n * 8u);
+            g_pgi.ballN[s] = 0;
+            g_pgi.ballQ.push_back(std::move(L));
+        }
+        decltype(g_pgi.ballQ)::value_type laneQ;
+        const bool haveQ = placeLag > 0u && !g_pgi.ballQ.empty() && g_renderFrame - g_pgi.ballQ.front().frame >= placeLag;
+        if (haveQ) { laneQ = std::move(g_pgi.ballQ.front()); g_pgi.ballQ.pop_front(); }
+        if (haveQ || (placeLag == 0u && laneIn)) {
+            const uint32_t s = g_readSlot % kFrameSlots;
+            const uint32_t nb = haveQ ? laneQ.n : std::min(g_pgi.ballN[s], kPgiBallMax);
+            if (!haveQ) { g_pgi.ballN[s] = 0; }
+            const float* r = haveQ ? laneQ.e.data()
+                                   : (const float*)((const uint8_t*)g_pgi.ballRb->pCpuMappedAddress + (uint64_t)s * kPgiBallLane);
+            // PLACE TRACE (knob pgiPlaceTrace, diag): this lane's dispatch number and inputs, and the counters before it lands.
+            const uint32_t trF = haveQ ? laneQ.F : g_pgi.ballF[s], trBits = haveQ ? laneQ.bits : g_pgi.ballBits[s];
+            const uint32_t trLag = g_renderFrame - (haveQ ? laneQ.frame : g_pgi.ballFrame[s]);
+            const bool trOn = trF > 0u && (float)trF <= g_pgiPlaceTrace;
+            const uint32_t trIn0 = g_pgi.ballIn, trMg0 = g_pgi.ballMerged, trFull0 = g_pgi.ballFull;
             const double now = hostNowMs() * 1.0e-3;
             const float ez = g_pgi.eyeZ;
             constexpr float kCell = 256.0f;
@@ -72562,9 +72977,17 @@ namespace ForgeRender {
                     if (s_blindLogged < 40u && g_pgi.pool.size() >= (size_t)g_pgiBlindLog) {   // the knob = from this pool size (past the fill)
                         ++s_blindLogged;
                         const PgiBall& q = g_pgi.pool[nearK];
-                        LOG::logline(">> [pgi-blind] type %u ball (%.0f,%.0f,%.0f) n (%.2f,%.2f,%.2f) eye %.0f u | GPU seen slot %d owner %d | nearest probe #%d (%.0f,%.0f,%.0f) at %.0f u, slot %d faces %02x nudges %u rej %d type %u",
+                        double sd = -1.0;
+                        if (seenK >= 0 && seenK < (int)g_pgi.pool.size()) {
+                            const PgiBall& s = g_pgi.pool[seenK];
+                            sd = std::sqrt((double)((s.p[0] - e0[0]) * (s.p[0] - e0[0]) + (s.p[1] - e0[1]) * (s.p[1] - e0[1]) + (s.p[2] - e0[2]) * (s.p[2] - e0[2])));
+                        }
+                        LOG::logline(">> [pgi-blind] rad %.0f, seen probe at %.0f u, pool %zu | type %u ball (%.0f,%.0f,%.0f) n (%.2f,%.2f,%.2f) eye %.0f u | GPU seen slot %d owner %d | nearest probe",
+                                     (double)rad, sd, g_pgi.pool.size(),
                                      type, (double)e0[0], (double)e0[1], (double)e0[2], (double)e0[4], (double)e0[5], (double)e0[6], (double)d,
-                                     seenSlot, seenK, nearK, (double)q.p[0], (double)q.p[1], (double)q.p[2], (double)std::sqrt(near2),
+                                     seenSlot, seenK);
+                        LOG::logline(">> [pgi-blind]   nearest probe #%d (%.0f,%.0f,%.0f) at %.0f u, slot %d faces %02x nudges %u rej %d type %u",
+                                     nearK, (double)q.p[0], (double)q.p[1], (double)q.p[2], (double)std::sqrt(near2),
                                      q.slot, (unsigned)q.faces, (unsigned)q.nudges, q.rej ? 1 : 0, q.type);
                     }
                 }
@@ -72592,6 +73015,26 @@ namespace ForgeRender {
                 }
                 g_pgi.ballEvicted += (uint32_t)(g_pgi.pool.size() - cap);
                 g_pgi.pool.resize(cap);
+            }
+            if (trOn) {
+                // Balls that came back per type (camera 1, light 4, bounce 5), what they did, the pool after, and a hash of
+                // the pool (positions to 1 u, in order): two runs agree up to the first dispatch whose line differs.
+                uint32_t nT[6] = {};
+                for (uint32_t i = 0; i < nb; ++i) {
+                    const uint32_t ty = (uint32_t)(r[i * 8u + 3u] + 0.5f);
+                    if (ty < 6u && r[i * 8u] == r[i * 8u]) { ++nT[ty]; }
+                }
+                uint32_t pT[6] = {};
+                uint64_t h = 1469598103934665603ull;
+                for (const PgiBall& b : g_pgi.pool) {
+                    pT[std::min(b.type, 5u)]++;
+                    for (int c = 0; c < 3; ++c) { h = (h ^ (uint64_t)(int64_t)std::lround(b.p[c])) * 1099511628211ull; }
+                }
+                uint32_t full = 0;
+                for (const PgiBall& b : g_pgi.pool) { full += ((b.faces & 63u) == 63u) ? 1u : 0u; }
+                LOG::logline(">> [pgi-place] d%u lag %u | shadow slots %08x | balls cam %u light %u bounce %u | joined %u merged %u full %u | pool cam %u light %u bounce %u, captured %u | densR %.0f | hash %016llx",
+                             trF, trLag, trBits, nT[1], nT[4], nT[5], g_pgi.ballIn - trIn0, g_pgi.ballMerged - trMg0, g_pgi.ballFull - trFull0,
+                             pT[1], pT[4], pT[5], full, (double)g_pgi.densR, (unsigned long long)h);
             }
         }
         // FINE CASCADE RETIRE (every frame, the readback or not): a fine probe farther than 1.5 x pgiFineReach
@@ -73468,6 +73911,15 @@ namespace ForgeRender {
             Buffer* vb = m.inArena ? g_live.pArenaVB : m.vb;
             Buffer* ib = m.inArena ? g_live.pArenaIB : m.ib;
             if (!vb || !ib) { continue; }
+            // CLUTTER STAYS OUT (knob pgiWallMinR, world units; 0 = everything, as before): a barrel or a crate is smaller than a GI
+            // voxel and blocked the corner mask's lines to the voxel centres (the keep's storeroom, 2026-11-11: no centre reached,
+            // the lookup fell back to the plain blend and leaked). Doors (radius > 64) stay in.
+            if (g_pgiWallMinR > 0.0f) {
+                const float* w = it.world;
+                const float s2 = std::max({ w[0] * w[0] + w[1] * w[1] + w[2] * w[2], w[4] * w[4] + w[5] * w[5] + w[6] * w[6],
+                                            w[8] * w[8] + w[9] * w[9] + w[10] * w[10] });
+                if (m.localRadius * std::sqrt(s2) < g_pgiWallMinR) { continue; }
+            }
             std::memcpy(wd + (size_t)n * 16u, it.world, 64);
             id[n] = n;
             ++n;
@@ -73542,6 +73994,39 @@ namespace ForgeRender {
         tb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
         tb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
         cmdResourceBarrier(cmd, 0, nullptr, 1, &tb, 0, nullptr);
+        // THE DIRECTIONAL DISTANCES (knob pgiWallClamp): from the map just built, once per build.
+        g_pgi.wallDistLive = false;
+        if (g_pgi.pWallDist && g_pgi.wallDist) {
+            TextureBarrier db = {};
+            db.pTexture = g_pgi.wallDist;
+            db.mCurrentState = g_pgi.wallDistInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+            db.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            cmdResourceBarrier(cmd, 0, nullptr, 1, &db, 0, nullptr);
+            cmdBindPipeline(cmd, g_pgi.pWallDist);
+            cmdBindDescriptorSet(cmd, 4, g_pgi.set);
+            cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
+            // THE CORNER MASK's spread (knob pgiWallSpread, 1 = on): A then B, the result back in the mask's own layers. A UAV
+            // barrier between: each pass reads what the one before wrote.
+            if (g_pgiWallSpread > 0.5f && g_pgi.pWallDil[0] && g_pgi.pWallDil[1]) {
+                // The knob counts ROUNDS (A + B = two steps each): 1 = two steps, as first shipped; 3 = six steps (a voxel and a half).
+                const int steps = 2 * std::clamp((int)(g_pgiWallSpread + 0.5f), 1, 8);
+                for (int k = 0; k < steps; ++k) {
+                    TextureBarrier ub = {};
+                    ub.pTexture = g_pgi.wallDist;
+                    ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(cmd, 0, nullptr, 1, &ub, 0, nullptr);
+                    cmdBindPipeline(cmd, g_pgi.pWallDil[k & 1]);
+                    cmdBindDescriptorSet(cmd, 4, g_pgi.set);
+                    cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
+                }
+            }
+            db.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+            db.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+            cmdResourceBarrier(cmd, 0, nullptr, 1, &db, 0, nullptr);
+            g_pgi.wallDistInSR = true;
+            g_pgi.wallDistLive = true;
+        }
         cmdEndDebugMarker(cmd);
         g_pgi.wallInSR = true;
         g_pgi.wallLive = true;
@@ -73835,6 +74320,19 @@ namespace ForgeRender {
             tb.mCurrentState = g_pgi.shInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
             tb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
             if (g_pgi.shInSR) { cmdResourceBarrier(cmd, 0, nullptr, 1, &tb, 0, nullptr); }
+            // BOUNCE FROM THE FIELD (knob pgiBounceVol; pgi.comp.fsl pgiBounceVolAt): the hits read last frame's volume, a UAV
+            // until this frame's splat (below, same record, no exit between) writes it and hands it back to the receivers as SR.
+            if (g_pgiBounceVol > 0.5f && g_pgiBounce > 0.5f && g_pgi.ballMode && g_pgi.pSplat && g_pgi.volInit && g_pgi.volVox > 0.0f) {
+                P->vol  = float4((float)g_pgi.volO[0], (float)g_pgi.volO[1], (float)g_pgi.volO[2], g_pgi.volVox);
+                P->vol3 = float4(0.0f, (float)kPgiVX, (float)kPgiVZ, 1.0f);
+                if (g_pgi.volInSR) {
+                    TextureBarrier vb = {};
+                    vb.pTexture = g_pgi.vol;
+                    vb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; vb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(cmd, 0, nullptr, 1, &vb, 0, nullptr);
+                    g_pgi.volInSR = false;
+                }
+            }
             cmdBindPipeline(cmd, g_pgi.pRelight);
             cmdBindDescriptorSet(cmd, 2, g_pgi.set);
             cmdDispatch(cmd, kPgiN, 1, 1);
@@ -73848,6 +74346,7 @@ namespace ForgeRender {
                 mb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; mb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                 cmdResourceBarrier(cmd, 1, &mb, 0, nullptr, 0, nullptr);
                 g_pgi.moveN[g_live.recSlot % kFrameSlots] = true;
+                g_pgi.moveFrame[g_live.recSlot % kFrameSlots] = g_renderFrame;
             }
             // LIT PEEK (debug, pgiDebug 8|64): the two peeked probes' full-resolution captures relit
             // with the relight's own terms, into the peek atlas's rows 2-3 (pgiview.frag shows them).
@@ -74154,7 +74653,21 @@ namespace ForgeRender {
                                     std::max(0.0f, g_pgiRepel));   // SPLAT: visibility slack, uncaptured faces' reach, dark-repels-lit exponent
                 // xy = BLAME's screen point; w = the holes' reach multiple while the ramp runs (pgi.comp.fsl PGI_SPLAT)
                 const float holeK = (g_pgiDensHole > 0.5f) ? pgiPoolR0() / std::max(1.0f, pgiKernelR0()) : 0.0f;
+                // place.z stays 0 here: it is the SPLAT's first plane (0 = coarse). BLAME's push flag rode on it once and moved the
+                // coarse splat into the fine cascade's planes, darkening the whole frame (2026-11-10); it lives in capPos.w now.
                 Q->place  = float4(std::clamp(g_pgiBlameU, 0.0f, 1.0f), std::clamp(g_pgiBlameV, 0.0f, 1.0f), 0.0f, (holeK > 1.001f) ? holeK : 0.0f);
+                if (g_pgiBlameAt[0] != 0.0f || g_pgiBlameAt[1] != 0.0f || g_pgiBlameAt[2] != 0.0f) { Q->capPos = float4(g_pgiBlameAt[0], g_pgiBlameAt[1], g_pgiBlameAt[2], 1.0f); }   // BLAME a world point (pgi.comp.fsl)
+                else if (g_pgiLinkGate > 0.5f && g_pgiBlame > 0.5f && g_pgiBlamePush > 0.5f) { Q->capPos.w = 5.0f; }   // the push's cells + the gate's table
+                else if (g_pgiBlameLinks > 0.5f || (g_pgiLinkGate > 0.5f && g_pgiBlame > 0.5f)) { Q->capPos.w = 3.0f; }   // BLAME the probe links (pgi.comp.fsl)
+                else if (g_pgiLinkGate > 0.5f) { Q->capPos.w = 4.0f; }   // the links only (the gate's table; the SPLAT also keeps each cell's anchor at >= 3)
+                else if (g_pgiBlamePush > 0.5f) { Q->capPos.w = 2.0f; }   // BLAME the screen point's pushed lookup (pgi.comp.fsl)
+                if (Q->capPos.w > 2.5f && g_pgiLinkSplat > 0.5f && g_pgiLinksLive) { Q->capPos.x = 1.0f; }   // SPLAT: the link filter (capPos.xyz free in modes >= 3)
+                if (g_pgiCover > 0.5f) { Q->capPos = float4(0.0f, 0.0f, 0.0f, 6.0f); }   // COVERAGE (diag): replaces blame and the gate's table
+                // THE WALL MAP in the splat's visibility (knob pgiWallSplat): only while the map was built over THIS window
+                if (g_pgiWallSplat > 0.5f && !g_dlExterior && g_pgi.wallLive && g_pgi.wallInSR && g_pgi.wallVox == g_pgi.volVox
+                    && g_pgi.wallO[0] == g_pgi.volO[0] && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2]) {
+                    Q->terrain.x = 1.0f;   // pgi.comp.fsl pgiSplatWeight (terrain is free in the splat; capPos.xyz carries blame's point)
+                }
                 // SPLAT: the darkening rate (place.z is the plane: 9 = fine). NOT while the density ramp still runs (knob
                 // pgiVolDarkRamp): its sparse early probes light what the dense pool will not, and at .15 the keep's start-up
                 // leak took ~15 s to clear (user 2026-11-04: "settles to pitch black but it is late"). Slow darkening is for
@@ -74163,6 +74676,18 @@ namespace ForgeRender {
                 Q->emis.y = (!g_dlExterior && g_pgiVolDark < 0.999f && !rampRuns) ? std::clamp(g_pgiVolDark, 0.01f, 1.0f) : 0.0f;
                 Q->emis.z = (!g_dlExterior && g_pgiSplatNear > 0.5f) ? 1.0f : 0.0f;   // SPLAT: sight reads the near distance
                 Q->ballsMisc = float4(std::clamp(g_pgiVisRank, 1.0f, 8.0f), std::max(0.1f, g_pgiVisRK), std::max(0.0f, g_pgiVisRVox), 0.0f);   // VISLIST's kernel
+                // REPEL BY SIGHT (knob pgiRepelVis): ballsMisc.w = 1 + the seen probes' exponent, and the cache's lanes to march it.
+                const bool repelVis = g_pgiRepelVis > 0.5f && g_pgiRepel > 0.0f && !g_dlExterior && pgiVoxWanted();
+                if (repelVis) {
+                    Q->ballsMisc.w = 1.0f + std::max(0.0f, g_pgiRepelSeenK);
+                    Q->vox  = pgiVoxLane();
+                    Q->vox2 = pgiVoxLane2(0.0f);
+                    Q->vox2.w = std::max(0.0f, g_pgiRepelVisTol);   // the march's slack, volume voxels
+                    Q->voxC = pgiVoxCLane();
+                    Q->voxC2 = pgiVoxCLane2();
+                    pgiVoxState(false);
+                    pgiVoxUavBarrier();   // this frame's face splats land before the march reads them
+                }
                 std::memcpy(fbw(g_pgi.cbv[4]), &qs, sizeof(PgiParams));
                 // PER-POINT VISIBILITY: the voxels' probe lists, on the splat's cadence. BEFORE the splat: it reads the tags the splat writes.
                 g_pgi.visLive = false;
@@ -74209,6 +74734,7 @@ namespace ForgeRender {
                     fs.vol2  = float4(kk * std::max(8.0f, g_pgiFineR0), 0.0f, fw.init ? (float)period : 1.0f, fw.init ? va : 1.0f);
                     fs.vol3.x = fw.init ? (float)fw.phase : 0.0f;
                     fs.place = float4(0.0f, 0.0f, 9.0f, 0.0f);   // the fine window's first plane
+                    fs.terrain.x = 0.0f;                          // the wall map covers the coarse window only
                     std::memcpy(fbw(g_pgi.cbv[kPgiFineSplatInst]), &fs, sizeof(PgiParams));
                     cmdBindDescriptorSet(cmd, kPgiFineSplatInst, g_pgi.set);
                     cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u);
@@ -74217,7 +74743,7 @@ namespace ForgeRender {
                     fw.init = fw.live = false;
                 }
                 // BLAME (debug, pgiBlame): the same parameters, scored at the crosshair's point.
-                if (g_pgiBlame > 0.5f && g_pgi.pBlame && g_pgi.blameBuf && g_pgi.blameRb) {
+                if ((g_pgiBlame > 0.5f || g_pgiCover > 0.5f) && g_pgi.pBlame && g_pgi.blameBuf && g_pgi.blameRb) {
                     cmdBindPipeline(cmd, g_pgi.pBlame);
                     cmdBindDescriptorSet(cmd, 4, g_pgi.set);
                     cmdDispatch(cmd, (kPgiN + 63u) / 64u, 1, 1);
@@ -74230,6 +74756,19 @@ namespace ForgeRender {
                     lb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; lb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                     cmdResourceBarrier(cmd, 1, &lb, 0, nullptr, 0, nullptr);
                     g_pgi.blameN[g_live.recSlot % kFrameSlots] = true;
+                    if (g_pgiLinkGate > 0.5f) { g_pgiLinksLive = true; }
+                } else if (g_pgiLinkGate > 0.5f && g_pgi.pBlame && g_pgi.blameBuf
+                           && (!g_pgiLinksLive || (g_renderFrame % (uint32_t)std::clamp(g_pgiLinkEvery, 1.0f, 64.0f)) == 0u)) {
+                    // THE LINK GATE's table (pgiLinkGate): the blame pass in its links-only mode (capPos.w = 4), no readback. EYEVIS reads it
+                    // later this frame (its cells' keep masks): a UAV barrier between.
+                    cmdBindPipeline(cmd, g_pgi.pBlame);
+                    cmdBindDescriptorSet(cmd, 4, g_pgi.set);
+                    cmdDispatch(cmd, (kPgiN + 63u) / 64u, 1, 1);
+                    BufferBarrier lb = {};
+                    lb.pBuffer = g_pgi.blameBuf; lb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; lb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(cmd, 1, &lb, 0, nullptr, 0, nullptr);
+                    g_pgiLinksLive = true;
+                    ++g_pgiLinkBuilds;
                 }
                 vb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; vb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &vb, 0, nullptr);
@@ -74297,12 +74836,16 @@ namespace ForgeRender {
         g_pgi.ballsOn = false;
         g_pgi.ballN[g_live.recSlot % kFrameSlots] = 0;
         if ((((int)g_pgiDebug & 32) || g_pgi.ballMode) && !g_live.firstFrame) {
-            const uint32_t nCam = (uint32_t)std::clamp(g_pgiBallsCam, 0.0f, (float)kPgiBallMax);
+            const uint32_t nCam = (uint32_t)std::clamp(g_dlExterior ? g_pgiBallsCam : g_pgiBallsCamIn, 0.0f, (float)kPgiBallMax);
             // Indoors no sun balls: there is no sun map, and the zenith fallback reads the exterior's.
             const uint32_t nSun = g_dlExterior ? std::min((uint32_t)std::max(0.0f, g_pgiBallsSun), kPgiBallMax - nCam) : 0u;
             // Indoors (I1): LIGHT balls from the shadow slots' cubes, BOUNCE balls from finished probes.
             const uint32_t nLight  = g_dlExterior ? 0u : std::min((uint32_t)std::max(0.0f, g_pgiBallsLight), kPgiBallMax - nCam - nSun);
-            const uint32_t nBounce = g_dlExterior ? 0u : std::min((uint32_t)std::max(0.0f, g_pgiBallsBounce), kPgiBallMax - nCam - nSun - nLight);
+            // LIGHT FIRST (knob pgiBounceHold, test; 2026-11-08): no bounce balls while the density ramp runs. The hallway's pool forked
+            // at ~78 probes on frame timing: in one branch bounce balls claimed the room first and later light balls were refused
+            // (sight merge), ~60 fewer light / ~50 more bounce, a hot pillar and ceiling (the "bright mode").
+            const bool bounceHeld = g_pgiBounceHold > 0.5f && g_pgi.densR > g_pgiPoolR0In;
+            const uint32_t nBounce = (g_dlExterior || bounceHeld) ? 0u : std::min((uint32_t)std::max(0.0f, g_pgiBallsBounce), kPgiBallMax - nCam - nSun - nLight);
             PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[3]);
             std::memset(P, 0, sizeof(PgiParams));
             P->emis = pgiEmisLane();   // P2: the capture's checkerboard + the relight's emission gain
@@ -74346,11 +74889,25 @@ namespace ForgeRender {
             // radius that sees it (the splat's visibility slack).
             const bool sight = !g_dlExterior && g_pgiSight > 0.5f;
             P->vol2    = float4(pgiPoolR0(), pgiPoolRk(), sight ? 1.0f : 0.0f, 0.0f);
-            P->capMisc = float4(std::max(0.0f, g_pgiSlackK), std::max(0.0f, g_pgiSlackC), g_pgiSightNbr > 0.5f ? 1.0f : 0.0f, 0.0f);
+            // w (knob pgiSeenRej): rejected probes neither see for the merge nor shoot bounce balls; they read the SH's rejected
+            // flag (plane 6 .w, the splat's test), so the SH goes back to UAV around this dispatch.
+            const bool seenRej = g_pgiSeenRej > 0.5f && g_pgi.sh;
+            P->capMisc = float4(std::max(0.0f, g_pgiSlackK), std::max(0.0f, g_pgiSlackC), g_pgiSightNbr > 0.5f ? 1.0f : 0.0f, seenRej ? 1.0f : 0.0f);
             const uint32_t nAll = nCam + nSun + nLight + nBounce;
+            const bool shFlip = seenRej && g_pgi.shInSR;
+            if (shFlip) {
+                TextureBarrier sb = {};
+                sb.pTexture = g_pgi.sh; sb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; sb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                cmdResourceBarrier(cmd, 0, nullptr, 1, &sb, 0, nullptr);
+            }
             cmdBindPipeline(cmd, g_pgi.pBalls);
             cmdBindDescriptorSet(cmd, 3, g_pgi.set);
             cmdDispatch(cmd, (nAll + 63u) / 64u, 1, 1);
+            if (shFlip) {
+                TextureBarrier sb = {};
+                sb.pTexture = g_pgi.sh; sb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; sb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                cmdResourceBarrier(cmd, 0, nullptr, 1, &sb, 0, nullptr);
+            }
             BufferBarrier bb = {};
             bb.pBuffer = g_pgi.ballBuf; bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_COPY_SOURCE;
             cmdResourceBarrier(cmd, 1, &bb, 0, nullptr, 0, nullptr);
@@ -74360,10 +74917,14 @@ namespace ForgeRender {
             cmdResourceBarrier(cmd, 1, &bb, 0, nullptr, 0, nullptr);
             g_pgi.ballsOn = true;
             g_pgi.ballN[g_live.recSlot % kFrameSlots] = nAll;
+            g_pgi.ballF[g_live.recSlot % kFrameSlots] = g_pgi.ballSeed;
+            g_pgi.ballFrame[g_live.recSlot % kFrameSlots] = g_renderFrame;
+            g_pgi.ballBits[g_live.recSlot % kFrameSlots] = g_dlExterior ? 0u : g_pgiShadowBits;
         }
         cmdEndDebugMarker(cmd);
         pgiWallRecord(fcbvR);
         pgiVoxFrameRecord(fcbvR);   // the voxel cache (knob pgiDdgi): clear, hole measure, stats, readable for its view
+        if (!pgiVoxWanted()) { pgiEyeVisRecord(fcbvR); }   // the link gate's masks without the cache (pgiEyeVis off)
         gpuPhaseEndG(kGpuPhasePgi);
         pgiGbufState(((int)g_pgiDebug & (4 | 64)) != 0);
         pgiPeekState(((int)g_pgiDebug & 8) != 0);
@@ -74402,6 +74963,8 @@ namespace ForgeRender {
                              g_pgi.volFits, g_pgi.volO[0], g_pgi.volO[1], g_pgi.volO[2],
                              g_pgi.fineWin.live ? "live" : "off", (double)g_pgi.fineWin.vox,
                              g_pgi.fineWin.o[0], g_pgi.fineWin.o[1], g_pgi.fineWin.o[2]);
+                LOG::logline(">> [pgi] INTERIOR moved parts (cumulative, pgiEventAlways %.0f): changed grid cells %u, re-shot faces %u, pending events %zu",
+                             (double)g_pgiEventAlways, g_pgi.voxEvCells, g_pgi.voxEvShots, g_pgi.voxEv.size());
                 LOG::logline(">> [pgi] INTERIOR joins (cumulative): a probe in reach but sight refused / none in reach — camera %u/%u, light %u/%u, bounce %u/%u",
                              g_pgi.joinBlind[1], g_pgi.joinOpen[1], g_pgi.joinBlind[4], g_pgi.joinOpen[4], g_pgi.joinBlind[5], g_pgi.joinOpen[5]);
                 // THE VOXEL SURFACE CACHE (knob pgiDdgi): occupancy (cumulative became - cleared, exact), splats since the last
@@ -74606,12 +75169,31 @@ namespace ForgeRender {
         if (on && g_pgiSeverMW > (g_dlExterior ? 1.5f : 0.5f)) { mp[kPgiFloat + 7] += 2.0f; }
         if (on && !g_dlExterior && g_pgiFogField > 0.5f) { mp[kPgiFloat + 7] += 4.0f; }
         if (on && !g_dlExterior && g_pgiBackSnap > 0.5f) { mp[kPgiFloat + 7] += 8.0f; }
-        if (on && !g_dlExterior && g_pgiDirGate > 0.5f) { mp[kPgiFloat + 7] += 256.0f; }
+        if (on && !g_dlExterior && g_pgiBackSnap > 0.5f && g_pgiBackSnapSoft > 0.5f) { mp[kPgiFloat + 7] += 524288.0f; }   // skyamb.h.fsl: the soft snap
+        // skyamb.h.fsl pgiWallCorners: only while the map is built over THIS window (it rebuilds the frame the window moves)
+        if (on && !g_dlExterior && g_pgiWallVis > 0.5f && g_pgi.wallLive && g_pgi.wallInSR && g_pgi.wallVox == g_pgi.volVox
+            && g_pgi.wallO[0] == g_pgi.volO[0] && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2]) {
+            mp[kPgiFloat + 7] += 1048576.0f;
+        }
+        // skyamb.h.fsl WALL CLAMP: the directional distances of the map built over THIS window
+        if (on && !g_dlExterior && g_pgiWallClamp > 0.5f && g_pgi.wallLive && g_pgi.wallDistLive && g_pgi.wallDistInSR
+            && g_pgi.wallVox == g_pgi.volVox && g_pgi.wallO[0] == g_pgi.volO[0] && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2]) {
+            // 1 = every axis, 2 = the vertical axis only, 3 = vertical + the side axes on floors and ceilings
+            mp[kPgiFloat + 7] += (g_pgiWallClamp > 5.5f) ? (4194304.0f + 8388608.0f)   // 6 = debug view of 5's decisions
+                               : (g_pgiWallClamp > 4.5f) ? 4194304.0f                  // 5 = the corner mask (exact per-corner exclusion)
+                               : (g_pgiWallClamp > 3.5f) ? (2097152.0f + 8388608.0f)   // 4 = debug view of 3's decisions
+                               : (g_pgiWallClamp > 2.5f) ? (2097152.0f + 4194304.0f + 8388608.0f)
+                               : (g_pgiWallClamp > 1.5f) ? (2097152.0f + 4194304.0f) : 2097152.0f;
+        }
+        if (on && !g_dlExterior && g_pgiDirGate > 0.5f) { mp[kPgiFloat + 7] += (g_pgiDirGate > 1.5f) ? (256.0f + 65536.0f) : 256.0f; }   // 2 = judged at the surface's voxel
         if (on && !g_dlExterior && g_pgiFloorView > 0.5f) { mp[kPgiFloat + 7] += 512.0f; }
         if (on && !g_dlExterior && g_pgiNoDown > 0.5f) { mp[kPgiFloat + 7] += 1024.0f; }
         if (on && !g_dlExterior && g_pgiEyeBox > 0.5f) { mp[kPgiFloat + 7] += 2048.0f; }
         if (on && !g_dlExterior && g_pgiEyeCap > 0.5f) { mp[kPgiFloat + 7] += 4096.0f; }
         if (on && !g_dlExterior && g_pgi.eyeVisLive) { mp[kPgiFloat + 7] += (g_pgiEyeVis > 1.5f) ? 24576.0f : 8192.0f; }
+        if (on && !g_dlExterior && g_pgi.eyeVisLive && g_pgiEyeVisBack > 0.5f) { mp[kPgiFloat + 7] += 131072.0f; }
+        if (g_pgiLinkGate > 0.5f) { ++g_pgiGateFrames; }
+        if (on && !g_dlExterior && g_pgiLinkMaskLive && g_pgiLinkGate > 0.5f) { mp[kPgiFloat + 7] += 262144.0f; ++g_pgiGateFlagFrames; }   // skyamb.h.fsl: the link gate (plane 19)
         if (on && !g_dlExterior && g_pgiNoFieldDark > 0.5f) { mp[kPgiFloat + 7] += 32768.0f; }
         if (on && !g_dlExterior) { mp[kPgiFloat + 7] += 16.0f * std::round(std::clamp(g_pgiVcolAmb, 0.0f, 1.0f) * 8.0f); }   // bits 4-7: eighths
         // The VOLUME (ball placement): its geometry, and ON only once a splat has written it.

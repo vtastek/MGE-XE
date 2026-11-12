@@ -718,6 +718,9 @@ namespace IPC {
 		params.devClientWaitMs = di.clientWaitMs;
 		params.devClientDtMs = di.clientDtMs;
 		params.devClientMwStartMs = di.clientMwStartMs;
+		params.devTextLen = di.textLen;
+		std::memcpy(params.devText, di.text, sizeof(params.devText));
+		params.devKeys = di.keys;
 		// Live render-scale: the current internal render resolution (0 ⇒ full allocation size).
 		params.renderWidth = m_renderWidth;
 		params.renderHeight = m_renderHeight;

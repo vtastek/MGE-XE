@@ -33,6 +33,7 @@
 --   pitch     fly only: degrees below the horizon to look and glide along, with `heading`, instead
 --             of the save's camera (absent = the save's camera).
 --   route     [[x, y], ...] waypoints walked in turn, in place of `heading` and `distance`.
+--   keepFacing true = the walk never turns the player: route legs strafe with the save's facing (probe GI camera tests).
 --
 -- INTERIOR TIMELINE (tasks/forge-gi.md, interior ramp): the same path every arm, so a convergence run
 -- can be read while moving. From `loaded`: parked `delay` real seconds -> a 360 in place over `turnTime`
@@ -165,7 +166,7 @@ onSimulate = function(e)
         end
     end
     tes3.player.position = tes3vector3.new(x, y, z)
-    if not cfg.fly then
+    if not cfg.fly and not cfg.keepFacing then
         tes3.player.orientation = tes3vector3.new(0, 0, heading)
     end
 
@@ -190,7 +191,7 @@ local function onCellChanged(e)
 end
 
 local function beginWalk()
-    if tes3.player.cell.isInterior then
+    if tes3.player.cell.isInterior and not cfg.route then   -- a route walks anywhere (probe GI strafe tests)
         log("!! player is in an interior - nothing to walk across")
         return
     end

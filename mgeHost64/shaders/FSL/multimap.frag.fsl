@@ -47,6 +47,7 @@ float4 PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     float3 N = normalize(In.Normal);
+    sPgiSmoothN = N;   // the link gate's own-cell pick (skyamb.h.fsl): the smooth vertex normal, before bump
 
     // ─── PROBE CAPTURE, LEAN (opaque.frag's twin; tasks/forge-gi.md "Light events + lean captures") ──
     // The MAIN map is the reflectance (the base stage alone: no dark/detail/decal stages). The EMISSION

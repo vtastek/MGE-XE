@@ -1300,6 +1300,25 @@
 #include "pgi.comp.fsl"
 #end
 
+// THE WALL MAP's directional distances (knob pgiWallClamp), once per wall-map build.
+#comp pgiwalldist.comp
+#define PGI_WALLDIST 1
+#include "pgi.comp.fsl"
+#end
+
+// THE CORNER MASK's spread (knob pgiWallClamp 5): each open cell also takes what its 6 open neighbours reach. A = layers 64 -> 128, B = 128 -> 64.
+#comp pgiwalldila.comp
+#define PGI_WALLDIL 1
+#define PGI_WALLDIL_SRC 64
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiwalldilb.comp
+#define PGI_WALLDIL 1
+#define PGI_WALLDIL_SRC 128
+#include "pgi.comp.fsl"
+#end
+
 // ...and the INTERIOR DDGI's voxel surface cache (knob pgiDdgi, pgiddgi.h.fsl): a captured face -> the cache, the window's
 // scroll clear, the phase-0 hole measure.
 #comp pgivoxsplat.comp

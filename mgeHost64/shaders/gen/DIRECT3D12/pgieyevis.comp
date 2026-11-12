@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1323 "FSL/shaders.list"
+#line 1342 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -1575,6 +1575,11 @@ STRUCT(PgiLightData)
         RWTex2D(float4) gPgiDdgiIrrOut :  register(u47,space2);
         RWTex2D(float2) gPgiDdgiDistOut :  register(u48,space2);
         RWTex2D(float4) gPgiDdgiRays :  register(u49,space2);
+
+        Tex2DArray(uint) gPgiWallS :  register(t50,space2);
+
+
+        RWTex2DArray(uint) gPgiWallDistOut :  register(u51,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1860,10 +1865,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1685 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2054 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 1705 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2074 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1911,7 +1916,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1767 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2136 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1931,7 +1936,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1800 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2169 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1946,14 +1951,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1921 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1932 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2301 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1977,7 +1982,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1958 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -2936,7 +2941,8 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     const float3 eye = gPgiParams.lodEye.xyz;
     const float D = length(X - eye);
     float seen = 1.0f;
-    if (D > 1.0f) {
+    const bool eyeRays = gPgiParams.place.w > 0.5f;
+    if (eyeRays && D > 1.0f) {
         const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
         const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
         const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
@@ -2948,7 +2954,51 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (th < D - gPgiParams.place.x * ((kh == 0u) ? vsF : vsC)) { seen = 0.0f; }
         }
     }
-    Write3D(gPgiVolOut, int3(id.xy, 18 * VZ + id.z), float4(seen, D, 0.0f, 0.0f));
+    if (eyeRays) { Write3D(gPgiVolOut, int3(id.xy, 18 * VZ + id.z), float4(seen, D, 0.0f, 0.0f)); }
+
+
+
+
+
+    if (gPgiParams.place.y > 0.5f) {
+        const uint Gp = (uint)gPgiParams.place.z;
+        const uint L1 = 2u * Gp * Gp * 2u + 32u;
+        const float4 me = LoadRWTex3D(gPgiVolOut, int3(id.xy, 19 * VZ + id.z));
+        const uint A = (uint)(me.z + 0.5f);
+        uint mask = 0u;
+        uint cut[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+        for (uint nb = 0u; nb < 27u; ++nb) {
+            const int3 dd = int3((int)(nb % 3u) - 1, (int)((nb / 3u) % 3u) - 1, (int)(nb / 9u) - 1);
+            const int3 wn = w + dd;
+            const int3 rn = wn - o;
+            bool keep = true;
+            if (A > 0u && nb != 13u && all(rn >= int3(0, 0, 0)) && all(rn < dims)) {
+                const int3 idn = ((wn % dims) + dims) % dims;
+                const uint B = (uint)(LoadRWTex3D(gPgiVolOut, int3(idn.xy, 19 * VZ + idn.z)).z + 0.5f);
+                if (B > 0u && B != A) {
+                    const uint a = A - 1u, b = B - 1u;
+                    const float4 ra = gPgiBlameOut[L1 + a * 18u + b / 64u];
+                    const float4 rb = gPgiBlameOut[L1 + b * 18u + a / 64u];
+                    const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
+                    keep = ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
+                }
+            }
+            if (keep) { mask |= 1u << nb; }
+            else {
+                if (dd.x < 0) { ++cut[0]; } if (dd.x > 0) { ++cut[1]; }
+                if (dd.y < 0) { ++cut[2]; } if (dd.y > 0) { ++cut[3]; }
+                if (dd.z < 0) { ++cut[4]; } if (dd.z > 0) { ++cut[5]; }
+            }
+        }
+
+
+        const uint faceNb[6] = { 12u, 14u, 10u, 16u, 4u, 22u };
+        uint side = 0u;
+        for (uint f = 0u; f < 6u; ++f) {
+            if (((mask >> faceNb[f]) & 1u) == 0u || cut[f] >= 5u) { side |= 1u << f; }
+        }
+        Write3D(gPgiVolOut, int3(id.xy, 19 * VZ + id.z), float4((float)(mask & 16383u), (float)(mask >> 14u), me.z, (float)side));
+    }
     return;
 }
-#line 1324 "FSL/shaders.list"
+#line 1343 "FSL/shaders.list"

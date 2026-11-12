@@ -16,7 +16,13 @@ void PS_MAIN( VSOutput In )
     const int3 c = int3(floor(In.Grid));
     if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < PGI_WALL_X && c.y < PGI_WALL_X && c.z < PGI_WALL_Z)
     {
-        Write3D(gPgiWallOut, c, In.Kind);
+        // WHERE IN THE CELL THE SURFACE IS (2026-11-11, the corner mask): bits 0-1 the kind, 2-3 the surface's dominant axis, 4-7 its
+        // position along that axis within the cell (16ths). A floor at a thin wall's foot stands in the wall's own cell column; this
+        // is how its lookup tells which side of the wall it is on (skyamb.h.fsl). Every reader tests != 0 or masks the kind.
+        const float3 gn = abs(cross(ddx(In.Grid), ddy(In.Grid)));
+        const uint ax = (gn.x >= gn.y && gn.x >= gn.z) ? 0u : (gn.y >= gn.z) ? 1u : 2u;
+        const float fp = (ax == 0u) ? frac(In.Grid.x) : (ax == 1u) ? frac(In.Grid.y) : frac(In.Grid.z);
+        Write3D(gPgiWallOut, c, (In.Kind & 3u) | (ax << 2u) | (min((uint)(fp * 16.0f), 15u) << 4u));
     }
     RETURN();
 }

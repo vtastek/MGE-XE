@@ -18,6 +18,7 @@
 #include "mge_tracy.h"
 #include "imgui.h"
 #include "proxydx/texledger.h"   // Morrowind's own texture bytes (tasks/forge-memory-shape.md)
+bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput keyboard read (dev panel typing)
 
 #include <windows.h>
 #include <dxgi1_4.h>   // QueryVideoMemoryInfo: Morrowind.exe's OWN VRAM
@@ -9196,6 +9197,46 @@ namespace RenderProcess {
             if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) devInput.buttons |= 0x1u;
             if (GetAsyncKeyState(VK_RBUTTON) & 0x8000) devInput.buttons |= 0x2u;
             if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) devInput.buttons |= 0x4u;
+            // PANEL TYPING (user 2026-11-08): the host has no keyboard. Keys that went DOWN since the last frame, while MW's
+            // window has focus: letters (lower case), digits, space, '-', '.', '_' (shift + '-'), and backspace / delete.
+            static bool s_keyDown[256] = {};
+            // Focus = ANY window of this process in front (MW's focus HWND need not be the foreground one).
+            DWORD fgPid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &fgPid);
+            const bool focused = fgPid == GetCurrentProcessId();
+            // Two sources: the OS key state, and what MW itself read through MGE's DirectInput proxy. MW holds the keyboard in
+            // DirectInput (user 2026-11-08: "I can't work multimedia keys either"), where the OS state may not move.
+            auto dikOf = [](int vk) -> unsigned {
+                static const unsigned char kLetter[26] = { 0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                                                           0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C };
+                if (vk >= 'A' && vk <= 'Z') { return kLetter[vk - 'A']; }
+                if (vk >= '1' && vk <= '9') { return 0x02u + (unsigned)(vk - '1'); }
+                switch (vk) {
+                case '0': return 0x0B; case VK_SPACE: return 0x39; case VK_OEM_MINUS: return 0x0C; case VK_OEM_PERIOD: return 0x34;
+                case VK_BACK: return 0x0E; case VK_DELETE: return 0xD3; default: return 0u;
+                }
+            };
+            const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 || MGEDInputKeyDown(0x2A) || MGEDInputKeyDown(0x36);
+            auto edge = [&](int vk) {
+                const unsigned dik = dikOf(vk);
+                const bool d = focused && ((GetAsyncKeyState(vk) & 0x8000) != 0 || (dik && MGEDInputKeyDown(dik)));
+                const bool e = d && !s_keyDown[vk];
+                s_keyDown[vk] = d;
+                return e;
+            };
+            auto put = [&](char ch) { if (devInput.textLen < sizeof(devInput.text)) { devInput.text[devInput.textLen++] = ch; } };
+            for (int vk = 'A'; vk <= 'Z'; ++vk) { if (edge(vk)) { put((char)(vk - 'A' + 'a')); } }
+            for (int vk = '0'; vk <= '9'; ++vk) { if (edge(vk)) { put((char)vk); } }
+            if (edge(VK_SPACE)) { put(' '); }
+            if (edge(VK_OEM_MINUS)) { put(shift ? '_' : '-'); }
+            if (edge(VK_OEM_PERIOD)) { put('.'); }
+            if (edge(VK_BACK)) { devInput.keys |= 1u; }
+            if (edge(VK_DELETE)) { devInput.keys |= 2u; }
+            static unsigned s_typedLog = 0;
+            if ((devInput.textLen || devInput.keys) && s_typedLog < 8u) {
+                ++s_typedLog;
+                LOG::logline("-- [devui] panel typing: sent %u char(s) '%.*s' keys %u", devInput.textLen, (int)devInput.textLen, devInput.text, devInput.keys);
+            }
         }
 
         // WT1 Forge water: per-frame surface params (no geometry — the host generates the

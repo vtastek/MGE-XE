@@ -34,7 +34,6 @@ float4 PS_MAIN( VSOutput In )
         const uint t = (uint)(In.Info.w + 0.5f);
         float3 bc = (t == 4u) ? float3(0.0f, 0.9f, 1.0f) : (t == 5u) ? float3(1.0f, 0.85f, 0.0f)
                   : (t == 7u) ? float3(1.0f, 0.4f, 0.05f) : f3(1.0f);
-        if (In.IsBox > 0.5f) { RETURN(float4(bc * 2.0f, 1.0f)); }
         const float k = 0.35f + 0.65f * saturate(dot(normalize(In.Normal), In.Info.xyz) * 0.5f + 0.5f);
         RETURN(float4(bc * k, 1.0f));
     }
@@ -44,16 +43,9 @@ float4 PS_MAIN( VSOutput In )
     const uint layer = (uint)(In.Info.z + 0.5f);
     const float4 meta = PgipLoad(14u + layer);
     const float rej = PgipLoad(layer * 7u + 6u).w;
-    if (In.IsBox > 0.5f) {
-        const uint st = (uint)(stIn + 0.5f);
-        float3 c = float3(0.5f, 0.5f, 0.5f);                          // grey: no face yet
-        if (st == 1u) { c = float3(1.0f, 0.85f, 0.0f); }              // yellow: partial
-        if (st == 2u) { c = float3(0.0f, 1.0f, 0.0f); }               // green: complete
-        if (st == 3u) { c = float3(0.1f, 0.3f, 1.0f); }               // blue: blending a change in
-        if (rej > 0.5f) { c = float3(1.0f, 0.0f, 0.0f); }             // red: rejected
-        if (blame > 0.5f) { c = blameTint; }
-        RETURN(float4(c * 2.0f, 1.0f));
-    }
+    // THE BOX shows what is IN the probe too (user 2026-11-10: "don't render green boxes, render what is in the probe" - the flat
+    // 2x status colours drove the auto exposure haywire). Each face is the probe's irradiance for that face's normal, like the
+    // sphere. A rejected probe (inside geometry) keeps a red tint at its own brightness; no data = dark grey.
     const float w = meta.y;
     if (w < 1.0e-3f) { RETURN(float4(0.04f, 0.04f, 0.04f, 1.0f)); }
     float4 c[7];
@@ -76,6 +68,10 @@ float4 PS_MAIN( VSOutput In )
     if (blame > 0.5f) {
         const float l = max(dot(lit, float3(0.2126f, 0.7152f, 0.0722f)), 1.0e-6f);
         RETURN(float4(blameTint * l * 2.0f, 1.0f));
+    }
+    if (In.IsBox > 0.5f && rej > 0.5f) {
+        const float l = max(dot(lit, float3(0.2126f, 0.7152f, 0.0722f)), 1.0e-6f);
+        RETURN(float4(float3(1.0f, 0.0f, 0.0f) * l * 2.0f, 1.0f));
     }
     RETURN(float4(lit, 1.0f));
 }

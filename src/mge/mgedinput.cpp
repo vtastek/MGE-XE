@@ -27,6 +27,7 @@ static BYTE RemappedKeys[256];
 
 // Input device macro variables
 static BYTE LastBytes[MGEINPUT_MAXMACROS];          // Which keys were pressed last GetData call
+bool MGEDInputKeyDown(unsigned dik) { return dik < 256u && (LastBytes[dik] & 0x80) != 0; }
 static BYTE FakeStates[MGEINPUT_MAXMACROS];         // Which keys are currently permanently down
 static BYTE HammerStates[MGEINPUT_MAXMACROS];       // Which keys are currently being hammered
 static BYTE AHammerStates[MGEINPUT_MAXMACROS];      // Which keys are currently being ahammered
@@ -212,9 +213,36 @@ public:
 
 
 // MGEProxyKeyboard: Handles keyboard macros and triggers
+// KEYBOARD NOT EXCLUSIVE (user 2026-11-08: "can multimedia work? I would like to mute, play stop songs from in game"). MW opens
+// the keyboard EXCLUSIVE, which suppresses keyboard messages, so the media keys never reach Windows. Non-exclusive gives
+// MW the same DirectInput data and lets the OS see the keys. The Windows key stays off (DISCL_NOWINKEY). MW's window then
+// also gets WM_SYSKEY*, and DefWindowProc turns a lone Alt / F10 into SC_KEYMENU, a modal menu loop that would stall the
+// game: a subclass swallows exactly that command. MGE_KBEXCLUSIVE=1 restores MW's own mode.
+static WNDPROC s_kbPrevProc = nullptr;
+static LRESULT CALLBACK kbNoKeyMenuProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == SC_KEYMENU) { return 0; }
+    return CallWindowProc(s_kbPrevProc, h, m, w, l);
+}
+
 class MGEProxyKeyboard : public ProxyInputDevice {
 public:
     MGEProxyKeyboard(IDirectInputDevice8* device) : ProxyInputDevice(device) {}
+
+    HRESULT _stdcall SetCooperativeLevel(HWND a, DWORD b) {
+        static const bool keepExclusive = [] { const char* e = std::getenv("MGE_KBEXCLUSIVE"); return e && *e == '1'; }();
+        DWORD nb = b;
+        if (!keepExclusive && (b & DISCL_EXCLUSIVE)) {
+            nb = (b & ~(DWORD)DISCL_EXCLUSIVE) | DISCL_NONEXCLUSIVE | DISCL_NOWINKEY;
+            if (a && !s_kbPrevProc) {
+                s_kbPrevProc = (WNDPROC)SetWindowLongPtrA(a, GWLP_WNDPROC, (LONG_PTR)kbNoKeyMenuProc);
+            }
+        }
+        HRESULT hr = realDevice->SetCooperativeLevel(a, nb);
+        if (FAILED(hr) && nb != b) { hr = realDevice->SetCooperativeLevel(a, b); nb = b; }   // refused: MW's own mode
+        LOG::logline("-- Keyboard cooperative level 0x%x -> 0x%x (%s), hr 0x%x", b, nb,
+                     (nb & DISCL_EXCLUSIVE) ? "exclusive" : "non-exclusive: media keys reach Windows", (unsigned)hr);
+        return hr;
+    }
 
     HRESULT _stdcall GetDeviceState(DWORD a, LPVOID b) {
         // This is a keyboard, so get a list of bytes

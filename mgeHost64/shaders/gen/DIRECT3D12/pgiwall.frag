@@ -1009,7 +1009,13 @@ void PS_MAIN( VSOutput In )
     const int3 c = int3(floor(In.Grid));
     if (c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x <  128  && c.y <  128  && c.z <  64 )
     {
-        Write3D(gPgiWallOut, c, In.Kind);
+
+
+
+        const float3 gn = abs(cross(ddx(In.Grid), ddy(In.Grid)));
+        const uint ax = (gn.x >= gn.y && gn.x >= gn.z) ? 0u : (gn.y >= gn.z) ? 1u : 2u;
+        const float fp = (ax == 0u) ? frac(In.Grid.x) : (ax == 1u) ? frac(In.Grid.y) : frac(In.Grid.z);
+        Write3D(gPgiWallOut, c, (In.Kind & 3u) | (ax << 2u) | (min((uint)(fp * 16.0f), 15u) << 4u));
     }
     return;
 }

@@ -49,7 +49,7 @@ float4 PS_MAIN( VSOutput In )
         const uint v = LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
         if (v != 0u)
         {
-            const float3 base = (v == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
+            const float3 base = ((v & 3u) == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
             const float  face = (axis == 2u) ? 1.0f : (axis == 1u) ? 0.72f : 0.5f;
             const float  chk  = (((c.x + c.y + c.z) & 1) != 0) ? 1.0f : 0.8f;
             const float  dist = tHit * cell;

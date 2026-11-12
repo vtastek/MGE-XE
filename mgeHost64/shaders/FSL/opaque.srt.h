@@ -799,6 +799,12 @@ BEGIN_SRT_NO_AB(SrtData)
         DECL_BUFFER(PerFrame, Buffer(float4), gPgiDdgiProbeV)
         DECL_TEXTURE(PerFrame, Tex2D(float4), gPgiDdgiIrrV)
         DECL_TEXTURE(PerFrame, Tex2D(float2), gPgiDdgiDistV)
+        // THE WALL MAP (knob pgiWall builds it, pgiWallVis reads it; pgiwall.srt.h): one byte per cell, 4 cells per volume voxel,
+        // over gPgiVol's window (origin pgiParams3.xyz, not toroidal), 0 = empty. Read only under pgiParams1.w flag 1048576.
+        // Bound by pgiWallEnsure (main, mirror geo, FP). Appended last.
+        DECL_TEXTURE(PerFrame, Tex2DArray(uint), gPgiWallV)
+        // ...its directional distances (pgi.srt.h gPgiWallDistOut), read only under flag 2097152 (knob pgiWallClamp). Appended last.
+        DECL_TEXTURE(PerFrame, Tex2DArray(uint), gPgiWallDistV)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

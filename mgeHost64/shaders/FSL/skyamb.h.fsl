@@ -630,6 +630,91 @@ float4 pgiIrradiance(float3 N, float3 worldAbs, out float below)
 // a voxel over the bottom on purpose (forgerender.cpp, after `centre(...)`).
 #define PGI_EDGE_VOX 4.0f
 static float sPgiVolEdge = 1.0f;   // the coarse window's fade at the last lookup: all that may hand over when severed
+// THE SURFACE'S SMOOTH NORMAL (the interpolated vertex normal, before bump / PBR), set by the pixel shaders that have one
+// (opaque, multimap, alpha) before their ambient call. The link gate picks the surface's own cell with it: the bump normal
+// flipped that pick pixel to pixel (speckle), the geometric one triangle to triangle (facets). Zero = not set: N is used.
+static float3 sPgiSmoothN = float3(0.0f, 0.0f, 0.0f);
+// A SKINNED receiver (set by opaque.frag: DrawIdx ~0): the corner mask stands down. Its start cell is picked off a STATIC surface;
+// on a body the cells changed limb to limb and drew hard seams (user 2026-11-12, "NPCs have dark blotch with hard seams").
+static bool sPgiSkinned = false;
+// THE CORNER MASK's hold for one start cell (pgiVolWindow, knob pgiWallClamp 5): the lookup's voxel coordinate c held to the heaviest
+// BOX of its 8 corners (per axis: both, low only, high only) whose corners the open wall cell sc all reaches (pgi.comp.fsl
+// PGI_WALLDIST, layers 64..127). Every corner reached, or none: c unchanged. dbg: green = held sideways, blue = up/down, yellow = none.
+float3 pgiMaskHold(float3 c, float3 o, int3 sc, uint mk, out float3 dbg, out bool ok)
+{
+    dbg = f3(0.0f);
+    ok = false;
+    if (mk == 0u) { return c; }   // occupied, or an open cell that reaches no centre: it says nothing
+    const float3 g = c - 0.5f;
+    const float3 i0 = floor(g), fr3 = g - i0;
+    const int3 cb = int3(i0 - o) - int3(sc.x >> 2, sc.y >> 2, sc.z >> 2);   // the low corner's voxel, relative to the start's
+    uint bad = 0u;
+    UNROLL for (uint b = 0u; b < 8u; ++b) {
+        const int3 d = cb + int3((int)(b & 1u), (int)((b >> 1u) & 1u), (int)((b >> 2u) & 1u));
+        if (all(d >= int3(-1, -1, -1)) && all(d <= int3(1, 1, 1))) {
+            if ((mk & (1u << (uint)((d.x + 1) + 3 * (d.y + 1) + 9 * (d.z + 1)))) == 0u) { bad |= 1u << b; }
+        }
+    }
+    if (bad == 0u) { ok = true; return c; }
+    // The heaviest all-reached box: 9 (y, z) choices, and for each the best x choice straight from the corners left (was a 27-way
+    // search: ~1 ms of the colour pass with the soft blend's 4 cells).
+    const uint MY[3] = { 0x33u, 0xCCu, 0xFFu }, MZ[3] = { 0x0Fu, 0xF0u, 0xFFu };
+    const float WY[3] = { 1.0f - fr3.y, fr3.y, 1.0f }, WZ[3] = { 1.0f - fr3.z, fr3.z, 1.0f };
+    float best = 0.0f;
+    int3 pick = int3(2, 2, 2);
+    UNROLL for (int k = 0; k < 9; ++k) {
+        const int ey = k % 3, ez = k / 3;
+        const uint m = bad & MY[ey] & MZ[ez];
+        const bool lo = (m & 0x55u) == 0u, hi = (m & 0xAAu) == 0u;
+        const float wx = (lo && hi) ? 1.0f : max(lo ? 1.0f - fr3.x : 0.0f, hi ? fr3.x : 0.0f);
+        const float w = wx * WY[ey] * WZ[ez];
+        if (w > best) { best = w; pick = int3((lo && hi) ? 2 : (lo && (!hi || fr3.x < 0.5f)) ? 0 : 1, ey, ez); }
+    }
+    ok = true;
+    if (best <= 0.0f) {
+        // NONE OF THE 8 CORNERS IS REACHED, but the cell reaches others of its 27: the lookup goes to the NEAREST centre it does reach.
+        // Left unchanged, these pixels kept the plain blend (voxels inside the wall, no probe light) beside held ones: a dark
+        // rectangle one cell wide with hard edges (user 2026-11-12, ibovivectelvannidarkblotch / darkblotch2, orange in the view).
+        const float3 v0 = o + float3((float)(sc.x >> 2), (float)(sc.y >> 2), (float)(sc.z >> 2)) + 0.5f;   // the start's own voxel centre
+        float bd = 1.0e9f;
+        float3 r1 = c;
+        LOOP for (int d = 0; d < 27; ++d) {
+            if ((mk & (1u << (uint)d)) == 0u) { continue; }
+            const float3 vc = v0 + float3((float)(d % 3 - 1), (float)((d / 3) % 3 - 1), (float)(d / 9 - 1));
+            const float3 e = vc - c;
+            const float d2 = dot(e, e);
+            if (d2 < bd) { bd = d2; r1 = vc; }
+        }
+        dbg = float3(0.03f, 0.012f, 0.0f);
+        return r1;
+    }
+    float3 r = c;
+    UNROLL for (uint a = 0u; a < 3u; ++a) {
+        if (pick[a] == 0) { r[a] = i0[a] + 0.5f; } else if (pick[a] == 1) { r[a] = i0[a] + 1.5f; }
+    }
+    dbg = float3(0.0f, (pick.x != 2 || pick.y != 2) ? 0.03f : 0.0f, (pick.z != 2) ? 0.03f : 0.0f);
+    return r;
+}
+// THE WALL CLAMP's bound on one axis (skyamb pgiVolWindow, knob pgiWallClamp): d = that axis's 8 bits of the wall map's directional
+// distances (low 4 = cells to the wall on the - side, high 4 = on the + side, 15 = none), s = the start's wall cell on the axis, oa =
+// the window's first voxel, ca = the lookup's voxel coordinate. Returns ca clamped so the blend does not reach a voxel centre past
+// either wall's cell. A centre INSIDE the wall's own cell is allowed (a strict bound pushed floors a voxel up). SOFT, as the soft back
+// snap: the bound is a voxel centre, so a slanted wall (the U-hall) or a stair moved it a whole voxel in a step where the wall crossed
+// a centre; over the last quarter voxel before that step it slides to the next centre, so it follows the wall continuously.
+float pgiWallBound(uint d, int s, float oa, float ca)
+{
+    const uint dm = d & 15u, dp = (d >> 4u) & 15u;
+    float lo = -1.0e9f, hi = 1.0e9f;
+    if (dp < 15u) {
+        const float x = oa + ((float)s + (float)dp) * 0.25f + 0.25f - 0.5f;          // last centre not past the + wall's cell
+        hi = floor(x) + 0.5f + smoothstep(0.75f, 1.0f, frac(x));
+    }
+    if (dm < 15u) {
+        const float x = oa + ((float)s - (float)dm + 1.0f) * 0.25f - 0.25f - 0.5f;   // first centre not past the - wall's cell
+        lo = ceil(x) + 0.5f - smoothstep(0.75f, 1.0f, frac(-x));                     // the mirror of hi's: continuous at the integers
+    }
+    return (lo <= hi) ? clamp(ca, lo, hi) : ca;   // no centre between the walls (a gap under a voxel): unchanged
+}
 float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o, float base,
                     out float vis, out float3 lan, out float3 eIrr)
 {
@@ -681,9 +766,17 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // BACK SNAP (knob pgiBackSnap, pgiParams1.w flag 8): along an axis the normal mostly points down, the lookup sits ON the first voxel
     // centre in front of the surface, so the hardware blend cannot reach the voxel behind a wall thinner than a voxel. No extra taps.
     if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 8u) != 0u) {
+        // At WALL level (user 2026-11-10: it "changes at the normal-map level, not the whole wall"): the axis and the side come from the
+        // smooth vertex normal (sPgiSmoothN), not the bump normal, so every pixel of a wall snaps to the same voxel centres.
+        const float3 nsb = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
         const float3 cs = worldAbs * invVox;
-        const float3 fr = floor(cs - 0.5f + step(f3(0.0f), nn)) + 0.5f;
-        c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nn)));
+        const float3 g0 = cs - 0.5f + step(f3(0.0f), nsb);
+        float3 fr = floor(g0) + 0.5f;
+        // SOFT (knob pgiBackSnapSoft, flag 524288; user 2026-11-10: the hard snap left faint seams where a curved or sloped surface crosses
+        // a voxel boundary along its normal - the target jumped a whole voxel there): over the last quarter voxel before that jump the
+        // target slides to the next centre, so it is continuous. Elsewhere it is the hard snap.
+        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 524288u) != 0u) { fr += smoothstep(f3(0.75f), f3(1.0f), frac(g0)); }
+        c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nsb)));
     }
     // THE EYE'S SPACE (knob pgiEyeVis, pgiParams1.w flag 8192; pgi.comp.fsl PGI_EYEVIS, plane 18 = seen from the eye; user
     // 2026-11-05: "we are in the dark hall and can see the full depth geometry, no leak can be here"). A receiver on screen
@@ -694,23 +787,278 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // only - what the mask takes away.
     const uint evF = (uint)(gShadowParams.pgiParams1.w + 0.5f);
     if (base < 0.5f && (evF & 8192u) != 0u) {
+        const bool inv = (evF & 16384u) != 0u;
+        // BACK TO THE EYE'S SIDE (knob pgiEyeVisBack, flag 131072; user 2026-11-08, an orange jamb in the blue arm of a U): a push that
+        // crossed a wall thinner than a voxel (the jamb faces the sealed room, N + view went through) lands where the eye sees NO corner,
+        // and "no corner seen: unchanged" read the room behind. Then the lookup starts again half a voxel from the surface toward the
+        // camera - open air the camera sees - and picks its seen corners there.
+        const uint passes = ((evF & 131072u) != 0u && !inv) ? 2u : 1u;
+        for (uint pass = 0u; pass < passes; ++pass) {
+            const float3 g = c - 0.5f;
+            const float3 i0 = floor(g), fr3 = g - i0;
+            float3 hi = f3(0.0f);
+            float tot = 0.0f;
+            UNROLL for (uint b = 0u; b < 8u; ++b) {
+                const float3 bb = float3((float)(b & 1u), (float)((b >> 1u) & 1u), (float)((b >> 2u) & 1u));
+                const float3 ic = i0 + bb;
+                const float3 sc = ic - float3(VX, VX, VZ) * floor(ic / float3(VX, VX, VZ));
+                const float sv = gPgiVol.Load(int4((int)sc.x, (int)sc.y, (int)(18.0f * VZ + sc.z), 0)).x;
+                const float3 wa = lerp(f3(1.0f) - fr3, fr3, bb);
+                const float wv = wa.x * wa.y * wa.z * (inv ? (1.0f - sv) : sv);
+                hi += bb * wv;
+                tot += wv;
+            }
+            if (tot > 1.0e-4f) { c = i0 + 0.5f + hi / tot; break; }
+            if (inv) { return f4(0.0f); }
+            // pass 2 starts here (pass 1 found no seen corner). ONLY with the knob on: with it off, no corner seen leaves the lookup
+            // where it was, as before the knob (2026-11-10: the move ran on every no-corner lookup, a jump as corners flipped with the camera).
+            if (pass + 1u < passes) { c = (worldAbs + Vd * (0.5f / invVox)) * invVox; }
+        }
+    }
+    // THE LINK GATE (knob pgiLinkGate, flag 262144; user 2026-11-10: "probe to probe depth", "static lightmap quality", "store the
+    // info where color does a simpler lookup"). NOTHING HERE DEPENDS ON THE CAMERA. The surface's own cell = the one half a voxel out
+    // along its smooth normal. Plane 19.w holds that cell's BLOCKED SIDES (pgi.comp.fsl EYEVIS pass: a face whose neighbours'
+    // brightest probes cannot see this cell's brightest probe, both ways by their captured depth - a wall). Per blocked side the
+    // lookup may not pass the cell's centre toward it, so the cells across the wall get zero weight in the ordinary hardware blend:
+    // one load and six compares, no extra taps. (A hidden orange cell kept 12% of the U-hall's blue mid wall.)
+    if (base < 0.5f && (evF & 262144u) != 0u) {
+        const float3 ng = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        const float3 rc = floor(worldAbs * invVox + ng * 0.5f);   // the surface's own cell (integer world voxel)
+        const float3 sr = rc - float3(VX, VX, VZ) * floor(rc / float3(VX, VX, VZ));
+        const uint side = (uint)(gPgiVol.Load(int4((int)sr.x, (int)sr.y, (int)(19.0f * VZ + sr.z), 0)).w + 0.5f);
+        if (side != 0u && side < 64u) {
+            const float3 ctr = rc + 0.5f;
+            if ((side & 1u)  != 0u) { c.x = max(c.x, ctr.x); }   // -x blocked
+            if ((side & 2u)  != 0u) { c.x = min(c.x, ctr.x); }   // +x
+            if ((side & 4u)  != 0u) { c.y = max(c.y, ctr.y); }
+            if ((side & 8u)  != 0u) { c.y = min(c.y, ctr.y); }
+            if ((side & 16u) != 0u) { c.z = max(c.z, ctr.z); }
+            if ((side & 32u) != 0u) { c.z = min(c.z, ctr.z); }
+        }
+    }
+    // WALL CORNERS (knob pgiWallVis, flag 1048576; user 2026-11-11 "fix the leaks", after coverage was ruled out): the 8 corners the
+    // hardware blend would take, each kept only if the WALL MAP (pgiwall.srt.h, 4 cells per voxel) is clear on the straight line from
+    // the surface to that corner's centre. The floor strips at wall feet were the blend reaching sideways through a wall thinner than
+    // a voxel, which back snap and the facing gate (both along the normal) cannot see. Camera-free, and continuous: a corner leaves
+    // the set only where its trilinear weight is already 0. The kept corners' weighted centre per axis becomes the lookup point, as
+    // pgiEyeVis did (exact for a wall along an axis). No corner blocked: unchanged. Every corner blocked: unchanged.
+    bool cornersOn = base < 0.5f && (evF & 1048576u) != 0u;
+    // WITH THE WALL CLAMP (flag 2097152; user 2026-11-11 "fix the leaks"): the march runs only where the clamp cannot help - a FLOOR or
+    // ceiling with a wall within 6 wall cells sideways (the sideways leak at a wall's foot). One load of the directional distances
+    // decides; every other pixel skips the 8 marches (they cost ~2 ms run everywhere).
+    if (cornersOn && (evF & 2097152u) != 0u) {
+        const float3 nq = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        cornersOn = false;
+        if (abs(nq.z) > 0.7f) {
+            const int3 qc = int3(floor((worldAbs * invVox - o) * 4.0f + nq));
+            if (qc.x >= 0 && qc.y >= 0 && qc.z >= 0 && qc.x < 128 && qc.y < 128 && qc.z < 64) {
+                const uint qk = gPgiWallDistV.Load(int4(qc.x, qc.y, qc.z, 0));
+                const uint dmin = min(min(qk & 15u, (qk >> 4u) & 15u), min((qk >> 8u) & 15u, (qk >> 12u) & 15u));
+                cornersOn = dmin <= 6u;
+            }
+        }
+    }
+    if (cornersOn) {
+        const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        const float3 s0 = (worldAbs * invVox - o) * 4.0f + nw;   // the start, in wall cells: one cell off the surface
         const float3 g = c - 0.5f;
         const float3 i0 = floor(g), fr3 = g - i0;
-        const bool inv = (evF & 16384u) != 0u;
         float3 hi = f3(0.0f);
-        float tot = 0.0f;
+        float tot = 0.0f, wAll = 0.0f;
+        // The start's own cell: a surface in a corner can stand in its neighbour's cell even one cell out. Then the march skips the
+        // occupied cells it starts in (its own wall), and only a wall met AFTER open air blocks.
+        const int3 sc0 = int3(floor(s0));
+        uint occ0 = 0u;
+        if (sc0.x >= 0 && sc0.y >= 0 && sc0.z >= 0 && sc0.x < 128 && sc0.y < 128 && sc0.z < 64) { occ0 = gPgiWallV.Load(int4(sc0.x, sc0.y, sc0.z, 0)); }
         UNROLL for (uint b = 0u; b < 8u; ++b) {
             const float3 bb = float3((float)(b & 1u), (float)((b >> 1u) & 1u), (float)((b >> 2u) & 1u));
-            const float3 ic = i0 + bb;
-            const float3 sc = ic - float3(VX, VX, VZ) * floor(ic / float3(VX, VX, VZ));
-            const float sv = gPgiVol.Load(int4((int)sc.x, (int)sc.y, (int)(18.0f * VZ + sc.z), 0)).x;
             const float3 wa = lerp(f3(1.0f) - fr3, fr3, bb);
-            const float wv = wa.x * wa.y * wa.z * (inv ? (1.0f - sv) : sv);
-            hi += bb * wv;
-            tot += wv;
+            const float w = wa.x * wa.y * wa.z;
+            wAll += w;
+            if (w < 1.0e-4f) { continue; }
+            const float3 e1 = (i0 + bb + 0.5f - o) * 4.0f;       // the corner's centre, in wall cells
+            const float3 dv = e1 - s0;
+            const uint ns = min((uint)ceil(length(dv) * 2.0f), 16u);   // half-cell steps
+            bool lead = occ0 != 0u, clear = true;
+            for (uint k = 1u; k <= ns && clear; ++k) {
+                const int3 wc = int3(floor(s0 + dv * ((float)k / (float)ns)));
+                uint occ = 0u;
+                if (wc.x >= 0 && wc.y >= 0 && wc.z >= 0 && wc.x < 128 && wc.y < 128 && wc.z < 64) { occ = gPgiWallV.Load(int4(wc.x, wc.y, wc.z, 0)); }
+                if (occ == 0u) { lead = false; }
+                else if (!lead) { clear = false; }               // a wall after open air: blocked
+            }
+            if (clear) { hi += bb * w; tot += w; }
         }
-        if (tot > 1.0e-4f) { c = i0 + 0.5f + hi / tot; }
-        else if (inv) { return f4(0.0f); }
+        if (tot > 1.0e-4f && tot < wAll - 1.0e-4f) { c = i0 + 0.5f + hi / tot; }
+    }
+    // WALL CLAMP (knob pgiWallClamp, flag 2097152; the cheap form of the corners above): one load of the wall map's directional
+    // distances (pgi.comp.fsl PGI_WALLDIST) at the point one wall cell off the surface. Per axis, the lookup may not pass the last
+    // voxel centre before the nearest wall on either side, so the hardware blend gives the centres beyond it zero weight. The bound
+    // is where the WALL is, not where the point is, so it does not jump as the point moves. A start inside geometry: unchanged.
+    const float3 cPreWall = c;   // before the wall clamp / corner mask: the fallback where they hold onto a voxel with no light
+    // DEBUG VIEW (pgiWallClamp 4 = flags 2097152 + 8388608 without 4194304): clamp 3's decisions painted instead of the light. RED = the
+    // start stood inside geometry (clamp skipped), GREEN = moved sideways, BLUE = moved vertically, grey = clamp ran, nothing moved.
+    const bool wcDbg = (evF & (4194304u | 8388608u)) == 8388608u;
+    float3 wcCol = f3(-1.0f);
+    if (base < 0.5f && (evF & 2097152u) != 0u) {
+        const float3 cPre = c;
+        const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        const float3 sb = (worldAbs * invVox - o) * 4.0f;        // the surface, in wall cells
+        // The start: one cell off the surface. A wall's foot stands in the FLOOR's marked cells there, so try two cells out, then a
+        // cell up or down as well (floors and ceilings are what a corner's second surface usually is).
+        int3 sc = int3(floor(sb + nw));
+        uint pk = 1u << 24u;
+        const float3 offs[4] = { nw, 2.0f * nw, nw + float3(0.0f, 0.0f, 1.0f), nw - float3(0.0f, 0.0f, 1.0f) };
+        UNROLL for (uint t = 0u; t < 4u; ++t) {
+            const int3 q = int3(floor(sb + offs[t]));
+            if ((pk & (1u << 24u)) != 0u && q.x >= 0 && q.y >= 0 && q.z >= 0 && q.x < 128 && q.y < 128 && q.z < 64) {
+                const uint v = gPgiWallDistV.Load(int4(q.x, q.y, q.z, 0));
+                if ((v & (1u << 24u)) == 0u) { pk = v; sc = q; }
+            }
+        }
+        // flag 4194304 (pgiWallClamp 2): the vertical axis only - floors and ceilings are large planes, so its bound rarely
+        // changes between neighbouring points; a wall's edge (a door frame) changes the side axes' bound in a step. Vertically a
+        // start inside geometry is still used (a floor beside a hanging tapestry stands in the tapestry's cells: down still finds
+        // the floor).
+        const bool zOnly = (evF & 4194304u) != 0u || wcDbg;
+        if (zOnly && (pk & (1u << 24u)) != 0u) {
+            sc = int3(floor(sb + nw));
+            if (sc.x >= 0 && sc.y >= 0 && sc.z >= 0 && sc.x < 128 && sc.y < 128 && sc.z < 64) { pk = gPgiWallDistV.Load(int4(sc.x, sc.y, sc.z, 0)) & ~(1u << 24u); }
+        }
+        {
+            if ((pk & (1u << 24u)) == 0u) {
+                // flag 8388608 (pgiWallClamp 3): the side axes too, but only for FLOORS and ceilings (smooth normal mostly vertical):
+                // a floor at a wall's foot blended the voxel across that wall (the hallway's line at the tapestry, a cell 200x brighter
+                // behind it). A floor's side bound changes only where its wall has an opening; on walls and frames it drew blocks.
+                const bool flatSides = (evF & 8388608u) != 0u && abs(nw.z) > 0.7f;
+                const uint a0 = (zOnly && !flatSides) ? 2u : 0u;
+                for (uint a = a0; a < 3u; ++a) {
+                    if (a < 2u) {
+                        // SIDEWAYS (floors / ceilings): the bound switched on and off in a step where a wall ENDS (a doorway, a step), drawing
+                        // blocks. GI is low-frequency, so the clamped position is the mean over the start cell and 4 cells along the wall
+                        // (+-1, +-2 on the other side axis): where the wall ends the clamp fades over a voxel instead of cutting.
+                        const uint b = 1u - a;
+                        float sum = pgiWallBound(pk >> (8u * a), sc[a], o[a], c[a]);
+                        float cnt = 1.0f;
+                        UNROLL for (int k = -2; k <= 2; ++k) {
+                            if (k == 0) { continue; }
+                            int3 q = sc; q[b] += k;
+                            if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+                            const uint v = gPgiWallDistV.Load(int4(q.x, q.y, q.z, 0));
+                            if ((v & (1u << 24u)) != 0u) { continue; }   // that cell is inside geometry: it says nothing
+                            sum += pgiWallBound(v >> (8u * a), sc[a], o[a], c[a]);
+                            cnt += 1.0f;
+                        }
+                        c[a] = sum / cnt;
+                    } else {
+                        c[a] = pgiWallBound(pk >> (8u * a), sc[a], o[a], c[a]);
+                    }
+                }
+            }
+        }
+        if (wcDbg) {
+            const float3 dc = abs(c - cPre);
+            wcCol = float3(((pk & (1u << 24u)) != 0u) ? 0.03f : 0.0f, 0.03f * saturate(2.0f * max(dc.x, dc.y)), 0.03f * saturate(2.0f * dc.z)) + f3(0.002f);
+        }
+    }
+    // THE CORNER MASK (pgiWallClamp 5 = flag 4194304 alone; 6 = + 8388608, its debug view): the cells across a wall are 1000-5000x
+    // brighter than this side's, so a wrong corner at ANY weight is the leak: a soft or averaged bound cannot work. One load at the
+    // open cell just off the surface gives which voxel centres that cell reaches (pgi.comp.fsl PGI_WALLDIST, marched once per build).
+    // The blend is then held to the heaviest BOX of corners (per axis: both, low only, high only) whose corners are all reached, so
+    // one hardware sample takes exactly those and no others. No open start, or no reached corner: unchanged.
+    if (base < 0.5f && (evF & (2097152u | 4194304u)) == 4194304u && !sPgiSkinned) {
+        const bool mDbg = (evF & 8388608u) != 0u;
+        const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        const float3 sb = (worldAbs * invVox - o) * 4.0f;
+        int3 sc = int3(0, 0, 0);
+        bool open = false, stepped = false;
+        float3 spos = f3(0.5f);
+        const float3 offs[4] = { nw, 2.0f * nw, nw + float3(0.0f, 0.0f, 1.0f), nw - float3(0.0f, 0.0f, 1.0f) };
+        UNROLL for (uint t = 0u; t < 4u; ++t) {
+            const int3 q = int3(floor(sb + offs[t]));
+            if (!open && q.x >= 0 && q.y >= 0 && q.z >= 0 && q.x < 128 && q.y < 128 && q.z < 64) {
+                if ((gPgiWallDistV.Load(int4(q.x, q.y, q.z, 0)) & (1u << 24u)) == 0u) { open = true; sc = q; spos = sb + offs[t]; }
+            }
+        }
+        // NO OPEN START: the surface stands in a wall's own cell column (a floor at the wall's foot). The wall map keeps where in the
+        // cell that wall is (pgiwall.frag.fsl), so step off it to the side this point is on, one cell, then two.
+        if (!open) {
+            const float3 sp = sb + nw;
+            const int3 q0 = int3(floor(sp));
+            if (q0.x >= 0 && q0.y >= 0 && q0.z >= 0 && q0.x < 128 && q0.y < 128 && q0.z < 64) {
+                const uint wv = gPgiWallV.Load(int4(q0.x, q0.y, q0.z, 0));
+                const uint ax = min((wv >> 2u) & 3u, 2u);
+                const bool sided = wv != 0u && abs(nw[ax]) < 0.7f;   // the cell's kept wall is not this point's own surface
+                const float wp = ((float)(wv >> 4u) + 0.5f) / 16.0f;
+                const int side = (frac(sp[ax]) < wp) ? -1 : 1;
+                if (sided) {
+                    UNROLL for (int k = 1; k <= 2; ++k) {
+                        int3 q = q0; q[ax] += side * k;
+                        if (!open && q.x >= 0 && q.y >= 0 && q.z >= 0 && q.x < 128 && q.y < 128 && q.z < 64) {
+                            if ((gPgiWallDistV.Load(int4(q.x, q.y, q.z, 0)) & (1u << 24u)) == 0u) { open = true; stepped = true; sc = q; }
+                        }
+                    }
+                }
+                // STILL NONE (a corner: the step lands in the second wall; or the cell keeps a surface facing this point's own way, a
+                // post's foot): the nearest open cell of the 26 around, in front of this surface and, where the kept wall applies, on
+                // this point's side of it. These pixels kept the plain blend, a small lit square at a post's foot (moreleak, the stair).
+                if (!open && wv != 0u) {
+                    float bestD = 1.0e9f;
+                    LOOP for (int n = 0; n < 27; ++n) {
+                        const int3 q = q0 + int3(n % 3, (n / 3) % 3, n / 9) - 1;
+                        if (n == 13 || q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+                        const float3 qc = float3(q) + 0.5f;
+                        const float3 dq = qc - sp;
+                        const float d2 = dot(dq, dq);
+                        if (d2 >= bestD || dot(qc - sb, nw) <= 0.0f) { continue; }
+                        if (sided && (qc[ax] - ((float)q0[ax] + wp)) * (float)side <= 0.0f) { continue; }
+                        if ((gPgiWallDistV.Load(int4(q.x, q.y, q.z, 0)) & (1u << 24u)) == 0u) { bestD = d2; sc = q; open = true; stepped = true; }
+                    }
+                }
+            }
+        }
+        float3 dbg = float3(open ? 0.0f : 0.03f, 0.0f, 0.0f);
+        if (open) {
+            // HARD (user 2026-11-11 after play: "don't soften them, we have AO already. just get rid of square artifacts"): the start
+            // cell's own answer. Only a cell that says nothing (it reaches no centre: geometry all round) asks its neighbours along
+            // the surface, nearest first, and takes the first that answers. None answers: unchanged (yellow in the debug view).
+            const uint mk0 = gPgiWallDistV.Load(int4(sc.x, sc.y, sc.z + 64, 0));
+            bool ok0;
+            const float3 c0 = pgiMaskHold(c, o, sc, mk0, dbg, ok0);
+            if (ok0) { c = c0; }
+            else {
+                const float3 an = abs(nw);
+                const uint ad = (an.x >= an.y && an.x >= an.z) ? 0u : (an.y >= an.z) ? 1u : 2u;
+                const uint a1 = (ad + 1u) % 3u, a2 = (ad + 2u) % 3u;
+                const float f1 = frac(spos[a1]) - 0.5f, f2 = frac(spos[a2]) - 0.5f;
+                const bool first1 = abs(f1) >= abs(f2);
+                bool got = false;
+                LOOP for (uint k = 1u; k < 4u && !got; ++k) {
+                    int3 q = sc;
+                    const bool m1 = (k == 3u) || ((k == 1u) == first1), m2 = (k == 3u) || ((k == 1u) != first1);
+                    if (m1) { q[a1] += (f1 < 0.0f) ? -1 : 1; }
+                    if (m2) { q[a2] += (f2 < 0.0f) ? -1 : 1; }
+                    if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+                    float3 dk;
+                    bool ok;
+                    const float3 ck = pgiMaskHold(c, o, q, gPgiWallDistV.Load(int4(q.x, q.y, q.z + 64, 0)), dk, ok);
+                    if (ok) { c = ck; got = true; dbg = dk; }
+                }
+                if (!got) { dbg = float3(0.03f, 0.03f, 0.0f); }
+            }
+        }
+        if (mDbg) { wcCol = dbg + f3(0.002f) + (stepped ? float3(0.02f, 0.0f, 0.02f) : f3(0.0f)); }   // magenta tint: start found by the side step
+    }
+    if (wcCol.x >= 0.0f) { eIrr = wcCol; return float4(wcCol, 1.0f); }
+    // A HELD POSITION WITH NO LIGHT (user 2026-11-11 after play: "just get rid of square artifacts"): the clamp / mask can hold the
+    // lookup onto a voxel whose centre stands in geometry, where the splat wrote nothing: it read as a dark square one voxel wide
+    // (the U-hall, 176 u voxels, in one of the two placements its fitted volume settles in). There the plain blend is used instead.
+    if (any(c != cPreWall)) {
+        const float czh = c.z - 0.5f;
+        const float zh = floor(czh), th = czh - zh;
+        const float h0 = zh - VZ * floor(zh / VZ), h1 = (zh + 1.0f) - VZ * floor((zh + 1.0f) / VZ);
+        const float mh = lerp(PgiSampleArr(gPgiVol, c.xy / VX, (base + 7.0f) * VZ + h0).x, PgiSampleArr(gPgiVol, c.xy / VX, (base + 7.0f) * VZ + h1).x, th);
+        if (mh < 0.05f) { c = cPreWall; }
     }
     const float3 r = c - o;                              // within the window: [0, dims)
     const float3 e = min(r, float3(VX, VX, VZ) - r);       // distance to the window's faces (voxels)
@@ -732,7 +1080,28 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // Probes all round: the mean is ~0, nothing changes. 1 down to 0 as the mean goes from the surface's plane to half a unit behind it.
     float dirG = 1.0f;
     if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {
-        dirG = saturate(1.0f + 2.0f * dot(nn, float3(m.z, m.w, lanS.w) * inv));
+        // WALL-LEVEL NORMAL (user 2026-11-10: "GI is low frequency, the decision should be at the wall normal's level"): the facing test
+        // and the surface's own voxel use the SMOOTH vertex normal (sPgiSmoothN, set by opaque / multimap / alpha), not the bump normal
+        // or a specular lookup's reflection. Per pixel, the bumps that tilted toward the probes behind a wall were lit.
+        const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
+        float3 pd = float3(m.z, m.w, lanS.w) * inv;
+        // AT THE SURFACE (pgiDirGate 2, flag 65536; user 2026-11-08, blotches that move with the camera): the mean direction is read at the
+        // surface's own voxel, half a voxel out along N, not at the lookup point. That point is pushed toward the camera (view bias, floor
+        // view) and pulled to the corners the eye sees (pgiEyeVis), so the same wall judged a different voxel from every viewpoint.
+        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 65536u) != 0u) {
+            const float3 cg = worldAbs * invVox + nw * 0.5f;
+            const float3 rg = cg - o;
+            if (all(rg >= f3(0.0f)) && all(rg < float3(VX, VX, VZ))) {
+                const float2 uvg = cg.xy / VX;
+                const float czg = cg.z - 0.5f;
+                const float zg = floor(czg), tg = czg - zg;
+                const float g0 = zg - VZ * floor(zg / VZ), g1 = (zg + 1.0f) - VZ * floor((zg + 1.0f) / VZ);
+                const float4 mg = lerp(PgiSampleArr(gPgiVol, uvg, (base + 7.0f) * VZ + g0), PgiSampleArr(gPgiVol, uvg, (base + 7.0f) * VZ + g1), tg);
+                const float4 lg = lerp(PgiSampleArr(gPgiVol, uvg, (base + 8.0f) * VZ + g0), PgiSampleArr(gPgiVol, uvg, (base + 8.0f) * VZ + g1), tg);
+                if (mg.x >= 1.0e-3f) { pd = float3(mg.z, mg.w, lg.w) / mg.x; }
+            }
+        }
+        dirG = saturate(1.0f + 2.0f * dot(nw, pd));
         lan *= dirG;
     }
     float4 q[7];

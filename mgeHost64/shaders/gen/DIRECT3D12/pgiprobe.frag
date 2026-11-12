@@ -1890,6 +1890,12 @@ STRUCT(LightData)
 
 
 
+        Tex2DArray(uint) gPgiWallV :  register(t184,space1);
+
+        Tex2DArray(uint) gPgiWallDistV :  register(t185,space1);
+
+
+
 
         CBUFFER(LightData) gLights :  register(b0,space3);
 
@@ -1903,7 +1909,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 832 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 838 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1914,7 +1920,7 @@ STRUCT(LightData)
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 856 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 862 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiprobe.frag.fsl"
 
@@ -1946,7 +1952,6 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         const uint t = (uint)(In.Info.w + 0.5f);
         float3 bc = (t == 4u) ? float3(0.0f, 0.9f, 1.0f) : (t == 5u) ? float3(1.0f, 0.85f, 0.0f)
                   : (t == 7u) ? float3(1.0f, 0.4f, 0.05f) : f3(1.0f);
-        if (In.IsBox > 0.5f) { RETURN(float4(bc * 2.0f, 1.0f)); }
         const float k = 0.35f + 0.65f * saturate(dot(normalize(In.Normal), In.Info.xyz) * 0.5f + 0.5f);
         return (float4(bc * k, 1.0f));
     }
@@ -1956,16 +1961,9 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const uint layer = (uint)(In.Info.z + 0.5f);
     const float4 meta =  gPgiSH.SampleLevel(gSamplerPointClamp, float3(uv, (float)(14u + layer)), 0.0f) ;
     const float rej =  gPgiSH.SampleLevel(gSamplerPointClamp, float3(uv, (float)(layer * 7u + 6u)), 0.0f) .w;
-    if (In.IsBox > 0.5f) {
-        const uint st = (uint)(stIn + 0.5f);
-        float3 c = float3(0.5f, 0.5f, 0.5f);
-        if (st == 1u) { c = float3(1.0f, 0.85f, 0.0f); }
-        if (st == 2u) { c = float3(0.0f, 1.0f, 0.0f); }
-        if (st == 3u) { c = float3(0.1f, 0.3f, 1.0f); }
-        if (rej > 0.5f) { c = float3(1.0f, 0.0f, 0.0f); }
-        if (blame > 0.5f) { c = blameTint; }
-        return (float4(c * 2.0f, 1.0f));
-    }
+
+
+
     const float w = meta.y;
     if (w < 1.0e-3f) { RETURN(float4(0.04f, 0.04f, 0.04f, 1.0f)); }
     float4 c[7];
@@ -1988,6 +1986,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     if (blame > 0.5f) {
         const float l = max(dot(lit, float3(0.2126f, 0.7152f, 0.0722f)), 1.0e-6f);
         return (float4(blameTint * l * 2.0f, 1.0f));
+    }
+    if (In.IsBox > 0.5f && rej > 0.5f) {
+        const float l = max(dot(lit, float3(0.2126f, 0.7152f, 0.0722f)), 1.0e-6f);
+        return (float4(float3(1.0f, 0.0f, 0.0f) * l * 2.0f, 1.0f));
     }
     return (float4(lit, 1.0f));
 }

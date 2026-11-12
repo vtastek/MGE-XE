@@ -184,5 +184,10 @@ BEGIN_SRT(PgiSrtData)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiDdgiIrrOut)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float2),      gPgiDdgiDistOut)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiDdgiRays)
+        // THE WALL MAP (knob pgiWall; pgiwall.srt.h), read by the splat's visibility (knob pgiWallSplat, terrain.x). Bound by pgiWallEnsure.
+        DECL_TEXTURE  (PerBatch, Tex2DArray(uint),     gPgiWallS)
+        // ...and its DIRECTIONAL DISTANCES (knob pgiWallClamp; pgi.comp.fsl PGI_WALLDIST writes it, opaque.srt.h gPgiWallDistV reads it):
+        // per wall cell, 4 bits each for -x +x -y +y -z +z = cells to the next occupied one (15 = none within 15), bit 24 = itself occupied.
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint),   gPgiWallDistOut)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1345 "FSL/shaders.list"
+#line 1364 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -1575,6 +1575,11 @@ STRUCT(PgiLightData)
         RWTex2D(float4) gPgiDdgiIrrOut :  register(u47,space2);
         RWTex2D(float2) gPgiDdgiDistOut :  register(u48,space2);
         RWTex2D(float4) gPgiDdgiRays :  register(u49,space2);
+
+        Tex2DArray(uint) gPgiWallS :  register(t50,space2);
+
+
+        RWTex2DArray(uint) gPgiWallDistOut :  register(u51,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1860,10 +1865,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1685 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2054 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 1705 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2074 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1911,7 +1916,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1767 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2136 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1931,7 +1936,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1800 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2169 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1946,14 +1951,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1921 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1932 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2301 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1977,7 +1982,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1958 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -2919,7 +2924,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 2005 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2107 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 {
     meta = f4(0.0f);
@@ -2961,6 +2966,28 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
                 wgt *= saturate((hd + slack - L) / max(slack, 1.0f));
             }
         }
+
+
+
+
+
+        if (wgt > 0.0f && gPgiParams.terrain.x > 0.5f) {
+            const float3 o3 = gPgiParams.vol.xyz;
+            const float iv4 = 4.0f / gPgiParams.vol.w;
+            const float3 s0 = (pr.xyz - o3 * gPgiParams.vol.w) * iv4;
+            const float3 dv = d * iv4;
+            const uint ns = min((uint)ceil(length(dv) * 2.0f), 96u);
+            bool lead = true;
+            for (uint k = 1u; k <= ns; ++k) {
+                const int3 wc = int3(floor(s0 + dv * ((float)k / (float)ns)));
+                uint occ = 0u;
+                if (wc.x >= 0 && wc.y >= 0 && wc.z >= 0 && wc.x < 128 && wc.y < 128 && wc.z < 64) {
+                    occ = gPgiWallS.Load(int4(wc.x, wc.y, wc.z, 0));
+                }
+                if (occ == 0u) { lead = false; }
+                else if (!lead) { wgt = 0.0f; break; }
+            }
+        }
     }
     return max(wgt, 0.0f);
 }
@@ -2996,7 +3023,46 @@ float pgiRepel(float dp, float lp, float dA, float lA)
     const float r = (1.0f - lA / lp) * saturate((dp - dA) / max(dp, 1.0f));
     return pow(saturate(1.0f - r), K);
 }
-#line 2211 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+
+
+
+
+
+float pgiRepelSight(float3 X, float3 P, float lp, float dA, float lA)
+{
+    const float dp = length(X - P);
+    const float rp = pgiRepel(dp, lp, dA, lA);
+    const float vm = gPgiParams.ballsMisc.w;
+    if (vm < 0.5f || rp >= 1.0f || dp < 1.0f) { return rp; }
+    const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
+    if (vsF <= 0.0f || vsC <= 0.0f) { return rp; }
+    const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+    const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
+    uint kh = 0u, xh = 0u, axh = 0u;
+    int3 sch = int3(0, 0, 0);
+    float th = 0.0f;
+    if (pgiVoxMarch(P, (X - P) / dp, dp, float4(gPgiParams.vox.xyz * vsF, vsF), int3(gPgiParams.vox.xyz), dimsF,
+                    float4(gPgiParams.voxC.xyz * vsC, vsC), int3(gPgiParams.voxC.xyz), dimsC, kh, sch, xh, th, axh)) {
+
+        if (th < dp - gPgiParams.vox2.w * gPgiParams.vol.w - ((kh == 0u) ? vsF : vsC)) { return 0.0f; }
+    }
+    const float K2 = vm - 1.0f;
+    if (K2 <= 0.0f) { return 1.0f; }
+    const float r = 1.0f - pow(rp, 1.0f / max(gPgiParams.capMisc.w, 1.0e-3f));
+    return pow(saturate(1.0f - r), K2);
+}
+
+
+
+bool pgiLinkedBoth(uint a, uint b, uint G)
+{
+    const uint L1 = 2u * G * G * 2u + 32u;
+    const float4 ra = gPgiBlameOut[L1 + a * 18u + b / 64u];
+    const float4 rb = gPgiBlameOut[L1 + b * 18u + a / 64u];
+    const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
+    return ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
+}
+#line 2398 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(64, 1, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
@@ -3005,6 +3071,80 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     const uint G = (uint)gPgiParams.grid.y;
     const uint p = DispatchThreadID.x;
     if (p >= 2u * G * G) { return; }
+
+
+
+
+
+    if (gPgiParams.capPos.w > 5.5f) {
+        float4 o0 = f4(0.0f), o1 = f4(0.0f);
+        const float4 pr = gPgiProbes[p];
+        const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+        const bool rej = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f;
+        if (pr.w >= 0.5f && pr.w <= 2.5f && ((uint)(frac(pr.w) * 128.0f + 0.5f) & 63u) == 63u && !rej) {
+            o1.w = 1.0f;
+            const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
+            const int3 dims = int3(VX, VX, VZ);
+            const int3 o = int3(gPgiParams.vol.xyz);
+            const float vs = gPgiParams.vol.w;
+            for (uint f = 0u; f < 6u; ++f) {
+                float3 fwd, up, right;
+                pgiFaceBasis(f, fwd, up, right);
+                for (uint t = 0u; t <  8u  *  8u ; ++t) {
+                    const uint tx = t %  8u , ty = t /  8u ;
+                    const uint4 gb = LoadRWTex2D(gPgiGBuf, int2(cx * 6u *  8u  + f *  8u  + tx,
+                                                                 (layer * G + cy) *  8u  + ty));
+                    const uint nGeo = gb.w & 0xFFu, nBack = (gb.w >> 8u) & 0xFFu;
+                    const float hd = pgiGbDistPlane(gb);
+                    if (nGeo == 0u || hd <= 0.0f || 2u * nBack > nGeo) { continue; }
+                    const float a = ((float)tx + 0.5f) / (float) 8u  * 2.0f - 1.0f;
+                    const float b = 1.0f - ((float)ty + 0.5f) / (float) 8u  * 2.0f;
+                    const float3 dr = fwd + a * right + b * up;
+                    const float l2 = dot(dr, dr);
+                    const float3 d = dr * rsqrt(l2);
+                    float3 n = pgiUnpackNormal(gb.y);
+                    n = (dot(n, n) < 0.5f) ? -d : normalize(n);
+                    if (dot(n, d) > 0.0f) { n = -n; }
+                    const float3 Q = pr.xyz + d * hd + n * (0.5f * vs);
+                    const float area = hd * hd * (4.0f / (float)( 8u  *  8u )) / (l2 * sqrt(l2));
+                    const int3 wq = int3(floor(Q / vs));
+                    if (any(wq < o) || any(wq >= o + dims)) { o0.w += 1.0f; continue; }
+                    const int3 id = ((wq % dims) + dims) % dims;
+                    const float v = LoadRWTex3D(gPgiVolOut, int3(id.xy, 7 * VZ + id.z)).x;
+                    o0.x += 1.0f; o1.x += area;
+                    if (v < 0.5f) { o0.y += 1.0f; o1.y += area; }
+                    if (v < 0.9f) { o0.z += 1.0f; o1.z += area; }
+                }
+            }
+        }
+        gPgiBlameOut[2u * p] = o0; gPgiBlameOut[2u * p + 1u] = o1;
+        return;
+    }
+
+
+
+    if (gPgiParams.capPos.w > 2.5f) {
+        const uint NP = 2u * G * G, L1 = NP * 2u + 32u;
+        for (uint k = 0u; k < 18u; ++k) {
+            float4 o4 = f4(0.0f);
+            for (uint j = 0u; j < 4u; ++j) {
+                uint bits = 0u;
+                for (uint b = 0u; b < 16u; ++b) {
+                    const uint q = (k * 4u + j) * 16u + b;
+                    if (q >= NP || q == p) { continue; }
+                    const float4 pq = gPgiProbes[q];
+                    if (pq.w < 0.5f || pq.w > 2.5f) { continue; }
+                    float4 mq;
+                    if (pgiSplatWeight(p, pq.xyz, 1.0e6f, G, mq) > 0.5f) { bits |= 1u << b; }
+                }
+                o4[j] = (float)bits;
+            }
+            gPgiBlameOut[L1 + p * 18u + k] = o4;
+        }
+        if (gPgiParams.capPos.w > 3.5f && gPgiParams.capPos.w < 4.5f) {
+            return;
+        }
+    }
     const float2 dims = float2(GetDimensions(gPgiCamDepth, NO_SAMPLER));
     const int2 c = int2(dims * gPgiParams.place.xy);
     const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, c, 0).r;
@@ -3015,7 +3155,111 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     const float2 ndc = float2(((float)c.x + 0.5f) / dims.x * 2.0f - 1.0f, 1.0f - ((float)c.y + 0.5f) / dims.y * 2.0f);
     const float4 wv = mul(gPgiShadow.invViewProj, float4(ndc, dz, 1.0f));
     const float3 rel = wv.xyz / wv.w;
-    const float3 X = rel + gPgiParams.lodEye.xyz - normalize(rel) * (0.5f * gPgiParams.vol.w);
+
+    const float3 relB = (gPgiParams.capPos.w > 0.5f && gPgiParams.capPos.w < 1.5f) ? gPgiParams.capPos.xyz - gPgiParams.lodEye.xyz : rel;
+    float3 X = relB + gPgiParams.lodEye.xyz - normalize(relB) * (0.5f * gPgiParams.vol.w);
+
+
+
+
+    if ((gPgiParams.capPos.w > 1.5f && gPgiParams.capPos.w < 2.5f) || gPgiParams.capPos.w > 4.5f) {
+        float3 rr = f3(0.0f), rd = f3(0.0f);
+        UNROLL for (uint s = 0u; s < 2u; ++s) {
+            const int2 q = c + ((s == 0u) ? int2(2, 0) : int2(0, 2));
+            const float dq = LoadTex2D(gPgiCamDepth, NO_SAMPLER, q, 0).r;
+            const float2 nq = float2(((float)q.x + 0.5f) / dims.x * 2.0f - 1.0f, 1.0f - ((float)q.y + 0.5f) / dims.y * 2.0f);
+            const float4 wq4 = mul(gPgiShadow.invViewProj, float4(nq, dq, 1.0f));
+            if (s == 0u) { rr = wq4.xyz / wq4.w; } else { rd = wq4.xyz / wq4.w; }
+        }
+        float3 nn = cross(rr - rel, rd - rel);
+        nn = (dot(nn, nn) > 1.0e-12f) ? normalize(nn) : normalize(-rel);
+        if (dot(nn, rel) > 0.0f) { nn = -nn; }
+        const float4 P2 = gPgiShadow.pgiParams2;
+        const float wq = P2.w - 1.0f, vk = floor(wq * 0.25f);
+        const float3 Vd = normalize(-rel);
+        float3 bd = lerp(nn, Vd, vk * 0.125f * saturate(1.0f - nn.z));
+        bd = (dot(bd, bd) > 1.0e-6f) ? normalize(bd) : Vd;
+        const uint fl = (uint)(gPgiShadow.pgiParams1.w + 0.5f);
+        if ((fl & 512u) != 0u) { bd = nn + Vd; }
+        if ((fl & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
+        float3 push = bd * ((wq - 4.0f * vk) / max(P2.x, 1.0e-6f));
+        if ((fl & 4096u) != 0u) { const float pl = length(push), cap = 0.75f * length(rel); if (pl > cap) { push *= cap / max(pl, 1.0e-3f); } }
+        float3 pw = rel + push;
+        if ((fl & 2048u) != 0u) { pw = clamp(pw, min(rel, f3(0.0f)), max(rel, f3(0.0f))); }
+        X = pw + gPgiParams.lodEye.xyz;
+
+
+
+        {
+            const uint L0 = 2u * G * G * 2u;
+            const float ivx = P2.x, VXc = P2.y, VZc = P2.z;
+            const float3 oW = gPgiShadow.pgiParams3.xyz;
+            float3 cc = X * ivx;
+            const float3 cPush = cc;
+            float pick = 0.0f;
+            if ((fl & 8192u) != 0u) {
+                const uint passes = ((fl & 131072u) != 0u) ? 2u : 1u;
+                pick = 3.0f;
+                for (uint ps = 0u; ps < passes; ++ps) {
+                    const float3 g = cc - 0.5f;
+                    const float3 i0 = floor(g), fr3 = g - i0;
+                    float3 hi = f3(0.0f); float tot = 0.0f;
+                    for (uint b = 0u; b < 8u; ++b) {
+                        const float3 bb = float3((float)(b & 1u), (float)((b >> 1u) & 1u), (float)((b >> 2u) & 1u));
+                        const float3 ic = i0 + bb;
+                        const float3 sc = ic - float3(VXc, VXc, VZc) * floor(ic / float3(VXc, VXc, VZc));
+                        const float sv = LoadRWTex3D(gPgiVolOut, int3((int)sc.x, (int)sc.y, (int)(18.0f * VZc + sc.z))).x;
+                        const float3 wa = lerp(f3(1.0f) - fr3, fr3, bb);
+                        const float wv = wa.x * wa.y * wa.z * sv;
+                        hi += bb * wv; tot += wv;
+                    }
+                    if (tot > 1.0e-4f) { cc = i0 + 0.5f + hi / tot; pick = (float)(ps + 1u); break; }
+                    cc = (rel + gPgiParams.lodEye.xyz + Vd * (0.5f / ivx)) * ivx;
+                }
+            }
+            if (p < 8u) {
+                const float3 g = cc - 0.5f;
+                const float3 i0 = floor(g), fr3 = g - i0;
+                const float3 bb = float3((float)(p & 1u), (float)((p >> 1u) & 1u), (float)((p >> 2u) & 1u));
+                const float3 ic = i0 + bb;
+                const float3 sc = ic - float3(VXc, VXc, VZc) * floor(ic / float3(VXc, VXc, VZc));
+                const float3 rr3 = ic - oW;
+                const float inWin = (all(rr3 >= f3(0.0f)) && all(rr3 < float3(VXc, VXc, VZc))) ? 1.0f : 0.0f;
+                const float sv = LoadRWTex3D(gPgiVolOut, int3((int)sc.x, (int)sc.y, (int)(18.0f * VZc + sc.z))).x;
+                const float4 m7 = LoadRWTex3D(gPgiVolOut, int3((int)sc.x, (int)sc.y, (int)(7.0f * VZc + sc.z)));
+                const float4 q0 = LoadRWTex3D(gPgiVolOut, int3((int)sc.x, (int)sc.y, (int)sc.z));
+                const float3 wa = lerp(f3(1.0f) - fr3, fr3, bb);
+                gPgiBlameOut[L0 + 3u * p] = float4((ic + 0.5f) / ivx, sv);
+                gPgiBlameOut[L0 + 3u * p + 1u] = float4(q0.xyz / max(m7.x, 1.0e-3f), m7.x);
+
+
+                const float3 rcB = floor((rel + gPgiParams.lodEye.xyz) * ivx + nn * 0.5f);
+                const float3 srB = rcB - float3(VXc, VXc, VZc) * floor(rcB / float3(VXc, VXc, VZc));
+                const float4 pmB = LoadRWTex3D(gPgiVolOut, int3((int)srB.x, (int)srB.y, (int)(19.0f * VZc + srB.z)));
+                const uint maskB = (uint)(pmB.x + 0.5f) | ((uint)(pmB.y + 0.5f) << 14u);
+                const float3 ddB = ic - rcB;
+                float keepB = 1.0f;
+                if (maskB != 0u && all(abs(ddB) < 1.5f)) {
+                    const uint nbB = (uint)(ddB.x + 1.0f) + 3u * (uint)(ddB.y + 1.0f) + 9u * (uint)(ddB.z + 1.0f);
+                    keepB = ((maskB >> nbB) & 1u) != 0u ? 1.0f : 0.0f;
+                }
+                const float anc = LoadRWTex3D(gPgiVolOut, int3((int)sc.x, (int)sc.y, (int)(19.0f * VZc + sc.z))).z;
+                gPgiBlameOut[L0 + 3u * p + 2u] = float4(wa.x * wa.y * wa.z, inWin, anc, keepB);
+            }
+            if (p == 0u) {
+                gPgiBlameOut[L0 + 24u] = float4(cPush / ivx, pick);
+                gPgiBlameOut[L0 + 25u] = float4(cc / ivx, 0.0f);
+                const float3 rcO = floor((rel + gPgiParams.lodEye.xyz) * ivx + nn * 0.5f);
+                const float3 srO = rcO - float3(VXc, VXc, VZc) * floor(rcO / float3(VXc, VXc, VZc));
+                const float4 pmO = LoadRWTex3D(gPgiVolOut, int3((int)srO.x, (int)srO.y, (int)(19.0f * VZc + srO.z)));
+                gPgiBlameOut[L0 + 26u] = float4((rcO + 0.5f) / ivx, pmO.z);
+                gPgiBlameOut[L0 + 27u] = float4(pmO.x, pmO.y, pmO.w, nn.z);
+                const float4 m7O = LoadRWTex3D(gPgiVolOut, int3((int)srO.x, (int)srO.y, (int)(7.0f * VZc + srO.z)));
+                const float4 q0O = LoadRWTex3D(gPgiVolOut, int3((int)srO.x, (int)srO.y, (int)srO.z));
+                gPgiBlameOut[L0 + 28u] = float4(q0O.xyz / max(m7O.x, 1.0e-3f), m7O.x);
+            }
+        }
+    }
     const float R = gPgiParams.vol2.x + gPgiParams.vol2.y * length(X - gPgiParams.lodEye.xyz);
     float4 meta;
     float wgt = pgiSplatWeight(p, X, R, G, meta);
@@ -3027,7 +3271,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         pv = sv.x; pa = sv.z;
         float dA = 0.0f, lA = -1.0f;
         if (gPgiParams.capMisc.w > 0.0f) { pgiRepelAnchor(X, R, G, dA, lA); }
-        wgt *= pgiRepel(length(X - gPgiProbes[p].xyz), lum, dA, lA);
+        wgt *= pgiRepelSight(X, gPgiProbes[p].xyz, lum, dA, lA);
     }
     const float wv2 = wgt * meta.y;
     gPgiBlameOut[2u * p] = float4(wv2 * lum, wv2, lum, pv);
@@ -3045,4 +3289,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     gPgiBlameOut[2u * p + 1u] = (p == 0u) ? float4(X, pa) : float4(dcRgb, pa);
     return;
 }
-#line 1346 "FSL/shaders.list"
+#line 1365 "FSL/shaders.list"

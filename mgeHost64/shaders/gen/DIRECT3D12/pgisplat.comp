@@ -1575,6 +1575,11 @@ STRUCT(PgiLightData)
         RWTex2D(float4) gPgiDdgiIrrOut :  register(u47,space2);
         RWTex2D(float2) gPgiDdgiDistOut :  register(u48,space2);
         RWTex2D(float4) gPgiDdgiRays :  register(u49,space2);
+
+        Tex2DArray(uint) gPgiWallS :  register(t50,space2);
+
+
+        RWTex2DArray(uint) gPgiWallDistOut :  register(u51,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -1860,10 +1865,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 1685 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2054 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 1705 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2074 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1911,7 +1916,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 1767 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2136 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -1931,7 +1936,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 1800 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2169 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -1946,14 +1951,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 1921 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 1932 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2301 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -1977,7 +1982,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 1958 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -2919,7 +2924,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 2005 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2107 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 {
     meta = f4(0.0f);
@@ -2961,6 +2966,28 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
                 wgt *= saturate((hd + slack - L) / max(slack, 1.0f));
             }
         }
+
+
+
+
+
+        if (wgt > 0.0f && gPgiParams.terrain.x > 0.5f) {
+            const float3 o3 = gPgiParams.vol.xyz;
+            const float iv4 = 4.0f / gPgiParams.vol.w;
+            const float3 s0 = (pr.xyz - o3 * gPgiParams.vol.w) * iv4;
+            const float3 dv = d * iv4;
+            const uint ns = min((uint)ceil(length(dv) * 2.0f), 96u);
+            bool lead = true;
+            for (uint k = 1u; k <= ns; ++k) {
+                const int3 wc = int3(floor(s0 + dv * ((float)k / (float)ns)));
+                uint occ = 0u;
+                if (wc.x >= 0 && wc.y >= 0 && wc.z >= 0 && wc.x < 128 && wc.y < 128 && wc.z < 64) {
+                    occ = gPgiWallS.Load(int4(wc.x, wc.y, wc.z, 0));
+                }
+                if (occ == 0u) { lead = false; }
+                else if (!lead) { wgt = 0.0f; break; }
+            }
+        }
     }
     return max(wgt, 0.0f);
 }
@@ -2996,7 +3023,46 @@ float pgiRepel(float dp, float lp, float dA, float lA)
     const float r = (1.0f - lA / lp) * saturate((dp - dA) / max(dp, 1.0f));
     return pow(saturate(1.0f - r), K);
 }
-#line 2095 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+
+
+
+
+
+float pgiRepelSight(float3 X, float3 P, float lp, float dA, float lA)
+{
+    const float dp = length(X - P);
+    const float rp = pgiRepel(dp, lp, dA, lA);
+    const float vm = gPgiParams.ballsMisc.w;
+    if (vm < 0.5f || rp >= 1.0f || dp < 1.0f) { return rp; }
+    const float vsF = gPgiParams.vox.w, vsC = gPgiParams.voxC.w;
+    if (vsF <= 0.0f || vsC <= 0.0f) { return rp; }
+    const int3 dimsF = int3((int)gPgiParams.vox2.x, (int)gPgiParams.vox2.x, (int)gPgiParams.vox2.y);
+    const int3 dimsC = int3((int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.x, (int)gPgiParams.voxC2.y);
+    uint kh = 0u, xh = 0u, axh = 0u;
+    int3 sch = int3(0, 0, 0);
+    float th = 0.0f;
+    if (pgiVoxMarch(P, (X - P) / dp, dp, float4(gPgiParams.vox.xyz * vsF, vsF), int3(gPgiParams.vox.xyz), dimsF,
+                    float4(gPgiParams.voxC.xyz * vsC, vsC), int3(gPgiParams.voxC.xyz), dimsC, kh, sch, xh, th, axh)) {
+
+        if (th < dp - gPgiParams.vox2.w * gPgiParams.vol.w - ((kh == 0u) ? vsF : vsC)) { return 0.0f; }
+    }
+    const float K2 = vm - 1.0f;
+    if (K2 <= 0.0f) { return 1.0f; }
+    const float r = 1.0f - pow(rp, 1.0f / max(gPgiParams.capMisc.w, 1.0e-3f));
+    return pow(saturate(1.0f - r), K2);
+}
+
+
+
+bool pgiLinkedBoth(uint a, uint b, uint G)
+{
+    const uint L1 = 2u * G * G * 2u + 32u;
+    const float4 ra = gPgiBlameOut[L1 + a * 18u + b / 64u];
+    const float4 rb = gPgiBlameOut[L1 + b * 18u + a / 64u];
+    const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
+    return ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
+}
+#line 2258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(4, 4, 4)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
@@ -3028,12 +3094,30 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     float3 accD = f3(0.0f);
     float dA = 0.0f, lA = -1.0f;
     if (gPgiParams.capMisc.w > 0.0f) { pgiRepelAnchor(X, R, G, dA, lA); }
+
+
+    const bool wantAnchor = base == 0 && gPgiParams.capPos.w > 2.5f && gPgiParams.capPos.w < 5.5f;
+    float bestC = 0.0f;
+    uint bestP = 0u;
+
+
+
+
+    uint A0 = 0u;
+    if (wantAnchor && gPgiParams.capPos.x > 0.5f && !fresh) {
+        A0 = (uint)(LoadRWTex3D(gPgiVolOut, int3(id.xy, 19 * VZ + id.z)).z + 0.5f);
+    }
     for (uint p = 0u; p < 2u * G * G; ++p) {
         float4 meta;
         float wgt = pgiSplatWeight(p, X, R, G, meta);
         const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
         if (wgt <= 0.0f) { continue; }
-        wgt *= pgiRepel(length(X - gPgiProbes[p].xyz), pgiProbeLum(p, G, meta), dA, lA);
+        wgt *= pgiRepelSight(X, gPgiProbes[p].xyz, pgiProbeLum(p, G, meta), dA, lA);
+        if (wantAnchor) {
+            const float cl = wgt * meta.y * pgiProbeLum(p, G, meta);
+            if (cl > bestC) { bestC = cl; bestP = p + 1u; }
+        }
+        if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
 
 
         UNROLL for (uint k = 0u; k < 7u; ++k) {
@@ -3060,6 +3144,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             float4 meta;
             const float wgt = pgiSplatWeight(p, X, Rf, G, meta);
             if (wgt <= 0.0f) { continue; }
+            if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
             const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
             UNROLL for (uint k = 0u; k < 7u; ++k) {
                 accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
@@ -3100,6 +3185,11 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     {
         const int3 at = int3(id.xy, (base + 8) * VZ + id.z);
         Write3D(gPgiVolOut, at, lerp(LoadRWTex3D(gPgiVolOut, at), float4(accL.rgb * s, accD.z * s), alpha));
+    }
+    if (wantAnchor) {
+        const int3 at = int3(id.xy, 19 * VZ + id.z);
+        const float4 old = LoadRWTex3D(gPgiVolOut, at);
+        Write3D(gPgiVolOut, at, float4(fresh ? 16383.0f : old.x, fresh ? 8191.0f : old.y, (float)bestP, fresh ? 0.0f : old.w));
     }
     Write3D(gPgiVolTag, tid, tag);
     return;

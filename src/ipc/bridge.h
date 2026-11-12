@@ -354,6 +354,10 @@ namespace IPC {
         float clientWaitMs = 0.0f;         // last residual collect wait (the pipeline success metric)
         float clientDtMs = 0.0f;           // last whole MW frame delta (kickoff-to-kickoff)
         float clientMwStartMs = 0.0f;      // last Present-return -> BeginScene(0) gap (engine sim)
+        // Dev panel typing: keys pressed this frame while the panel is up (RenderFrameParameters devText / devKeys).
+        std::uint32_t textLen = 0;
+        char          text[16] = {};
+        std::uint32_t keys = 0;            // bit0 backspace, bit1 delete
     };
 
     // FP1a: the per-frame first-person bundle handed to renderSceneKickoff as ONE optional
@@ -717,6 +721,13 @@ namespace IPC {
         IN VecId         pgiEmitMMList;
         IN std::uint32_t pgiEmitMMCount;
         IN std::uint32_t pgiEmitMMBytes;
+
+        // DEV PANEL TYPING (user 2026-11-08: "i can't type in the panel search bar"): the host has no keyboard, so the client
+        // forwards the keys pressed while the panel is up: printable ASCII in devText (devTextLen of them) and one-shot edit
+        // keys in devKeys (bit0 backspace, bit1 delete). Appended at the very end (replay copies min(size)).
+        IN std::uint32_t devTextLen;
+        IN char          devText[16];
+        IN std::uint32_t devKeys;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

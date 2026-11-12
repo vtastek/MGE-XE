@@ -74,6 +74,8 @@ float4 PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     float3 N = normalize(In.Normal);
+    sPgiSmoothN = N;   // the link gate's own-cell pick (skyamb.h.fsl): the smooth vertex normal, before bump
+    sPgiSkinned = In.DrawIdx == 0xFFFFFFFFu;   // skinned.vert pins DrawIdx to ~0: the corner mask stands down on bodies
 
     // ─── PBR MATERIAL (tasks/forge-pbr-materials.md, Track C; pbrmaterial.h.fsl) ─────────────────
     // ⚠ BIT-IDENTITY IS A PROPERTY OF THE CODE HERE, NOT A BET: every PBR term below is either inside
