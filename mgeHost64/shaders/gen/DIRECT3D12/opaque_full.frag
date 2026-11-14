@@ -7601,7 +7601,19 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
-#line 308 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+
+
+
+
+
+
+
+
+    if (abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
+        float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+        if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
+    }
+#line 320 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     uint dbgMode = (uint)(gFrameData.debugParams.x + 0.5f);
     bool aoUsed = ((aoFlags & 3u) != 0u) || dbgMode == 3u || dbgMode == 4u;
     bool isFP = (gFrameData.alphaShadowParams.z > 0.5f);
@@ -7615,7 +7627,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
     float4 aoSample = aoValid ? LoadTex2D(gAO, NO_SAMPLER, srcPx, 0)
                               : float4(0.0f, 0.0f, 0.0f, 1.0f);
-#line 340 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 352 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if ((aoFlags & 2u) != 0u && aoValid) {
         float3 bn = N * aoSample.a + aoSample.rgb;
         float bl2 = dot(bn, bn);
@@ -7861,10 +7873,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     d *= gFrameData.dbgScales.y;
     const float3 svViewDirect = d;
-#line 599 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 611 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 emis = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive)
                 * gShadowParams.calParams.x;
-#line 625 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 637 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 albedo;
     if (paraLive) {
         albedo = sampleBaseGrad(In.TexIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy,
@@ -7872,7 +7884,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     } else {
         albedo = sampleBase(In.TexIndex, In.ClampMode, In.Uv, useLowAF(In.AlphaRef, false));
     }
-#line 643 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.OverlayIndex != 0u) {
         float3 ov;
         if (paraLive) {
@@ -7886,7 +7898,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     albedo.rgb = physAlbedo(albedo.rgb);
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);
-#line 668 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 680 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -7955,7 +7967,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
     float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
-#line 750 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 762 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (a2cCoverageMask(albedo.a, In.AlphaRef) == 0u) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;

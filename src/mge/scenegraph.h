@@ -65,6 +65,12 @@ namespace MGE::SceneGraph {
                              // carried-light walk. It moves every frame with the camera, so its host
                              // shadow slot must re-render dynamically each frame and NEVER cache a
                              // baked tile — a cached tile detaches under slow rotation. Set in runWalk.
+        // Carried light only: its position in the player body root's frame (world = rootT +
+        // local*M, M = s*R^T rows), taken in the SAME walk as worldPos. The Forge feed rebuilds the
+        // light from the root it bakes the body against and adds the player's park-lag delta at fire,
+        // exactly like the body — so the torch and the body it shadows never drift a frame apart.
+        bool  carriedLocalValid;
+        float carriedLocal[3];
         // P2 light identity: the source NI::PointLight* (opaque — consumers that can't take
         // NI headers still get a stable per-frame key). A persistent light keeps the same
         // pointer across frames; a freed lantern's NiLight can have its address recycled by a

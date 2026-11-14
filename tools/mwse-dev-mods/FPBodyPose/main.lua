@@ -26,6 +26,7 @@ local config = mwse.loadConfig("FPBodyPose", defaults)
 
 local kUpperBone = "Bip01 Spine1"
 local kLeftArmBone = "Bip01 L Clavicle"
+local kHeadBone = "Bip01 Head"
 
 -- The time inside `to`'s group that matches `t` inside `from`'s: piecewise-linear through the
 -- action key times both groups share. nil when either group is missing or has no keys.
@@ -56,11 +57,29 @@ local function layerTime(armsAnim, bodyAnim, i)
 end
 
 local lastLog = 0
+-- Step 5's horizontal shift, in the movement root's parent space, as applied last frame. Taken back
+-- out before step 4 reads the root (or it would compound), and when 3rd person takes the body back.
+local headShift = nil
+-- Where the eyes sit in the head bone's frame (step 5), learned while standing still on land.
+local eyeLocal = nil
+
+local function clearHeadShift(root)
+    if headShift and root then
+        root.translation = root.translation - headShift
+    end
+    headShift = nil
+end
 
 local function onSimulated()
     if not config.enabled then return end
     local mobile = tes3.mobilePlayer
-    if not mobile or mobile.is3rdPerson then return end   -- 3rd person: MW animates the body itself
+    if not mobile or mobile.is3rdPerson then   -- 3rd person: MW animates the body itself
+        if headShift then
+            local a = tes3.player and tes3.player.attachments and tes3.player.attachments.animation
+            clearHeadShift(a and a.movementRootNode)
+        end
+        return
+    end
     local fp = tes3.player1stPerson
     local body = tes3.player and tes3.player.sceneNode
     if not fp or not body then return end
@@ -79,6 +98,7 @@ local function onSimulated()
     timings[1], timings[2], timings[3] = tLower, tUpper, tLeft
 
     local root = bodyAnim.movementRootNode
+    clearHeadShift(root)
     local rx, ry
     if root then rx, ry = root.translation.x, root.translation.y end
 
@@ -95,6 +115,44 @@ local function onSimulated()
     if root then
         root.translation = tes3vector3.new(rx, ry, root.translation.z)
         body:update()   -- re-propagate world transforms from the restored root (no controllers)
+
+        -- 5. Head under the camera. The 1st-person camera sits over the actor's position, but the
+        --    3rd-person run and swim poses lean the body forward (swimming lays it flat), so the head
+        --    ended up ahead of the eye: a head in front of you underwater, a body too far off in water
+        --    reflections, and its shadow thrown forward while moving (user 2026-11-15). Slide the
+        --    whole skeleton horizontally so the head bone is under the eye; height is left alone.
+        --    "Under the camera" means the EYES, not the neck where the bone sits: the head mesh sticks
+        --    out of the bone, and the swim pose points it forward, so a bone-aligned head still showed
+        --    in front on the underwater surface. The eye point is learned in the head bone's own frame
+        --    while standing still on land (where the 1st-person camera and the body's eyes agree), and
+        --    rides the head's rotation in every other pose.
+        local head = body:getObjectByName(kHeadBone)
+        local cam = tes3.worldController and tes3.worldController.worldCamera.cameraData.camera
+        local parent = root.parent
+        if head and cam and parent then
+            local hw = head.worldTransform
+            local h = hw.translation
+            local e = cam.worldTransform.translation
+            local still = not mobile.isSwimming and not mobile.isMovingForward and not mobile.isMovingBack
+                and not mobile.isMovingLeft and not mobile.isMovingRight and not mobile.isJumping
+                and not mobile.isFalling
+            if still and hw.scale > 0 then
+                local l = (hw.rotation:transpose() * (e - h)) * (1 / hw.scale)
+                if eyeLocal then
+                    eyeLocal = eyeLocal + (l - eyeLocal) * 0.1   -- smooth out idle sway
+                else
+                    eyeLocal = l
+                end
+            end
+            local eye = h
+            if eyeLocal then eye = h + (hw.rotation * eyeLocal) * hw.scale end
+            local d = tes3vector3.new(e.x - eye.x, e.y - eye.y, 0)
+            local pw = parent.worldTransform
+            local l = (pw.rotation:transpose() * d) * (1 / pw.scale)   -- world delta -> root's parent space
+            root.translation = root.translation + l
+            headShift = l
+            body:update()
+        end
     end
 
     if config.verbose then

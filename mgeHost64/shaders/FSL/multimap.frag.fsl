@@ -103,6 +103,18 @@ float4 PS_MAIN( VSOutput In )
     // side costs nothing. World-space terms (sun MSM, point attenuation/Lambert, sky ambient, fog)
     // are NOT tagged: reflected geometry keeps its true world position.
     bool   inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
+
+    // W28u — THE REFLECTION'S EYE CARVE (user 2026-11-15). The water mirror (|gReflWaterClip.z| == 1;
+    // probe faces carry 1e-6) renders from a virtual eye at z = skyZenith.y (2*dRel) relative to the
+    // real one. Swimming forward keeps the eye a few units under the surface, so that virtual eye sits
+    // INSIDE the player's own head, and every grazing reflection ray starts in it: the head covered the
+    // whole underside of the water. Geometry within waterCut.y of the virtual eye goes. Anywhere else it
+    // is dead space — that point lies across the water from the eye, where the clip plane already cut
+    // everything — so the body, and the head when not crowding the surface, still reflect.
+    if (abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
+        float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+        if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
+    }
     // WHICH TEXEL IS OURS UNDER MSAA — gAO is built from pLinearDepth, i.e. SAMPLE 0, so at a
     // silhouette its texel can describe the surface BEHIND us and the rim reads as a bright pixel.
     // Same defect and same fix as the point-light shadow mask; see opaque.frag for the full note.

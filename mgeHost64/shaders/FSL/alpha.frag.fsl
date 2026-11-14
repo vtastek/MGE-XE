@@ -100,6 +100,18 @@ float4 PS_MAIN( VSOutput In )
     // World-space terms (sun MSM, point-light attenuation/Lambert) are NOT tagged: reflected
     // geometry keeps its true world position — the VIEW is mirrored, not the geometry.
     bool   inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
+
+    // W28u — THE REFLECTION'S EYE CARVE (user 2026-11-15). The water mirror (|gReflWaterClip.z| == 1;
+    // probe faces carry 1e-6) renders from a virtual eye at z = skyZenith.y (2*dRel) relative to the
+    // real one. Swimming forward keeps the eye a few units under the surface, so that virtual eye sits
+    // INSIDE the player's own head, and every grazing reflection ray starts in it: the head covered the
+    // whole underside of the water. Geometry within waterCut.y of the virtual eye goes. Anywhere else it
+    // is dead space — that point lies across the water from the eye, where the clip plane already cut
+    // everything — so the body, and the head when not crowding the surface, still reflect.
+    if (abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
+        float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+        if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
+    }
     float2 aoUv     = In.Position.xy * gShadowParams.screenAlloc.zw;   // gAO is ALLOC-sized, not render-sized
     float4 aoSample = inReflect ? float4(0.0f, 0.0f, 0.0f, 1.0f)       // AO = 1 (no darkening), bent-N unused
                                 : SampleTex2D(gAO, gSamplerAnisotropic, aoUv);

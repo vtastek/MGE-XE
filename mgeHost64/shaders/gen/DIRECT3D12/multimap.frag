@@ -6743,6 +6743,18 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
+
+
+
+
+    if (abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
+        float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+        if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
+    }
+
+
+
+
     uint dbgMode = (uint)(gFrameData.debugParams.x + 0.5f);
     bool aoUsed = ((aoFlags & 3u) != 0u) || dbgMode == 3u || dbgMode == 4u;
 
@@ -6788,7 +6800,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
+#line 185 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
     if ((aoFlags & 1u) != 0u) { a *= aoAmbientTermProxy(aoSample.a, aoFlags); }
     a *= gFrameData.dbgScales.x;
 

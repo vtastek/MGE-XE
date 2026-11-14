@@ -23522,7 +23522,7 @@ namespace {
     // [[feedback_one_knob_two_jobs]]. The radius is now this number at every height in the band and
     // the fade is its own term. 120 reproduces the old value AT THE WATERLINE, so the moment the cut
     // matters most is unchanged; every height above it gets a bigger hole than before.
-    float g_waterCutRadius      = 120.0f;
+    float g_waterCutRadius      = 80.0f;    // user 2026-11-15: 80, and the same sphere now cuts from below (W28u)
     // ⚠⚠ W28c — THE CUT IS A GLASS BOX, AND THIS IS ITS HEIGHT. The model, in the author's words:
     // "think of a camera in a glass box but its height is tiny, so it gets submerged instantly...
     // we expect it to appear suddenly."
@@ -23547,6 +23547,10 @@ namespace {
     // cut's strength is never anything but 0 or 1. 4 units is ~6 cm — a couple of frames at wading
     // speed. A starting value to tune, not a derived one.
     float g_waterCutHeight      = 4.0f;
+    // W28u: radius (units) of the sphere carved out of the WATER MIRROR around its virtual eye. Just
+    // under the surface that eye sits inside the player's head, which then covers the whole underside
+    // (user 2026-11-15). Elsewhere the sphere is space the clip plane already emptied. 0 = off.
+    float g_reflEyeCarve        = 40.0f;
 
     // ─── DOES THE WATER SURFACE CLAIM THE PIXEL'S DEPTH? ─────────────────────────────────────────
     // ⚠ A LEFTOVER FROM THE OPAQUE ERA. The surface used to be an opaque write that fetched what was
@@ -27203,6 +27207,7 @@ namespace {
             { "waterRefrOwn",        &g_waterRefrOwn        },
             { "waterCutRadius",      &g_waterCutRadius      },
             { "waterCutHeight",      &g_waterCutHeight      },
+            { "reflEyeCarve",        &g_reflEyeCarve        },
             // W25: the NORMAL INTENSITY, and it is here because it is now the caustic's calm-water
             // lever as well as the surface's — `waterWaveAmp=0` is how the harness isolates the
             // ripple and wake layers with no checkbox to click.
@@ -30915,15 +30920,18 @@ namespace {
           // ~1.7 m. 0 disables the cut outright. The old form tied the size to the fade-out, so the
           // hole shrank as it faded; this is the size at every height in the band, with the fade a
           // separate term. The cut also shows the UNDISTORTED destination now — see water.frag.
-          t.sliderF("Water: CUT radius (units; 120 = 1.7 m, 0 = off)",
+          t.sliderF("Water: CUT radius (units; 80 = 1.1 m, 0 = off; above + below)",
                     &g_waterCutRadius, 0.0f, 400.0f, 5.0f, "%.0f");
           // ⚠ THE GLASS BOX'S HEIGHT — i.e. HOW SUDDENLY, not how big. The cut is on while the eye
           // is within this far above the water and off above it, at full size either way; small
           // values are what make the hole appear at once instead of growing in. It is the ONLY thing
           // that decides the switch-on height, which is the whole point: the radius decides size and
           // nothing else. 4 units is ~6 cm, a couple of frames at wading speed.
-          t.sliderF("Water: CUT box HEIGHT (units; small = appears suddenly)",
+          t.sliderF("Water: CUT box HEIGHT (units from the waterline, above AND below; small = sudden)",
                     &g_waterCutHeight, 0.0f, 40.0f, 1.0f, "%.0f");
+          // W28u: what the mirror drops around its virtual eye — the player's own head just under the surface.
+          t.sliderF("Reflect: eye carve radius (units; hides your head on the underside, 0 = off)",
+                    &g_reflEyeCarve, 0.0f, 120.0f, 2.0f, "%.0f");
           // ─── W23 CAUSTICS ─────────────────────────────────────────────────────────────────────
           // Both compute shaders HOT-RELOAD (F8), which is why the pattern's own constants live in
           // caustic.comp.fsl and only the framing lives here.
@@ -46078,7 +46086,7 @@ void destroyHostWindow(Renderer* R);
             cp[kWaterDistortFloat + 3] = std::max(0.0f, g_waterCutRadius);
             // W28c — the cut's own float4: x = the glass box's HEIGHT, yzw spare.
             cp[kWaterCutFloat + 0] = std::max(0.0f, g_waterCutHeight);
-            cp[kWaterCutFloat + 1] = 0.0f;
+            cp[kWaterCutFloat + 1] = std::max(0.0f, g_reflEyeCarve);   // W28u: the mirror's eye carve (opaque/multimap/alpha.frag)
             cp[kWaterCutFloat + 2] = 0.0f;
             cp[kWaterCutFloat + 3] = 0.0f;
             // W23 — caustics. From the same unconditional block and for the same reason: the map is

@@ -929,6 +929,10 @@ namespace {
         std::uint32_t count;     // translations at 64-byte stride (bone count; 1 for rigid)
     };
     std::vector<PlayerPatch>                  g_playerPatch;
+    // The carried torch rides the same correction: byte offsets of its PointLightWire::posRadius in
+    // g_lightScratch. Left uncorrected it lit and shadowed from one frame behind the corrected body,
+    // so walking threw the body's shadow out in FRONT of you (user 2026-11-15).
+    std::vector<std::uint32_t>                g_playerLightPatch;
     double                                    g_playerBake[3] = {};
     float                                     g_playerBakeM[9] = {};   // root rotation x scale at build (pos*M)
     bool                                      g_playerBakeValid = false;
@@ -6011,6 +6015,7 @@ namespace {
 
         g_lightScratch.clear();
         g_lightGoboScratch.clear();
+        g_playerLightPatch.clear();
         std::uint32_t count = 0;
         std::uint32_t culled = 0;
         // INTERIORS ship the WHOLE cell's lights (tasks/forge-gi.md "I1 landed", user 2026-10-20: "it is a
@@ -6113,8 +6118,23 @@ namespace {
             // CAMERA-RELATIVE: light positions are compared against the (now camera-relative)
             // WorldPos in the frag, so shift them by -eye too (see buildDrawList).
             // Exact under ExactPos kRigid, like the rigid entries the light shades.
-            MGE::ExactPos::rel(w.posRadius, pl.worldPos, pl.worldPosExact,
-                               MGE::ExactPos::on(MGE::ExactPos::kRigid));
+            // The carried torch is rebuilt from the body root this payload bakes the body against
+            // (its walk may be a frame older on the async snapshot) and joins the fire-time patch.
+            const bool carriedFix = pl.carried && pl.carriedLocalValid && g_playerBakeValid;
+            if (carriedFix) {
+                const float* L = pl.carriedLocal;
+                const float* Mb = g_playerBakeM;
+                double ex[3];
+                float  st[3];
+                for (int c = 0; c < 3; ++c) {
+                    ex[c] = g_playerBake[c] + (double)(L[0] * Mb[0 * 3 + c] + L[1] * Mb[1 * 3 + c] + L[2] * Mb[2 * 3 + c]);
+                    st[c] = (float)ex[c];
+                }
+                MGE::ExactPos::rel(w.posRadius, st, ex, MGE::ExactPos::on(MGE::ExactPos::kRigid));
+            } else {
+                MGE::ExactPos::rel(w.posRadius, pl.worldPos, pl.worldPosExact,
+                                   MGE::ExactPos::on(MGE::ExactPos::kRigid));
+            }
             w.posRadius[2] += zLift;
             w.posRadius[3] = pl.radius;
             w.color[0] = diffuse[0] * pointLightMult;
@@ -6130,6 +6150,9 @@ namespace {
             const std::size_t at = g_lightScratch.size();
             g_lightScratch.resize(at + sizeof(w));
             memcpy(g_lightScratch.data() + at, &w, sizeof(w));
+            if (carriedFix) {
+                g_playerLightPatch.push_back((std::uint32_t)(at + offsetof(IPC::PointLightWire, posRadius)));
+            }
             g_lightGoboScratch.push_back({ pl.goboIdHash, pl.goboRot });
             ++count;
         }
@@ -8339,7 +8362,7 @@ namespace RenderProcess {
         //
         // On the serial paths build and fire are the same instant, so the delta is exactly zero and
         // every byte matches the pre-correction code.
-        if (!g_playerPatch.empty() && g_playerBakeValid) {
+        if ((!g_playerPatch.empty() || !g_playerLightPatch.empty()) && g_playerBakeValid) {
             double now[3];
             float  mn[9];
             if (MGE::GeometryCache::playerRootXform(now, mn)) {
@@ -8403,6 +8426,21 @@ namespace RenderProcess {
                                 T[1] += dy;
                                 T[2] += dz;
                             }
+                        }
+                    }
+                    // The carried torch: a point, moved by the same rigid delta about the root.
+                    for (std::uint32_t at : g_playerLightPatch) {
+                        if ((std::size_t)at + 3 * sizeof(float) > g_lightScratch.size()) continue;
+                        auto* T = reinterpret_cast<float*>(g_lightScratch.data() + at);
+                        if (rotated) {
+                            const float x = T[0] + cx, y = T[1] + cy, z = T[2] + cz;
+                            T[0] = x * D[0] + y * D[3] + z * D[6] - cx + dx;
+                            T[1] = x * D[1] + y * D[4] + z * D[7] - cy + dy;
+                            T[2] = x * D[2] + y * D[5] + z * D[8] - cz + dz;
+                        } else {
+                            T[0] += dx;
+                            T[1] += dy;
+                            T[2] += dz;
                         }
                     }
                 }

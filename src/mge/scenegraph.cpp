@@ -323,8 +323,23 @@ namespace MGE::SceneGraph {
                     for (size_t i = 0; i < count; ++i) {
                         walk(body->children.at(i));
                     }
+                    double rootT[3];
+                    const bool haveRoot = MGE::GeometryCache::playerRootOrigin(rootT);
+                    const auto& R = body->worldTransform.rotation;
+                    const float s = body->worldTransform.scale;
                     for (size_t i = before; i < gw_pointLights->size(); ++i) {
-                        (*gw_pointLights)[i].carried = true;
+                        PointLight& L = (*gw_pointLights)[i];
+                        L.carried = true;
+                        // Root-local position (world = T + s*R*local -> local = R^T (world - T) / s).
+                        if (haveRoot && s > 0.0f) {
+                            const double d0 = L.worldPosExact[0] - rootT[0];
+                            const double d1 = L.worldPosExact[1] - rootT[1];
+                            const double d2 = L.worldPosExact[2] - rootT[2];
+                            L.carriedLocal[0] = (float)((R.m0.x * d0 + R.m1.x * d1 + R.m2.x * d2) / s);
+                            L.carriedLocal[1] = (float)((R.m0.y * d0 + R.m1.y * d1 + R.m2.y * d2) / s);
+                            L.carriedLocal[2] = (float)((R.m0.z * d0 + R.m1.z * d1 + R.m2.z * d2) / s);
+                            L.carriedLocalValid = true;
+                        }
                     }
                 }
             }

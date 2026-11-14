@@ -1822,6 +1822,19 @@ float4 PS_MAIN( VSOutput In )
         // readings differ most. It also hands the refraction its FULL offset back, correctly: in
         // that mode the refraction IS the image.
         if (noReflect) { fresnelU = 0.0f; }
+        // W28u — THE WATER CUT, MIRRORED BELOW THE SURFACE (user 2026-11-15: "symmetry, same carve
+        // underwater"). The same invisible sphere on the eye (waterDistort.w) switched on by the same
+        // height (waterCut.x), now measured DOWN from the waterline: with the eye just under the
+        // surface the underside is seen edge-on and its reflection (total internal) smears the nearest
+        // things — the player's own head — across the near field. Inside the sphere the surface is
+        // gone: no reflection, no refraction offset, no interface gain, no glint; what is above shows
+        // straight through. The water between eye and surface still fogs it, because that water is real.
+        float  wcutBelow = max(waterLevelRel, 0.0f);         // eye depth under the water, units
+        float  wcutU     = 1.0f;                             // 1 = surface intact
+        if (wcutR > 0.0f && wcutBelow < wcutH) {
+            wcutU = smoothstep(0.900f * wcutR, 1.000f * wcutR, dist);
+        }
+        fresnelU *= wcutU;
 
         // Distortion factor, stronger than the above-water one because the deviation genuinely is:
         // MGE authored 2x, and (n-1)/(1-1/n) = n = 1.333 is the physical ratio. distortUWFactor
@@ -1851,7 +1864,7 @@ float4 PS_MAIN( VSOutput In )
         // below the surface that is the TIR mirror — nearly the whole view. Scaling its offset by
         // 1 - F would take the wave wobble off the one term that owns the image. Same asymmetry and
         // the same reason as the above-water pair; see the block at reffactorR.
-        float2 reffactorUR = (1.0f - fresnelU) * reffactorU;
+        float2 reffactorUR = (1.0f - fresnelU) * wcutU * reffactorU;
 
         // Refraction — alloc-sized RT, so pixel offsets scale by invAlloc (see the block above).
         float2 ruvU = clampAllocUV(baseUV + (-2.0f * reffactorUR) * invAlloc);
@@ -1886,7 +1899,7 @@ float4 PS_MAIN( VSOutput In )
         //
         // Turn it back on with the direction remap, not before. Written as a multiply by 1.0f when
         // off, which is exact, so the legacy fade below is untouched byte for byte.
-        refractedU *= snellGain ? (kWaterIOR * kWaterIOR) : 1.0f;
+        refractedU *= snellGain ? lerp(1.0f, kWaterIOR * kWaterIOR, wcutU) : 1.0f;
         // ⚠ UNDER W8 THE REFRACTION IS NOT FOGGED HERE AT ALL, AND THAT DELETION IS THE FIX — it is
         // the "at which point this term deletes" the comment above predicted. This term existed
         // because the refraction sample holds two kinds of pixel and only one of them arrived
@@ -2003,7 +2016,7 @@ float4 PS_MAIN( VSOutput In )
         if (!physFresnel) {
             float3 sunPosU    = -gFrameData.sunDir.xyz;   // sunDir = travel dir; to-sun = -dir
             float  refractsun = saturate(dot(-EyeVec, normalize(-sunPosU + nrm)));
-            resultU += clampSceneTerm(gFrameData.sunCol.rgb * pow(refractsun, 6.0f) * uwFog);   // headroom (P2)
+            resultU += clampSceneTerm(gFrameData.sunCol.rgb * pow(refractsun, 6.0f) * uwFog) * wcutU;   // headroom (P2)
         }
 
         RETURN(float4(resultU, 1.0f));
