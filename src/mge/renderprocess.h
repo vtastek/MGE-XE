@@ -167,6 +167,10 @@ namespace RenderProcess {
     // renders its own scene. That vanilla-Morrowind fallback is also what a dead host or a
     // failed seam falls back to (g_initOk false), and it is the ONLY fallback.
     bool forgeOwnsFrame();
+    // A Forge composite reached the backbuffer this frame (compositeBlitMainTex). Read by the
+    // software gamma (swgamma.h) to choose per-UI-draw gamma vs one full-screen pass; cleared at Present.
+    bool compositedThisFrame();
+    void clearCompositedThisFrame();
     // MGE_SEAM_PROBE bits (measurement only; renderprocess.cpp g_seamProbe).
     unsigned seamProbe();
 

@@ -211,6 +211,7 @@
     <ClCompile Include="src\mge\enchantcolor.cpp" />
     <ClCompile Include="src\mge\scenegraph_geometry_cache.cpp" />
     <ClCompile Include="src\mge\statusoverlay.cpp" />
+    <ClCompile Include="src\mge\swgamma.cpp" />
     <ClCompile Include="src\mge\userhud.cpp" />
     <ClCompile Include="src\mge\videobackground.cpp" />
     <ClCompile Include="src\mwse\funccamera.cpp" />

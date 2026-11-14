@@ -273,6 +273,9 @@ STRUCT(ResolveParams)
     // either curve. APL measures the scene target ahead of this pass, so the gains never see themselves.
     // Tenth float4 = 160 B against the 256 B cbuffer.
     DATA(float4, wb, None);
+
+    // MW's gamma slider in software: xyz = display-space power per channel, w = on (resolve.frag).
+    DATA(float4, gamma, None);
 };
 
 BEGIN_SRT(ResolveSrtData)

@@ -109,6 +109,7 @@ struct ConfigurationStruct {
         float x, y, z;
     } Offset3rdPerson;
     float UIScale;
+    float Gamma;      // MW's Video-menu gamma, kept HERE instead of the registry (mwinitpatch.cpp)
     int WindowAlignX, WindowAlignY;
     bool UseSharedMemory;
     // (MSOC retirement D5: UseOcclusionCulling / UseHostOcclusionCull / the two
@@ -167,6 +168,7 @@ struct ConfigurationStruct {
     char ShaderChain[512];
 
     bool LoadSettings();
+    bool SaveGamma();   // writes Gamma alone to MGE.ini [Rendering State]
     bool SaveSettings();
 };
 

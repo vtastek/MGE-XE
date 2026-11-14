@@ -732,6 +732,7 @@ namespace IPC {
 			ForgeRender::setDevInput(params.devMouseX, params.devMouseY, params.devMouseButtons,
 				params.devMouseWheel, params.devUiVisible);
 			ForgeRender::setDevText(params.devText, params.devTextLen, params.devKeys);
+			ForgeRender::setDisplayGamma(params.displayGamma);
 			ForgeRender::setClientStats(params.devFrameAhead, params.devClientWaitMs,
 				params.devClientDtMs, params.devClientMwStartMs, idleMs);
 			if (params.devReloadShaders) {

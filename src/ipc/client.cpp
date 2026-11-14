@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 
+extern float g_displayGamma[4];   // proxydx/d3d8device.cpp: MW's gamma slider in software
+
 // ideally this would go in beginRpc, but we can't put it there because we
 // need to check that the previous command has finished before we start
 // manipulating parameters
@@ -721,6 +723,8 @@ namespace IPC {
 		params.devTextLen = di.textLen;
 		std::memcpy(params.devText, di.text, sizeof(params.devText));
 		params.devKeys = di.keys;
+		// MW's gamma slider in software (proxydx/d3d8device.cpp SetGammaRamp).
+		std::memcpy(params.displayGamma, ::g_displayGamma, sizeof(params.displayGamma));
 		// Live render-scale: the current internal render resolution (0 ⇒ full allocation size).
 		params.renderWidth = m_renderWidth;
 		params.renderHeight = m_renderHeight;

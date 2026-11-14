@@ -1122,6 +1122,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         float3 c = LoadTex2D(gAplColor, NO_SAMPLER, p, 0).rgb;
 
         c = max(c, 0.0f);
+
+
+        if (gAplParams.srcDims.w > 0.0f) { c = pow(c, gAplParams.srcDims.www); }
         float luma = dot(c, float3(0.299f, 0.587f, 0.114f));
         acc.rgb += c;
 

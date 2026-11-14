@@ -266,6 +266,7 @@ namespace ForgeRender {
     void setDevInput(int x, int y, unsigned buttons, float wheel, unsigned uiVisible);
     // Dev panel typing (client-forwarded keys, queued into ImGui before the next UI frame).
     void setDevText(const char* text, unsigned len, unsigned keys);
+    void setDisplayGamma(const float g[4]);   // MW gamma slider in software (bridge.h displayGamma)
     // Frame-ahead observability: client-forwarded last-frame timings + the host-side idle
     // gap (server-measured, ms between RenderFrame exits/entries) for the Stats panel.
     void setClientStats(unsigned frameAhead, float clientWaitMs, float clientDtMs,

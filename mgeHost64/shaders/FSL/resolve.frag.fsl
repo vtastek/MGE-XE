@@ -484,6 +484,23 @@ float4 PS_MAIN(PsIn In)
         rgb = straight * aOut;
     }
 
+    // MW's GAMMA SLIDER, IN SOFTWARE (gamma.xyz = the display-space power its ramp encodes, per
+    // channel; w = on). The game used to push it into the hardware ramp, which differs between an
+    // admin and a normal run and misbehaves on Windows; the client now keeps it off the hardware and
+    // ships the curve here. Applied to DISPLAY-encoded colour — after the curve and the encode, so it
+    // means what the hardware ramp meant — and BEFORE the dither and the 8-bit write, which is the
+    // gain over the hardware ramp: no codes lost to a second quantization. Un-premultiplied, because
+    // a power does not commute with the coverage multiply. Both curve branches and the
+    // display-referred path reach it.
+    if (gResolveParams.gamma.w > 0.5f)
+    {
+        if (aOut > 0.0f)
+        {
+            float3 s = max(rgb / aOut, float3(0.0f, 0.0f, 0.0f));
+            rgb = pow(s, gResolveParams.gamma.xyz) * aOut;
+        }
+    }
+
     // Break the one quantization in the frame. LAST, after the curve and the encode — dither has to
     // be the final thing that happens to a value before it is rounded, or whatever runs after it
     // re-correlates the error with the signal and the bands come back. See rDitherTPDF() above for

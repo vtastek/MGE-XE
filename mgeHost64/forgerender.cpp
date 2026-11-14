@@ -606,7 +606,10 @@ namespace {
         fsSetPathForResourceDir(pSystemFileIO, RD_SHADER_BINARIES, "");
         fsSetPathForResourceDir(pSystemFileIO, RD_PIPELINE_CACHE, "");
         // Dev overlay font lives in morrowind64/fonts/ (deployed beside the exe).
-        fsSetPathForResourceDir(pSystemFileIO, RD_FONTS, "fonts");
+        // ⚠ TRAILING SLASH REQUIRED: PlatformOpenFile (WindowsFileSystem.cpp:178) strcat's the dir and
+        // the file name with no separator, so "fonts" opened "fontsComicRelief.ttf", the font never
+        // loaded, and the panel sat on ImGui's fixed 13 px bitmap font, which ignores any size.
+        fsSetPathForResourceDir(pSystemFileIO, RD_FONTS, "fonts/");
 
         std::printf("[forge] initLog...\n");
         initLog(kAppName, DEFAULT_LOG_LEVEL);
@@ -21716,6 +21719,10 @@ namespace {
     bool          g_inLBtn = false, g_inRBtn = false, g_inMBtn = false;
     std::string   g_devTextPend;               // typed keys for the panel (setDevText), fed to ImGui in drawDevUI
     uint32_t      g_devKeysPend = 0;
+    // MW's gamma slider in software (client proxydx SetGammaRamp keeps it off the hardware ramp):
+    // xyz = display-space power per channel, w = 1 when not identity. Applied in resolve.frag.
+    float         g_displayGamma[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+    float         g_swGamma = 1.0f;            // knob swGamma: 1 = apply MW's gamma in the resolve, 0 = ignore it (A/B)
     int32_t       g_uiDropdownMode = 0;        // DebugTexturesWidget/Dropdown mirror of g_debugMode
     // Phase 0 live-stats readout: a DynamicTextWidget backed by a fixed char array (Forge pattern,
     // 01_Transformations). drawDevUI bformat()s the current per-frame counts into it each frame.
@@ -27505,6 +27512,7 @@ namespace {
             { "pgiFlowView",         &g_pgiFlowView         },
             { "pgiFlowScale",        &g_pgiFlowScale        },
             { "pgiFlowEsc",          &g_pgiFlowEsc          },
+            { "swGamma",             &g_swGamma             },
             { "pgiVoxelIn",          &g_pgiVoxelIn          },
             { "pgiVolMargin",        &g_pgiVolMargin        },
             { "pgiFogField",         &g_pgiFogField         },
@@ -29099,6 +29107,20 @@ namespace {
         LOG::logline(">> [devui] panel scale %.2f (MGE.ini UI Scaling %.2f) -> font %.1f px, %ux%u target",
                      g_panelScale, Configuration.UIScale, cd.mFontSize, width, height);
         uiAddComponent("MGE Dev", &cd, &g_uiPanel);
+        // ⚠⚠ BIND THE COMPONENT'S FONT TEXTURE. uiAddComponent rasterises a new atlas for this font
+        // size, but Forge writes font-texture descriptors ONLY inside loadUserInterface (UI.cpp:3462),
+        // for the fonts cached at that moment — and that ran above, before this font existed. An
+        // unbound atlas makes the WHOLE panel invisible, not just its text: ImGui fills every rect
+        // from the atlas's white texel. A RESIZE-only reload does nothing but re-set the sizes and
+        // re-run that descriptor loop (no shader / pipeline / set is touched).
+        {
+            UserInterfaceLoadDesc rebind = {};
+            rebind.mLoadType   = RELOAD_TYPE_RESIZE;
+            rebind.mColorFormat = colorFmt;
+            rebind.mWidth      = width;
+            rebind.mHeight     = height;
+            loadUserInterface(&rebind);
+        }
 
         // ⚠⚠ TURN OFF ALWAYS_AUTO_RESIZE, AND THIS IS NOT COSMETIC — IT IS THE FIX FOR A WINDOW THAT
         // GREW WIDER EVERY FRAME.
@@ -54059,7 +54081,12 @@ void destroyHostWindow(Renderer* R);
                         }
                         p[26] = dHalf;
                     }
-                    p[27] = 0.0f;
+                    // srcDims.w = 1 / MW's gamma power, 0 = off. pRT carries the software gamma
+                    // (resolve.frag), and metering it would let the exposure servo undo the slider —
+                    // so the instrument raises each sample back by the inverse first. Same gate as
+                    // the resolve's gamma lane. One power for all channels: MW's ramp is grey.
+                    p[27] = ((g_swGamma > 0.5f) && (g_displayGamma[3] > 0.5f) && g_displayGamma[1] > 0.0f)
+                          ? 1.0f / g_displayGamma[1] : 0.0f;
                     // floats 28..31 = excl: this frame's probe-preview rect (uv), unmetered; then reset.
                     for (int i = 0; i < 4; ++i) { p[28 + i] = g_aplExcl[i]; g_aplExcl[i] = 0.0f; }
                     std::memcpy(fbw(g_live.pAplParamsCbv), p, sizeof(p));
@@ -55107,7 +55134,8 @@ void destroyHostWindow(Renderer* R);
                 g_expPublished = (g_live.sceneReferred && g_expEnable) ? g_exposure : 0.0;   // P3: what the APL will measure
                 g_expPublishedExt = g_dlExterior;                                                // ...and in which context
                 g_expPublishedPhys = g_skyPhys.active;
-                const float p[40] = { (float)deliveredW, (float)deliveredH, diam, radius,
+                const bool gammaOn = (g_swGamma > 0.5f) && (g_displayGamma[3] > 0.5f);
+                const float p[44] = { (float)deliveredW, (float)deliveredH, diam, radius,
                                       g_resolveInvLuma ? 1.0f : 0.0f,
                                       g_live.sceneReferred ? 1.0f : 0.0f,
                                       std::max(0.0f, g_resolveSharp),
@@ -55123,7 +55151,8 @@ void destroyHostWindow(Renderer* R);
                                       (float)bloomLevelDim(deliveredH, g_live.allocHeight, 0),
                                       1.0f,
                                       rfRunning ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f,
-                                      g_wbGain[0], g_wbGain[1], g_wbGain[2], g_wbAuto > 0.0f ? 1.0f : 0.0f };   // wb (auto white balance)
+                                      g_wbGain[0], g_wbGain[1], g_wbGain[2], g_wbAuto > 0.0f ? 1.0f : 0.0f,     // wb (auto white balance)
+                                      g_displayGamma[0], g_displayGamma[1], g_displayGamma[2], gammaOn ? 1.0f : 0.0f };   // gamma (MW slider, software)
                 std::memcpy(fbw(g_live.pResolveParamsCbv), p, sizeof(p));
             }
 
@@ -55499,6 +55528,11 @@ void destroyHostWindow(Renderer* R);
 
     // DEV PANEL TYPING: keys the client saw pressed while the panel was up, queued here and fed to ImGui right
     // before the next UI frame (drawDevUI), so the filter box can be typed into.
+    // MW's gamma, per frame from the client (bridge.h displayGamma).
+    void setDisplayGamma(const float g[4]) {
+        for (int i = 0; i < 4; ++i) { g_displayGamma[i] = g[i]; }
+    }
+
     void setDevText(const char* text, unsigned len, unsigned keys) {
         if (!g_uiVisible) { return; }
         static unsigned s_typedLog = 0;

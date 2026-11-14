@@ -1015,7 +1015,10 @@ STRUCT(ResolveParams)
 
 
     float4 wb;
-#line 276
+
+
+    float4 gamma;
+#line 279
 };
 
         CBUFFER(ResolveParams) gResolveParams :  register(b0,space3);
@@ -1026,9 +1029,9 @@ STRUCT(ResolveParams)
 
 
         Tex2D(float4) gResolveSource :  register(t1,space3);
-#line 301 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
+#line 304 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
         Tex2D(float4) gBloomTex :  register(t2,space3);
-#line 314 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
+#line 317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
         Tex2D(float4) gResolveFiltered :  register(t3,space3);
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
 #line 42 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
@@ -1407,6 +1410,23 @@ float4 PS_MAIN(PsIn In): SV_TARGET
             straight = tonemap(straight);
         }
         rgb = straight * aOut;
+    }
+
+
+
+
+
+
+
+
+
+    if (gResolveParams.gamma.w > 0.5f)
+    {
+        if (aOut > 0.0f)
+        {
+            float3 s = max(rgb / aOut, float3(0.0f, 0.0f, 0.0f));
+            rgb = pow(s, gResolveParams.gamma.xyz) * aOut;
+        }
     }
 
 

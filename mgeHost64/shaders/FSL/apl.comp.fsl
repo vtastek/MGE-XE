@@ -165,6 +165,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float3 c = LoadTex2D(gAplColor, NO_SAMPLER, p, 0).rgb;
 #endif
         c = max(c, 0.0f);
+        // Undo MW's software gamma (resolve.frag applied it to pRT): the servo meters the picture
+        // BEFORE the slider, or it would adapt the slider away. srcDims.w = 1/power, 0 = off.
+        if (gAplParams.srcDims.w > 0.0f) { c = pow(c, gAplParams.srcDims.www); }
         float luma = dot(c, float3(0.299f, 0.587f, 0.114f));
         acc.rgb += c;
         // Geometric mean => arithmetic mean of the log. The floor keeps log() off -inf on a black

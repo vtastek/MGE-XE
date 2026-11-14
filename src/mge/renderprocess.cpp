@@ -7486,6 +7486,8 @@ namespace RenderProcess {
     // darken edges. State-blocked so nothing leaks into MW's scene 1 (every DistantLand
     // stage does this). -0.5 px offset + POINT filter = the 1:1 texel mapping StretchRect
     // gave (the geometry half-pixel was already corrected host-side). Returns its cost (ms).
+    bool g_compositedThisFrame = false;   // compositedThisFrame(): set by the blit below, cleared at Present
+
     double compositeBlitMainTex(IDirect3DDevice9* device) {
         MGE_ZoneScopedN("Forge composite blit");
         const double t0 = nowMs();
@@ -7567,6 +7569,7 @@ namespace RenderProcess {
             { fw - 0.5f,  fh - 0.5f,  0.0f, 1.0f, umax, vmax },
         };
         device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(CV));
+        g_compositedThisFrame = true;
 
         device->SetTexture(0, nullptr);
         if (sb) { sb->Apply(); sb->Release(); }
@@ -10684,6 +10687,9 @@ namespace RenderProcess {
 
 
     unsigned seamProbe() { return g_seamProbe; }
+
+    bool compositedThisFrame() { return g_compositedThisFrame; }
+    void clearCompositedThisFrame() { g_compositedThisFrame = false; }
 
     bool forgeOwnsFrame() {
         // The one mode predicate — see the header. Seam live + composite ON (F11) means the host

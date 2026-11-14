@@ -12,6 +12,14 @@
 
 ConfigurationStruct Configuration;
 
+// MW's gamma lives in MGE.ini, not the registry (mwinitpatch.cpp hooks the game's registry calls for
+// it): one value, so a slider move writes one line rather than the whole file.
+bool ConfigurationStruct::SaveGamma() {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.4f", Gamma);
+    return WritePrivateProfileString(siniRendState, "Gamma", buffer, mgeini) != 0;
+}
+
 double getSettingValue(char* sval, const iniSetting& set) {
     const tdictionary* dict = set.dictionary;
 

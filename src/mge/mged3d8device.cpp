@@ -23,6 +23,7 @@
 #include "scenegraph_geometry_cache.h"   // restoreWorldSuppression (MW-ONLY-UI)
 #include "mge_tracy.h"
 #include "drawstats.h"
+#include "swgamma.h"
 #include "support/timing.h"
 #include "support/log.h"
 
@@ -660,6 +661,15 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     }
 #endif
 
+    // MW's gamma slider, in software (swgamma.h). A frame with a Forge composite already has it:
+    // the host applied it to the scene and the UI draws below applied it to themselves. Any other
+    // frame (main menu, loading, video, F11 off, DX9 path) gets it here over the whole backbuffer.
+    // Before the dev panels, which are not part of the game's picture.
+    if (!RenderProcess::compositedThisFrame()) {
+        SwGamma::presentPass(realDevice);
+    }
+    RenderProcess::clearCompositedThisFrame();
+
     // Dear ImGui dev panels (F10). Drawn onto the backbuffer after the scene, before
     // pacing/present. Lazily inits on the first call.
     ImGuiPanels::onPresent(realDevice);
@@ -1223,6 +1233,14 @@ HRESULT _stdcall MGEProxyDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE a, UINT b
         MGE_ZoneScopedN("MWsky:DIP");
         return ProxyDevice::DrawIndexedPrimitive(a, b, c, d, e);
     }
+    // MW's UI over a Forge composite: the scene under it already carries MW's gamma (the host's
+    // resolve), so the UI takes it per draw instead of from a full-screen pass (swgamma.h).
+    if (DrawStats::g_stage == DrawStats::UI && rendertargetNormal && RenderProcess::compositedThisFrame()
+        && SwGamma::uiDrawBegin(realDevice, frs, rs.texture)) {
+        const HRESULT hr = ProxyDevice::DrawIndexedPrimitive(a, b, c, d, e);
+        SwGamma::uiDrawEnd(realDevice);
+        return hr;
+    }
     return ProxyDevice::DrawIndexedPrimitive(a, b, c, d, e);
 }
 
@@ -1240,6 +1258,7 @@ ULONG _stdcall MGEProxyDevice::Release() {
         DistantLand::release();
         MGEhud::release();
         StatusOverlay::release();
+        SwGamma::release();
     }
 
     return r;

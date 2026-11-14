@@ -728,6 +728,13 @@ namespace IPC {
         IN std::uint32_t devTextLen;
         IN char          devText[16];
         IN std::uint32_t devKeys;
+
+        // SOFTWARE GAMMA (MW's Video-menu gamma slider, never sent to the hardware ramp any more —
+        // proxydx/d3d8device.cpp SetGammaRamp): the display-space power MW's ramp encodes, per
+        // channel in xyz, w = 1 when it is not the identity. The host applies it in resolve.frag
+        // after the encode and before the 8-bit write. Appended at the very end (replay copies
+        // min(size) — older recordings replay with w = 0, i.e. off).
+        IN float         displayGamma[4];
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

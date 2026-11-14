@@ -9,6 +9,7 @@
 #include "mge/renderprocess.h"
 #include "mge/ffeshader.h"
 #include "support/log.h"
+#include <cmath>
 
 // Device-submission lock (see devicelock.h). Armed by the MGE render thread until S5a
 // deleted it; nothing sets g_deviceLockEnabled now, so every MGE_DEVLOCK below takes the
@@ -21,8 +22,47 @@ bool       g_spikeForceDefaultPool = false;
 
 
 
+// ─── MW's GAMMA, IN SOFTWARE ─────────────────────────────────────────────────────────────────
+// Morrowind turns its Video-menu gamma slider (and the registry value it starts from) into a
+// D3DGAMMARAMP and calls SetGammaRamp. Passing that to the hardware ramp was unreliable: the
+// result differs between an elevated and a normal run, the Windows ramp API is buggy, and a crash
+// left the desktop with the game's curve. The hardware ramp is now NEVER touched. The ramp is kept
+// here (GetGammaRamp hands it back, so MW reads what it wrote) and reduced to the per-channel power
+// it encodes, y = x^p, fitted by least squares in log space over the mid codes. g_displayGamma
+// carries that power to whoever renders: the Forge host applies it in resolve.frag before the
+// 8-bit write; MW's own UI draws and any frame without a Forge composite get it in mgecore
+// (mged3d8device.cpp). w = 1 when the ramp is not the identity.
+float g_displayGamma[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+
+static void fitGammaRamp(const D3DGAMMARAMP* r) {
+    const WORD* ch[3] = { r->red, r->green, r->blue };
+    float p[3];
+    for (int c = 0; c < 3; ++c) {
+        double sxy = 0.0, sxx = 0.0;
+        for (int i = 16; i <= 240; ++i) {
+            const double x = i / 255.0;
+            const double y = ch[c][i] / 65535.0;
+            if (y <= 0.0) { continue; }
+            const double lx = std::log(x), ly = std::log(y);
+            sxy += lx * ly; sxx += lx * lx;
+        }
+        p[c] = (sxx > 0.0) ? (float)(sxy / sxx) : 1.0f;
+        if (!(p[c] > 0.05f && p[c] < 20.0f)) { p[c] = 1.0f; }
+    }
+    const bool ident = std::fabs(p[0] - 1.0f) < 0.002f && std::fabs(p[1] - 1.0f) < 0.002f && std::fabs(p[2] - 1.0f) < 0.002f;
+    g_displayGamma[0] = ident ? 1.0f : p[0];
+    g_displayGamma[1] = ident ? 1.0f : p[1];
+    g_displayGamma[2] = ident ? 1.0f : p[2];
+    g_displayGamma[3] = ident ? 0.0f : 1.0f;
+}
+
 ProxyDevice::ProxyDevice(IDirect3DDevice9* real, ProxyD3D* d3d) : refcount(1), realDevice(real), proxD3D8(d3d), baseVertexIndex(0) {
-    GetGammaRamp(&gammaDefault);
+    // gammaDefault is now MW's CURRENT ramp as MW sees it (software), starting at the identity —
+    // never a read of the hardware ramp, which may hold a desktop calibration or a crashed run's curve.
+    for (int i = 0; i < 256; ++i) {
+        const WORD v = (WORD)(i * 257);
+        gammaDefault.red[i] = gammaDefault.green[i] = gammaDefault.blue[i] = v;
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -38,7 +78,7 @@ ULONG _stdcall ProxyDevice::AddRef(void) {
 
 ULONG _stdcall ProxyDevice::Release(void) {
     if (--refcount == 0) {
-        SetGammaRamp(0, &gammaDefault);
+        // No ramp to restore: the hardware ramp is never changed (see fitGammaRamp).
         realDevice->Release();
         return 0;
     }
@@ -162,33 +202,14 @@ HRESULT _stdcall ProxyDevice::GetRasterStatus(D3DRASTER_STATUS* a) {
 }
 
 void _stdcall ProxyDevice::SetGammaRamp(DWORD a, const D3DGAMMARAMP* b) {
-    IDirect3DSwapChain9* sc;
-    D3DPRESENT_PARAMETERS pp;
-
-    realDevice->GetSwapChain(0, &sc);
-    sc->GetPresentParameters(&pp);
-    sc->Release();
-
-    if (pp.Windowed) {
-        SetDeviceGammaRamp(GetDC(pp.hDeviceWindow), (void*)b);
-    } else {
-        realDevice->SetGammaRamp(0, a, b);
-    }
+    // LOCKED: never the hardware. Kept for GetGammaRamp and reduced to a power for the renderers.
+    if (!b) { return; }
+    gammaDefault = *b;
+    fitGammaRamp(b);
 }
 
 void _stdcall ProxyDevice::GetGammaRamp(D3DGAMMARAMP* a) {
-    IDirect3DSwapChain9* sc;
-    D3DPRESENT_PARAMETERS pp;
-
-    realDevice->GetSwapChain(0, &sc);
-    sc->GetPresentParameters(&pp);
-    sc->Release();
-
-    if (pp.Windowed) {
-        GetDeviceGammaRamp(GetDC(pp.hDeviceWindow), (void*)a);
-    } else {
-        realDevice->GetGammaRamp(0, a);
-    }
+    if (a) { *a = gammaDefault; }
 }
 
 HRESULT _stdcall ProxyDevice::CreateTexture(UINT a, UINT b, UINT c, DWORD d, D3DFORMAT e, D3DPOOL f, IDirect3DTexture8** g) {

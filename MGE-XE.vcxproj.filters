@@ -153,6 +153,9 @@
     <ClCompile Include="src\mge\statusoverlay.cpp">
       <Filter>Source Files\mge</Filter>
     </ClCompile>
+    <ClCompile Include="src\mge\swgamma.cpp">
+      <Filter>Source Files\mge</Filter>
+    </ClCompile>
     <ClCompile Include="src\mge\userhud.cpp">
       <Filter>Source Files\mge</Filter>
     </ClCompile>
