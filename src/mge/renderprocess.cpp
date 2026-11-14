@@ -8821,6 +8821,34 @@ namespace RenderProcess {
                 }
             }
         }
+        // UNDERWATER IN A WEATHERLESS INTERIOR, MW TINTS sgSunlight TOO (user 2026-11-15: "lighting is
+        // green when camera is underwater, it affects probes too then light pop when I emerge"). Measured
+        // in a cell with zero sun and ambient: diving set BOTH to exactly UnderwaterColor x 0.85 =
+        // (0.040 0.100 0.123), surfacing put them back. The host's un-blend skips weatherless cells (it
+        // assumes MW never tints there), so that green lit every surface and every probe capture. The
+        // cell record holds the untinted values MW shows above water; take those while submerged. The
+        // physical depth falloff is waterLightTransmit's job, per fragment, not this global's.
+        if (!isExterior && !MWBridge::get()->CellHasWeather()
+            && MWBridge::get()->IsUnderwater(DistantLand::eyePos.z)) {
+            const BYTE* ca = MWBridge::get()->getInteriorAmb();
+            const BYTE* cs = MWBridge::get()->getInteriorSun();
+            if (ca && cs) {
+                const RGBVECTOR cellSun(cs[0] / 255.0f, cs[1] / 255.0f, cs[2] / 255.0f);
+                const RGBVECTOR cellAmb(ca[0] / 255.0f, ca[1] / 255.0f, ca[2] / 255.0f);
+                static std::uint32_t s_uwCellEpoch = ~0u;
+                if (g_cellEpoch != s_uwCellEpoch) {
+                    s_uwCellEpoch = g_cellEpoch;
+                    LOG::logline(">> [light] submerged weatherless interior: MW-tinted sun=(%.3f %.3f %.3f) amb=(%.3f %.3f %.3f)"
+                                 " replaced by the cell record sun=(%.3f %.3f %.3f) amb=(%.3f %.3f %.3f)",
+                                 sunColRef.r, sunColRef.g, sunColRef.b, ambColRef.r, ambColRef.g, ambColRef.b,
+                                 cellSun.r, cellSun.g, cellSun.b, cellAmb.r, cellAmb.g, cellAmb.b);
+                }
+                sunColEff = DistantLand::lightSunMult * cellSun;
+                sunColRef = cellSun;
+                ambColEff = DistantLand::lightAmbMult * cellAmb;
+                ambColRef = cellAmb;
+            }
+        }
         // ─── THE SUN THAT SETS (tasks/forge-physical-sky.md P2) ──────────────────────────────────
         // ⚠ MW HAS TWO SUNS AND THEY ARE NOT THE SAME SUN. They share an AZIMUTH exactly and run
         // DIFFERENT ELEVATION ARCS, so the split is signed, varies through the day, and passes
@@ -9072,6 +9100,52 @@ namespace RenderProcess {
         // ever used (forgerender.cpp, g_mwSunCode: "Latched as ONE luma each"). Rec.709 — these
         // three constants and the host's SceneCal::luma709 are one number in two processes, and a
         // disagreement between them moves the exposure setpoint.
+        // ─── THE SURFACE BAND (user 2026-11-15: "at surface height fog comes closer", "underwater
+        // ambient, it is applying above too") ───────────────────────────────────────────────────────
+        // MW turns its underwater overrides on at eye < WaterLevel (its own state, WeatherController
+        // +0x199); MGE's IsUnderwater, which the host renders by, waits until WaterLevel - 1. [uwband]
+        // logged every crossing: MW under from eye-W ~ -0.05, MGE from ~ -1.0. In between, MW is
+        // already shipping its underwater fog range (-14336..7168) and tinted sun/ambient while the host
+        // draws the air side with them as-is. So inside that band the lighting MW overrode is held at
+        // its last above-water values; once MGE is under too, the existing underwater handling runs.
+        RGBVECTOR fogColShip   = DistantLand::nearFogCol;
+        float     fogStartShip = DistantLand::fogNearStart;
+        float     fogEndShip   = DistantLand::fogNearEnd;
+        {
+            struct AboveLight { RGBVECTOR sunEff, ambEff, sunRef, ambRef, fogCol; float fogS, fogE; bool valid; };
+            static AboveLight s_above = {};
+            static std::uint32_t s_aboveEpoch = ~0u;
+            if (g_cellEpoch != s_aboveEpoch) { s_aboveEpoch = g_cellEpoch; s_above.valid = false; }
+            const int  mwUnder  = mwb->mwUnderwaterState();
+            const bool mgeUnder = mwb->IsUnderwater(DistantLand::eyePos.z);
+            if (mwUnder == 0) {
+                s_above = { sunColEff, ambColEff, sunColRef, ambColRef, DistantLand::nearFogCol,
+                            DistantLand::fogNearStart, DistantLand::fogNearEnd, true };
+            } else if (mwUnder == 1 && !mgeUnder && s_above.valid) {
+                sunColEff = s_above.sunEff;  ambColEff = s_above.ambEff;
+                sunColRef = s_above.sunRef;  ambColRef = s_above.ambRef;
+                fogColShip = s_above.fogCol; fogStartShip = s_above.fogS; fogEndShip = s_above.fogE;
+            }
+            // FULLY UNDER in a weatherless interior: the host un-blends the fog lane,
+            // (fog' - uwCol*w)/(1-w), and that divide magnifies MW's 8-bit fog quantisation 6.7x. With
+            // a black cell fog, MW's (0.039 0.102 0.122) un-blended to (0, 0.013, 0): a PURE GREEN fog
+            // the probe relight and the main view fogged toward, at the interior's max exposure (GI
+            // capture 2026-11-15: probes 0 above water, (0, 1e-5, 0) under). Ship the fog the host's
+            // un-blend maps EXACTLY back to the cell's own: the last above-water value, else the cell
+            // record, re-blended with MW's own operands (the host's ini pair is the same numbers).
+            float uwC[3], uwW = 0.0f;
+            if (mgeUnder && !isExterior && !mwb->CellHasWeather() && mwb->mwUnderwaterBlend(uwC, uwW)
+                && uwW > 0.0f && uwW < 1.0f) {
+                RGBVECTOR base = s_above.fogCol;
+                if (!s_above.valid) {
+                    const BYTE* cf = mwb->getInteriorFog();
+                    base = cf ? RGBVECTOR(cf[0] / 255.0f, cf[1] / 255.0f, cf[2] / 255.0f) : RGBVECTOR(0.0f, 0.0f, 0.0f);
+                }
+                fogColShip = RGBVECTOR(base.r * (1.0f - uwW) + uwC[0] * uwW,
+                                       base.g * (1.0f - uwW) + uwC[1] * uwW,
+                                       base.b * (1.0f - uwW) + uwC[2] * uwW);
+            }
+        }
         float sunCodeRef = 0.2126f * sunColRef.r + 0.7152f * sunColRef.g + 0.0722f * sunColRef.b;
         float ambCodeRef = 0.2126f * ambColRef.r + 0.7152f * ambColRef.g + 0.0722f * ambColRef.b;
 
@@ -9134,12 +9208,12 @@ namespace RenderProcess {
             // whole direction exactly. Two ANGLES rather than two COMPONENTS because the sign of z
             // is the day/night bit and components would leave it underdetermined.
             ambColEff.r,               ambColEff.g,               ambColEff.b,               sunDiscAz,
-            DistantLand::nearFogCol.r, DistantLand::nearFogCol.g, DistantLand::nearFogCol.b, 0.0f,
+            fogColShip.r,              fogColShip.g,              fogColShip.b,              0.0f,
             // [18] RETIRED (was the smoothed wind MAGNITUDE — G1 moved the wind to [36..37] as a
             // vector and the host derives |wind| from it); [19] = cell epoch. Both land in
             // fogParams.zw, which no shader reads — the host consumes them CPU-side (epoch change →
             // evict all shadow slots + caster records).
-            DistantLand::fogNearStart, DistantLand::fogNearEnd,   0.0f,                      float(g_cellEpoch),
+            fogStartShip,              fogEndShip,                0.0f,                      float(g_cellEpoch),
             // CAMERA-RELATIVE: WorldPos reaches the shader already relative to the eye, so the
             // eyePos used for the per-vertex fog distance |worldPos - eyePos| is the origin (0).
             0.0f,                      0.0f,                      0.0f,                      0.0f,

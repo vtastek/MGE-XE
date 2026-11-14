@@ -418,6 +418,20 @@ const RGBVECTOR* MWBridge::getCurrentWeatherFogCol() {
 
 // W10 — see the header for why the whole struct is read and where the offsets come from.
 // eWthrArray is arrayWeathers (WeatherController+0x14), so the controller base is 0x14 back.
+int MWBridge::mwUnderwaterState() {
+    if (!m_loaded) { return -1; }
+    const DWORD wc = eWthrArray - 0x14;
+    return read_byte(wc + 0x199) ? 1 : 0;
+}
+
+bool MWBridge::mwUnderwaterBlend(float col[3], float& weight) {
+    if (!m_loaded) { return false; }
+    const DWORD wc = eWthrArray - 0x14;
+    col[0] = read_float(wc + 0x1b4); col[1] = read_float(wc + 0x1b8); col[2] = read_float(wc + 0x1bc);
+    weight = read_float(wc + 0x1c0);
+    return true;
+}
+
 bool MWBridge::getWeatherState(WeatherState& out) {
     out = WeatherState{};
     out.curWeather = out.nextWeather = -1;

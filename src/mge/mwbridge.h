@@ -112,6 +112,12 @@ public:
         void*     triCloudsCurrent;               // sgTriCloudsCurrent   0x80
     };
     bool getWeatherState(WeatherState& out);
+    // MW's OWN underwater verdict: WeatherController::underwaterPitchbendState (0x199, MWSE
+    // TES3WeatherController.h). -1 when not loaded. Diagnostic for the surface band (2026-11-15).
+    int mwUnderwaterState();
+    // WeatherController underwaterCol (0x1B4) + underwaterColWeight (0x1C0), read whether or not a weather
+    // is live (getWeatherState bails in weatherless interiors). False when not loaded.
+    bool mwUnderwaterBlend(float col[3], float& weight);
 
     // -- R0: MW's live RIPPLE POOL ------------------------------------------------
     // TES3::WaterController keeps a fixed pool of ripple TriShapes (MaxNumberRipples=75 in
