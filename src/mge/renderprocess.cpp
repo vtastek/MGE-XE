@@ -4780,6 +4780,7 @@ namespace {
             item.casterFlags = (e.isLive ? IPC::kDrawCasterLive : 0u)
                              | (e.animated ? IPC::kDrawCasterAnimated : 0u)
                              | (e.isActorPart ? IPC::kDrawActorPart : 0u)
+                             | (e.isClutter ? IPC::kDrawClutter : 0u)
                              | portalFlags
                              | (g_emitOffView ? IPC::kDrawOffView : 0u);   // FP2 off-view tail
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
@@ -4957,6 +4958,7 @@ namespace {
             item.drawFlags  = (blended ? IPC::kMMDrawFlagBlended : 0u)   // Route C: alpha-stage blend draw
                             | (e.enchantGlow ? IPC::kMMDrawFlagEnchantGlow : 0u)
                             | (e.isActorPart ? IPC::kMMDrawFlagActorPart : 0u)
+                            | (e.isClutter ? IPC::kMMDrawFlagClutter : 0u)
                             | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u);   // FP2 off-view tail
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             for (int s = 0; s < ns; ++s) {

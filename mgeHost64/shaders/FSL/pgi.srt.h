@@ -189,5 +189,8 @@ BEGIN_SRT(PgiSrtData)
         // ...and its DIRECTIONAL DISTANCES (knob pgiWallClamp; pgi.comp.fsl PGI_WALLDIST writes it, opaque.srt.h gPgiWallDistV reads it):
         // per wall cell, 4 bits each for -x +x -y +y -z +z = cells to the next occupied one (15 = none within 15), bit 24 = itself occupied.
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(uint),   gPgiWallDistOut)
+        // THE FLOW FIELD (knob pgiFlow; pgi.comp.fsl PGI_FLOW writes it, opaque.srt.h gPgiFlowV reads it): the volume's 9 planes
+        // at the wall map's cells, plane k of cell z at layer 64 k + z, each cell the blend of the voxel centres it can WALK to.
+        DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiFlowOut)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

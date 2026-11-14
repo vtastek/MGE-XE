@@ -805,6 +805,8 @@ BEGIN_SRT_NO_AB(SrtData)
         DECL_TEXTURE(PerFrame, Tex2DArray(uint), gPgiWallV)
         // ...its directional distances (pgi.srt.h gPgiWallDistOut), read only under flag 2097152 (knob pgiWallClamp). Appended last.
         DECL_TEXTURE(PerFrame, Tex2DArray(uint), gPgiWallDistV)
+        // THE FLOW FIELD (knob pgiFlow; pgi.srt.h gPgiFlowOut), read only when gShadowParams.pgiFine1.z > 0. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2DArray(float4), gPgiFlowV)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

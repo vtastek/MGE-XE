@@ -966,8 +966,20 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // open cell just off the surface gives which voxel centres that cell reaches (pgi.comp.fsl PGI_WALLDIST, marched once per build).
     // The blend is then held to the heaviest BOX of corners (per axis: both, low only, high only) whose corners are all reached, so
     // one hardware sample takes exactly those and no others. No open start, or no reached corner: unchanged.
-    if (base < 0.5f && (evF & (2097152u | 4194304u)) == 4194304u && !sPgiSkinned) {
-        const bool mDbg = (evF & 8388608u) != 0u;
+    // pgiWallClamp 7 (flag 8388608 ALONE; step 0 of tasks/forge-gi-flood.md): the mask as 5, then the WEIGHT at the held position is
+    // painted instead of the light: red < 0.05 (the no-light fallback), yellow < 0.25 (the thin-cover fade), green < 1, blue >= 1.
+    const bool wView = base < 0.5f && (evF & (2097152u | 4194304u | 8388608u)) == 8388608u;
+    if (base < 0.5f && ((evF & (2097152u | 4194304u)) == 4194304u || wView) && !sPgiSkinned) {
+        // THE FLOOD's views (flag 16777216 on top of the mask's; tasks/forge-gi-flood.md Part A). pgiWallClamp 8: the 8 voxel centres
+        // this pixel's lookup blends, as its start cell judges them: GREEN = share the mask takes, BLUE = reachable by walking but
+        // too far round for the rule (pgiFloodK / pgiFloodS decide these), RED = no walk reaches them (behind a wall, or inside
+        // geometry), GREY added = centres outside the start cell's 27 (not judged).
+        // pgiWallClamp 9: the walk distance from the CAMERA's cell to the start cell, in bands of 4 cells: green near, yellow at 16
+        // cells, red at 32, violet from 64; magenta = no walk from the camera gets here. Grey = no open start cell.
+        // Both are divided by the exposure (calParams.y), so they read the same in a dark hall and a bright one.
+        const bool fView = (evF & 16777216u) != 0u;
+        const bool mDbg = (evF & 8388608u) != 0u && !wView && !fView;
+        const float3 cCage = c;
         const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
         const float3 sb = (worldAbs * invVox - o) * 4.0f;
         int3 sc = int3(0, 0, 0);
@@ -1048,6 +1060,32 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
             }
         }
         if (mDbg) { wcCol = dbg + f3(0.002f) + (stepped ? float3(0.02f, 0.0f, 0.02f) : f3(0.0f)); }   // magenta tint: start found by the side step
+        if (fView) {
+            const float vS = 0.9f / max(gShadowParams.calParams.y, 1.0e-4f);
+            float3 fc = f3(0.2f * vS);
+            if (open && (evF & 8388608u) != 0u) {
+                const uint dE = gPgiWallDistV.Load(int4(sc.x, sc.y, sc.z + 128, 0));
+                const float t = (float)dE;
+                fc = (dE >= 0xFFFFu) ? float3(1.0f, 0.0f, 1.0f)
+                   : (t < 16.0f) ? lerp(float3(0.0f, 1.0f, 0.0f), float3(1.0f, 1.0f, 0.0f), t / 16.0f)
+                   : (t < 32.0f) ? lerp(float3(1.0f, 1.0f, 0.0f), float3(1.0f, 0.0f, 0.0f), (t - 16.0f) / 16.0f)
+                   : lerp(float3(1.0f, 0.0f, 0.0f), float3(0.4f, 0.0f, 1.0f), saturate((t - 32.0f) / 32.0f));
+                fc *= ((((dE >> 2u) & 1u) != 0u) ? 1.0f : 0.5f) * vS;
+            } else if (open) {
+                const uint mkF = gPgiWallDistV.Load(int4(sc.x, sc.y, sc.z + 64, 0));
+                const int3 cb = int3(floor(cCage - 0.5f) - o) - int3(sc.x >> 2, sc.y >> 2, sc.z >> 2);
+                float nSet = 0.0f, nFar = 0.0f, nCut = 0.0f, nOut = 0.0f;
+                LOOP for (uint b = 0u; b < 8u; ++b) {
+                    const int3 d3 = cb + int3((int)(b & 1u), (int)((b >> 1u) & 1u), (int)((b >> 2u) & 1u));
+                    if (any(d3 < int3(-1, -1, -1)) || any(d3 > int3(1, 1, 1))) { nOut += 1.0f; continue; }
+                    const int d = (d3.x + 1) + 3 * (d3.y + 1) + 9 * (d3.z + 1);
+                    const uint D = (gPgiWallDistV.Load(int4(sc.x, sc.y, 192 + sc.z * 5 + d / 6, 0)) >> (uint)(5 * (d % 6))) & 31u;
+                    if ((mkF & (1u << (uint)d)) != 0u) { nSet += 1.0f; } else if (D < 31u) { nFar += 1.0f; } else { nCut += 1.0f; }
+                }
+                fc = (float3(nCut, nSet, nFar) * (1.0f / 8.0f) + f3(nOut * (0.25f / 8.0f))) * vS;
+            }
+            wcCol = fc;
+        }
     }
     if (wcCol.x >= 0.0f) { eIrr = wcCol; return float4(wcCol, 1.0f); }
     // A HELD POSITION WITH NO LIGHT (user 2026-11-11 after play: "just get rid of square artifacts"): the clamp / mask can hold the
@@ -1070,6 +1108,11 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     const float z0 = floor(cz), t = cz - z0;
     const float s0 = z0 - VZ * floor(z0 / VZ), s1 = (z0 + 1.0f) - VZ * floor((z0 + 1.0f) / VZ);
     const float4 m = lerp(PgiSampleArr(gPgiVol, uv, (base + 7.0f) * VZ + s0), PgiSampleArr(gPgiVol, uv, (base + 7.0f) * VZ + s1), t);
+    if (wView) {
+        const float3 wc = (m.x < 0.05f) ? float3(0.03f, 0.0f, 0.0f) : (m.x < 0.25f) ? float3(0.03f, 0.03f, 0.0f) : (m.x < 1.0f) ? float3(0.0f, 0.03f, 0.0f) : float3(0.0f, 0.0f, 0.03f);
+        eIrr = wc; vis = 0.0f; lan = f3(0.0f);
+        return float4(wc, 1.0f);
+    }
     if (m.x < 1.0e-3f) { return f4(0.0f); }
     const float inv = 1.0f / m.x;
     vis = saturate(m.y * inv);   // the probes' sky visibility here (pgi.comp.fsl slice 16 + layer)
@@ -1130,9 +1173,121 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 // small window, splatted from the denser probes near the camera at a finer kernel, laid OVER the coarse
 // window as a layer over a layer: a = 1 - (1 - aC)(1 - aF), and E, eIrr, vis, lan the same over-mix, so
 // past the fine window (or where it is not confident) the coarse answers exactly as before.
+// THE FLOW FIELD (knob pgiFlow, pgiFine1.z = the lookup's distance off the surface in wall cells, > 0 = on; pgi.comp.fsl PGI_FLOW;
+// tasks/forge-gi-flood.md Part F; user 2026-11-13: "no more square artifacts at all"). The coarse window's light, already blended
+// per wall cell over the voxel centres that cell can WALK to. The receiver takes ONE plain blend of it a cell or so off its
+// surface along the wall-level normal: no mask, no hold, no snap, no view term, nothing per pixel that can switch. A wall's own
+// cells hold nothing and the field is premultiplied, so they drop out of the blend; the cells past a wall are out of its reach.
+// pgiFine1.w = 1: paint the blend's priority there (red < 0.05, yellow < 0.25, green < 1, blue = full).
+float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out float3 lan, out float3 eIrr)
+{
+    vis = 1.0f;
+    lan = f3(0.0f);
+    eIrr = f3(0.0f);
+    const float4 P2 = gShadowParams.pgiParams2;
+    const float VX = P2.y, VZ = P2.z;
+    const float3 n = normalize(N);
+    const float3 nw = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : n;
+    const float3 r = worldAbs * P2.x - gShadowParams.pgiParams3.xyz;   // within the window, voxels
+    const float3 e = min(r, float3(VX, VX, VZ) - r);
+    const float edge = min(saturate((min(e.x, e.y) - 1.0f) / PGI_EDGE_VOX), saturate(e.z * 2.0f - 1.0f));
+    sPgiVolEdge = edge;
+    if (edge <= 0.0f) { return f4(0.0f); }
+    // SOMETHING HANGING JUST OVER THE SURFACE (a banner over a floor: every cell the blend touches is solid and holds nothing, a dark
+    // spot): as a sample runs out of priority the next one, twice as far out, comes in under it: 1, 2, 4 x the distance. All
+    // premultiplied, so these are further terms of the same blend, continuous, and paid for only where the nearer ones are nearly
+    // empty. They go out along the surface's own normal, into its room.
+    const float FZ = 4.0f * VZ;
+    // POSITION FIRST (knob pgiFlowEsc, + 4 on the view lane; user 2026-11-14: "ambient is for large scale, maybe position is more important?
+    // floor and clutter are the same position"): the next sample goes out only while this one stands in a SOLID cell (the banner's own
+    // cells). An open cell answers however dim: a log in a pile read the light 2-4 cells out along each facet's normal, where the cells
+    // round the pile had little priority, and its facets lit up with the room's brighter far side (clutterleak, cyan streaks).
+    // OUT AND UP (pgiFlowEsc 2, + 8; user 2026-11-14 gicap_0002: an NPC's skirt hem, a creature's leg, a chest's bottom were dark splotches):
+    // a surface near the floor facing sideways or down sent every sample along its normal, inside the floor's own layer of solid cells or into
+    // the floor, and had no field. Past a solid first sample the next ones leave from the surface's own position along normal + up (straight up
+    // for a downward face), 1.25 and 2.5 cells: out of the floor layer, a chest's own cells, a banner.
+    const float escMode = floor(gShadowParams.pgiFine1.w * 0.25f);
+    const bool  escSolid = escMode > 0.5f;
+    const float fView = gShadowParams.pgiFine1.w - 4.0f * escMode;
+    float3 dUp = nw + float3(0.0f, 0.0f, 1.0f);
+    dUp = (dot(dUp, dUp) > 0.09f) ? normalize(dUp) : float3(0.0f, 0.0f, 1.0f);
+    float4 pl[10];   // 9 = the cells' priority, which the other planes are premultiplied by
+    UNROLL for (int k0 = 0; k0 < 10; ++k0) { pl[k0] = f4(0.0f); }
+    float tw = 1.0f;
+    for (int tap = 0; tap < 3; ++tap) {
+        const float3 q = (escMode > 1.5f && tap > 0) ? r * 4.0f + dUp * (1.25f * (float)tap)
+                                                      : r * 4.0f + nw * (gShadowParams.pgiFine1.z * (float)(1 << tap));   // wall cells
+        const float2 uv = q.xy / (4.0f * VX);
+        const float cz = clamp(q.z - 0.5f, 0.0f, FZ - 1.0f);
+        const float s0 = floor(cz), t = cz - s0, s1 = min(s0 + 1.0f, FZ - 1.0f);
+        UNROLL for (int k1 = 0; k1 < 10; ++k1) {
+            pl[k1] += tw * lerp(PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s0), PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s1), t);
+        }
+        tw *= 1.0f - saturate(pl[9].x * 4.0f);
+        if (escSolid) {
+            const int3 qc = int3(floor(q));
+            const bool inMap = all(qc >= int3(0, 0, 0)) && qc.x < 128 && qc.y < 128 && qc.z < 64;
+            if (!inMap || (gPgiWallDistV.Load(int4(qc.x, qc.y, qc.z, 0)) & (1u << 24u)) == 0u) { break; }
+        }
+        if (tw <= 0.0f) { break; }
+    }
+    const float4 m = pl[7];
+    // pgiFlowView 2 (diagnostic): the wall map at the lookup: red = the cell at the first sample is solid, green = at the second,
+    // blue = at four times the distance.
+    if (fView > 1.5f) {
+        float3 wc = f3(0.0f);
+        UNROLL for (int tp = 0; tp < 3; ++tp) {
+            const int3 qc = int3(floor((escMode > 1.5f && tp > 0) ? r * 4.0f + dUp * (1.25f * (float)tp)
+                                                                  : r * 4.0f + nw * (gShadowParams.pgiFine1.z * (float)(1 << tp))));
+            if (all(qc >= int3(0, 0, 0)) && qc.x < 128 && qc.y < 128 && qc.z < 64) {
+                if ((gPgiWallDistV.Load(int4(qc.x, qc.y, qc.z, 0)) & (1u << 24u)) != 0u) { wc[tp] = 1.0f; }
+            }
+        }
+        wc = (wc * 0.8f + 0.1f) * (0.9f / max(gShadowParams.calParams.y, 1.0e-6f));
+        eIrr = wc; vis = 0.0f;
+        return float4(wc, 1.0f);
+    }
+    const float pr = pl[9].x;
+    const float fS = max(gShadowParams.pgiFine1.x, 1.0f);   // the planes' scale (knob pgiFlowScale; host forgerender pgiFlowRefresh)
+    if (fView > 0.5f) {
+        const float3 wc = ((pr < 0.05f) ? float3(0.03f, 0.0f, 0.0f) : (pr < 0.25f) ? float3(0.03f, 0.03f, 0.0f) : (pr < 0.999f) ? float3(0.0f, 0.03f, 0.0f) : float3(0.0f, 0.0f, 0.03f))
+                          * (30.0f * 0.9f / max(gShadowParams.calParams.y, 1.0e-6f));
+        eIrr = wc; vis = 0.0f;
+        return float4(wc, 1.0f);
+    }
+    if (pr < 1.0e-6f || m.x < 1.0e-3f * pr * fS) { return f4(0.0f); }
+    const float inv = 1.0f / m.x;
+    vis = saturate(m.y * inv);
+    const float4 lanS = pl[8];
+    lan = lanS.rgb * inv;
+    float dirG = 1.0f;
+    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {   // knob pgiDirGate, as pgiVolWindow
+        dirG = saturate(1.0f + 2.0f * dot(nw, float3(m.z, m.w, lanS.w) * inv));
+        lan *= dirG;
+    }
+    float4 qp[7];
+    UNROLL for (int k = 0; k < 7; ++k) { qp[k] = pl[k] * inv; }
+    const float Yi[9] = { 0.282095f, 0.488603f * n.y, 0.488603f * n.z, 0.488603f * n.x,
+                          1.092548f * n.x * n.y, 1.092548f * n.y * n.z, 0.315392f * (3.0f * n.z * n.z - 1.0f),
+                          1.092548f * n.x * n.z, 0.546274f * (n.x * n.x - n.y * n.y) };
+    const float bb[9] = { bw.x, bw.y, bw.y, bw.y, bw.z, bw.z, bw.z, bw.z, bw.z };
+    const float f[28] = { qp[0].x, qp[0].y, qp[0].z, qp[0].w, qp[1].x, qp[1].y, qp[1].z, qp[1].w,
+                          qp[2].x, qp[2].y, qp[2].z, qp[2].w, qp[3].x, qp[3].y, qp[3].z, qp[3].w,
+                          qp[4].x, qp[4].y, qp[4].z, qp[4].w, qp[5].x, qp[5].y, qp[5].z, qp[5].w,
+                          qp[6].x, qp[6].y, qp[6].z, qp[6].w };
+    float3 E = f3(0.0f), Ei = f3(0.0f);
+    UNROLL for (int b = 0; b < 9; ++b) {
+        const float3 cf = float3(f[3 * b + 0], f[3 * b + 1], f[3 * b + 2]) * Yi[b];
+        E += cf * bb[b];
+        Ei += cf;
+    }
+    eIrr = max(Ei, f3(0.0f)) * dirG;
+    return float4(max(E, f3(0.0f)) * dirG, saturate(m.x / (pr * fS)) * edge);   // the volume's own confidence, whatever the priority
+}
 float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr)
 {
     const float4 P2 = gShadowParams.pgiParams2;
+    if (gShadowParams.pgiFine1.z > 0.0f) { return pgiFlowWindow(N, worldAbs, bw, vis, lan, eIrr); }
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
     if (gShadowParams.pgiFine1.x < 0.5f) { return C; }
     float visF; float3 lanF, eIrrF;

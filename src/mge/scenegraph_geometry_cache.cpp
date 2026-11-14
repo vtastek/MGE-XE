@@ -2887,6 +2887,37 @@ namespace MGE::GeometryCache {
             return LiveKind::None;
         }
 
+        // CLUTTER vs the ROOM'S SHELL, for the probe GI wall map (geomwire.h kDrawClutter; user 2026-11-14: "we need to remove clutter
+        // without removing walls. we should have enough to identify them"). The base record's type (+0x4, as referenceLiveKind) names
+        // items, containers and lights outright; a STAT is furniture when its ID (PhysicalObject::objectID, +0x2C, MWSE TES3Object.h)
+        // says so ("furn": vanilla furn_*, TR / OAAB *_furn_*). Kit statics, doors and activators stay shell. Each ID is logged once
+        // ([wallclass]) so the split can be audited.
+        bool referenceIsClutter(const NI::ObjectNET* obj) {
+            const void* ref = obj->getTes3Reference(true);
+            if (!ref) return false;
+            const void* base = *reinterpret_cast<void* const*>(static_cast<const char*>(ref) + 0x28);
+            if (!base) return false;
+            const uint32_t t = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(base) + 0x4);
+            bool clutter = false;
+            switch (t) {
+                case 'CSIM': case 'TNOC': case 'HGIL': case 'KOOB': case 'HCLA': case 'APPA': case 'OMRA': case 'TOLC':
+                case 'RGNI': case 'KCOL': case 'BORP': case 'APER': case 'PAEW': case 'OMMA':
+                    clutter = true; break;
+                default: break;
+            }
+            if (t != 'TATS' && !clutter) { return false; }
+            const char* id = *reinterpret_cast<const char* const*>(static_cast<const char*>(base) + 0x2C);
+            char low[64] = {};
+            if (id) { for (int i = 0; i < 63 && id[i]; ++i) { low[i] = (char)((id[i] >= 'A' && id[i] <= 'Z') ? id[i] + 32 : id[i]); } }
+            if (t == 'TATS') { clutter = std::strstr(low, "furn") != nullptr; }
+            static std::unordered_set<std::string> s_logged;
+            if (s_logged.size() < 2000 && s_logged.insert(std::string(low)).second) {
+                const char tc[5] = { (char)(t >> 24), (char)(t >> 16), (char)(t >> 8), (char)t, 0 };
+                LOG::logline("-- [wallclass] %s %s %s", clutter ? "clutter" : "shell  ", tc, low);
+            }
+            return clutter;
+        }
+
         // Is this node inside a DISABLED reference? MW has no separate "hidden" flag: disabling a
         // reference IS app-culling its scene node, and the node stays parented under the cell root
         // (TES3Reference.cpp:474 — disable() = sceneNode->setAppCulled(true), enable() clears it).
@@ -3315,6 +3346,7 @@ namespace MGE::GeometryCache {
                                       : (inCharacter ? LiveKind::Mover : referenceLiveKind(geom));
                 e.isLive   = (kind != LiveKind::None);
                 e.isActorPart = (kind == LiveKind::Mover);
+                e.isClutter = (kind == LiveKind::None) && !g_walkingSky && !g_walkingLandscape && referenceIsClutter(geom);
                 e.animated = (kind == LiveKind::Mover)
                           || (kind == LiveKind::Ambiguous && hasTransformAnim(geom));
                 }

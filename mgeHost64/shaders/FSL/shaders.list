@@ -1319,6 +1319,39 @@
 #include "pgi.comp.fsl"
 #end
 
+// THE FLOOD (knob pgiWallFlood; tasks/forge-gi-flood.md Part A): walk distance to the 27 centres. 0 seed, 1 relax, 2 the mask;
+// 3 / 4 = the eye's flood (view pgiWallClamp 9), seed and relax.
+#comp pgiwallflood0.comp
+#define PGI_WALLFLOOD 0
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiwallflood1.comp
+#define PGI_WALLFLOOD 1
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiwallflood2.comp
+#define PGI_WALLFLOOD 2
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiwallflood3.comp
+#define PGI_WALLFLOOD 3
+#include "pgi.comp.fsl"
+#end
+
+#comp pgiwallflood4.comp
+#define PGI_WALLFLOOD 4
+#include "pgi.comp.fsl"
+#end
+
+// THE FLOW FIELD (knob pgiFlow; tasks/forge-gi-flood.md Part F): the volume at the wall map's cells, by walk distance.
+#comp pgiflow.comp
+#define PGI_FLOW 1
+#include "pgi.comp.fsl"
+#end
+
 // ...and the INTERIOR DDGI's voxel surface cache (knob pgiDdgi, pgiddgi.h.fsl): a captured face -> the cache, the window's
 // scroll clear, the phase-0 hole measure.
 #comp pgivoxsplat.comp

@@ -1019,6 +1019,7 @@ namespace {
     // boundary and the client owns the keyboard — and because the two are the only two ways anything
     // leaves this process other than the composited 8-bit seam.
     static bool g_hdrDumpArmed = false;
+    static bool g_giCapReq = false;   // the GI capture's request (numpad 2 / the panel button; giCaptureStep)
     // UNATTENDED CAPTURE. `dumpAtFrame` (MGE_HOST_KNOBS): arm the HDR/LDR dump once, when
     // g_renderFrame first reaches this value. 0 = off, which is every normal session.
     //
@@ -1028,12 +1029,15 @@ namespace {
     // at all. A FRAME NUMBER and not a timer: frames only tick while the world is rendering, so it
     // counts gameplay rather than loading, which is the quantity a settle delay is actually about.
     float g_dumpAtFrame = 0.0f;
+    float g_giCapAtFrame = 0.0f;   // harness knob giCapAtFrame: request the GI capture (numpad 2) once, at this render frame
     // A SERIES of spaced dumps: once dumpAtFrame fires, re-arm it dumpEvery frames later until
     // dumpCount dumps were taken. For a sweep a script drives in-game (a camera stepped down through
     // the water surface): each dump's sidecar carries the eye, so the pictures order themselves by
     // where they were taken rather than by when. 0 = the one-shot behaviour.
     float    g_dumpEvery      = 0.0f;
     float    g_dumpCount      = 0.0f;
+    float    g_dumpFlowSeq    = 0.0f;   // harness knob dumpFlowSeq (0 = off): as dumpFloodSeq, for pgiFlow
+    float    g_dumpFloodSeq   = 0.0f;   // harness knob dumpFloodSeq (0 = off): as dumpClampSeq, for pgiWallFlood (digit 0 = off, else on); the wall map rebuilds on the change
     float    g_dumpClampSeq   = 0.0f;   // harness knob dumpClampSeq (0 = off): each later dump of a dumpEvery series takes pgiWallClamp from the next decimal digit, lowest first (26 = 6, then 2, then 0): one run, one volume placement, every arm
     uint32_t g_dumpSeriesDone = 0;
     // Knob "dumpBurst": K > 0 dumps K CONSECUTIVE frames each time the near/far ownership key changes
@@ -6782,6 +6786,7 @@ namespace {
     bool               g_pgiNearDumped = false;
     float              g_pgiPeekDumpAt = 0.0f;   // dev knob pgiPeekDumpAt: the peek atlas rows 0-3 at this host frame (hdrdump\\peek_NNNN.bin)
     bool               g_pgiPeekDumped = false;
+    char               g_peekDumpPath[260] = {};   // set: the next peek dump goes here (the GI capture), not hdrdump\peek_NNNN.bin
     float              g_shadowRebakeAt = 0.0f;    // dev: one global caster-epoch bump at this host frame (0 = off)
     constexpr float    kProbeNear = 1.0f, kProbeFar = 1.0e6f;
     inline uint32_t probeJobCount() { return (uint32_t)g_probeSites.size() * 6u * g_probeModes; }
@@ -6955,7 +6960,9 @@ namespace {
     // ...and its PROBES (phase 1, knob pgiDdgi): + 0 the scroll's clear, + 1 the trace, + 2 the blend (one list, two cbvs).
     constexpr uint32_t kPgiDdgiInst = kPgiVoxInst + 3u;
     constexpr uint32_t kPgiEyeVisInst = kPgiDdgiInst + 3u;   // EYEVIS (knob pgiEyeVis): the cells of the volume the camera sees
-    constexpr uint32_t kPgiSetN = kPgiEyeVisInst + 1u;
+    constexpr uint32_t kPgiFloodInst = kPgiEyeVisInst + 1u;  // THE FLOOD (knob pgiWallFlood): the rule's K / S and the camera's cell
+    constexpr uint32_t kPgiFlowInst = kPgiFloodInst + 1u;    // THE FLOW FIELD (knob pgiFlow): the slab, the walk rule, the window
+    constexpr uint32_t kPgiSetN = kPgiFlowInst + 1u;
     constexpr uint64_t kPgiVoxStatsLane = 128;  // pgiddgi.h.fsl PGI_VOXS_N uints, padded
     // pgiddgi.h.fsl PGI_DDGI_X / Y / Z / N / COLS: the probe window and its atlases (a tile per storage index).
     constexpr uint32_t kPgiDdgiX = 32, kPgiDdgiY = 32, kPgiDdgiZ = 16, kPgiDdgiN = kPgiDdgiX * kPgiDdgiY * kPgiDdgiZ;
@@ -7063,10 +7070,29 @@ namespace {
     float g_pgiPoolRkIn   = 0.1f;     // knob pgiPoolRkIn: ... growing by this x the distance
     float g_pgiSight      = 1.0f;     // knob pgiSight: indoor merges need sight (0 = by distance, the A/B)
     float g_pgiSightNbr   = 1.0f;     // knob pgiSightNbr: sight = the farthest of 3 x 3 texels (0 = the one texel's mean)
+    float g_pgiVolPinZ    = 0.0f;     // harness knob pgiVolPinZ (0 = off): the fitted indoor volume's first voxel layer is held at this z (voxels), so every arm of a test lands on the same placement
+    float g_pgiCamLog     = 0.0f;     // knob pgiCamLog (diag, step 0 of tasks/forge-gi-flood.md): per heartbeat, why the CAMERA balls merged and how far their probe stood
+    uint32_t g_camLogN = 0, g_camLogWhy[5] = {}, g_camLogDist[6] = {}, g_camLogType[6] = {}, g_camLogNew = 0, g_camLogFull = 0;
     float g_pgiBlindLog   = 0.0f;     // knob pgiBlindLog (diag): log the first 40 indoor joins sight refused
     float g_pgiVolFit     = 1.0f;     // knob pgiVolFit: indoors the volume fits the pool (0 = camera-centred pgiVoxel)
     float g_pgiWall       = 1.0f;     // (default 1 2026-11-11: the wall clamp reads it) knob pgiWall (STARTUP): the wall map, the cell's statics voxelised over the field's window; read by pgiWallVis and pgiDebug 512
+    float g_pgiWallFlood  = 0.0f;     // knob pgiWallFlood (tasks/forge-gi-flood.md Part A; 0 = the straight lines + spread below): the corner mask is built from WALK distance through the wall map's open cells
+    float g_pgiFloodK     = 1.5f;     // knob pgiFloodK: a centre is reached iff walk <= K x straight + S (cells, 6-neighbour steps)
+    float g_pgiFloodS     = 2.0f;     // knob pgiFloodS
+    // THE FLOW FIELD (tasks/forge-gi-flood.md Part F; pgi.comp.fsl PGI_FLOW, skyamb.h.fsl pgiFlowWindow). 0 = off = the lookup as it was.
+    float g_pgiFlow       = 0.0f;     // knob pgiFlow: indoors the receivers sample the volume re-blended per wall cell by WALK distance; the wall clamp / mask / back snap are not run
+    float g_pgiFlowOff    = 1.25f;    // knob pgiFlowOff: the lookup's distance off the surface, wall cells
+    float g_pgiFlowS      = 1.0f;     // knob pgiFlowS: a centre keeps its full weight while its walk is at most this many cells longer than the straight count...
+    float g_pgiFlowR      = 5.0f;     // knob pgiFlowR: ...and loses it over this many more
+    float g_pgiFlowThr    = 0.25f;    // knob pgiFlowThr: a cell reaching less than this share of its 8 centres (by blend weight) is a pocket and also takes its open neighbours' light
+    float g_pgiFlowFill   = 0.9f;     // knob pgiFlowFill: ...at this share of their weight per step (0 = no pocket fill; under 1 so a pocket cannot feed itself)
+    float g_pgiFlowReach  = 0.05f;    // knob pgiFlowReach: the pocket fill's light is whole while its reach (0.9 x the open neighbours' over all six) is at least this, and fades to none under it
+    float g_pgiFlowSlab   = 8.0f;     // knob pgiFlowSlab: layers refreshed per frame (4..64 of 64)
+    float g_pgiFlowView   = 0.0f;     // knob pgiFlowView: 1 = paint the field's weight at the lookup
+    float g_pgiFlowEsc    = 0.0f;     // knob pgiFlowEsc: 1 = the lookup steps further out only through SOLID cells; an open cell answers; 2 = and those steps go out + up (0 = as before)
+    float g_pgiFlowScale  = 0.0f;     // knob pgiFlowScale: the field's light planes are stored x this (0 or 1 = as before). fp16 flushed a dim room's premultiplied light to subnormals
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
+    float g_pgiWallClutter = 0.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
     float g_pgiWallMinR   = 0.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
     float g_pgiWallClamp  = 2.0f;     // (default 2 2026-11-11: hallway leak -40% vs path-traced truth, no blocks on U-hall / stair / moreleak; 3 drew blocks) knob pgiWallClamp: indoors the lookup stays on this side of the nearest wall per axis (wall map's distances; needs pgiWall)
     float g_pgiWallSplat  = 0.0f;     // knob pgiWallSplat (2026-11-11, test): the splat drops a probe whose straight line to the voxel crosses the wall map (needs pgiWall)
@@ -7542,6 +7568,21 @@ namespace {
         Pipeline*      pWallDist = nullptr;
         Shader*        sWallDil[2] = { nullptr, nullptr };   // the corner mask's spread, A (64 -> 128) and B (128 -> 64)
         Pipeline*      pWallDil[2] = { nullptr, nullptr };
+        Shader*        sWallFlood[5] = {};    // THE FLOOD (pgi.comp.fsl PGI_WALLFLOOD): seed, relax, mask; the eye's flood: seed, relax
+        Pipeline*      pWallFlood[5] = {};
+        int            floodEye[3] = { -1, -1, -1 };   // the eye's flood (view pgiWallClamp 9): the cell it was seeded at...
+        uint32_t       floodEyeBuild = 0;              // ...and the wall-map build it ran over
+        bool           wallFlooded = false;            // the mask of the current build came from the flood (a knob change rebuilds)
+        bool           wallWalk = false;               // the current build carries the walk field (flood, its views, or pgiFlow)
+        Texture*       flow = nullptr;        // THE FLOW FIELD (knob pgiFlow): RGBA16F, the wall map's cells x 10 planes (84 MB)
+        Shader*        sFlow = nullptr;
+        Pipeline*      pFlow = nullptr;
+        bool           flowInSR = false;
+        bool           flowLive = false;      // every layer written for the window below
+        int            flowO[3] = {};
+        float          flowVox = 0.0f;
+        uint32_t       flowZ = 0;             // the next slab's first layer
+        float          flowScale = 1.0f;      // the scale the field was written with (knob pgiFlowScale; a change rewrites it whole)
         bool           wallDistInSR = false;
         bool           wallDistLive = false;  // written for the current build
         bool           wallLive = false;
@@ -26956,8 +26997,11 @@ namespace {
             // (the `atmos=` cost dial), and the two night lanes, whose whole point is that they are
             // judged at midnight and the harness cannot click a checkbox at midnight either.
             { "dumpAtFrame",        &g_dumpAtFrame        },
+            { "giCapAtFrame",       &g_giCapAtFrame       },
             { "dumpEvery",          &g_dumpEvery          },   // re-arm the dump this many frames later...
             { "dumpCount",          &g_dumpCount          },
+            { "dumpFloodSeq",       &g_dumpFloodSeq       },
+            { "dumpFlowSeq",        &g_dumpFlowSeq        },
             { "dumpClampSeq",       &g_dumpClampSeq       },   // ...until this many were taken
             { "goboFadeBand",       &g_goboFadeBand       },
             // Async texture stream fault injection (see g_streamFailEvery).
@@ -27404,6 +27448,8 @@ namespace {
             { "pgiDensKernel",       &g_pgiDensKernel       },
             { "pgiDensLate",         &g_pgiDensLate         },
             { "pgiDensHole",         &g_pgiDensHole         },
+            { "pgiCamLog",           &g_pgiCamLog           },
+            { "pgiVolPinZ",          &g_pgiVolPinZ          },
             { "pgiPoolRkIn",         &g_pgiPoolRkIn         },
             { "pgiFine",             &g_pgiFine             },
             { "pgiFineReach",        &g_pgiFineReach        },
@@ -27419,7 +27465,22 @@ namespace {
             { "pgiWallSplat",        &g_pgiWallSplat        },
             { "pgiWallClamp",        &g_pgiWallClamp        },
             { "pgiWallMinR",         &g_pgiWallMinR         },
+            { "pgiWallClutter",      &g_pgiWallClutter      },
             { "pgiWallSpread",       &g_pgiWallSpread       },
+            { "pgiWallFlood",        &g_pgiWallFlood        },
+            { "pgiFloodK",           &g_pgiFloodK           },
+            { "pgiFloodS",           &g_pgiFloodS           },
+            { "pgiFlow",             &g_pgiFlow             },
+            { "pgiFlowOff",          &g_pgiFlowOff          },
+            { "pgiFlowS",            &g_pgiFlowS            },
+            { "pgiFlowR",            &g_pgiFlowR            },
+            { "pgiFlowThr",          &g_pgiFlowThr          },
+            { "pgiFlowFill",         &g_pgiFlowFill         },
+            { "pgiFlowSlab",         &g_pgiFlowSlab         },
+            { "pgiFlowReach",        &g_pgiFlowReach        },
+            { "pgiFlowView",         &g_pgiFlowView         },
+            { "pgiFlowScale",        &g_pgiFlowScale        },
+            { "pgiFlowEsc",          &g_pgiFlowEsc          },
             { "pgiVoxelIn",          &g_pgiVoxelIn          },
             { "pgiVolMargin",        &g_pgiVolMargin        },
             { "pgiFogField",         &g_pgiFogField         },
@@ -29714,6 +29775,8 @@ namespace {
           // frame's submit (the UI runs mid-frame, where touching GPU resources would stall it).
           t.button("DUMP linear scene frame -> hdrdump/mge_NNNN.exr + .tga (= numpad 1)",
                    [](void*) { g_hdrDumpArmed = true; });
+          t.button("GI CAPTURE -> hdrdump/gicap_NNNN/ (= numpad 2): fields + state + the frame under each flow view",
+                   [](void*) { g_giCapReq = true; });
           t.flush(); }
 
         // -- Tab: Alpha (sorted-alpha takeover debug) --
@@ -31082,6 +31145,11 @@ namespace {
           t.sliderF("Probe GI indoors: ambient takes the vertex-colour lift (0 = keeps MW's baked darkness)", &g_pgiVcolAmb, 0.0f, 1.0f, 0.125f, "%.3f");
           t.sliderF("Probe GI indoors: lookups snap to the voxel in front of the surface", &g_pgiBackSnap, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: WALL CLAMP, the lookup stays this side of the nearest wall (0 off, 1 every axis, 2 up/down only, 3 up/down + sideways on floors; needs the wall map)", &g_pgiWallClamp, 0.0f, 3.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: WALL MAP leaves out CLUTTER the game names (items, containers, lights, furn* statics; walls, doors, activators stay). A change rebuilds the map (0/1)", &g_pgiWallClutter, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: WALL MAP leaves out pieces smaller than this bounding radius (u; 0 = everything). Furniture out = only the room shell blocks the flow; a change rebuilds the map", &g_pgiWallMinR, 0.0f, 384.0f, 16.0f, "%.0f");
+          t.sliderF("Probe GI indoors: FLOW FIELD lookup steps further out only through SOLID cells (1 along the normal; 2 = out AND UP from the surface, so a skirt hem or a chest bottom leaves the floor's layer); an open cell answers even dim (0 = as before)", &g_pgiFlowEsc, 0.0f, 2.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: FLOW FIELD lookup's first step off the surface (wall cells of 44 u at 176 u voxels; with the solid-only step above, ~0.5 = the surface's own position)", &g_pgiFlowOff, 0.1f, 4.0f, 0.05f, "%.2f");
+          t.sliderF("Probe GI indoors: FLOW FIELD light stored x this (0/1 = as before; ~4096 keeps a dim room out of fp16 subnormals: bright facets, black patches). A change rewrites the field", &g_pgiFlowScale, 0.0f, 16384.0f, 256.0f, "%.0f");
           t.sliderF("Probe GI indoors: that snap SLIDES over the last quarter voxel instead of jumping (no seams) (0/1)", &g_pgiBackSnapSoft, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: darkening rate, share of normal (1 = off)", &g_pgiVolDark, 0.01f, 1.0f, 0.01f, "%.2f");
           t.sliderF("Probe GI indoors: surfaces facing away from their probes lose that light (1 = at the lookup, 2 = at the surface's own voxel)", &g_pgiDirGate, 0.0f, 2.0f, 1.0f, "%.0f");
@@ -34909,9 +34977,12 @@ namespace {
         CreateDirectoryA("hdrdump", nullptr);
         char path[MAX_PATH] = {};
         unsigned n = 0;
-        for (; n < 10000u; ++n) {
-            std::snprintf(path, sizeof(path), "hdrdump\\peek_%04u.bin", n);
-            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
+        if (g_peekDumpPath[0]) { std::snprintf(path, sizeof(path), "%s", g_peekDumpPath); g_peekDumpPath[0] = 0; }
+        else {
+            for (; n < 10000u; ++n) {
+                std::snprintf(path, sizeof(path), "hdrdump\\peek_%04u.bin", n);
+                if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
+            }
         }
         float pos[6] = { 0, 0, 0, 0, 0, 0 };
         const int sl[2] = { g_pgi.peekIx, g_pgi.peekIy };
@@ -35230,6 +35301,278 @@ namespace {
         LOG::flush();
     }
 
+    // --- GI CAPTURE (numpad 2 / the Tonemap tab's button; user 2026-11-13: "figure a way for you to extract info when I am in
+    // game ... we should evaluate together live"; tasks/forge-gi-flood.md) ---
+    // One press while LOOKING at an interior GI artifact writes hdrdump\gicap_NNNN\ and puts every knob back:
+    //   state.json   the frame, eye, volume / wall map / flow field windows and flags, the probe pool, EVERY knob
+    //   pool.csv     the probes' positions
+    //   flow.bin     "PGIFLW01", u32 {X, Z, planes, frame}, then planes x Z layers of X x X RGBA16F (layer = plane * Z + z)
+    //   walldist.bin "PGIWDS01", u32 {X, Z, layers, frame}, then layers 0..Z-1 (flags + distances) and 3Z..8Z-1 (the walk
+    //                field, 5 per z) of X x X R32_UINT
+    //   vol.bin      "PGIVOL01", u32 {VX, VZ, planes, frame}, then 9 x VZ layers of VX x VX RGBA16F (toroidal on the world voxel)
+    //   0_seen.*     the frame as it was on screen (exr + tga + json, as numpad 1)
+    //   1_priority.tga, 2_wallmap.tga, 3_flowoff.tga   only with pgiFlow on: pgiFlowView 1, 2, then the flow off (the old path)
+    // The fields are read at the first step, BEFORE anything is flipped, so they are what drew 0_seen. The views show on screen
+    // for a few frames each: that is the confirmation. The host reads the key itself (the client's DevInput is not touched),
+    // only while Morrowind is the foreground window.
+    uint32_t g_giCapStage = 0;        // 0 idle, 1 armed (zero-copy held off), 2-4 the views, 5 restore
+    uint32_t g_giCapAt    = 0;        // the render frame the next step runs at
+    char     g_giCapDir[64]  = {};
+    char     g_giCapName[96] = {};    // non-empty: hdrDumpIfArmed writes <this>.exr/.tga/.json, not mge_NNNN
+    float    g_giCapSaveView = 0.0f, g_giCapSaveFlow = 0.0f;
+    bool     g_giCapSaveLdr  = false, g_giCapFlow = false;
+    bool     g_giCapExt = false;
+    float    g_giCapSaveDebug = 0.0f, g_giCapSaveBlame = 0.0f, g_giCapSavePeekBlame = 0.0f, g_giCapSavePeekAt = 0.0f, g_giCapSavePeekFrom = 0.0f;      // the frame is an exterior (the caller's g_dlExterior)
+
+    // n layers from l0 of an array texture, appended to f, rows tight.
+    static bool giCapLayers(FILE* f, Texture* t, bool inSR, uint32_t W, uint32_t H, uint32_t bpp, uint32_t l0, uint32_t n) {
+        Renderer* R = g_live.pRenderer;
+        if (!f || !R || !t || n == 0u) { return false; }
+        const uint32_t rowAlign = (R->pGpu->mUploadBufferTextureRowAlignment > 1u) ? R->pGpu->mUploadBufferTextureRowAlignment : 1u;
+        const uint32_t texAlign = (R->pGpu->mUploadBufferTextureAlignment > 1u) ? R->pGpu->mUploadBufferTextureAlignment : 1u;
+        const uint32_t pitch = roundUp(W * bpp, rowAlign);
+        const uint64_t slice = roundUp64((uint64_t)pitch * H, texAlign);
+        BufferLoadDesc bd = {};
+        bd.mDesc.mSize = slice * n;
+        bd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+        bd.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+        bd.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+        bd.mDesc.mQueueType = QUEUE_TYPE_TRANSFER;
+        Buffer* rb = nullptr; bd.ppBuffer = &rb;
+        addResource(&bd, nullptr);
+        waitForAllResourceLoads();
+        if (!rb || !rb->pCpuMappedAddress) { if (rb) { removeResource(rb); } return false; }
+        SyncToken tk = {};
+        for (uint32_t s = 0; s < n; ++s) {
+            TextureCopyDesc c = {};
+            c.pTexture = t; c.pBuffer = rb;
+            c.mTextureMipLevel = 0; c.mTextureArrayLayer = l0 + s;
+            c.mTextureState = inSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+            c.mQueueType = QUEUE_TYPE_GRAPHICS;
+            c.mBufferOffset = slice * s;
+            copyResource(&c, &tk);
+        }
+        waitForToken(&tk);
+        const uint8_t* base = (const uint8_t*)rb->pCpuMappedAddress;
+        for (uint32_t s = 0; s < n; ++s) {
+            for (uint32_t y = 0; y < H; ++y) { std::fwrite(base + slice * s + (size_t)y * pitch, bpp, W, f); }
+        }
+        removeResource(rb);
+        return true;
+    }
+
+    // lights.csv: the frame's gLights as the colour pass and (pgiSteadyLights' copy) the probes' relight read them. Positions are
+    // eye-relative in the buffer; abs = rel + eyeAbs (the capture's eye).
+    static void giCapWriteLights() {
+        if (!g_live.pLightCbv) { return; }
+        char path[MAX_PATH] = {};
+        std::snprintf(path, sizeof(path), "%s\\lights.csv", g_giCapDir);
+        const float* src = (const float*)fbr(g_live.pLightCbv);
+        if (!src) { return; }
+        const uint32_t nL = std::min((uint32_t)std::max(0.0f, src[0]), (uint32_t)kMaxPointLights);
+        if (FILE* f = std::fopen(path, "w")) {
+            std::fprintf(f, "# header %g %g %g %g\ni,absX,absY,absZ,radius,r,g,b,w,k0,k1,k2,shadowSlotP1,distEye\n",
+                         (double)src[0], (double)src[1], (double)src[2], (double)src[3]);
+            for (uint32_t i = 0; i < nL; ++i) {
+                const float* L = src + 4 + i * 12;
+                std::fprintf(f, "%u,%.1f,%.1f,%.1f,%.1f,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.5g,%.0f,%.1f\n", i,
+                             (double)(L[0] + g_eyeAbsShadow[0]), (double)(L[1] + g_eyeAbsShadow[1]), (double)(L[2] + g_eyeAbsShadow[2]),
+                             (double)L[3], (double)L[4], (double)L[5], (double)L[6], (double)L[7], (double)L[8], (double)L[9], (double)L[10],
+                             (double)L[11], (double)std::sqrt(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]));
+            }
+            std::fclose(f);
+        }
+    }
+
+    static void giCapWriteState() {
+        char path[MAX_PATH] = {};
+        std::snprintf(path, sizeof(path), "%s\\state.json", g_giCapDir);
+        if (FILE* f = std::fopen(path, "w")) {
+            std::fprintf(f, "{\n  \"frame\": %u,\n  \"eyeAbs\": [%.3f, %.3f, %.3f],\n  \"exterior\": %d,\n  \"exposure\": %.6f,\n",
+                         g_renderFrame, (double)g_eyeAbsShadow[0], (double)g_eyeAbsShadow[1], (double)g_eyeAbsShadow[2],
+                         g_giCapExt ? 1 : 0, (double)g_exposure);
+            std::fprintf(f, "  \"vol\": { \"o\": [%d, %d, %d], \"vox\": %.4f, \"fitVox\": %.4f, \"live\": %d, \"inSR\": %d, \"init\": %d },\n",
+                         g_pgi.volO[0], g_pgi.volO[1], g_pgi.volO[2], (double)g_pgi.volVox, (double)g_pgi.volFitVox,
+                         g_pgi.volLive ? 1 : 0, g_pgi.volInSR ? 1 : 0, g_pgi.volInit ? 1 : 0);
+            std::fprintf(f, "  \"wall\": { \"o\": [%d, %d, %d], \"vox\": %.4f, \"builds\": %u, \"builtAtFrame\": %llu, \"hash\": \"%016llx\", "
+                            "\"live\": %d, \"distLive\": %d, \"distInSR\": %d, \"walk\": %d, \"flooded\": %d },\n",
+                         g_pgi.wallO[0], g_pgi.wallO[1], g_pgi.wallO[2], (double)g_pgi.wallVox, g_pgi.wallBuilds,
+                         (unsigned long long)g_pgi.wallFrame, (unsigned long long)g_pgi.wallHash, g_pgi.wallLive ? 1 : 0,
+                         g_pgi.wallDistLive ? 1 : 0, g_pgi.wallDistInSR ? 1 : 0, g_pgi.wallWalk ? 1 : 0, g_pgi.wallFlooded ? 1 : 0);
+            std::fprintf(f, "  \"flow\": { \"o\": [%d, %d, %d], \"vox\": %.4f, \"live\": %d, \"inSR\": %d, \"nextSlabZ\": %u, \"texture\": %d },\n",
+                         g_pgi.flowO[0], g_pgi.flowO[1], g_pgi.flowO[2], (double)g_pgi.flowVox, g_pgi.flowLive ? 1 : 0,
+                         g_pgi.flowInSR ? 1 : 0, g_pgi.flowZ, g_pgi.flow ? 1 : 0);
+            std::fprintf(f, "  \"pool\": %u,\n  \"ballMode\": %d,\n  \"knobs\": {\n", (uint32_t)g_pgi.pool.size(), g_pgi.ballMode ? 1 : 0);
+            bool first = true;
+            for (size_t i = 0, n = Knobs::count(); i < n; ++i) {
+                const Knobs::Entry* e = Knobs::at(i);
+                if (e->kind == Knobs::KindS) { continue; }
+                std::fprintf(f, "%s    \"%s\": ", first ? "" : ",\n", e->name);
+                if (e->kind == Knobs::KindF)      { std::fprintf(f, "%.9g", (double)*(const float*)e->p); }
+                else if (e->kind == Knobs::KindB) { std::fprintf(f, "%d", *(const bool*)e->p ? 1 : 0); }
+                else                              { std::fprintf(f, "%u", *(const uint32_t*)e->p); }
+                first = false;
+            }
+            std::fprintf(f, "\n  }\n}\n");
+            std::fclose(f);
+        }
+        std::snprintf(path, sizeof(path), "%s\\pool.csv", g_giCapDir);
+        if (FILE* f = std::fopen(path, "w")) {
+            std::fprintf(f, "i,x,y,z\n");
+            for (size_t i = 0; i < g_pgi.pool.size(); ++i) {
+                std::fprintf(f, "%u,%.2f,%.2f,%.2f\n", (uint32_t)i, (double)g_pgi.pool[i].p[0], (double)g_pgi.pool[i].p[1], (double)g_pgi.pool[i].p[2]);
+            }
+            std::fclose(f);
+        }
+    }
+
+    static void giCapWriteFields() {
+        const double t0 = hostNowMs();
+        waitQueueIdle(g_live.pQueue);
+        char path[MAX_PATH] = {};
+        bool okF = false, okW = false, okV = false;
+        if (g_pgi.flow) {
+            std::snprintf(path, sizeof(path), "%s\\flow.bin", g_giCapDir);
+            if (FILE* f = std::fopen(path, "wb")) {
+                const uint32_t hu[4] = { PGI_WALL_X, PGI_WALL_Z, 10u, g_renderFrame };
+                std::fwrite("PGIFLW01", 1, 8, f); std::fwrite(hu, 4, 4, f);
+                okF = giCapLayers(f, g_pgi.flow, g_pgi.flowInSR, PGI_WALL_X, PGI_WALL_X, 8u, 0u, PGI_WALL_Z * 10u);
+                std::fclose(f);
+            }
+        }
+        if (g_pgi.wallDist) {
+            std::snprintf(path, sizeof(path), "%s\\walldist.bin", g_giCapDir);
+            if (FILE* f = std::fopen(path, "wb")) {
+                const uint32_t hu[4] = { PGI_WALL_X, PGI_WALL_Z, PGI_WALL_Z * 6u, g_renderFrame };
+                std::fwrite("PGIWDS01", 1, 8, f); std::fwrite(hu, 4, 4, f);
+                okW = giCapLayers(f, g_pgi.wallDist, g_pgi.wallDistInSR, PGI_WALL_X, PGI_WALL_X, 4u, 0u, PGI_WALL_Z)
+                      && giCapLayers(f, g_pgi.wallDist, g_pgi.wallDistInSR, PGI_WALL_X, PGI_WALL_X, 4u, PGI_WALL_Z * 3u, PGI_WALL_Z * 5u);
+                std::fclose(f);
+            }
+        }
+        if (g_pgi.vol) {
+            std::snprintf(path, sizeof(path), "%s\\vol.bin", g_giCapDir);
+            if (FILE* f = std::fopen(path, "wb")) {
+                const uint32_t hu[4] = { kPgiVX, kPgiVZ, 9u, g_renderFrame };
+                std::fwrite("PGIVOL01", 1, 8, f); std::fwrite(hu, 4, 4, f);
+                okV = giCapLayers(f, g_pgi.vol, g_pgi.volInSR, kPgiVX, kPgiVX, 8u, 0u, kPgiVZ * 9u);
+                std::fclose(f);
+            }
+        }
+        LOG::logline(">> [gicap] %s: fields flow=%s walldist=%s vol=%s, %.0f ms", g_giCapDir, okF ? "ok" : "NONE", okW ? "ok" : "NONE",
+                     okV ? "ok" : "NONE", hostNowMs() - t0);
+    }
+
+    void giCaptureStep(bool exterior) {
+        g_giCapExt = exterior;
+        if (g_giCapAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_giCapAtFrame) { g_giCapAtFrame = 0.0f; g_giCapReq = true; }
+        {
+            static bool s_down = false;
+            const bool down = (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) != 0;
+            if (down && !s_down) {
+                char title[64] = {};
+                HWND fg = GetForegroundWindow();
+                if (fg) { GetWindowTextA(fg, title, sizeof(title)); }
+                if (fg && (fg == g_mwHwnd || std::strcmp(title, "Morrowind") == 0)) { g_giCapReq = true; }
+            }
+            s_down = down;
+        }
+        if (g_giCapStage == 0u) {
+            if (!g_giCapReq) { return; }
+            g_giCapReq = false;
+            g_giCapStage = 1u;
+            g_giCapAt = g_renderFrame + 4u;   // the dump reads pRT: zero-copy is held off from here (hostZeroCopyAcquire)
+            LOG::logline(">> [gicap] requested at frame %u", g_renderFrame); LOG::flush();
+            return;
+        }
+        g_giCapReq = false;   // one at a time
+        if (g_renderFrame < g_giCapAt) { return; }
+        const uint32_t kGap = 6u;   // frames between a knob flip and the dump that must hold it
+        switch (g_giCapStage) {
+        case 1u: {
+            CreateDirectoryA("hdrdump", nullptr);
+            for (unsigned n = 0; n < 10000u; ++n) {
+                std::snprintf(g_giCapDir, sizeof(g_giCapDir), "hdrdump\\gicap_%04u", n);
+                if (GetFileAttributesA(g_giCapDir) == INVALID_FILE_ATTRIBUTES) { break; }
+            }
+            CreateDirectoryA(g_giCapDir, nullptr);
+            giCapWriteState();
+            giCapWriteLights();
+            giCapWriteFields();
+            g_giCapSaveView = g_pgiFlowView; g_giCapSaveFlow = g_pgiFlow; g_giCapSaveLdr = g_dumpLdrOnly;
+            g_giCapFlow = g_pgiFlow > 0.5f && !g_giCapExt;
+            std::snprintf(g_giCapName, sizeof(g_giCapName), "%s\\0_seen", g_giCapDir);
+            g_hdrDumpArmed = true;
+            if (g_giCapFlow) { g_pgiFlowView = 1.0f; g_giCapStage = 2u; g_giCapAt = g_renderFrame + kGap; }
+            else             { g_giCapStage = 5u; g_giCapAt = g_renderFrame + 1u; }
+            break;
+        }
+        case 2u:
+            g_dumpLdrOnly = true;
+            std::snprintf(g_giCapName, sizeof(g_giCapName), "%s\\1_priority", g_giCapDir);
+            g_hdrDumpArmed = true;
+            g_pgiFlowView = 2.0f; g_giCapStage = 3u; g_giCapAt = g_renderFrame + kGap;
+            break;
+        case 3u:
+            std::snprintf(g_giCapName, sizeof(g_giCapName), "%s\\2_wallmap", g_giCapDir);
+            g_hdrDumpArmed = true;
+            g_pgiFlowView = 0.0f; g_pgiFlow = 0.0f; g_giCapStage = 4u; g_giCapAt = g_renderFrame + kGap;
+            break;
+        case 4u:
+            std::snprintf(g_giCapName, sizeof(g_giCapName), "%s\\3_flowoff", g_giCapDir);
+            g_hdrDumpArmed = true;
+            g_pgiFlow = g_giCapSaveFlow; g_pgiFlowView = g_giCapSaveView; g_giCapStage = 5u; g_giCapAt = g_renderFrame + 1u;
+            break;
+        case 5u:
+            // PEEK (user 2026-11-13: "peeking probes, other captures, those steps should also be made live"): BLAME ranks the probes
+            // lighting the point under the crosshair, the peek captures the two it ranks first at full resolution, raw + relit.
+            g_dumpLdrOnly = g_giCapSaveLdr;
+            g_giCapName[0] = 0;
+            if (!g_pgi.ballMode) { g_giCapStage = 8u; g_giCapAt = g_renderFrame; break; }
+            g_giCapSaveDebug = g_pgiDebug; g_giCapSaveBlame = g_pgiBlame; g_giCapSavePeekBlame = g_pgiPeekBlame;
+            g_giCapSavePeekAt = g_pgiPeekDumpAt; g_giCapSavePeekFrom = g_pgiPeekFrom;
+            g_pgiBlame = 1.0f; g_pgiPeekBlame = 1.0f; g_pgiPeekFrom = 0.0f;
+            g_pgiDebug = (float)(((int)g_pgiDebug) | 72);
+            g_giCapStage = 6u; g_giCapAt = g_renderFrame + 8u;   // blame's first readback
+            break;
+        case 6u:
+            g_giCapStage = 7u; g_giCapAt = g_renderFrame + 40u;  // 12 faces, one every other frame, twice over
+            break;
+        case 7u: {
+            char path[MAX_PATH] = {};
+            std::snprintf(path, sizeof(path), "%s\\blame.txt", g_giCapDir);
+            if (FILE* f = std::fopen(path, "w")) {
+                std::fprintf(f, "# frame %u: the probes BLAME ranks first at the crosshair's point (slot, pool position, type); peek.bin rows = #1 and #2\n", g_renderFrame);
+                for (int t = 0; t < 5; ++t) {
+                    const int k = g_pgi.blameTop[t];
+                    const int bi = (k >= 0 && k < (int)kPgiN) ? g_pgi.slotOwner[k] : -1;
+                    if (bi < 0 || bi >= (int)g_pgi.pool.size()) { std::fprintf(f, "#%d slot %d (none)\n", t + 1, k); continue; }
+                    const PgiBall& b = g_pgi.pool[bi];
+                    std::fprintf(f, "#%d slot %d at %.1f %.1f %.1f type %u hits %u faces %02x%s\n", t + 1, k,
+                                 (double)b.p[0], (double)b.p[1], (double)b.p[2], (unsigned)b.type, (unsigned)b.hits, (unsigned)b.faces, b.done ? " done" : "");
+                }
+                std::fclose(f);
+            }
+            std::snprintf(g_peekDumpPath, sizeof(g_peekDumpPath), "%s\\peek.bin", g_giCapDir);
+            g_pgiPeekDumped = false; g_pgiPeekDumpAt = 1.0f;
+            g_giCapStage = 8u; g_giCapAt = g_renderFrame + 2u;
+            break;
+        }
+        default:
+            if (g_giCapStage == 8u && g_pgi.ballMode) {
+                g_pgiDebug = g_giCapSaveDebug; g_pgiBlame = g_giCapSaveBlame; g_pgiPeekBlame = g_giCapSavePeekBlame;
+                g_pgiPeekDumpAt = g_giCapSavePeekAt; g_pgiPeekFrom = g_giCapSavePeekFrom; g_peekDumpPath[0] = 0;
+            }
+            g_dumpLdrOnly = g_giCapSaveLdr;
+            g_giCapName[0] = 0;
+            g_giCapStage = 0u;
+            LOG::logline(">> [gicap] %s done at frame %u (%s)", g_giCapDir, g_renderFrame,
+                         g_giCapFlow ? "seen + priority + wall map + flow off + lights + blame + peek" : "seen + lights + blame + peek: pgiFlow is off or exterior");
+            LOG::flush();
+            break;
+        }
+    }
+
     void hdrDumpIfArmed(const float* viewProj) {
         if (!g_hdrDumpArmed) { return; }
         g_hdrDumpArmed = false;   // one shot, and cleared FIRST so no failure path can re-arm it
@@ -35400,6 +35743,11 @@ namespace {
                 if (GetFileAttributesA(exrPath) == INVALID_FILE_ATTRIBUTES) { break; }
             }
             std::snprintf(tgaPath, sizeof(tgaPath), "hdrdump\\mge_%04u.tga", s_next);
+            const bool giCap = g_giCapName[0] != 0;   // the GI capture names its own files (giCaptureStep)
+            if (giCap) {
+                std::snprintf(exrPath, sizeof(exrPath), "%s.exr", g_giCapName);
+                std::snprintf(tgaPath, sizeof(tgaPath), "%s.tga", g_giCapName);
+            }
 
             const float E = (g_live.sceneReferred && g_expEnable) ? (float)g_exposure : 1.0f;
             const AgxScales sc = agxScalesF();
@@ -35483,6 +35831,7 @@ namespace {
             // One-shot reads of the write-combined frame cbuffer: slow, correct, and paid once per dump.
             char jsonPath[MAX_PATH] = {};
             std::snprintf(jsonPath, sizeof(jsonPath), "hdrdump\\mge_%04u.json", s_next);
+            if (giCap) { std::snprintf(jsonPath, sizeof(jsonPath), "%s.json", g_giCapName); }
             if (FILE* jf = std::fopen(jsonPath, "w")) {
                 const float* fdr = (g_live.pFrameCbv && fbr(g_live.pFrameCbv))
                                  ? (const float*)fbr(g_live.pFrameCbv) : nullptr;
@@ -35505,7 +35854,8 @@ namespace {
 
             if (pHdrRb) { removeResource(pHdrRb); }
             if (pLdrRb) { removeResource(pLdrRb); }
-            ++s_next;
+            if (!giCap) { ++s_next; }
+            g_giCapName[0] = 0;
         }
 
         if (pFence) { exitFence(R, pFence); }
@@ -38888,7 +39238,7 @@ void destroyHostWindow(Renderer* R);
             || !g_hostZcSetsReady || !g_live.pRT) {
             return;
         }
-        if (g_hdrDumpArmed || g_dumpBurstLeft > 0u
+        if (g_hdrDumpArmed || g_dumpBurstLeft > 0u || g_giCapStage > 0u
             || (g_dumpAtFrame > 0.0f && (float)g_renderFrame + 4.0f >= g_dumpAtFrame)) {
             return;   // the dump reads pRT after the frame retires; a swapchain image is reused by then
         }
@@ -54914,6 +55264,7 @@ void destroyHostWindow(Renderer* R);
         shadowAtlasDumpStep();    // dev: the point-shadow atlas blocks once (shadowAtlasDumpAt)
         pgiNearDumpStep();        // dev: the near cubes' mip 0 once (pgiNearDumpAt)
         pgiPeekDumpStep();        // dev: the peek atlas once (pgiPeekDumpAt)
+        giCaptureStep(g_dlExterior);   // dev: the GI capture (numpad 2): fields + state, then the frame under each flow view
         if (g_dumpAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_dumpAtFrame) {
             g_dumpAtFrame = 0.0f;
             armHdrDump();
@@ -54935,6 +55286,16 @@ void destroyHostWindow(Renderer* R);
                 uint32_t s = (uint32_t)g_dumpClampSeq;
                 for (uint32_t i = 1u; i < g_dumpSeriesDone; ++i) { s /= 10u; }
                 g_pgiWallClamp = (float)(s % 10u);
+            }
+            if (g_dumpEvery >= 1.0f && g_dumpFloodSeq >= 1.0f) {
+                uint32_t s = (uint32_t)g_dumpFloodSeq;
+                for (uint32_t i = 1u; i < g_dumpSeriesDone; ++i) { s /= 10u; }
+                g_pgiWallFlood = (s % 10u) ? 1.0f : 0.0f;
+            }
+            if (g_dumpEvery >= 1.0f && g_dumpFlowSeq >= 1.0f) {
+                uint32_t s = (uint32_t)g_dumpFlowSeq;
+                for (uint32_t i = 1u; i < g_dumpSeriesDone; ++i) { s /= 10u; }
+                g_pgiFlow = (s % 10u) ? 1.0f : 0.0f;
             }
             // ...and with dumpBurst set (no proximity radius) the frame starts a run of consecutive
             // dumps instead: the only way to catch a flicker that exists BETWEEN frames.
@@ -70765,11 +71126,19 @@ namespace ForgeRender {
         if (g_pgi.wallInst)   { removeFrameBuf(g_pgi.wallInst);   g_pgi.wallInst = nullptr; }
         if (g_pgi.wall)       { removeResource(g_pgi.wall);       g_pgi.wall = nullptr; }
         if (g_pgi.wallDist)   { removeResource(g_pgi.wallDist);   g_pgi.wallDist = nullptr; }
+        if (g_pgi.flow)       { removeResource(g_pgi.flow);       g_pgi.flow = nullptr; }
+        if (g_pgi.pFlow)      { removePipeline(R, g_pgi.pFlow);   g_pgi.pFlow = nullptr; }
+        if (g_pgi.sFlow)      { removeShader(R, g_pgi.sFlow);     g_pgi.sFlow = nullptr; }
+        g_pgi.flowLive = g_pgi.flowInSR = false;
         if (g_pgi.pWallDist)  { removePipeline(R, g_pgi.pWallDist); g_pgi.pWallDist = nullptr; }
         if (g_pgi.sWallDist)  { removeShader(R, g_pgi.sWallDist);   g_pgi.sWallDist = nullptr; }
         for (int k = 0; k < 2; ++k) {
             if (g_pgi.pWallDil[k]) { removePipeline(R, g_pgi.pWallDil[k]); g_pgi.pWallDil[k] = nullptr; }
             if (g_pgi.sWallDil[k]) { removeShader(R, g_pgi.sWallDil[k]);   g_pgi.sWallDil[k] = nullptr; }
+        }
+        for (int k = 0; k < 5; ++k) {
+            if (g_pgi.pWallFlood[k]) { removePipeline(R, g_pgi.pWallFlood[k]); g_pgi.pWallFlood[k] = nullptr; }
+            if (g_pgi.sWallFlood[k]) { removeShader(R, g_pgi.sWallFlood[k]);   g_pgi.sWallFlood[k] = nullptr; }
         }
         g_pgi.wallLive = g_pgi.wallInSR = false;
         g_pgi.wallDistLive = g_pgi.wallDistInSR = false;
@@ -70847,7 +71216,9 @@ namespace ForgeRender {
         {
             TextureDesc dd = td;
             dd.mFormat = TinyImageFormat_R32_UINT;
-            dd.mArraySize = PGI_WALL_Z * 3u;   // layers Z..2Z-1 = the corner mask (pgiWallClamp 5), 2Z..3Z-1 = its spread's scratch
+            // layers Z..2Z-1 = the corner mask (pgiWallClamp 5), 2Z..3Z-1 = its spread's scratch (and the eye's flood, view 9),
+            // 3Z..8Z-1 = the flood's field (knob pgiWallFlood: 5 layers per z, 27 walk distances; + 21 MB)
+            dd.mArraySize = PGI_WALL_Z * 8u;
             dd.pName = "pgiWallDist";
             TextureLoadDesc dl = {}; dl.ppTexture = &g_pgi.wallDist; dl.pDesc = &dd;
             addResource(&dl, nullptr);
@@ -70865,6 +71236,35 @@ namespace ForgeRender {
                     PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
                     pd.mComputeDesc.pShaderProgram = g_pgi.sWallDil[k];
                     addPipeline(R, &pd, &g_pgi.pWallDil[k]);
+                }
+            }
+            for (int k = 0; k < 5; ++k) {
+                char fn[32];
+                std::snprintf(fn, sizeof(fn), "pgiwallflood%d.comp", k);
+                ShaderLoadDesc s2 = {}; s2.mComp.pFileName = fn;
+                addShader(R, &s2, &g_pgi.sWallFlood[k]);
+                if (g_pgi.sWallFlood[k]) {
+                    PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                    pd.mComputeDesc.pShaderProgram = g_pgi.sWallFlood[k];
+                    addPipeline(R, &pd, &g_pgi.pWallFlood[k]);
+                }
+            }
+            // THE FLOW FIELD (knob pgiFlow): the volume's 9 planes at the map's cells.
+            {
+                TextureDesc fd = td;
+                fd.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;
+                fd.mArraySize = PGI_WALL_Z * 10u;   // 9 planes + the cells' priority
+                fd.pName = "pgiFlow";
+                TextureLoadDesc fl = {}; fl.ppTexture = &g_pgi.flow; fl.pDesc = &fd;
+                addResource(&fl, nullptr);
+                g_pgi.flowInSR = false;
+                g_pgi.flowLive = false;
+                ShaderLoadDesc s3 = {}; s3.mComp.pFileName = "pgiflow.comp";
+                addShader(R, &s3, &g_pgi.sFlow);
+                if (g_pgi.sFlow) {
+                    PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                    pd.mComputeDesc.pShaderProgram = g_pgi.sFlow;
+                    addPipeline(R, &pd, &g_pgi.pFlow);
                 }
             }
         }
@@ -70932,6 +71332,11 @@ namespace ForgeRender {
                 ws.ppTextures = &g_pgi.wallDist;
                 for (uint32_t i = 0; i < kPgiSetN; ++i) { updateDescriptorSet(R, i, g_pgi.set, 1, &ws); }
             }
+            if (g_pgi.flow) {
+                ws.mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiFlowOut);
+                ws.ppTextures = &g_pgi.flow;
+                for (uint32_t i = 0; i < kPgiSetN; ++i) { updateDescriptorSet(R, i, g_pgi.set, 1, &ws); }
+            }
         }
         // The receivers (knob pgiWallVis, skyamb.h.fsl pgiWallCorners): read only under flag 1048576, i.e. once the map is live.
         DescriptorData pf = {};
@@ -70943,6 +71348,13 @@ namespace ForgeRender {
         if (g_pgi.wallDist) {
             pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiWallDistV);
             pf.ppTextures = &g_pgi.wallDist;
+            if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
+            if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
+            if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
+        }
+        if (g_pgi.flow) {
+            pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiFlowV);
+            pf.ppTextures = &g_pgi.flow;
             if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pf); }
             if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pf); }
             if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pf); }
@@ -72933,6 +73345,7 @@ namespace ForgeRender {
                 const int cx0 = (int)std::floor((e0[0] - rad) / kCell), cx1 = (int)std::floor((e0[0] + rad) / kCell);
                 const int cy0 = (int)std::floor((e0[1] - rad) / kCell), cy1 = (int)std::floor((e0[1] + rad) / kCell);
                 int hit = -1;
+                uint32_t why = 0u;   // pgiCamLog: 0 birth spot, 1 same spot (< 8 u), 2 by distance (face not captured yet), 3 the GPU saw it, 4 no sight test
                 bool inReach = false;
                 float near2 = FLT_MAX; int nearK = -1;   // the nearest probe in reach (the blind-join sample)
                 for (int cy = cy0; cy <= cy1 && hit < 0; ++cy) {
@@ -72964,11 +73377,20 @@ namespace ForgeRender {
                                 // such window made a twin — up to six probes on one point, 2026-10-20).
                                 const bool known = (b.faces & (1u << f)) && g_renderFrame - b.faceFrame[f] > 2u * kFrameSlots + 2u;
                                 if (b.slot >= 0 && known && (int)k != seenK) { continue; }
-                            }
+                                why = (b.slot >= 0 && known) ? 3u : 2u;
+                            } else { why = sight ? 1u : 4u; }
                             hit = (int)k; break;
                         }
                     }
                 }
+                if (hit >= 0 && type == 1u && g_pgiCamLog > 0.5f) {
+                    const PgiBall& hb = g_pgi.pool[hit];
+                    const float hx = hb.p[0] - e0[0], hy = hb.p[1] - e0[1], hz = hb.p[2] - e0[2];
+                    const float hd = std::sqrt(hx * hx + hy * hy + hz * hz);
+                    ++g_camLogN; ++g_camLogWhy[why]; ++g_camLogType[std::min(hb.type, 5u)];
+                    ++g_camLogDist[hd < 32.0f ? 0 : hd < 64.0f ? 1 : hd < 96.0f ? 2 : hd < 128.0f ? 3 : hd < 192.0f ? 4 : 5];
+                }
+                if (hit < 0 && type == 1u && g_pgiCamLog > 0.5f) { ++((hold && (fine ? g_pgi.pool.size() >= cap : g_pgi.pool.size() - nFine + fineCap >= cap)) ? g_camLogFull : g_camLogNew); }
                 if (hit >= 0) { PgiBall& b = g_pgi.pool[hit]; ++b.hits; b.t = now; ++g_pgi.ballMerged; continue; }
                 if (hold && (fine ? g_pgi.pool.size() >= cap : g_pgi.pool.size() - nFine + fineCap >= cap)) { ++g_pgi.ballFull; continue; }
                 if (hold) { ++(inReach ? g_pgi.joinBlind : g_pgi.joinOpen)[std::min(type, 5u)]; }
@@ -73858,6 +74280,20 @@ namespace ForgeRender {
     // list's worlds are relative to this frame's eye, so what is compared is each part's rotation and its ABSOLUTE
     // place, rounded, summed so the list's order does not count. A changed list waits 30 frames since the last
     // build, so a door swinging does not rebuild every frame; a changed window does not wait.
+    // THE FLOOD's parameters (instance kPgiFloodInst; pgi.comp.fsl PGI_WALLFLOOD): the rule, and the camera's cell in the wall
+    // map over the volume's window. The same values whoever writes them in a frame.
+    void pgiFloodParams(int* eyeCell = nullptr) {
+        PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiFloodInst]);
+        std::memset(P, 0, sizeof(PgiParams));
+        int ec[3];
+        for (int k = 0; k < 3; ++k) {
+            ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_pgi.volVox, 1.0f) - (float)g_pgi.volO[k]) * (float)PGI_WALL_RATIO);
+            if (eyeCell) { eyeCell[k] = ec[k]; }
+        }
+        P->capPos  = float4((float)ec[0] + 0.5f, (float)ec[1] + 0.5f, (float)ec[2] + 0.5f, 0.0f);
+        P->capTile = float4(std::clamp(g_pgiFloodK, 1.0f, 4.0f), std::clamp(g_pgiFloodS, 0.0f, 16.0f), 0.0f, 0.0f);
+    }
+
     void pgiWallRecord(const float* fcbvR) {
         if (g_pgiWall <= 0.5f || !g_pgi.wallSet || g_dlExterior || !g_pgi.volInit || g_pgi.volFitVox <= 0.0f) {
             g_pgi.wallLive = false;
@@ -73886,15 +74322,22 @@ namespace ForgeRender {
         const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
         // NPCs and creatures stay out, map and rebuild both: they walk, and a wall they carried would be a pillar
         // following them (user 2026-11-02). Doors stay in.
+        const bool noClutter = g_pgiWallClutter > 0.5f;
         for (uint32_t k = 0; k < nRigid; ++k) {
+            if (noClutter && (g_pgiEmitItems[k].casterFlags & IPC::kDrawClutter)) { continue; }
             if (!(g_pgiEmitItems[k].casterFlags & IPC::kDrawActorPart)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
         }
         for (uint32_t k = 0; k < nMM; ++k) {
+            if (noClutter && (g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagClutter)) { continue; }
             if (!(g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagActorPart)) { mix(g_pgiEmitMMItems[k].slot, g_pgiEmitMMItems[k].world); }
         }
+        if (noClutter) { hash += 0xd1b54a32d192ed03ull; }
+        if (g_pgiWallMinR > 0.0f) { hash += 0x9e3779b97f4a7c15ull * (uint64_t)(uint32_t)std::lround(g_pgiWallMinR); }
         const bool sameWindow = g_pgi.wallLive && g_pgi.wallVox == g_pgi.volVox && g_pgi.wallO[0] == g_pgi.volO[0]
                                 && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2];
-        if (sameWindow && (hash == g_pgi.wallHash || g_renderFrame < g_pgi.wallFrame + 30u)) { return; }
+        const bool floodSame = g_pgi.wallFlooded == (g_pgiWallFlood > 0.5f && g_pgi.pWallFlood[2] != nullptr)
+                               && (g_pgi.wallWalk || g_pgiFlow <= 0.5f || !g_pgi.pWallFlood[1]);   // pgiFlow needs the walk field
+        if (sameWindow && floodSame && (hash == g_pgi.wallHash || g_renderFrame < g_pgi.wallFrame + 30u)) { return; }
 
         // The draws, as pgiRecordEmitters takes them.
         struct WallDraw { Buffer* vb; Buffer* ib; uint32_t count, firstIndex, firstVertex; };
@@ -73903,9 +74346,12 @@ namespace ForgeRender {
         float*    wd = (float*)fbwPre(g_pgi.wallWorlds);
         uint32_t* id = (uint32_t*)fbwPre(g_pgi.wallInst);
         uint32_t  n = 0;
+        uint32_t  minRDropped = 0, clutterOut = 0;
+        float     minRMaxDrop = 0.0f, minRMinKeep = 1.0e30f;
         for (uint32_t k = 0; k < nRigid; ++k) {
             const IPC::DrawItemWire& it = g_pgiEmitItems[k];
             if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.casterFlags & IPC::kDrawActorPart)) { continue; }
+            if (noClutter && (it.casterFlags & IPC::kDrawClutter)) { ++clutterOut; continue; }
             const HostMesh& m = g_meshes[it.slot];
             if (m.skinned || m.multimap || (!m.inArena && (!m.vb || !m.ib || m.dynamic))) { continue; }
             Buffer* vb = m.inArena ? g_live.pArenaVB : m.vb;
@@ -73918,7 +74364,9 @@ namespace ForgeRender {
                 const float* w = it.world;
                 const float s2 = std::max({ w[0] * w[0] + w[1] * w[1] + w[2] * w[2], w[4] * w[4] + w[5] * w[5] + w[6] * w[6],
                                             w[8] * w[8] + w[9] * w[9] + w[10] * w[10] });
-                if (m.localRadius * std::sqrt(s2) < g_pgiWallMinR) { continue; }
+                const float rw = m.localRadius * std::sqrt(s2);
+                if (rw < g_pgiWallMinR) { ++minRDropped; minRMaxDrop = std::max(minRMaxDrop, rw); continue; }
+                minRMinKeep = std::min(minRMinKeep, rw);
             }
             std::memcpy(wd + (size_t)n * 16u, it.world, 64);
             id[n] = n;
@@ -73929,6 +74377,7 @@ namespace ForgeRender {
         for (uint32_t k = 0; k < nMM; ++k) {
             const IPC::MultiMapDrawWire& it = g_pgiEmitMMItems[k];
             if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.drawFlags & IPC::kMMDrawFlagActorPart)) { continue; }
+            if (noClutter && (it.drawFlags & IPC::kMMDrawFlagClutter)) { ++clutterOut; continue; }
             const HostMesh& m = g_meshes[it.slot];
             if (!m.multimap || !m.vb || !m.ib) { continue; }
             std::memcpy(wd + (size_t)n * 16u, it.world, 64);
@@ -74007,7 +74456,30 @@ namespace ForgeRender {
             cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
             // THE CORNER MASK's spread (knob pgiWallSpread, 1 = on): A then B, the result back in the mask's own layers. A UAV
             // barrier between: each pass reads what the one before wrote.
-            if (g_pgiWallSpread > 0.5f && g_pgi.pWallDil[0] && g_pgi.pWallDil[1]) {
+            // THE FLOOD (knob pgiWallFlood; tasks/forge-gi-flood.md Part A): the mask from walk distance instead. Seed, 25 relax passes
+            // in place (the rule accepts at most 24 steps), then the mask over the straight-line one. The views 8 / 9 build the field
+            // too and leave the mask as it was.
+            const bool floodOk = g_pgi.pWallFlood[0] && g_pgi.pWallFlood[1] && g_pgi.pWallFlood[2];
+            const bool flood = floodOk && g_pgiWallFlood > 0.5f;
+            g_pgi.wallWalk = floodOk && (flood || g_pgiWallClamp > 7.5f || g_pgiFlow > 0.5f);
+            if (g_pgi.wallWalk) {
+                pgiFloodParams();
+                auto pass = [&](int k) {
+                    TextureBarrier ub = {};
+                    ub.pTexture = g_pgi.wallDist;
+                    ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(cmd, 0, nullptr, 1, &ub, 0, nullptr);
+                    cmdBindPipeline(cmd, g_pgi.pWallFlood[k]);
+                    cmdBindDescriptorSet(cmd, kPgiFloodInst, g_pgi.set);
+                    cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
+                };
+                pass(0);
+                for (int k = 0; k < 25; ++k) { pass(1); }
+                if (flood) { pass(2); }
+            }
+            g_pgi.wallFlooded = flood;
+            if (!flood && g_pgiWallSpread > 0.5f && g_pgi.pWallDil[0] && g_pgi.pWallDil[1]) {
                 // The knob counts ROUNDS (A + B = two steps each): 1 = two steps, as first shipped; 3 = six steps (a voxel and a half).
                 const int steps = 2 * std::clamp((int)(g_pgiWallSpread + 0.5f), 1, 8);
                 for (int k = 0; k < steps; ++k) {
@@ -74035,9 +74507,106 @@ namespace ForgeRender {
         g_pgi.wallHash = hash;
         g_pgi.wallFrame = g_renderFrame;
         ++g_pgi.wallBuilds;
-        LOG::logline(">> [pgi] wall map %u: %u rigid + %u multi-map, cell %.1f u, window (%d, %d, %d) x %.0f u%s",
+        LOG::logline(">> [pgi] wall map %u: %u rigid + %u multi-map, cell %.1f u, window (%d, %d, %d) x %.0f u%s%s",
                      g_pgi.wallBuilds, (uint32_t)s_rigid.size(), (uint32_t)s_mm.size(), (double)cell,
-                     g_pgi.volO[0], g_pgi.volO[1], g_pgi.volO[2], (double)g_pgi.volVox, sameWindow ? " (the list changed)" : "");
+                     g_pgi.volO[0], g_pgi.volO[1], g_pgi.volO[2], (double)g_pgi.volVox, sameWindow ? " (the list changed)" : "",
+                     (g_pgiWallFlood > 0.5f && g_pgi.pWallFlood[2]) ? ", mask by FLOOD" : "");
+        if (noClutter) { LOG::logline(">> [pgi] wall map %u: left out %u clutter draws (pgiWallClutter)", g_pgi.wallBuilds, clutterOut); }
+        if (g_pgiWallMinR > 0.0f) {
+            LOG::logline(">> [pgi] wall map %u: minR %.0f u left out %u rigid (largest %.0f u), smallest kept %.0f u",
+                         g_pgi.wallBuilds, (double)g_pgiWallMinR, minRDropped, (double)minRMaxDrop,
+                         (double)(minRMinKeep < 1.0e29f ? minRMinKeep : 0.0f));
+        }
+    }
+
+    // THE EYE'S FLOOD (view pgiWallClamp 9): walk distance from the camera's cell through the whole wall map, into the spread's
+    // scratch layers. Seeded again when the camera changes cell or the map is rebuilt; 32 relax passes a frame, so a hall settles
+    // within a few frames. Runs only while the view is on.
+    void pgiWallEyeFlood() {
+        if (g_pgiWallClamp < 8.5f || g_dlExterior || !g_pgi.wallLive || !g_pgi.wallDistLive || !g_pgi.wallDistInSR
+            || !g_pgi.pWallFlood[3] || !g_pgi.pWallFlood[4] || g_pgi.wallVox != g_pgi.volVox
+            || g_pgi.wallO[0] != g_pgi.volO[0] || g_pgi.wallO[1] != g_pgi.volO[1] || g_pgi.wallO[2] != g_pgi.volO[2]) { return; }
+        int ec[3];
+        pgiFloodParams(ec);
+        const bool seed = g_pgi.floodEyeBuild != g_pgi.wallBuilds || ec[0] != g_pgi.floodEye[0] || ec[1] != g_pgi.floodEye[1]
+                          || ec[2] != g_pgi.floodEye[2];
+        Cmd* cmd = g_live.pCmd;
+        cmdBeginDebugMarker(cmd, 0.5f, 0.8f, 0.9f, "PGI eye flood");
+        TextureBarrier db = {};
+        db.pTexture = g_pgi.wallDist;
+        db.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+        db.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        cmdResourceBarrier(cmd, 0, nullptr, 1, &db, 0, nullptr);
+        for (int k = seed ? -1 : 0; k < 32; ++k) {
+            if (k > 0 || (k == 0 && seed)) {
+                TextureBarrier ub = {};
+                ub.pTexture = g_pgi.wallDist;
+                ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                cmdResourceBarrier(cmd, 0, nullptr, 1, &ub, 0, nullptr);
+            }
+            cmdBindPipeline(cmd, g_pgi.pWallFlood[(k < 0) ? 3 : 4]);
+            cmdBindDescriptorSet(cmd, kPgiFloodInst, g_pgi.set);
+            cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
+        }
+        db.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+        db.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+        cmdResourceBarrier(cmd, 0, nullptr, 1, &db, 0, nullptr);
+        cmdEndDebugMarker(cmd);
+        g_pgi.floodEye[0] = ec[0]; g_pgi.floodEye[1] = ec[1]; g_pgi.floodEye[2] = ec[2];
+        g_pgi.floodEyeBuild = g_pgi.wallBuilds;
+    }
+
+    // THE FLOW FIELD (knob pgiFlow; pgi.comp.fsl PGI_FLOW): one slab of the map's layers a frame, the whole map the frame the
+    // window changed or the knob came on (no pocket fill on that pass: the neighbours it would read are the old window's).
+    // Called from the splat's record with the volume a UAV, just written.
+    void pgiFlowRefresh(Cmd* cmd) {
+        if (g_pgiFlow <= 0.5f || g_dlExterior || !g_pgi.pFlow || !g_pgi.flow || !g_pgi.wallLive || !g_pgi.wallDistLive
+            || !g_pgi.wallDistInSR || !g_pgi.wallWalk || g_pgi.wallVox != g_pgi.volVox
+            || g_pgi.wallO[0] != g_pgi.volO[0] || g_pgi.wallO[1] != g_pgi.volO[1] || g_pgi.wallO[2] != g_pgi.volO[2]) {
+            g_pgi.flowLive = false;
+            return;
+        }
+        // FP16 RANGE (knob pgiFlowScale; gicap_0001 / clutterleak, 2026-11-13: a third of a dim room's cells held their light, and a quarter their
+        // confidence, as fp16 SUBNORMALS, premultiplied by a priority of ~0.003; the receivers divide one by the other, and one step of 6e-8 over a
+        // confidence of 1e-5 is 60x the room's light: a facet of a log lit bright, another pitch black). Every plane but the priority is stored x S
+        // and every read is a ratio of two of them, so S cancels; only the receivers' two comparisons against the priority divide it out.
+        const float flowS = (g_pgiFlowScale > 1.0f) ? std::min(g_pgiFlowScale, 16384.0f) : 1.0f;
+        const bool full = !g_pgi.flowLive || flowS != g_pgi.flowScale || g_pgi.flowVox != g_pgi.wallVox || g_pgi.flowO[0] != g_pgi.wallO[0]
+                          || g_pgi.flowO[1] != g_pgi.wallO[1] || g_pgi.flowO[2] != g_pgi.wallO[2];
+        uint32_t slab = 4u;
+        while (slab < PGI_WALL_Z && (float)slab < g_pgiFlowSlab) { slab *= 2u; }
+        if (full) { slab = PGI_WALL_Z; g_pgi.flowZ = 0u; }
+        PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiFlowInst]);
+        std::memset(P, 0, sizeof(PgiParams));
+        P->capPos  = float4((float)g_pgi.flowZ, flowS, std::clamp(g_pgiFlowReach, 1.0e-3f, 1.0f), 0.0f);   // y = the planes' scale
+        g_pgi.flowScale = flowS;
+        P->capTile = float4(std::max(0.0f, g_pgiFlowS), std::max(0.01f, g_pgiFlowR), std::max(1.0e-3f, g_pgiFlowThr),
+                            full ? 0.0f : std::clamp(g_pgiFlowFill, 0.0f, 0.95f));
+        P->vol     = float4((float)g_pgi.volO[0], (float)g_pgi.volO[1], (float)g_pgi.volO[2], g_pgi.volVox);
+        cmdBeginDebugMarker(cmd, 0.5f, 0.8f, 0.9f, "PGI flow");
+        TextureBarrier b[3] = {};
+        b[0].pTexture = g_pgi.wallDist; b[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; b[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        b[1].pTexture = g_pgi.flow;
+        b[1].mCurrentState = g_pgi.flowInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+        b[1].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        b[2].pTexture = g_pgi.vol; b[2].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b[2].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        cmdResourceBarrier(cmd, 0, nullptr, 3, b, 0, nullptr);
+        cmdBindPipeline(cmd, g_pgi.pFlow);
+        cmdBindDescriptorSet(cmd, kPgiFlowInst, g_pgi.set);
+        cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, slab / 4u);
+        b[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+        b[1].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b[1].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+        cmdResourceBarrier(cmd, 0, nullptr, 2, b, 0, nullptr);
+        cmdEndDebugMarker(cmd);
+        g_pgi.flowInSR = true;
+        g_pgi.flowZ = (g_pgi.flowZ + slab) % PGI_WALL_Z;
+        if (full) {
+            LOG::logline(">> [pgi] flow field: whole map, window (%d, %d, %d) x %.0f u", g_pgi.volO[0], g_pgi.volO[1], g_pgi.volO[2], (double)g_pgi.volVox);
+        }
+        g_pgi.flowLive = true;
+        g_pgi.flowO[0] = g_pgi.wallO[0]; g_pgi.flowO[1] = g_pgi.wallO[1]; g_pgi.flowO[2] = g_pgi.wallO[2];
+        g_pgi.flowVox = g_pgi.wallVox;
     }
 
     // pgiDebug 512: the map alone, marched from the eye over the whole screen (pgiwallview.frag.fsl).
@@ -74595,7 +75164,8 @@ namespace ForgeRender {
                         vox = fit;
                         const float iv = 1.0f / vox;
                         bool inside = g_pgi.volInit && fit == g_pgi.volFitVox;
-                        for (int k = 0; k < 3 && inside; ++k) {
+                        const bool pinZ = g_pgiVolPinZ != 0.0f;
+                        for (int k = 0; k < (pinZ ? 2 : 3) && inside; ++k) {
                             const int n = (k < 2) ? (int)kPgiVX : (int)kPgiVZ;
                             inside = (int)std::floor((lo[k] - m) * iv) >= g_pgi.volO[k] && (int)std::floor((hi[k] + m) * iv) < g_pgi.volO[k] + n;
                         }
@@ -74606,6 +75176,7 @@ namespace ForgeRender {
                                 const int n = (k < 2) ? (int)kPgiVX : (int)kPgiVZ;
                                 g_pgi.volO[k] = (int)std::floor(0.5f * (lo[k] + hi[k]) * iv) - n / 2;
                             }
+                            if (pinZ) { g_pgi.volO[2] = (int)std::lround(g_pgiVolPinZ); }
                         }
                     }
                 }
@@ -74770,6 +75341,7 @@ namespace ForgeRender {
                     g_pgiLinksLive = true;
                     ++g_pgiLinkBuilds;
                 }
+                pgiFlowRefresh(cmd);   // THE FLOW FIELD (knob pgiFlow): reads the volume just splatted
                 vb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; vb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &vb, 0, nullptr);
                 g_pgi.volInSR = true;
@@ -74923,6 +75495,7 @@ namespace ForgeRender {
         }
         cmdEndDebugMarker(cmd);
         pgiWallRecord(fcbvR);
+        pgiWallEyeFlood();
         pgiVoxFrameRecord(fcbvR);   // the voxel cache (knob pgiDdgi): clear, hole measure, stats, readable for its view
         if (!pgiVoxWanted()) { pgiEyeVisRecord(fcbvR); }   // the link gate's masks without the cache (pgiEyeVis off)
         gpuPhaseEndG(kGpuPhasePgi);
@@ -74965,6 +75538,14 @@ namespace ForgeRender {
                              g_pgi.fineWin.o[0], g_pgi.fineWin.o[1], g_pgi.fineWin.o[2]);
                 LOG::logline(">> [pgi] INTERIOR moved parts (cumulative, pgiEventAlways %.0f): changed grid cells %u, re-shot faces %u, pending events %zu",
                              (double)g_pgiEventAlways, g_pgi.voxEvCells, g_pgi.voxEvShots, g_pgi.voxEv.size());
+                if (g_pgiCamLog > 0.5f) {
+                    LOG::logline(">> [pgi] CAMLOG: %u camera balls merged since the last line (new %u, pool full %u) | why: birth %u, same spot %u, by distance (face not captured) %u, GPU saw %u, no sight %u | probe at <32 %u, <64 %u, <96 %u, <128 %u, <192 %u, more %u | probe type cam %u light %u bounce %u | merge reach R0 %.0f, splat kernel R0 %.0f",
+                                 g_camLogN, g_camLogNew, g_camLogFull, g_camLogWhy[0], g_camLogWhy[1], g_camLogWhy[2], g_camLogWhy[3], g_camLogWhy[4],
+                                 g_camLogDist[0], g_camLogDist[1], g_camLogDist[2], g_camLogDist[3], g_camLogDist[4], g_camLogDist[5],
+                                 g_camLogType[1], g_camLogType[4], g_camLogType[5], pgiPoolR0(), pgiKernelR0());
+                    g_camLogN = g_camLogNew = g_camLogFull = 0;
+                    std::memset(g_camLogWhy, 0, sizeof(g_camLogWhy)); std::memset(g_camLogDist, 0, sizeof(g_camLogDist)); std::memset(g_camLogType, 0, sizeof(g_camLogType));
+                }
                 LOG::logline(">> [pgi] INTERIOR joins (cumulative): a probe in reach but sight refused / none in reach — camera %u/%u, light %u/%u, bounce %u/%u",
                              g_pgi.joinBlind[1], g_pgi.joinOpen[1], g_pgi.joinBlind[4], g_pgi.joinOpen[4], g_pgi.joinBlind[5], g_pgi.joinOpen[5]);
                 // THE VOXEL SURFACE CACHE (knob pgiDdgi): occupancy (cumulative became - cleared, exact), splats since the last
@@ -75140,9 +75721,17 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 1] = (float)fw.o[0];
         mp[kPgiNearFloat + 2] = (float)fw.o[1];
         mp[kPgiNearFloat + 3] = (float)fw.o[2];
-        mp[kPgiNearFloat + 4] = fineOn ? 1.0f : 0.0f;
+        mp[kPgiNearFloat + 4] = fineOn ? 1.0f : 0.0f;   // under the flow field (pgiFine1.z > 0, below): the field's plane scale instead
         mp[kPgiNearFloat + 5] = g_dlExterior ? std::clamp(g_pgiOldGate, 0.0f, 1.0f) : 0.0f;   // the sky AO ratio the old model counts as open
-        mp[kPgiNearFloat + 6] = mp[kPgiNearFloat + 7] = 0.0f;
+        // THE FLOW FIELD (skyamb.h.fsl pgiFlowWindow; pgiFine1.z = the lookup's distance off the surface in wall cells, > 0 = on,
+        // .w = its weight view): only while every layer was written over THIS window.
+        const bool flowOn = on && !g_dlExterior && g_pgiFlow > 0.5f && g_pgi.ballMode && g_pgi.volLive && g_pgi.flowLive && g_pgi.flowInSR
+                            && g_pgi.flowVox == g_pgi.volVox && g_pgi.flowO[0] == g_pgi.volO[0] && g_pgi.flowO[1] == g_pgi.volO[1]
+                            && g_pgi.flowO[2] == g_pgi.volO[2];
+        mp[kPgiNearFloat + 6] = flowOn ? std::clamp(g_pgiFlowOff, 0.1f, 4.0f) : 0.0f;
+        if (flowOn) { mp[kPgiNearFloat + 4] = g_pgi.flowScale; }   // pgiFlowWindow never reaches the fine cascade
+        mp[kPgiNearFloat + 7] = flowOn ? std::round(std::clamp(g_pgiFlowView, 0.0f, 2.0f)) : 0.0f;   // 1 = weight, 2 = the wall map at the lookup
+        if (flowOn && g_pgiFlowEsc > 0.5f) { mp[kPgiNearFloat + 7] += (g_pgiFlowEsc > 1.5f) ? 8.0f : 4.0f; }   // + 4 x pgiFlowEsc (skyamb.h.fsl pgiFlowWindow decodes it)
         mp[kPgiNearFloat + 8]  = std::clamp(g_pgiHiNear, 0.0f, 1.0f);
         mp[kPgiNearFloat + 9]  = std::max(64.0f, g_pgiNearReach);
         // INTERIORS only (user 2026-10-29: "the exterior balmora spheres were looking pretty good"): outdoors the
@@ -75179,7 +75768,13 @@ namespace ForgeRender {
         if (on && !g_dlExterior && g_pgiWallClamp > 0.5f && g_pgi.wallLive && g_pgi.wallDistLive && g_pgi.wallDistInSR
             && g_pgi.wallVox == g_pgi.volVox && g_pgi.wallO[0] == g_pgi.volO[0] && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2]) {
             // 1 = every axis, 2 = the vertical axis only, 3 = vertical + the side axes on floors and ceilings
-            mp[kPgiFloat + 7] += (g_pgiWallClamp > 5.5f) ? (4194304.0f + 8388608.0f)   // 6 = debug view of 5's decisions
+            // 8 / 9 = THE FLOOD's views (skyamb.h.fsl flag 16777216 over the mask's): the lane is a float, so with bit 24 set bit 0
+            // (pgiDebug 2's tint) cannot be carried and is dropped while a view is up.
+            if (g_pgiWallClamp > 7.5f) { mp[kPgiFloat + 7] -= std::fmod(mp[kPgiFloat + 7], 2.0f); }
+            mp[kPgiFloat + 7] += (g_pgiWallClamp > 8.5f) ? (4194304.0f + 8388608.0f + 16777216.0f)   // 9 = walk distance from the camera, bands
+                               : (g_pgiWallClamp > 7.5f) ? (4194304.0f + 16777216.0f)                // 8 = the 27 centres at each cell: taken / too far round / cut
+                               : (g_pgiWallClamp > 6.5f) ? 8388608.0f                  // 7 = 5's mask, painting the volume WEIGHT at the held position
+                               : (g_pgiWallClamp > 5.5f) ? (4194304.0f + 8388608.0f)   // 6 = debug view of 5's decisions
                                : (g_pgiWallClamp > 4.5f) ? 4194304.0f                  // 5 = the corner mask (exact per-corner exclusion)
                                : (g_pgiWallClamp > 3.5f) ? (2097152.0f + 8388608.0f)   // 4 = debug view of 3's decisions
                                : (g_pgiWallClamp > 2.5f) ? (2097152.0f + 4194304.0f + 8388608.0f)

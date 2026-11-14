@@ -198,6 +198,10 @@ namespace IPC {
     constexpr std::uint32_t kDrawOffView      = 0x20;
     // A part of an NPC or creature, rigid or not (the wall map leaves them out, it keeps doors). casterFlags.
     constexpr std::uint32_t kDrawActorPart    = 0x40;
+    // CLUTTER (the wall map leaves it out under host knob pgiWallClutter; user 2026-11-14: "remove clutter without removing walls"):
+    // the reference's base record is an item, container or light (MISC CONT LIGH BOOK ALCH APPA ARMO CLOT INGR LOCK PROB REPA WEAP
+    // AMMO), or a STAT whose ID names furniture ("furn"). Kit statics, doors and activators are the room's shell. casterFlags.
+    constexpr std::uint32_t kDrawClutter      = 0x80;
 
     // M1c per-frame draw item: which uploaded mesh (slot) to draw, with its current
     // model->world transform (D3DXMATRIX bytes, row-major — uploaded straight into the
@@ -501,6 +505,7 @@ namespace IPC {
     // drawFlags instead; the host relays it into the multimap instance Meta word.
     constexpr std::uint32_t kMMDrawFlagEnchantGlow = 2u;   // drawFlags bit1
     constexpr std::uint32_t kMMDrawFlagOffView     = 4u;   // drawFlags bit2 — FP2, see kDrawOffView
+    constexpr std::uint32_t kMMDrawFlagClutter     = 16u;  // drawFlags bit4: see kDrawClutter
     constexpr std::uint32_t kMMDrawFlagActorPart   = 8u;   // drawFlags bit3 — see kDrawActorPart
 
     // Per-stage word packers (client builds, host/shader unpack).

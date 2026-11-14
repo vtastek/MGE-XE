@@ -2720,6 +2720,185 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     RETURN();
 }
 
+#elif defined(PGI_WALLFLOOD)
+// ─── THE FLOOD (knob pgiWallFlood; tasks/forge-gi-flood.md Part A; user 2026-11-12 "like a fluid filling the halls and rooms") ──
+// The corner mask asked each cell a straight-line question; one ledge or banner changed the answer for one row of cells (the
+// rectangles). Here the question is how far it is to WALK: per open cell and each of the 27 voxel centres around its voxel,
+// D = the fewest 6-neighbour steps through open cells to one of the 8 cells touching that centre. Through a wall the walk goes
+// round by a door (far, or not at all); past a ledge it is a step or two longer than the straight line, and neighbouring cells
+// agree because it is one field. A centre is reached iff D <= K x straight + S (capTile.xy; straight = the same step count with
+// no walls). The mask goes where the straight-line one went (layers 64..127): the receivers do not change.
+// THE FIELD: layers 192 + 5 z + j of gPgiWallDistOut, 6 centres x 5 bits per layer (31 = not reached; the largest straight
+// count is 15). Relaxed IN PLACE: a cell reads neighbours this pass may already have lowered; any order ends on the same
+// distances after 25 passes (the largest count the rule can accept is 24).
+// PGI_WALLFLOOD 0 = seed, 1 = one relax pass, 2 = the mask from the field.
+// THE EYE'S FLOOD (view pgiWallClamp 9; layers 128..191, the spread's scratch, free after a build): one distance per cell from the
+// camera's cell (capPos.xyz) through the whole map, so a room behind a wall reads as far as the walk to it is. 3 = seed, 4 = relax.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(4, 4, 4)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int3 id = int3(DispatchThreadID);
+    if (id.x >= 128 || id.y >= 128 || id.z >= 64) { return; }
+    const bool occ = (LoadRWTex3D(gPgiWallDistOut, id).x & (1u << 24u)) != 0u;
+    const int3 v = int3(id.x >> 2, id.y >> 2, id.z >> 2);
+#if PGI_WALLFLOOD == 0
+    uint L[5] = { 0x3FFFFFFFu, 0x3FFFFFFFu, 0x3FFFFFFFu, 0x3FFFFFFFu, 0x3FFFFFFFu };
+    if (!occ) {
+        for (int d = 0; d < 27; ++d) {
+            const int3 r = id - (v + int3(d % 3, (d / 3) % 3, d / 9) - 1) * 4;   // the 8 touching cells are 1 or 2 on every axis
+            if (all(r >= int3(1, 1, 1)) && all(r <= int3(2, 2, 2))) { L[d / 6] &= ~(31u << (uint)(5 * (d % 6))); }
+        }
+    }
+    UNROLL for (int j = 0; j < 5; ++j) { Write3D(gPgiWallDistOut, int3(id.x, id.y, 192 + id.z * 5 + j), L[j]); }
+#elif PGI_WALLFLOOD == 1
+    if (occ) { return; }
+    uint L[5];
+    UNROLL for (int j = 0; j < 5; ++j) { L[j] = LoadRWTex3D(gPgiWallDistOut, int3(id.x, id.y, 192 + id.z * 5 + j)).x; }
+    bool changed = false;
+    for (uint n = 0u; n < 6u; ++n) {
+        int3 q = id;
+        q[n >> 1u] += ((n & 1u) != 0u) ? 1 : -1;
+        if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+        if ((LoadRWTex3D(gPgiWallDistOut, q).x & (1u << 24u)) != 0u) { continue; }
+        uint M[5];
+        UNROLL for (int j = 0; j < 5; ++j) { M[j] = LoadRWTex3D(gPgiWallDistOut, int3(q.x, q.y, 192 + q.z * 5 + j)).x; }
+        const int3 dv = int3(q.x >> 2, q.y >> 2, q.z >> 2) - v;   // the neighbour's voxel relative to this one's
+        for (int d = 0; d < 27; ++d) {
+            const int3 e = int3(d % 3, (d / 3) % 3, d / 9) - 1 - dv;   // this cell's centre d, as the neighbour numbers it
+            if (all(e >= int3(-1, -1, -1)) && all(e <= int3(1, 1, 1))) {
+                const int ed = (e.x + 1) + 3 * (e.y + 1) + 9 * (e.z + 1);
+                const uint nd = (M[ed / 6] >> (uint)(5 * (ed % 6))) & 31u;
+                const uint sh = (uint)(5 * (d % 6));
+                const uint od = (L[d / 6] >> sh) & 31u;
+                if (nd + 1u < od) { L[d / 6] = (L[d / 6] & ~(31u << sh)) | ((nd + 1u) << sh); changed = true; }
+            }
+        }
+    }
+    if (changed) { UNROLL for (int j = 0; j < 5; ++j) { Write3D(gPgiWallDistOut, int3(id.x, id.y, 192 + id.z * 5 + j), L[j]); } }
+#elif PGI_WALLFLOOD == 2
+    uint mk = 0u;
+    if (!occ) {
+        const float K = gPgiParams.capTile.x, S = gPgiParams.capTile.y;
+        for (int d = 0; d < 27; ++d) {
+            const uint D = (LoadRWTex3D(gPgiWallDistOut, int3(id.x, id.y, 192 + id.z * 5 + d / 6)).x >> (uint)(5 * (d % 6))) & 31u;
+            const int3 r = id - (v + int3(d % 3, (d / 3) % 3, d / 9) - 1) * 4;
+            const int3 a = max(max(int3(1, 1, 1) - r, r - int3(2, 2, 2)), int3(0, 0, 0));   // steps to the touching cells, no walls
+            if (D < 31u && (float)D <= K * (float)(a.x + a.y + a.z) + S) { mk |= 1u << (uint)d; }
+        }
+    }
+    Write3D(gPgiWallDistOut, int3(id.x, id.y, id.z + 64), mk);
+#elif PGI_WALLFLOOD == 3
+    Write3D(gPgiWallDistOut, int3(id.x, id.y, id.z + 128), all(id == int3(gPgiParams.capPos.xyz)) ? 0u : 0xFFFFu);
+#else
+    if (occ || all(id == int3(gPgiParams.capPos.xyz))) { return; }
+    const uint od = LoadRWTex3D(gPgiWallDistOut, int3(id.x, id.y, id.z + 128)).x;
+    uint nd = od;
+    UNROLL for (uint n = 0u; n < 6u; ++n) {
+        int3 q = id;
+        q[n >> 1u] += ((n & 1u) != 0u) ? 1 : -1;
+        if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+        nd = min(nd, LoadRWTex3D(gPgiWallDistOut, int3(q.x, q.y, q.z + 128)).x + 1u);
+    }
+    if (nd < od) { Write3D(gPgiWallDistOut, int3(id.x, id.y, id.z + 128), nd); }
+#endif
+    RETURN();
+}
+
+#elif defined(PGI_FLOW)
+// --- THE FLOW FIELD (knob pgiFlow; tasks/forge-gi-flood.md Part F; user 2026-11-13: "fix the leaks from the flood idea ... so
+// there would be no more square artifacts at all") ---
+// The connectivity goes into the LIGHT: per open wall cell, the volume's 9 planes blended over the 8 voxel centres around the
+// cell (trilinear, as the receivers' hardware blend), each weighted by how far it is to WALK there (PGI_WALLFLOOD's field): a
+// centre behind a wall or under the floor has no walk or a long one, weight 0. The cell keeps the MEAN of what it reaches (the
+// volume's own confidence with it: the receivers read low weight as "no field here" and go dark), times g = how much it reaches
+// over capTile.z, 1 from there up: a cell that reaches little counts little in the receivers' blend. They sample this and decide
+// nothing per pixel.
+// A POCKET (g < 1) also takes its open neighbours' mean at (1 - g) x capTile.w: under 1 per step, so it cannot feed itself.
+// Plane 9 = the cell's priority (x = g) and the fill's reach (y). The other planes are premultiplied by the priority.
+// One slab of layers per dispatch (capPos.x = its first layer). capTile.xy = the walk's free detour and its fade (cells).
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(4, 4, 4)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int3 id = int3(DispatchThreadID) + int3(0, 0, (int)gPgiParams.capPos.x);
+    if (id.x >= 128 || id.y >= 128 || id.z >= 64) { return; }
+    const int3 vd = int3(32, 32, 16);
+    float4 F[10];
+    UNROLL for (int k = 0; k < 10; ++k) { F[k] = f4(0.0f); }
+    if ((LoadRWTex3D(gPgiWallDistOut, id).x & (1u << 24u)) == 0u) {
+        const int3 v = int3(id.x >> 2, id.y >> 2, id.z >> 2);
+        const float3 g = (float3(id) + 0.5f) * 0.25f - 0.5f;
+        const float3 gi = floor(g), fr = g - gi;
+        const int3 i0 = int3(gi);
+        const int3 vo = int3(gPgiParams.vol.xyz);
+        uint L[5];
+        UNROLL for (int j = 0; j < 5; ++j) { L[j] = LoadRWTex3D(gPgiWallDistOut, int3(id.x, id.y, 192 + id.z * 5 + j)).x; }
+        float sumW = 0.0f;
+        for (int c = 0; c < 8; ++c) {
+            const int3 o3 = int3(c & 1, (c >> 1) & 1, c >> 2);
+            const int3 vi = i0 + o3;
+            if (any(vi < int3(0, 0, 0)) || any(vi >= vd)) { continue; }
+            const float3 w3 = lerp(1.0f - fr, fr, float3(o3));
+            const int3 dd = vi - v + 1;
+            const int d = dd.x + 3 * dd.y + 9 * dd.z;
+            const uint D = (L[d / 6] >> (uint)(5 * (d % 6))) & 31u;
+            if (D >= 31u) { continue; }
+            const int3 r = id - vi * 4;
+            const int3 a = max(max(int3(1, 1, 1) - r, r - int3(2, 2, 2)), int3(0, 0, 0));   // steps to the centre's cells, no walls
+            const float ex = (float)D - (float)(a.x + a.y + a.z);
+            float w = w3.x * w3.y * w3.z * (1.0f - smoothstep(gPgiParams.capTile.x, gPgiParams.capTile.x + max(gPgiParams.capTile.y, 0.01f), ex));
+            if (w <= 0.0f) { continue; }
+            const int3 wv = vo + vi;   // the volume is toroidal on the world voxel
+            const int3 s = int3(wv.x & 31, wv.y & 31, wv.z & 15);
+            // A CENTRE WITH NO LIGHT (it stands in the wall: the splat wrote nothing) is not reached: counted, it made the cells
+            // round it average in nothing and still pass for full, so the pocket fill never ran (dark streaks at a wall's foot).
+            w *= saturate(LoadRWTex3D(gPgiVolOut, int3(s.x, s.y, 7 * 16 + s.z)).x * 4.0f);
+            if (w <= 0.0f) { continue; }
+            sumW += w;
+            UNROLL for (int k2 = 0; k2 < 9; ++k2) { F[k2] += w * LoadRWTex3D(gPgiVolOut, int3(s.x, s.y, k2 * 16 + s.z)); }
+        }
+        const float gk = saturate(sumW / max(gPgiParams.capTile.z, 1.0e-4f));
+        // x the planes' scale (capPos.y, knob pgiFlowScale; 1 = as before): the neighbours the pocket fill adds below hold it too.
+        const float gs = gk / max(sumW, 1.0e-6f) * max(gPgiParams.capPos.y, 1.0f);
+        UNROLL for (int k7 = 0; k7 < 9; ++k7) { F[k7] *= gs; }
+        F[9] = float4(gk, gk, 0.0f, 0.0f);   // plane 9: x = the cell's PRIORITY in the receivers' blend, y = its REACH (below)
+        if (gPgiParams.capTile.w > 0.0f && gk < 1.0f) {
+            float4 G[10];
+            UNROLL for (int k3 = 0; k3 < 10; ++k3) { G[k3] = f4(0.0f); }
+            float n = 0.0f;
+            for (uint nb = 0u; nb < 6u; ++nb) {
+                int3 q = id;
+                q[nb >> 1u] += ((nb & 1u) != 0u) ? 1 : -1;
+                if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= 128 || q.y >= 128 || q.z >= 64) { continue; }
+                if ((LoadRWTex3D(gPgiWallDistOut, q).x & (1u << 24u)) != 0u) { continue; }
+                UNROLL for (int k4 = 0; k4 < 10; ++k4) { G[k4] += LoadRWTex3D(gPgiFlowOut, int3(q.x, q.y, k4 * 64 + q.z)); }
+                n += 1.0f;
+            }
+            if (n > 0.0f) {
+                // REACH (plane 9.y; user saves moreleak / keep: a room with no probe light is ALL pocket, and the fill carried
+                // the next room in through the gap round a door): 1 where the cell has its own light, else 0.9 x the open
+                // neighbours' reach over all SIX, so a solid neighbour spends it. Beside lit cells it stays high; one cell
+                // past a slit it is ~0.02. The filled light is scaled by reach / capPos.z, capped at 1; the priority is not,
+                // so past its reach a pocket is "no field", not another room's light.
+                const float hN = 0.9f * G[9].y / 6.0f;
+                const float fk = gPgiParams.capTile.w * (1.0f - gk) / n;
+                const float fa = fk * saturate(hN / max(gPgiParams.capPos.z, 1.0e-4f));
+                UNROLL for (int k5 = 0; k5 < 9; ++k5) { F[k5] += G[k5] * fa; }
+                F[9].x += G[9].x * fk;
+                F[9].y += (1.0f - gk) * hN;
+            }
+        }
+    }
+    // A SOLID cell holds nothing. (Tried 2026-11-13: a faint copy of its neighbours, for a floor under a hanging banner. The copy
+    // ran through a wall's own cells to its dark side, where no open cell had light to outvote it: the fort's leak, whole.)
+    UNROLL for (int k6 = 0; k6 < 9; ++k6) { F[k6] = clamp(F[k6], f4(-65000.0f), f4(65000.0f)); }   // fp16's top, scaled
+    UNROLL for (int k6 = 0; k6 < 10; ++k6) { Write3D(gPgiFlowOut, int3(id.x, id.y, k6 * 64 + id.z), F[k6]); }
+    RETURN();
+}
+
 #elif defined(PGI_CUBE) || defined(PGI_CUBEMIP)
 // ─── HI-RES WORLD PROBE (knob pgiHiRes): the relit world faces -> a cube (opaque.srt.h gPgiWorldCube) ──
 // THE CUBE'S OWN FACE CONVENTION (the hardware's: +X -X +Y -Y +Z -Z, texel (u, v) down-right), not the
