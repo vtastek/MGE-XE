@@ -1208,6 +1208,11 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
     // for a downward face), 1.25 and 2.5 cells: out of the floor layer, a chest's own cells, a banner.
     const float escMode = floor(gShadowParams.pgiFine1.w * 0.25f);
     const bool  escSolid = escMode > 0.5f;
+    // THROUGH THE VOID TOO (pgiFlowEsc 3, + 12; user 2026-11-14 darkblotch: "even 0.5 first step, the chest has a dark splotch"): a face
+    // pointing down just over a floor sent its first sample under the floor, into a cell that is OPEN (the floor's pieces leave it out) but
+    // EMPTY (the room's light never walks there: priority ~0.001). Only a solid cell escaped, so it had no field. An empty cell now escapes
+    // like a solid one, out + up from the surface: the face reads the light where it stands. A lit cell, however dim, still answers.
+    const bool  escEmpty = escMode > 2.5f;
     const float fView = gShadowParams.pgiFine1.w - 4.0f * escMode;
     float3 dUp = nw + float3(0.0f, 0.0f, 1.0f);
     dUp = (dot(dUp, dUp) > 0.09f) ? normalize(dUp) : float3(0.0f, 0.0f, 1.0f);
@@ -1220,14 +1225,18 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
         const float2 uv = q.xy / (4.0f * VX);
         const float cz = clamp(q.z - 0.5f, 0.0f, FZ - 1.0f);
         const float s0 = floor(cz), t = cz - s0, s1 = min(s0 + 1.0f, FZ - 1.0f);
+        float tapPr = 0.0f;
         UNROLL for (int k1 = 0; k1 < 10; ++k1) {
-            pl[k1] += tw * lerp(PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s0), PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s1), t);
+            const float4 sk = lerp(PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s0), PgiSampleArr(gPgiFlowV, uv, (float)k1 * FZ + s1), t);
+            pl[k1] += tw * sk;
+            if (k1 == 9) { tapPr = sk.x; }
         }
         tw *= 1.0f - saturate(pl[9].x * 4.0f);
         if (escSolid) {
             const int3 qc = int3(floor(q));
             const bool inMap = all(qc >= int3(0, 0, 0)) && qc.x < 128 && qc.y < 128 && qc.z < 64;
-            if (!inMap || (gPgiWallDistV.Load(int4(qc.x, qc.y, qc.z, 0)) & (1u << 24u)) == 0u) { break; }
+            const bool solidC = !inMap || (gPgiWallDistV.Load(int4(qc.x, qc.y, qc.z, 0)) & (1u << 24u)) != 0u;
+            if (!inMap || (!solidC && !(escEmpty && tapPr < 0.05f))) { break; }
         }
         if (tw <= 0.0f) { break; }
     }

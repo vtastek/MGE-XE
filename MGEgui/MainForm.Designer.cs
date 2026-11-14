@@ -99,6 +99,7 @@ namespace MGEgui {
             this.cbUseSharedMemory = new System.Windows.Forms.CheckBox();
             this.cbReduceTextureMemUse = new System.Windows.Forms.CheckBox();
             this.cbAutoFOV = new System.Windows.Forms.CheckBox();
+            this.cbAutoUIScale = new System.Windows.Forms.CheckBox();
             this.udUIScale = new System.Windows.Forms.NumericUpDown();
             this.lUIScale = new System.Windows.Forms.Label();
             this.lFPSLimit = new System.Windows.Forms.Label();
@@ -1217,6 +1218,7 @@ namespace MGEgui {
             this.gbScene.Controls.Add(this.cbUseSharedMemory);
             this.gbScene.Controls.Add(this.cbReduceTextureMemUse);
             this.gbScene.Controls.Add(this.cbAutoFOV);
+            this.gbScene.Controls.Add(this.cbAutoUIScale);
             this.gbScene.Controls.Add(this.udUIScale);
             this.gbScene.Controls.Add(this.lUIScale);
             this.gbScene.Controls.Add(this.lFPSLimit);
@@ -1271,6 +1273,20 @@ namespace MGEgui {
             this.cbAutoFOV.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
             this.cbAutoFOV.UseVisualStyleBackColor = true;
             this.cbAutoFOV.CheckedChanged += new System.EventHandler(this.cbAutoFOV_CheckedChanged);
+            // 
+            // cbAutoUIScale
+            // 
+            this.cbAutoUIScale.Anchor = System.Windows.Forms.AnchorStyles.Top;
+            this.cbAutoUIScale.CheckAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this.cbAutoUIScale.Location = new System.Drawing.Point(488, 154);
+            this.cbAutoUIScale.Margin = new System.Windows.Forms.Padding(4);
+            this.cbAutoUIScale.Name = "cbAutoUIScale";
+            this.cbAutoUIScale.Size = new System.Drawing.Size(180, 28);
+            this.cbAutoUIScale.TabIndex = 26;
+            this.cbAutoUIScale.Text = "Auto UI scale";
+            this.cbAutoUIScale.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            this.cbAutoUIScale.UseVisualStyleBackColor = true;
+            this.cbAutoUIScale.CheckedChanged += new System.EventHandler(this.cbAutoUIScale_CheckedChanged);
             // 
             // udUIScale
             // 
@@ -3485,6 +3501,7 @@ namespace MGEgui {
         private System.Windows.Forms.Panel panelSShotDirButtons;
         private System.Windows.Forms.Label lScreenshotHelp;
         private System.Windows.Forms.CheckBox cbAutoFOV;
+        private System.Windows.Forms.CheckBox cbAutoUIScale;
         private System.Windows.Forms.ComboBox cmbPerPixelLightFlags;
         public System.Windows.Forms.ComboBox cmbSShotSuffix;
         public System.Windows.Forms.Label lSShotSuffix;

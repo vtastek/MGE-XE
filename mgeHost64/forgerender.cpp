@@ -7007,6 +7007,7 @@ namespace {
     // truth and the probes see one light.
     float g_pgiLightTau = 2.0f;
     float g_lightSteady = 0.0f;
+    float g_lightFreeze = 0.0f;   // knob lightFreeze (TEST, with lightSteady 1; convergence scoring): each light keeps the colour it was first seen with, so a parked run has a still reference (a 2 s mean still followed Vivec's slow pulses, 5-17% of the frame)
     float g_lightKeepLo = 0.0f, g_lightKeepHi = 0.0f;
     float g_lightKeepAt[3] = { 0.0f, 0.0f, 0.0f };   // knobs lightKeepX/Y/Z: rank lights from this absolute point (0 = the eye)   // knobs lightKeepLo / lightKeepHi: only lights ranked [Lo,Hi) by eye distance stay lit
     float g_lightDebugColor = 0.0f;   // knob lightDebugColor: each light a distinct hue (screen + probe relight); legend [light-colour]
@@ -7074,14 +7075,17 @@ namespace {
     float g_pgiCamLog     = 0.0f;     // knob pgiCamLog (diag, step 0 of tasks/forge-gi-flood.md): per heartbeat, why the CAMERA balls merged and how far their probe stood
     uint32_t g_camLogN = 0, g_camLogWhy[5] = {}, g_camLogDist[6] = {}, g_camLogType[6] = {}, g_camLogNew = 0, g_camLogFull = 0;
     float g_pgiBlindLog   = 0.0f;     // knob pgiBlindLog (diag): log the first 40 indoor joins sight refused
+    float g_pgiEventSnap  = 1.0f;     // knob pgiEventSnap (convergence step 1, manor): the moved-parts scan keys a part's cell from its centre rounded to 4 u (the part hash's own snap). Kit parts centred ON a 256 u line (x 512.0) flipped floor() with the eye's float noise and hopped cells every frame: events forever, 60% of the captures (ibobalmorahlaalucouncilmanor). 0 = the raw centre
+    float g_pgiVolFitCell = 1.0f;     // knob pgiVolFitCell (convergence step 1): indoors the fit also spans the room's SHELL (the whole-cell list's parts, clutter and actors out), so the volume takes its final size from the first frame instead of refitting as the pool grows (each refit read the room up to 1000x bright for ~1500 frames, and forked parked runs). 0 = the pool alone
+    float g_pgiVolFitMin  = 0.0f;     // knob pgiVolFitMin (test, convergence step 1): the fitted voxel starts at least this big (u), so a growing pool does not refit (0 = off)
     float g_pgiVolFit     = 1.0f;     // knob pgiVolFit: indoors the volume fits the pool (0 = camera-centred pgiVoxel)
     float g_pgiWall       = 1.0f;     // (default 1 2026-11-11: the wall clamp reads it) knob pgiWall (STARTUP): the wall map, the cell's statics voxelised over the field's window; read by pgiWallVis and pgiDebug 512
     float g_pgiWallFlood  = 0.0f;     // knob pgiWallFlood (tasks/forge-gi-flood.md Part A; 0 = the straight lines + spread below): the corner mask is built from WALK distance through the wall map's open cells
     float g_pgiFloodK     = 1.5f;     // knob pgiFloodK: a centre is reached iff walk <= K x straight + S (cells, 6-neighbour steps)
     float g_pgiFloodS     = 2.0f;     // knob pgiFloodS
     // THE FLOW FIELD (tasks/forge-gi-flood.md Part F; pgi.comp.fsl PGI_FLOW, skyamb.h.fsl pgiFlowWindow). 0 = off = the lookup as it was.
-    float g_pgiFlow       = 0.0f;     // knob pgiFlow: indoors the receivers sample the volume re-blended per wall cell by WALK distance; the wall clamp / mask / back snap are not run
-    float g_pgiFlowOff    = 1.25f;    // knob pgiFlowOff: the lookup's distance off the surface, wall cells
+    float g_pgiFlow       = 1.0f;     // knob pgiFlow: indoors the receivers sample the volume re-blended per wall cell by WALK distance; the wall clamp / mask / back snap are not run
+    float g_pgiFlowOff    = 0.45f;    // knob pgiFlowOff: the lookup's distance off the surface, wall cells
     float g_pgiFlowS      = 1.0f;     // knob pgiFlowS: a centre keeps its full weight while its walk is at most this many cells longer than the straight count...
     float g_pgiFlowR      = 5.0f;     // knob pgiFlowR: ...and loses it over this many more
     float g_pgiFlowThr    = 0.25f;    // knob pgiFlowThr: a cell reaching less than this share of its 8 centres (by blend weight) is a pocket and also takes its open neighbours' light
@@ -7089,12 +7093,12 @@ namespace {
     float g_pgiFlowReach  = 0.05f;    // knob pgiFlowReach: the pocket fill's light is whole while its reach (0.9 x the open neighbours' over all six) is at least this, and fades to none under it
     float g_pgiFlowSlab   = 8.0f;     // knob pgiFlowSlab: layers refreshed per frame (4..64 of 64)
     float g_pgiFlowView   = 0.0f;     // knob pgiFlowView: 1 = paint the field's weight at the lookup
-    float g_pgiFlowEsc    = 0.0f;     // knob pgiFlowEsc: 1 = the lookup steps further out only through SOLID cells; an open cell answers; 2 = and those steps go out + up (0 = as before)
+    float g_pgiFlowEsc    = 3.0f;     // knob pgiFlowEsc: 1 = the lookup steps further out only through SOLID cells; an open cell answers; 2 = and those steps go out + up; 3 = and through EMPTY open cells too (priority < 0.05: the void under a floor, darkblotch's chest bottom) (0 = as before)
     float g_pgiFlowScale  = 0.0f;     // knob pgiFlowScale: the field's light planes are stored x this (0 or 1 = as before). fp16 flushed a dim room's premultiplied light to subnormals
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
-    float g_pgiWallClutter = 0.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
-    float g_pgiWallMinR   = 0.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
-    float g_pgiWallClamp  = 2.0f;     // (default 2 2026-11-11: hallway leak -40% vs path-traced truth, no blocks on U-hall / stair / moreleak; 3 drew blocks) knob pgiWallClamp: indoors the lookup stays on this side of the nearest wall per axis (wall map's distances; needs pgiWall)
+    float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
+    float g_pgiWallMinR   = 64.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
+    float g_pgiWallClamp  = 5.0f;     // (default 2 2026-11-11: hallway leak -40% vs path-traced truth, no blocks on U-hall / stair / moreleak; 3 drew blocks) knob pgiWallClamp: indoors the lookup stays on this side of the nearest wall per axis (wall map's distances; needs pgiWall)
     float g_pgiWallSplat  = 0.0f;     // knob pgiWallSplat (2026-11-11, test): the splat drops a probe whose straight line to the voxel crosses the wall map (needs pgiWall)
     float g_pgiWallVis    = 0.0f;     // knob pgiWallVis (2026-11-11, test): indoors the lookup drops the volume corners a wall stands between the surface and (needs pgiWall)
     float g_pgiVoxelIn    = 896.0f;     // knob pgiVoxelIn: indoors the fit may grow to this voxel (u) before giving up on the room (0 = pgiVoxel). The chamber needs ~640
@@ -7380,7 +7384,22 @@ namespace {
         bool fine = false;                      // FINE CASCADE (pgiFine): born near the camera at the fine merge radius
         bool grid = false;                      // PROBE GRID (pgiGrid): stands for grid node `node` (p0 = node x S)
         int32_t node[3] = {};
+        uint32_t bornF = 0;                     // CONVERGENCE LOG (pgiConvLog): g_renderFrame it joined the pool
+        uint16_t caps = 0;                      // ...captures that landed on it before it was first done
+        bool everDone = false;                  // ...its first done is counted once
     };
+    // CONVERGENCE LOG (knob pgiConvLog, tasks/forge-gi-convergence.md step 0): log only, no behaviour. Captures by kind with
+    // their GPU ms (the pgi capture phase, read back with its frame slot) and CPU record ms; probes' birth -> first done.
+    // Kinds: 0 pool (a missing face), 1 refresh, 2 event, 3 near (static), 4 near content, 5 world, 6 peek.
+    constexpr uint32_t kPgiConvKinds = 7u;
+    float g_pgiConvLog = 0.0f;
+    struct PgiConv {
+        uint8_t  kindRec = 0;                   // this frame's capture kind + 1 (0 none); the frame slot carries it to the drain
+        uint32_t caps[kPgiConvKinds] = {}, gpuN[kPgiConvKinds] = {};
+        double   gpuMs[kPgiConvKinds] = {}, cpuMs[kPgiConvKinds] = {};
+        uint32_t doneN = 0; double doneFrames = 0.0, doneCaps = 0.0, doneMoves = 0.0;
+        uint32_t nudgedAt = 0;
+    } g_pgiConv;
     constexpr uint64_t kPgiPlaceLane = 16ull * kPgiG * kPgiG;   // one readback lane per frame slot
     constexpr uint32_t kPgiBlameCorners = 32u;                 // BLAME push: 8 lookup cells x 3 float4 + the lookup points (pgi.comp.fsl)
     constexpr uint64_t kPgiBlameLinkRow = 18ull;                // BLAME links: 18 float4 a probe = 72 x 16 bits
@@ -20578,6 +20597,7 @@ namespace {
         bool     aplSplitRan = false;
         bool     mbRan = false;
         uint64_t mbPixels = 0;
+        uint8_t  pgiCapKind = 0;         // pgiConvLog: the frame's probe GI capture kind + 1 (0 none)
     };
     FrameSlotState g_slot[kFrameSlots];
     // Skinned-loop record probe: splits the per-part CPU cost of the skinned colour loop into
@@ -27460,12 +27480,16 @@ namespace {
             { "pgiSightNbr",         &g_pgiSightNbr         },
             { "pgiBlindLog",         &g_pgiBlindLog         },
             { "pgiVolFit",           &g_pgiVolFit           },
+            { "pgiVolFitMin",        &g_pgiVolFitMin        },
+            { "pgiVolFitCell",       &g_pgiVolFitCell       },
+            { "pgiEventSnap",        &g_pgiEventSnap        },
             { "pgiWall",             &g_pgiWall             },
             { "pgiWallVis",          &g_pgiWallVis          },
             { "pgiWallSplat",        &g_pgiWallSplat        },
             { "pgiWallClamp",        &g_pgiWallClamp        },
             { "pgiWallMinR",         &g_pgiWallMinR         },
             { "pgiWallClutter",      &g_pgiWallClutter      },
+            { "pgiConvLog",          &g_pgiConvLog          },
             { "pgiWallSpread",       &g_pgiWallSpread       },
             { "pgiWallFlood",        &g_pgiWallFlood        },
             { "pgiFloodK",           &g_pgiFloodK           },
@@ -27534,6 +27558,7 @@ namespace {
             { "pgiClearKeep",        &g_pgiClearKeep        },
             { "pgiLightTau",         &g_pgiLightTau         },
             { "lightSteady",         &g_lightSteady         },
+            { "lightFreeze",         &g_lightFreeze         },
             { "lightDebugColor",     &g_lightDebugColor     },
             { "lightKeepLo",         &g_lightKeepLo         },
             { "lightKeepHi",         &g_lightKeepHi         },
@@ -28374,6 +28399,11 @@ namespace {
     // (see the uiSetComponentFlags note at creation). An explicit, clamped position cannot chase the
     // window, so the wrap is stable even if the flag is reintroduced by a Forge update.
     float g_panelWrapX = 600.0f;
+    // The panel's size factor = MGE.ini [Rendering State] "UI Scaling", the number Morrowind's own
+    // menus use (MGEgui's "Auto UI scale" writes vertical res / 768 there). Latched once in
+    // initDevUI: the font is rasterised at 16 px x this, and every fixed pixel width in the panel
+    // (control column, wrap clamp, stepper minimum, padding) multiplies by it.
+    float g_panelScale = 1.0f;
 
     // Is this widget's value away from the compiled-in default? Drives the label tint and what
     // Save writes. A value-less widget is never "modified".
@@ -28485,7 +28515,7 @@ namespace {
         ImGui::PushButtonRepeat(true);
         const bool dec = ImGui::Button("-", ImVec2(bw, bw));
         ImGui::SameLine(0.0f, sp);
-        ImGui::SetNextItemWidth(mid > 40.0f ? mid : 40.0f);
+        ImGui::SetNextItemWidth(mid > 40.0f * g_panelScale ? mid : 40.0f * g_panelScale);
         if (isFloat) {
             ImGui::DragFloat("##v", (float*)it.data, panelDragSpeed(it),
                              it.fmin, it.fmax, it.fmt ? it.fmt : "%.3f");
@@ -28798,16 +28828,45 @@ namespace {
         // amount, so the label gains nothing and the row never catches up. 240 px is enough for any
         // drag or combo here, and every pixel of extra panel width then goes to the text — which is
         // the thing that actually needed room. Clamped for a panel the user has dragged narrow.
+        // The font was ASKED for at 16 px x g_panelScale, but Forge's addImguiFont multiplies the size by
+        // its own monitor-DPI guess (UI.cpp:513) and io.FontGlobalScale by framebuffer/display, and on
+        // the headless host either can be off. So the panel MEASURES what it got and makes up the rest
+        // with the window font scale (one level of children inherit it in imgui 1.90). Logged once.
+        {
+            static float s_fix = 0.0f;
+            if (s_fix == 0.0f) {
+                const float got  = ImGui::GetFontSize();
+                const float want = 16.0f * g_panelScale;
+                s_fix = (got > 1.0f) ? want / got : 1.0f;
+                if (s_fix > 0.9f && s_fix < 1.1f) { s_fix = 1.0f; }
+                const ImGuiIO& io = ImGui::GetIO();
+                LOG::logline(">> [devui] panel font: want %.1f px, got %.1f px (FontGlobalScale %.2f, display %.0fx%.0f) -> window font scale %.2f",
+                             want, got, io.FontGlobalScale, io.DisplaySize.x, io.DisplaySize.y, s_fix);
+            }
+            if (s_fix != 1.0f) { ImGui::SetWindowFontScale(s_fix); }
+        }
         const float availW = ImGui::GetContentRegionAvail().x;
-        ImGui::PushItemWidth(availW > 0.0f ? (availW * 0.4f < 240.0f ? availW * 0.4f : 240.0f)
-                                           : 240.0f);
+        const float ps     = g_panelScale;
+        const float ctlW   = 240.0f * ps;
+        ImGui::PushItemWidth(availW > 0.0f ? (availW * 0.4f < ctlW ? availW * 0.4f : ctlW) : ctlW);
+        // Spacing follows the font. Forge rewrites FramePadding from its own base every frame before
+        // this callback runs, so scaling the CURRENT value here never compounds. Popped at both exits.
+        {
+            const ImGuiStyle& st = ImGui::GetStyle();
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                ImVec2(st.FramePadding.x * ps, st.FramePadding.y * ps));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                                ImVec2(st.ItemSpacing.x * ps, st.ItemSpacing.y * ps));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing,
+                                ImVec2(st.ItemInnerSpacing.x * ps, st.ItemInnerSpacing.y * ps));
+        }
         // Latch the wrap column from THIS frame's width, once, and clamp it. Sampling it per label
         // would reintroduce the chase within a single frame (each wrapped label widens the content,
         // and the next label would read the wider region); clamping bounds the damage if a future
         // change ever makes the width unstable again. 1600 is well past any label here (95 chars).
         {
-            const float w = availW > 0.0f ? availW : 600.0f;
-            g_panelWrapX = w < 240.0f ? 240.0f : (w > 1600.0f ? 1600.0f : w);
+            const float w = availW > 0.0f ? availW : 600.0f * ps;
+            g_panelWrapX = w < ctlW ? ctlW : (w > 1600.0f * ps ? 1600.0f * ps : w);
         }
 
         // PINNED first, above everything, whatever tab is selected.
@@ -28887,7 +28946,7 @@ namespace {
             }
         }
 
-        ImGui::SetNextItemWidth(-40.0f);
+        ImGui::SetNextItemWidth(-40.0f * ps);
         ImGui::InputTextWithHint("##panelFilter", "filter knobs (searches every tab)",
                                  g_panelFilter, sizeof(g_panelFilter));
         ImGui::SameLine();
@@ -28911,6 +28970,7 @@ namespace {
                 }
             }
             if (!hits) { ImGui::TextDisabled("no knob matches that"); }
+            ImGui::PopStyleVar(3);
             ImGui::PopItemWidth();
             return;
         }
@@ -28954,6 +29014,7 @@ namespace {
             ImGui::EndTabBar();
         }
         s_firstFrame = false;
+        ImGui::PopStyleVar(3);
         ImGui::PopItemWidth();
     }
 
@@ -29022,8 +29083,21 @@ namespace {
         // constraint the longest string dictates. 900 px gives a 240 px control plus ~620 px of text,
         // about 80 characters a line: the median 50-character label sits on one line, the tail wraps
         // to two, and nothing is ever clipped at any width the user drags it to.
-        cd.mStartSize = vec2(900.0f, 800.0f);
-        cd.mFontID = g_uiFontId;
+        {
+            const float s = Configuration.UIScale;
+            g_panelScale = (s >= 0.5f && s <= 5.0f) ? s : 1.0f;
+        }
+        {
+            // Scaled with the font, but never larger than the screen it opens on.
+            const float sw = 900.0f * g_panelScale, sh = 800.0f * g_panelScale;
+            const float mw = width ? 0.95f * (float)width - 16.0f : sw;
+            const float mh = height ? 0.95f * (float)height - 16.0f : sh;
+            cd.mStartSize = vec2(sw < mw ? sw : mw, sh < mh ? sh : mh);
+        }
+        cd.mFontID   = g_uiFontId;
+        cd.mFontSize = 16.0f * g_panelScale;
+        LOG::logline(">> [devui] panel scale %.2f (MGE.ini UI Scaling %.2f) -> font %.1f px, %ux%u target",
+                     g_panelScale, Configuration.UIScale, cd.mFontSize, width, height);
         uiAddComponent("MGE Dev", &cd, &g_uiPanel);
 
         // ⚠⚠ TURN OFF ALWAYS_AUTO_RESIZE, AND THIS IS NOT COSMETIC — IT IS THE FIX FOR A WINDOW THAT
@@ -31147,7 +31221,7 @@ namespace {
           t.sliderF("Probe GI indoors: WALL CLAMP, the lookup stays this side of the nearest wall (0 off, 1 every axis, 2 up/down only, 3 up/down + sideways on floors; needs the wall map)", &g_pgiWallClamp, 0.0f, 3.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: WALL MAP leaves out CLUTTER the game names (items, containers, lights, furn* statics; walls, doors, activators stay). A change rebuilds the map (0/1)", &g_pgiWallClutter, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: WALL MAP leaves out pieces smaller than this bounding radius (u; 0 = everything). Furniture out = only the room shell blocks the flow; a change rebuilds the map", &g_pgiWallMinR, 0.0f, 384.0f, 16.0f, "%.0f");
-          t.sliderF("Probe GI indoors: FLOW FIELD lookup steps further out only through SOLID cells (1 along the normal; 2 = out AND UP from the surface, so a skirt hem or a chest bottom leaves the floor's layer); an open cell answers even dim (0 = as before)", &g_pgiFlowEsc, 0.0f, 2.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: FLOW FIELD lookup steps further out only through SOLID cells (1 along the normal; 2 = out AND UP from the surface, so a skirt hem or a chest bottom leaves the floor's layer); an open cell answers even dim (0 = as before)", &g_pgiFlowEsc, 0.0f, 3.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: FLOW FIELD lookup's first step off the surface (wall cells of 44 u at 176 u voxels; with the solid-only step above, ~0.5 = the surface's own position)", &g_pgiFlowOff, 0.1f, 4.0f, 0.05f, "%.2f");
           t.sliderF("Probe GI indoors: FLOW FIELD light stored x this (0/1 = as before; ~4096 keeps a dim room out of fp16 subnormals: bright facets, black patches). A change rewrites the field", &g_pgiFlowScale, 0.0f, 16384.0f, 256.0f, "%.0f");
           t.sliderF("Probe GI indoors: that snap SLIDES over the last quarter voxel instead of jumping (no seams) (0/1)", &g_pgiBackSnapSoft, 0.0f, 1.0f, 1.0f, "%.0f");
@@ -38949,6 +39023,7 @@ void destroyHostWindow(Renderer* R);
         ss.mbRan            = g_lastMbRan;
         ss.hizTestOn        = g_hizTestOnFrame;
         ss.mbPixels         = g_lastMbPixels;
+        ss.pgiCapKind       = g_pgiConv.kindRec;
     }
 
     // Slot s's frame has retired on the GPU: free what was parked up to it, and read back what it
@@ -38974,6 +39049,10 @@ void destroyHostWindow(Renderer* R);
                 const uint64_t b = qd.mBeginTimestamp, e = qd.mEndTimestamp;
                 g_lastGpuPhaseMs[i] = (e > b) ? ((double)(e - b) / g_live.gpuTickFreq) * 1000.0 : 0.0;
                 if (FrameTrace::enabled() && e > b) { traceGpuPhase(i, b, e, ss.sharedFenceValue); }
+            }
+            if (g_pgiConvLog > 0.5f && ss.pgiCapKind && ss.pgiCapKind <= kPgiConvKinds && ss.phaseIssued[kGpuPhasePgiCap]) {
+                g_pgiConv.gpuMs[ss.pgiCapKind - 1u] += g_lastGpuPhaseMs[kGpuPhasePgiCap];
+                ++g_pgiConv.gpuN[ss.pgiCapKind - 1u];
             }
         }
         // THE ONE THAT IS NOT COSMETIC. g_lastGpuMs used to be `hostNowMs() - tRec1`, i.e. the CPU's
@@ -49703,8 +49782,10 @@ void destroyHostWindow(Renderer* R);
         if (reflectOn) { mirrorPass(false, probeFace); }
         if (g_pgiCapFrameReady) {
             gpuPhaseBegin(kGpuPhasePgiCap);
+            const double tCap0 = hostNowMs();
             CapScope cs(g_pgiCapF);
             mirrorPass(true, true);
+            if (g_pgiConv.kindRec) { g_pgiConv.cpuMs[g_pgiConv.kindRec - 1u] += hostNowMs() - tCap0; }
             gpuPhaseEnd(kGpuPhasePgiCap);
         }
         // PROBE GI: place the window + relight a batch, before the colour pass reads the field.
@@ -72654,6 +72735,12 @@ namespace ForgeRender {
         }
         static std::unordered_map<uint64_t, uint64_t> s_cur;
         s_cur.clear();
+        // pgiConvLog: which parts make a cell's sum change (the manor's endless events, convergence step 0)
+        struct EvPart { uint32_t slot; uint64_t h; float c[3]; float r; };
+        static std::unordered_map<uint64_t, std::vector<EvPart>> s_curP, s_prevP;
+        static uint32_t s_evLogged = 0;
+        const bool evLog = g_pgiConvLog > 0.5f && s_evLogged < 60u;
+        if (evLog) { s_curP.clear(); }
         constexpr float kC = 256.0f;
         auto key = [&](const float a[3]) {
             const int64_t x = (int64_t)std::floor(a[0] / kC), y = (int64_t)std::floor(a[1] / kC), z = (int64_t)std::floor(a[2] / kC);
@@ -72669,8 +72756,12 @@ namespace ForgeRender {
             for (int k = 0; k < 3; ++k) {
                 h = (h ^ (uint32_t)(int32_t)std::lround((w[12 + k] + eye[k]) * 0.25f + 0.0625f)) * 0x100000001b3ull;
             }
-            const float a[3] = { bc[0] + eye[0], bc[1] + eye[1], bc[2] + eye[2] };
+            float a[3] = { bc[0] + eye[0], bc[1] + eye[1], bc[2] + eye[2] };
+            if (g_pgiEventSnap > 0.5f) {   // off the line: 4 u steps, a sixteenth off the half-unit snap (as the hash above)
+                for (int k = 0; k < 3; ++k) { a[k] = (float)std::lround(a[k] * 0.25f + 0.0625f) * 4.0f + 2.0f; }
+            }
             s_cur[key(a)] += h;
+            if (evLog) { s_curP[key(a)].push_back({ slot, h, { a[0], a[1], a[2] }, br }); }
         };
         const uint32_t nRigid = g_pgiEmitItems ? std::min<uint32_t>(g_pgiEmitCount, kPgiEmitMax) : 0u;
         const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
@@ -72681,7 +72772,31 @@ namespace ForgeRender {
             if (!(g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagActorPart)) { mix(g_pgiEmitMMItems[k].slot, g_pgiEmitMMItems[k].world); }
         }
         if (s_cur.empty()) { return; }   // no list this frame: not every part vanishing
-        if (!g_pgi.voxEvPrimed) { g_pgi.voxEvPrev.swap(s_cur); g_pgi.voxEvPrimed = true; return; }
+        if (!g_pgi.voxEvPrimed) { g_pgi.voxEvPrev.swap(s_cur); g_pgi.voxEvPrimed = true; if (evLog) { s_prevP.swap(s_curP); } return; }
+        auto evWhy = [&](uint64_t k) {
+            if (!evLog || s_evLogged >= 60u || g_renderFrame <= 3000u) { return; }   // past the load's churn
+            ++s_evLogged;
+            const auto ic = s_curP.find(k), ip = s_prevP.find(k);
+            static const std::vector<EvPart> kNone;
+            const auto& cur = (ic != s_curP.end()) ? ic->second : kNone;
+            const auto& prv = (ip != s_prevP.end()) ? ip->second : kNone;
+            char buf[768]; int o = 0;
+            auto has = [](const std::vector<EvPart>& v, const EvPart& p, bool sameH) {
+                for (const auto& q : v) { if (q.slot == p.slot && (!sameH || q.h == p.h)) { return true; } } return false;
+            };
+            for (const auto& p : cur) {
+                if (has(prv, p, true) || o > 640) { continue; }
+                o += std::snprintf(buf + o, sizeof(buf) - (size_t)o, " %s slot %u (%.1f,%.1f,%.1f) r%.0f;", has(prv, p, false) ? "MOVED" : "CAME",
+                                   p.slot, (double)p.c[0], (double)p.c[1], (double)p.c[2], (double)p.r);
+            }
+            for (const auto& p : prv) {
+                if (has(cur, p, false) || o > 640) { continue; }
+                o += std::snprintf(buf + o, sizeof(buf) - (size_t)o, " WENT slot %u (%.1f,%.1f,%.1f) r%.0f;", p.slot,
+                                   (double)p.c[0], (double)p.c[1], (double)p.c[2], (double)p.r);
+            }
+            LOG::logline(">> [pgi-event] f %u cell key %llx: %zu parts now, %zu before:%s", g_renderFrame, (unsigned long long)k,
+                         cur.size(), prv.size(), o ? buf : " (same parts and hashes: sum order?)");
+        };
         auto event = [&](uint64_t k) {
             auto unpack = [](uint64_t v) { return (float)((int64_t)(v << 43) >> 43); };   // 21-bit signed
             const float c[3] = { (unpack(k >> 42) + 0.5f) * kC, (unpack(k >> 21) + 0.5f) * kC, (unpack(k) + 0.5f) * kC };
@@ -72695,9 +72810,10 @@ namespace ForgeRender {
         };
         for (const auto& kv : s_cur) {
             auto it = g_pgi.voxEvPrev.find(kv.first);
-            if (it == g_pgi.voxEvPrev.end() || it->second != kv.second) { event(kv.first); }
+            if (it == g_pgi.voxEvPrev.end() || it->second != kv.second) { evWhy(kv.first); event(kv.first); }
         }
-        for (const auto& kv : g_pgi.voxEvPrev) { if (!s_cur.count(kv.first)) { event(kv.first); } }
+        for (const auto& kv : g_pgi.voxEvPrev) { if (!s_cur.count(kv.first)) { evWhy(kv.first); event(kv.first); } }
+        if (evLog) { s_prevP.swap(s_curP); }
         g_pgi.voxEvPrev.swap(s_cur);
     }
 
@@ -72720,6 +72836,24 @@ namespace ForgeRender {
         }
         if (!pgiEnsure(g_live.pRenderer)) { g_pgi.active = false; return; }
         g_pgi.active = true;
+        if (g_pgiConvLog > 0.5f && g_renderFrame % 60u == 0u) {   // CONVERGENCE LOG: since the last line
+            uint32_t slotted = 0, done = 0;
+            for (const PgiBall& b : g_pgi.pool) { if (b.slot >= 0) { ++slotted; if (b.faces == 0x3Fu) { ++done; } } }
+            PgiConv& C = g_pgiConv;
+            auto g = [&](uint32_t k) { return C.gpuN[k] ? C.gpuMs[k] / C.gpuN[k] : 0.0; };
+            auto c = [&](uint32_t k) { return C.caps[k] ? C.cpuMs[k] / C.caps[k] : 0.0; };
+            LOG::logline(">> [pgi-conv] f %u | pool %zu slotted %u done %u densR %.0f | caps pool %u refr %u ev %u near %u nact %u world %u peek %u"
+                         " | gpu ms/face pool %.3f refr %.3f ev %.3f near %.3f nact %.3f world %.3f | cpu ms/face pool %.3f near %.3f nact %.3f"
+                         " | finished %u: frames %.0f caps %.1f moves %.2f | nudged %u",
+                         g_renderFrame, g_pgi.pool.size(), slotted, done, (double)g_pgi.densR,
+                         C.caps[0], C.caps[1], C.caps[2], C.caps[3], C.caps[4], C.caps[5], C.caps[6],
+                         g(0), g(1), g(2), g(3), g(4), g(5), c(0), c(3), c(4),
+                         C.doneN, C.doneN ? C.doneFrames / C.doneN : 0.0, C.doneN ? C.doneCaps / C.doneN : 0.0,
+                         C.doneN ? C.doneMoves / C.doneN : 0.0, g_pgi.nudged - C.nudgedAt);
+            const uint32_t nAt = g_pgi.nudged;
+            C = PgiConv();
+            C.nudgedAt = nAt;
+        }
         pgiVoxWindow(fcbvR, newSpace);
         pgiVoxEventScan(&fcbvR[56], newSpace);
         const float S = std::max(64.0f, g_pgiSpacing);
@@ -73322,6 +73456,7 @@ namespace ForgeRender {
                     std::copy(P, P + 3, nbl.p); std::copy(P, P + 3, nbl.p0);
                     nbl.n[0] = e0[4]; nbl.n[1] = e0[5]; nbl.n[2] = e0[6];
                     nbl.type = type; nbl.hits = 1; nbl.t = now;
+                    nbl.bornF = g_renderFrame;
                     nbl.grid = true; nbl.node[0] = nx; nbl.node[1] = ny; nbl.node[2] = nz;
                     nodes[key] = (int)g_pgi.pool.size();
                     g_pgi.pool.push_back(nbl);
@@ -73419,6 +73554,7 @@ namespace ForgeRender {
                 nbl.n[0] = e0[4]; nbl.n[1] = e0[5]; nbl.n[2] = e0[6];
                 nbl.type = type; nbl.hits = 1; nbl.t = now;
                 nbl.fine = fine;
+                nbl.bornF = g_renderFrame;
                 grid[key((int)std::floor(e0[0] / kCell), (int)std::floor(e0[1] / kCell))].push_back((uint32_t)g_pgi.pool.size());
                 g_pgi.pool.push_back(nbl);
                 ++g_pgi.ballIn;
@@ -73817,6 +73953,7 @@ namespace ForgeRender {
         g_pgi.capEvent = false;
         g_pgi.capWorld = false;
         g_pgi.capNear = -1;
+        g_pgiConv.kindRec = 0;
         g_pgiCapF = CapFace();
         if (!capOk || probeOracleActive()) { return; }
         if (g_pgiCapStop > 0.0f) {   // TEST: captures frozen after pgiCapStop s
@@ -74236,6 +74373,12 @@ namespace ForgeRender {
         if (pgiVoxWanted() && g_pgi.ballMode && !nearAct && !g_pgi.capWorld) { pgiVoxSplatRecord(g_capFace.res); }
         cmdEndDebugMarker(g_live.pCmd);
         ++g_pgi.captures;
+        {
+            const uint32_t kind = g_pgi.peekThis ? 6u : g_pgi.capWorld ? 5u : g_pgi.capNear >= 0 ? (nearAct ? 4u : 3u)
+                                : g_pgi.capEvent ? 2u : g_pgi.capRefresh ? 1u : 0u;
+            g_pgiConv.kindRec = (uint8_t)(kind + 1u);
+            ++g_pgiConv.caps[kind];
+        }
         if (g_pgi.capWorld) {
             g_pgi.worldFaces |= (uint8_t)(1u << f);
             g_pgi.worldPend &= (uint8_t)~(1u << f);
@@ -74264,7 +74407,15 @@ namespace ForgeRender {
                 if ((b.faces & (1u << f)) && !g_pgi.capRefresh) { ++g_pgi.recapDup; }
                 b.faces |= (uint8_t)(1u << f);
                 b.faceFrame[f] = g_renderFrame;
+                if (!b.everDone) { ++b.caps; }
                 if (b.faces == 0x3Fu) { b.done = true; b.clearHeld = false; }
+                if (b.faces == 0x3Fu && !b.everDone) {   // pgiConvLog: birth -> first done
+                    b.everDone = true;
+                    ++g_pgiConv.doneN;
+                    g_pgiConv.doneFrames += (double)(g_renderFrame - b.bornF);
+                    g_pgiConv.doneCaps   += (double)b.caps;
+                    g_pgiConv.doneMoves  += (double)b.nudges + (double)b.clears;
+                }
                 if (!g_pgi.capRefresh) { b.trans = std::max(0.05f, g_pgiFade); }   // a refresh replaces in place
             }
             return;
@@ -74643,7 +74794,7 @@ namespace ForgeRender {
         const float dt = (s_prev < 0.0) ? 0.0f : (float)std::min(0.25, now - s_prev);
         s_prev = now;
         if (g_pgiLightTau <= 0.0f) { return; }   // live
-        const float a = 1.0f - std::exp(-dt / g_pgiLightTau);
+        const float a = (g_lightFreeze > 0.5f) ? 0.0f : 1.0f - std::exp(-dt / g_pgiLightTau);
         const uint32_t nL = std::min((uint32_t)std::max(0.0f, src[0]), (uint32_t)kMaxPointLights);
         float* frame = (g_lightSteady > 0.5f) ? (float*)fbw(g_live.pLightCbv) : nullptr;
         for (uint32_t i = 0; i < nL; ++i) {
@@ -74657,6 +74808,8 @@ namespace ForgeRender {
                 PgiLightMean m = {};
                 m.rgb[0] = L[4]; m.rgb[1] = L[5]; m.rgb[2] = L[6];
                 it = g_pgiLightMean.insert_or_assign(key, m).first;
+            } else if (g_lightFreeze > 1.5f) {   // lightFreeze 2: MAX-HOLD, the base colour every run reaches (flicker and pulse only dim)
+                for (int c = 0; c < 3; ++c) { it->second.rgb[c] = std::max(it->second.rgb[c], L[4 + c]); }
             } else {
                 for (int c = 0; c < 3; ++c) { it->second.rgb[c] += (L[4 + c] - it->second.rgb[c]) * a; }
             }
@@ -75147,6 +75300,44 @@ namespace ForgeRender {
                     for (const PgiBall& b : g_pgi.pool) {
                         for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.p[k]); hi[k] = std::max(hi[k], b.p[k]); }
                     }
+                    // THE ROOM'S SHELL (pgiVolFitCell): the parts' centres (the wall map's own filter: no actors, no clutter under
+                    // pgiWallClutter, nothing under 48 u). The pool only reaches them as it grows; the shell is there at once.
+                    if (g_pgiVolFitCell > 0.5f) {
+                        const float plo[3] = { lo[0], lo[1], lo[2] }, phi[3] = { hi[0], hi[1], hi[2] };
+                        const bool noClutter = g_pgiWallClutter > 0.5f;
+                        auto take = [&](uint32_t slot, const float* w) {
+                            if (slot >= g_meshHigh || !g_meshes[slot].valid) { return; }
+                            float bc[3], br;
+                            pgiActSphereWorld(w, g_meshes[slot], bc, br);
+                            if (br < 48.0f) { return; }
+                            for (int k = 0; k < 3; ++k) {
+                                const float a = bc[k] + fcbvR[56 + k];
+                                lo[k] = std::min(lo[k], a); hi[k] = std::max(hi[k], a);
+                            }
+                        };
+                        const uint32_t nRigid = g_pgiEmitItems ? std::min<uint32_t>(g_pgiEmitCount, kPgiEmitMax) : 0u;
+                        const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
+                        for (uint32_t k = 0; k < nRigid; ++k) {
+                            const auto& it = g_pgiEmitItems[k];
+                            if ((it.casterFlags & IPC::kDrawActorPart) || (noClutter && (it.casterFlags & IPC::kDrawClutter))) { continue; }
+                            take(it.slot, it.world);
+                        }
+                        for (uint32_t k = 0; k < nMM; ++k) {
+                            const auto& it = g_pgiEmitMMItems[k];
+                            if ((it.drawFlags & IPC::kMMDrawFlagActorPart) || (noClutter && (it.drawFlags & IPC::kMMDrawFlagClutter))) { continue; }
+                            take(it.slot, it.world);
+                        }
+                        static float s_logged[6] = {};
+                        const float now6[6] = { lo[0], lo[1], lo[2], hi[0], hi[1], hi[2] };
+                        bool chg = false;
+                        for (int k = 0; k < 6; ++k) { chg = chg || std::fabs(now6[k] - s_logged[k]) > 64.0f; }
+                        if (chg) {
+                            std::copy(now6, now6 + 6, s_logged);
+                            LOG::logline(">> [pgi] volume fit spans the shell (pgiVolFitCell): %u + %u parts, extent %.0f x %.0f x %.0f u (pool alone %.0f x %.0f x %.0f)",
+                                         nRigid, nMM, (double)(hi[0] - lo[0]), (double)(hi[1] - lo[1]), (double)(hi[2] - lo[2]),
+                                         (double)(phi[0] - plo[0]), (double)(phi[1] - plo[1]), (double)(phi[2] - plo[2]));
+                        }
+                    }
                     // A margin: a receiver past the outermost probe still finds it. Two voxels of the room's own fit at most, the
                     // knob capping it: 1024 u fits the chamber (voxel 576) but took a small keep from 80 to 208 u, and light
                     // came through its floor as a level band (user 2026-11-02, ibofortancyliseasternkeepleak).
@@ -75156,6 +75347,7 @@ namespace ForgeRender {
                                                   (hi[2] - lo[2] + 2.0f * m) / (float)kPgiVZ });
                     float fit = std::max(64.0f, std::ceil(need / 16.0f) * 16.0f);
                     if (g_pgi.volFitVox > 0.0f) { fit = std::max(fit, g_pgi.volFitVox); }   // never shrinks in a space
+                    if (g_pgiVolFitMin > 0.0f) { fit = std::max(fit, std::ceil(g_pgiVolFitMin / 16.0f) * 16.0f); }
                     // With pgiVoxelIn the room keeps its window at the cap: a pool past it loses its outermost probes,
                     // where falling back to the camera's window lost the room, ~20 s in, all at once.
                     if (g_pgiVoxelIn > 0.0f) { fit = std::min(fit, std::max(vox, g_pgiVoxelIn)); }
@@ -75731,7 +75923,7 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 6] = flowOn ? std::clamp(g_pgiFlowOff, 0.1f, 4.0f) : 0.0f;
         if (flowOn) { mp[kPgiNearFloat + 4] = g_pgi.flowScale; }   // pgiFlowWindow never reaches the fine cascade
         mp[kPgiNearFloat + 7] = flowOn ? std::round(std::clamp(g_pgiFlowView, 0.0f, 2.0f)) : 0.0f;   // 1 = weight, 2 = the wall map at the lookup
-        if (flowOn && g_pgiFlowEsc > 0.5f) { mp[kPgiNearFloat + 7] += (g_pgiFlowEsc > 1.5f) ? 8.0f : 4.0f; }   // + 4 x pgiFlowEsc (skyamb.h.fsl pgiFlowWindow decodes it)
+        if (flowOn && g_pgiFlowEsc > 0.5f) { mp[kPgiNearFloat + 7] += (g_pgiFlowEsc > 2.5f) ? 12.0f : (g_pgiFlowEsc > 1.5f) ? 8.0f : 4.0f; }   // + 4 x pgiFlowEsc (skyamb.h.fsl pgiFlowWindow decodes it)
         mp[kPgiNearFloat + 8]  = std::clamp(g_pgiHiNear, 0.0f, 1.0f);
         mp[kPgiNearFloat + 9]  = std::max(64.0f, g_pgiNearReach);
         // INTERIORS only (user 2026-10-29: "the exterior balmora spheres were looking pretty good"): outdoors the

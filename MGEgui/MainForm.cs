@@ -369,6 +369,7 @@ namespace MGEgui {
         private static INIFile.INIVariableDef iniHDRTime = new INIFile.INIVariableDef("HDRTime", siniRendState, "HDR Reaction Time", INIFile.INIVariableType.Single, "2", 0.01, 30, 2);
         private static INIFile.INIVariableDef iniFOVAuto = new INIFile.INIVariableDef("FOVAuto", siniRendState, "Match FOV To Aspect Ratio", INIFile.INIBoolType.OnOff, "On");
         private static INIFile.INIVariableDef iniFOV = new INIFile.INIVariableDef("FOV", siniRendState, "Horizontal Screen FOV", INIFile.INIVariableType.Single, "75", 5, 150, 2);
+        private static INIFile.INIVariableDef iniUIScaleAuto = new INIFile.INIVariableDef("UIScaleAuto", siniRendState, "Match UI Scaling To Resolution", INIFile.INIBoolType.OnOff, "Off");
         private static INIFile.INIVariableDef iniUIScale = new INIFile.INIVariableDef("UIScale", siniRendState, "UI Scaling", INIFile.INIVariableType.Single, "1", 0.5, 5, 3);
         private static INIFile.INIVariableDef iniWindowAlignX = new INIFile.INIVariableDef("WindowAlignX", siniRendState, "Window Align X", INIFile.INIVariableType.Dictionary, "Center", windowAlignDict);
         private static INIFile.INIVariableDef iniWindowAlignY = new INIFile.INIVariableDef("WindowAlignY", siniRendState, "Window Align Y", INIFile.INIVariableType.Dictionary, "Center", windowAlignDict);
@@ -435,7 +436,7 @@ namespace MGEgui {
             iniVersion, iniTipSpeed, iniLanguage, iniAutoLang,
             // Graphics
             iniAntiAlias, iniAnisoLvl, iniTransparencyAA, iniVWait, iniRefresh, iniBorderless, iniFPSLimit,
-            iniFOVAuto, iniFOV, iniUIScale, iniWindowAlignX, iniWindowAlignY,
+            iniFOVAuto, iniFOV, iniUIScaleAuto, iniUIScale, iniWindowAlignX, iniWindowAlignY,
             iniFogMode, iniHWShader, iniHDRTime, iniFPSCount, iniReduceTexMemUse,
             iniSSFormat, iniSSSuffix, iniSSName, iniSSDir, iniUseSharedMemory,
             // In-game
@@ -510,6 +511,7 @@ namespace MGEgui {
             cbAutoFOV.Checked = (iniFile.getKeyValue("FOVAuto") == 1);
             udFOV.Value = (decimal)iniFile.getKeyValue("FOV");
             udUIScale.Value = (decimal)iniFile.getKeyValue("UIScale");
+            cbAutoUIScale.Checked = (iniFile.getKeyValue("UIScaleAuto") == 1);
             setWindowAlignState((int)iniFile.getKeyValue("WindowAlignX"), (int)iniFile.getKeyValue("WindowAlignY"));
             cmbFogMode.SelectedIndex = (int)iniFile.getKeyValue("FogMode");
             cmbSShotFormat.SelectedIndex = (int)iniFile.getKeyValue("SSFormat");
@@ -594,6 +596,7 @@ namespace MGEgui {
             iniFile.setKey("ReduceTexMemUse", cbReduceTextureMemUse.Checked);
             iniFile.setKey("FOVAuto", cbAutoFOV.Checked);
             iniFile.setKey("FOV", (double)udFOV.Value);
+            iniFile.setKey("UIScaleAuto", cbAutoUIScale.Checked);
             iniFile.setKey("UIScale", (double)udUIScale.Value);
             {
                 int alignX, alignY;
@@ -1038,6 +1041,7 @@ namespace MGEgui {
             }
             ValidateDistances(null, null);
             UpdateFOV();
+            UpdateUIScale();
         }
 
         private void IgnoreKey(object sender, KeyPressEventArgs e) {
@@ -1125,6 +1129,7 @@ namespace MGEgui {
                 tbRefreshRate.Text = (refresh == 0) ? "Default" : refresh.ToString();
                 CalcAspectRatio(p.X, p.Y);
                 UpdateFOV();
+                UpdateUIScale();
             }
         }
 
@@ -1465,6 +1470,23 @@ namespace MGEgui {
             }
         }
 
+        // Auto UI scale: Morrowind's menus were laid out for its era's screens, so 768 lines tall is
+        // scale 1.0 and the scale grows with the vertical resolution from there (1080p = 1.41,
+        // 1440p = 1.88, 2160p = 2.81). Written into the ordinary UI Scaling value, so mgecore and
+        // the Forge host read one number and nothing downstream needs to know it was automatic.
+        private void UpdateUIScale() {
+            udUIScale.Enabled = !cbAutoUIScale.Checked;
+            if (cbAutoUIScale.Checked) {
+                try {
+                    RegistryKey key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw);
+                    double h = (double)(int)key.GetValue("Screen Height");
+                    decimal s = (decimal)Math.Round(h / 768.0, 2);
+                    udUIScale.Value = Math.Max(udUIScale.Minimum, Math.Min(udUIScale.Maximum, s));
+                } catch {
+                }
+            }
+        }
+
         private void bResetSettings_Click(object sender, EventArgs e) {
             bool delete = cbClearINI.Checked;
             DialogResult res = MessageBox.Show(String.Format(strings["AskReset"], (delete ? strings["ResetSaved"] : "")), strings["ResetAsk"], MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
@@ -1713,6 +1735,10 @@ namespace MGEgui {
 
         private void cbCam3rdPrsn_CheckedChanged(object sender, EventArgs e) {
             gbCam3rdPrsn.Enabled = cbCam3rdPrsn.Checked;
+        }
+
+        private void cbAutoUIScale_CheckedChanged(object sender, EventArgs e) {
+            UpdateUIScale();
         }
 
         private void cbAutoFOV_CheckedChanged(object sender, EventArgs e) {
