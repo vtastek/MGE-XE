@@ -442,6 +442,24 @@
 #include "grassdepth.frag.fsl"
 #end
 
+// GRASS VRSS (knobs grassSsCutout / grassSsShade): the same three grass frags run PER MSAA SAMPLE.
+#frag grassdepth_ss.frag
+#define GRASS_PER_SAMPLE 1
+#include "grassdepth.frag.fsl"
+#end
+
+#frag grassdepth_n_ss.frag
+#define PREPASS_NORMAL
+#define GRASS_PER_SAMPLE 1
+#include "grassdepth.frag.fsl"
+#end
+
+#frag grass_eq_ss.frag
+#define GRASS_EARLY_Z 1
+#define GRASS_PER_SAMPLE 1
+#include "grass.frag.fsl"
+#end
+
 // Forge water takeover (WT1): host-generated geo-clipmap water. Position-only verts + per-instance
 // clipmap level; reuses opaque.srt.h / DefaultRootSignature (worlds+params ride gBatch, 4 water SRVs
 // appended to the PerFrame set). Depth-write reverse-Z GEQUAL, cull NONE, frag outputs alpha=1.
@@ -791,6 +809,17 @@
 
 #comp aoupscale.comp
 #include "aoupscale.comp.fsl"
+#end
+
+// Bent-normal smoothing (knob bentSmooth): a wide separable depth-aware low-pass of pAOBlur.rgb only.
+#comp bentsmooth_h.comp
+#define BS_VERTICAL 0
+#include "bentsmooth.comp.fsl"
+#end
+
+#comp bentsmooth_v.comp
+#define BS_VERTICAL 1
+#include "bentsmooth.comp.fsl"
 #end
 
 // SPECVIS (tasks/forge-specvis.md): screen-space reflections replacing the probe env specular. The

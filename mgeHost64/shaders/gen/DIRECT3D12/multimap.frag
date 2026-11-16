@@ -6778,21 +6778,51 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
+
+
+
+
+
+
+    float3 Nbent = N;
+    bool bentOn = false;
     if ((aoFlags & 2u) != 0u && aoValid) {
         float3 bn = N * aoSample.a + aoSample.rgb;
         float bl2 = dot(bn, bn);
         float3 bnn = (bl2 > 1e-8f) ? (bn * rsqrt(bl2)) : N;
-        N = (dot(bnn, N) > 0.0f) ? bnn : N;
+        Nbent = (dot(bnn, N) > 0.0f) ? bnn : N;
+        bentOn = true;
     }
 
 
-    float ndl = saturate(dot(N, -gFrameData.sunDir.xyz));
+
+
+
+
+    float bentMaskW = 1.0f;
+    {
+        const uint bq = (aoFlags >> 14u) & 15u;
+        if (bentOn && bq != 0u) {
+            const float k = 1.0f + 0.25f * float(bq);
+            const float dc = LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx, 0).r;
+            const float dn = min(min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(-2, 0), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2( 2, 0), 0).r),
+                                 min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(0, -2), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2(0, 2), 0).r));
+            const float ratio = dc / max(dn, 1.0e-7f);
+            bentMaskW = 1.0f - smoothstep(k, 1.5f * k, ratio);
+        }
+    }
+    const float3 Nd = (bentOn && (aoFlags & 8192u) != 0u) ? normalize(lerp(N, Nbent, bentMaskW)) : N;
+
+
+    float ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
     float sunVis = sunShadowVisibility(In.WorldPos, normalize(In.Normal));
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
 
 
     float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbientPx(In.Normal, In.WorldPos, In.Position.xy);
+                                      : skyAmbientPx(bentOn ? Nbent : In.Normal, In.WorldPos, In.Position.xy);
 
 
     { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
@@ -6800,7 +6830,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 185 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
+#line 215 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
     if ((aoFlags & 1u) != 0u) { a *= aoAmbientTermProxy(aoSample.a, aoFlags); }
     a *= gFrameData.dbgScales.x;
 
@@ -6904,7 +6934,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
                     }
                 }
 
-                float lambert = saturate(dot(N, toLight) * invDist);
+                float lambert = saturate(dot(Nd, toLight) * invDist);
 
 
 

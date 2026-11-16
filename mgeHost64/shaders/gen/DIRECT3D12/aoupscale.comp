@@ -923,8 +923,8 @@ inline int2 GetDimensions(TextureCube t, SamplerState smp) { return GetDimension
 
 #endif // _D3D_H
 
-#line 1 "FSL/shaders.list"
-#line 10 "FSL/shaders.list"
+#line 1 "FSL/_aoup_only.list"
+#line 10 "FSL/_aoup_only.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 25 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
@@ -971,8 +971,8 @@ SamplerState gSampler2xClampWrap : register( s16 , space100 ) ;
 SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
-#line 11 "FSL/shaders.list"
-#line 786 "FSL/shaders.list"
+#line 11 "FSL/_aoup_only.list"
+#line 13 "FSL/_aoup_only.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aoupscale.comp.fsl"
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aoupscale.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aoupscale.srt.h"
@@ -1108,6 +1108,14 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
     uint prof = (uint)(gAOUpParams.upParams.z + 0.5f);
+
+
+
+
+
+
+    const bool nearDepth = (prof & 8u) != 0u;
+    prof &= 7u;
     bool doLanczos = (prof == 0u) || (prof >= 2u);
     bool doRange = (prof == 0u) || (prof >= 3u);
     bool doPlane = (prof == 0u) || (prof >= 4u);
@@ -1185,7 +1193,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     bool boxAny = false;
     float4 nearest = float4(0.0f, 0.0f, 0.0f, 1.0f);
     float nearD2 = 1e30f;
-#line 248 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aoupscale.comp.fsl"
+#line 256 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aoupscale.comp.fsl"
     UNROLL for (int j = 0; j <= 1; ++j)
     UNROLL for (int i = 0; i <= 1; ++i)
     {
@@ -1199,6 +1207,11 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
         float2 dxy = float2(float(i), float(j)) - frac;
         float d2 = dot(dxy, dxy);
+        if (nearDepth)
+        {
+            const float3 wt = aoUpWorld((float2(sp) + 0.5f) * invHalf, z) - centerW;
+            d2 = dot(wt, wt);
+        }
         if (d2 < nearD2)
         {
             nearD2 = d2;
@@ -1254,4 +1267,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gAOUpDst, px, outAO);
     return;
 }
-#line 787 "FSL/shaders.list"
+#line 14 "FSL/_aoup_only.list"

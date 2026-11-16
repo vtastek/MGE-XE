@@ -153,6 +153,14 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // "write floor" measured free and its 52 sins measured 0.06 ms, both against confident
     // predictions ([[feedback_a_stage_cut_prices_the_critical_path]]).
     uint  prof      = (uint)(gAOUpParams.upParams.z + 0.5f);
+    // bit 3 (+8) = NEAREST BY DEPTH (knob aoUpNearDepth, user 2026-11-16). The fallback below — taken
+    // wherever no tap passes the 1 u range weight, i.e. every silhouette and most of the distance —
+    // used to pick the tap nearest ON SCREEN. At a trunk's edge against the sky or far ground that is
+    // often a BACKGROUND tap, and which one wins flips as the camera moves a fraction of a pixel: the
+    // trunk took the background's bent normal and AO, and the bend shimmered (only at half res). Nearest
+    // in WORLD distance keeps the pixel on its own surface. Profile values stay in the low bits.
+    const bool nearDepth = (prof & 8u) != 0u;
+    prof &= 7u;
     bool  doLanczos = (prof == 0u) || (prof >= 2u);
     bool  doRange   = (prof == 0u) || (prof >= 3u);
     bool  doPlane   = (prof == 0u) || (prof >= 4u);
@@ -258,6 +266,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 
         float2 dxy = float2(float(i), float(j)) - frac;   // tap offset from c, in half-res texels
         float  d2  = dot(dxy, dxy);
+        if (nearDepth)
+        {
+            const float3 wt = aoUpWorld((float2(sp) + 0.5f) * invHalf, z) - centerW;
+            d2 = dot(wt, wt);   // nearest on THIS surface, not on screen
+        }
         if (d2 < nearD2)
         {
             nearD2  = d2;

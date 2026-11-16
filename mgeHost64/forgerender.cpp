@@ -407,6 +407,7 @@ static int forgeEcoQoSState()
 #include "stbn_mask.h"          // embedded spatiotemporal blue-noise mask (generated)
 #include "envbrdf_lut.h"        // the specular lobe's split-sum (A, B) table (generated, envbrdf_fit.py)
 #include "shaders/FSL/aoupscale.srt.h"
+#include "shaders/FSL/bentsmooth.srt.h"
 // SPECVIS: screen-space reflections. The half-res march (SpecVisSrtData, PerDraw — the AO pass's
 // frequency and resource order) and the full-res upsample (SpecVisUpSrtData, PerFrame — the AO blur's
 // kinds). One SRT per header; the cbuffer struct both read is specvisparams.h.fsl.
@@ -3301,6 +3302,13 @@ namespace {
         Buffer*        pAOUpCbv = nullptr;
         DescriptorSet* pAODownSet = nullptr;         // AODownSrtData Persistent
         DescriptorSet* pAOUpSet = nullptr;           // AOUpSrtData Persistent
+        // BENT SMOOTHING (bentsmooth.comp, knob bentSmooth): pAOBlur.rgb low-passed in place via pBentTmp.
+        Texture*       pBentTmp = nullptr;             // RGBA16F, alloc-sized like pAOBlur, rests UAV
+        Buffer*        pBentSmoothCbv = nullptr;
+        Shader*        pBentSmoothShader[2] = {};      // H, V
+        Pipeline*      pBentSmoothPipeline[2] = {};
+        DescriptorSet* pBentSmoothSet = nullptr;       // BentSmoothSrtData Persistent
+        bool           bentSmoothReady = false;
         DescriptorSet* pGtaoBatchSetHalf = nullptr;  // AOSrtData PerDraw, half-res depth in / AO out
         // --- SPECVIS (g_specVis): screen-space reflections (specvis.comp + specvisup.comp) ---------
         // pSpecVisHalf (RGBA16F, half alloc) is the march's (hit radiance, confidence); pSpecVis
@@ -11723,6 +11731,14 @@ namespace {
             abld.pDesc = &abd;
             addResource(&abld, nullptr);
 
+            // pBentTmp: the bent-normal smoothing's H->V intermediate. Same desc; rests UAV forever.
+            TextureDesc btd = ad;
+            btd.pName = "bentSmoothTmp";
+            TextureLoadDesc btld = {};
+            btld.ppTexture = &g_live.pBentTmp;
+            btld.pDesc = &btd;
+            addResource(&btld, nullptr);
+
             // Half-res AO chain (default OFF; allocated unconditionally so the toggle costs no
             // reallocation). Sized off the ALLOCATION rect like every other screen RT, so a live
             // render-scale change never touches them. Same formats as their full-res twins.
@@ -11769,6 +11785,12 @@ namespace {
             ub.mDesc.pName = "aoUpParamsCbv";
             ub.ppBuffer = &g_live.pAOUpCbv;
             addFrameBuf(&ub);
+
+            BufferLoadDesc bsb = cb;
+            bsb.mDesc.mSize = 256;
+            bsb.mDesc.pName = "bentSmoothCbv";
+            bsb.ppBuffer = &g_live.pBentSmoothCbv;
+            addFrameBuf(&bsb);
 
             // SPECVIS: the reflection (radiance, confidence) and the cosine rays' hits (radiance share,
             // covered share) at full res for the frags and at half res for the march, all RGBA16F; the
@@ -18131,6 +18153,27 @@ namespace {
                 }
             }
 
+            // --- BENT SMOOTHING: two pipelines (H, V) over one Persistent set. Non-fatal.
+            if (g_live.pBentTmp && g_live.pBentSmoothCbv && g_live.pAOBlur) {
+                const char* bsName[2] = { "bentsmooth_h.comp", "bentsmooth_v.comp" };
+                for (int i = 0; i < 2; ++i) {
+                    ShaderLoadDesc bs = {};
+                    bs.mComp.pFileName = bsName[i];
+                    addShader(R, &bs, &g_live.pBentSmoothShader[i]);
+                    if (g_live.pBentSmoothShader[i]) {
+                        PipelineDesc bp = {};
+                        bp.mType = PIPELINE_TYPE_COMPUTE;
+                        bp.mComputeDesc.pShaderProgram = g_live.pBentSmoothShader[i];
+                        addPipeline(R, &bp, &g_live.pBentSmoothPipeline[i]);
+                    }
+                }
+                DescriptorSetDesc bsd = SRT_SET_DESC(BentSmoothSrtData, Persistent, 1, 0);
+                addDescriptorSet(R, &bsd, &g_live.pBentSmoothSet);
+                g_live.bentSmoothReady = g_live.pBentSmoothPipeline[0] && g_live.pBentSmoothPipeline[1]
+                                      && g_live.pBentSmoothSet;
+                LOG::logline(">> [bent-smooth] %s", g_live.bentSmoothReady ? "ready" : "FAILED (knob inert)");
+            }
+
             // --- SPECVIS: two shaders/pipelines + two sets. Non-fatal: specVisReady gates the
             // dispatches AND the frag bit, so a missing dxil means "no reflections", nothing worse.
             // The march is PerDraw, which differs from its predecessor (the blur's PerFrame / the
@@ -19132,6 +19175,21 @@ namespace {
                     d[4].ppTextures = &g_live.pAOBlur;
                     updateDescriptorSet(R, 0, g_live.pAOUpSet, 5, d);
                 }
+            }
+            if (g_live.pBentSmoothSet) {
+                DescriptorData d[4] = {};
+                d[0].mIndex = SRT_RES_IDX(BentSmoothSrtData, Persistent, gBsParams);
+                d[0].ppBuffers = &g_live.pBentSmoothCbv;
+                d[1].mIndex = SRT_RES_IDX(BentSmoothSrtData, Persistent, gBsAO);
+                d[1].mCount = 1;
+                d[1].ppTextures = &g_live.pAOBlur;
+                d[2].mIndex = SRT_RES_IDX(BentSmoothSrtData, Persistent, gBsTmp);
+                d[2].mCount = 1;
+                d[2].ppTextures = &g_live.pBentTmp;
+                d[3].mIndex = SRT_RES_IDX(BentSmoothSrtData, Persistent, gBsDepth);
+                d[3].mCount = 1;
+                d[3].ppTextures = &g_live.pLinearDepth;
+                updateDescriptorSet(R, 0, g_live.pBentSmoothSet, 4, d);
             }
             // SPECVIS. The march: cbuffer + pLinearDepth -> pSpecVisHalf + the STBN mask + LAST frame's
             // colour (pSpecVisColor, the pre-arms snapshot), plus the diffuse pair (pLocalVisHalf, pLocalDirHalf).
@@ -21029,6 +21087,14 @@ namespace {
     // at 0 the frame draws exactly the shader that shipped, so `grassPrepass=1` vs `=0` prices the
     // overdraw alone, with the same blades, the same cull and the same vertex work on both sides.
     bool  g_grassPrepass     = true;
+    // GRASS VRSS (user 2026-11-16, "I want grass to look higher res. we track samples via msaa already"):
+    // the grass frags run once PER MSAA SAMPLE (grassdepth_ss / grassdepth_n_ss / grass_eq_ss), each
+    // sample reading the blade's texture at its own position, one mip finer. CUTOUT = the prepass
+    // alpha-tests per sample (blade silhouettes at sample density instead of A2C's dithered mask);
+    // SHADE = the EQ colour pass reads its texel per sample. Both need the prepass pair (EQ); both
+    // are live and cost up to ~4x their pass. Off = exactly the shipped grass.
+    bool  g_grassSsCutout    = false;
+    bool  g_grassSsShade     = false;
     // Set by grassRecordDepth when it ACTUALLY issued the prepass draw; read by drawGrass to pick
     // the EQ pipeline. A latch rather than a second evaluation of the same predicate — see the note
     // at grassRecordDepth. Cleared once per frame beside g_gpuPhaseIssued.
@@ -22283,6 +22349,10 @@ namespace {
     //   4 = 3 + normal reconstruction + plane weight  == the full shader
     //   0 = full (default; identical to 4, and the arm every measurement is quoted against)
     uint32_t g_aoUpProf    = 0u;
+    // NEAREST BY DEPTH in the upscale's fallback (aoupscale.comp, +8 on the profile lane). The fallback
+    // runs at every silhouette; picking the tap nearest on SCREEN handed trunk edges the background's
+    // bent normal, flipping as the camera moved (user 2026-11-16, half res only). Off = the old pick.
+    bool     g_aoUpNearDepth = true;
 
     // --- Alpha-to-coverage (a2c.h.fsl) -----------------------------------------------------------
     // MSAA antialiases geometric edges only — the pixel shader runs once per pixel, so a `discard`
@@ -23553,6 +23623,29 @@ namespace {
     // AO live and nothing needs ticking. The checkbox stays, as an A/B.
     bool  g_aoEnable         = true;    // AO visibility modulates ambient (also arms the AO dispatch)
     bool  g_bentNormalEnable = true;
+    // BENT SMOOTHING (bentsmooth.comp, user 2026-11-16 "bent normal in general is adding so much noise,
+    // more than AO ... the noise is cast from grass ... feels quarter res"). The bend is wanted for its
+    // LOW-frequency part (contacts tying objects together); the grass blades in the AO depth give it a
+    // high-frequency part that, once the bend drives the sun, multiplies the brightest term in the frame.
+    // A wide separable depth-aware Gaussian over pAOBlur.rgb only (AO untouched): stride px between the
+    // 13 taps per axis, and the relative depth difference that still blends (contacts yes, silhouettes no).
+    bool  g_bentSmooth       = true;
+    float g_bentSmoothStride = 3.0f;
+    float g_bentSmoothDepth  = 0.05f;
+    // BEND THE DIRECT LIGHT TOO (user 2026-11-16: "I liked the little light bounce, it unified objects
+    // intersections a lot"): the bent normal also drives the sun and point-light Lambert on SOLID
+    // surfaces, which shades contacts into each other. Never on alpha-tested CUTOUTS (In.AlphaRef > 0):
+    // a leaf against the sky is where half-res AO's bent direction swings frame to frame, and that is
+    // what flickered the canopies (ibograzelandsregionflicker.ess). Sky ambient takes the bend either way.
+    bool  g_bentDirect       = true;
+    // ...EXCEPT AT DEPTH EDGES (user 2026-11-16). The trunk shimmer is a SILHOUETTE: a pixel beside
+    // sky or far background, where half-res AO mixes two surfaces and its bent direction swings. An
+    // occlusion-amount mask (tried first) also cut the bend's soft long range, which lives at LOW
+    // occlusion ("AO mask makes it less good"). So the mask is depth: the direct bend fades out where
+    // a neighbour 2 px away is more than k times farther (reverse-Z: ratio = dev(centre)/dev(nbr), sky =
+    // infinite), over [k, 1.5k]. 0 = no mask. k rides 4 bits of the AO flag word (bits 14-17: q -> k =
+    // 1 + 0.25 q): every FrameData float is spoken for.
+    float g_bentEdgeRatio    = 1.5f;
     bool  g_aoSpecOcc        = true;    // bit6: screen-space SPECULAR occlusion (GTSO, aospecocc.h.fsl); off = env x AO   // use the AO bent normal as the lighting normal (A/B; off = geometric N)
     // SPECVIS — bit8 (specvis.comp + specvisup.comp / specvis.h.fsl; tasks/forge-specvis.md v3):
     // traced rays INJECTED into the probe lighting. A mirror ray and a few cosine rays per half-res
@@ -27675,6 +27768,9 @@ namespace {
             // an unattended run — and the radius is the dial to shrink first if either bites.
             { "terrainDispScale",    &g_terrainDispScale    },
             { "terrainDispReprojAmt", &g_terrainDispReprojAmt },
+            { "bentEdgeRatio",        &g_bentEdgeRatio        },
+            { "bentSmoothStride",     &g_bentSmoothStride     },
+            { "bentSmoothDepth",      &g_bentSmoothDepth      },
             { "terrainDispGamma",    &g_terrainDispGamma    },
             { "terrainDispPivot",    &g_terrainDispPivot    },
             { "terrainDispRadius",   &g_terrainDispRadius   },
@@ -28337,9 +28433,12 @@ namespace {
             // separates "AO is slow" from "AO is running full-res" could not be driven at all.
             { "aoHalfRes",          &g_aoHalfRes          },
             { "aoHalfAuto",         &g_aoHalfAuto         },
+            { "aoUpNearDepth",      &g_aoUpNearDepth      },
             { "aoEnable",           &g_aoEnable           },
             // aoEnable=0 alone still runs the AO dispatch: the bent normal consumes it (~1 ms).
             { "bentNormalEnable",   &g_bentNormalEnable   },
+            { "bentSmooth",         &g_bentSmooth         },
+            { "bentDirect",         &g_bentDirect         },
             // 0 = hardware ResolveSubresource (a box average, and format-locked). The floor this
             // pass is measured against.
             { "customResolve",      &g_customResolve      },
@@ -28397,6 +28496,8 @@ namespace {
             // SV_Coverage — i.e. the exact shader that shipped — so this knob, unlike grassOn,
             // prices the OVERDRAW alone: same blades, same cull, same vertex work on both arms.
             { "grassPrepass",        &g_grassPrepass        },
+            { "grassSsCutout",       &g_grassSsCutout       },
+            { "grassSsShade",        &g_grassSsShade        },
             { "staticsPrepass",      &g_staticsPrepass      },
             { "grassShadows",        &g_grassShadows        },
             { "grassNearCut",        &g_grassNearCut        },
@@ -29559,6 +29660,11 @@ namespace {
           t.sliderF("Grass: contact-AO height (model units)", &g_grassRootAOHeight, 5.0f, 150.0f, 5.0f);
           t.sliderF("Grass: blades/tile counting as a full canopy", &g_grassAOFullTile, 1.0f, 40.0f, 1.0f);
           t.checkbox("Grass: receive clustered POINT LIGHTS", &g_grassPointLights);
+          // VRSS: per MSAA sample instead of per pixel. Needs the grass prepass pair (EQ).
+          t.checkbox("Grass VRSS: CUTOUT per MSAA sample (blade shapes at sample density, not A2C dither)",
+                     &g_grassSsCutout);
+          t.checkbox("Grass VRSS: SHADE per MSAA sample (texture read at each sample, 1 mip finer)",
+                     &g_grassSsShade);
           t.sliderF("Grass: alpha reference (MGE 128/255)", &g_grassAlphaRef, 0.05f, 0.95f, 0.01f);
           t.checkbox("Grass: cast sun shadows (perf — measure it)", &g_grassShadows);
           t.sliderF("Grass: shadow-cast range (world units)", &g_grassShadowRange, 256.0f, 8192.0f, 128.0f);
@@ -30492,6 +30598,16 @@ namespace {
           t.sliderF("AO bounce: gain (lightens too)", &g_aoBounceGain, 0.0f, 6.0f, 0.25f);
           t.sliderF("AO bounce: chroma (colour only)", &g_aoBounceChroma, 0.0f, 8.0f, 0.25f);
           t.checkbox("Bent normal enable", &g_bentNormalEnable);
+          t.checkbox("  ...SMOOTH the bend (wide depth-aware low-pass; keeps contacts, drops grass noise)",
+                     &g_bentSmooth);
+          t.sliderF("  ...smooth: tap stride px (13 taps per axis; 3 = about +-18 px)",
+                    &g_bentSmoothStride, 1.0f, 8.0f, 1.0f);
+          t.sliderF("  ...smooth: depth tolerance (relative; contacts blend, silhouettes do not)",
+                    &g_bentSmoothDepth, 0.01f, 0.5f, 0.01f);
+          t.checkbox("  ...bend DIRECT light too (sun + point lights; solid surfaces only, never cutouts)",
+                     &g_bentDirect);
+          t.sliderF("  ...but not at DEPTH EDGES: neighbour this many times farther (0 = no mask)",
+                    &g_bentEdgeRatio, 0.0f, 4.75f, 0.25f);
           t.checkbox("Ambient = white (debug)", &g_ambientWhite);
           t.dropdown("AO mode", &g_aoMode, kAOModeNames, (uint32_t)kAOModeCount);
           t.sliderF("AO radius (world)",  &g_aoRadius,    1.0f, 256.0f, 1.0f);
@@ -30532,6 +30648,8 @@ namespace {
           t.checkbox("AO half-res (adaptive Lanczos upscale)", &g_aoHalfRes);
           t.checkbox("  ...auto FULL res when the render rect is <= half the output (MSAA upsample, DLSS Perf)",
                      &g_aoHalfAuto);
+          t.checkbox("  ...upscale fallback: nearest tap by DEPTH (off = by screen; edges took the background's bend)",
+                     &g_aoUpNearDepth);
           t.sliderF("AO upscale depth sigma (world)", &g_aoUpSigma,  1.0f, 256.0f, 1.0f);
           // SPECVIS: what the traced rays hit replaces the probe radiance along them, in the env
           // specular and the ambient. Judge with F12 27 (env + direct lobe): a glossy floor should
@@ -40888,7 +41006,7 @@ void destroyHostWindow(Renderer* R);
                 // ⚠ .z WAS DOCUMENTED "spare" AND IS NOW THE PROFILE LANE -- keep aohalfres.srt.h's
                 // comment in step, since the struct's comment is the only description of it.
                 up[24] = g_aoUpSigma; up[25] = g_aoPlaneSig;
-                up[26] = (float)g_aoUpProf; up[27] = g_aoDownMode;
+                up[26] = (float)(g_aoUpProf | (g_aoUpNearDepth ? 8u : 0u)); up[27] = g_aoDownMode;
             }
 
             // End the prepass render pass, then pDepth DEPTH_WRITE -> SHADER_RESOURCE (first depth
@@ -41150,6 +41268,30 @@ void destroyHostWindow(Renderer* R);
                     // All three half targets now rest in SHADER_RESOURCE, which is what the primed
                     // latch promises the next half frame's SR->UAV flip.
                     s_aoHalfPrimed = true;
+                }
+                // BENT SMOOTHING: pAOBlur.rgb low-passed in place (H -> pBentTmp, V -> pAOBlur), while
+                // pAOBlur is still UAV on either path. Global UAV barriers order blur/upscale -> H -> V;
+                // the hand-off below then publishes the result exactly as before.
+                if (aoDispatchRuns && g_bentSmooth && g_bentNormalEnable && g_live.bentSmoothReady) {
+                    float* bp = (float*)fbw(g_live.pBentSmoothCbv);
+                    bp[0] = (float)g_live.width; bp[1] = (float)g_live.height;
+                    bp[2] = std::clamp(g_bentSmoothStride, 1.0f, 8.0f);
+                    bp[3] = std::clamp(g_bentSmoothDepth, 0.005f, 1.0f);
+                    bp[4] = bp[5] = bp[6] = bp[7] = 0.0f;
+                    D3D12_RESOURCE_BARRIER ub = {};
+                    ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                    ub.UAV.pResource = nullptr;
+                    cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.6f, 0.9f, "BENT SMOOTH (pAOBlur.rgb)");
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[0]);
+                    cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
+                    cmdDispatch(g_live.pCmd, gx, gy, 1);
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[1]);
+                    cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
+                    cmdDispatch(g_live.pCmd, gx, gy, 1);
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    cmdEndDebugMarker(g_live.pCmd);
                 }
                 // pAOBlur UAV -> SRV for the colour pass.
                 if (aoAsync) {
@@ -45717,6 +45859,9 @@ void destroyHostWindow(Renderer* R);
                            | (g_specVis && g_live.specVisReady && g_live.specVisInSR ? 256u : 0u)    // bit8: SPECVIS
                            | (svUnitsView() ? 2048u : 0u)              // bit11: SPECVIS units probe view
                            | (g_specVisNear ? 4096u : 0u)              // bit12: SPECVIS owns the near range
+                           | (g_bentDirect ? 8192u : 0u)               // bit13: bend direct light (solids)
+                           | ((g_bentEdgeRatio <= 1.0f ? 0u                                   // bits 14-17: its depth-edge ratio
+                               : (uint32_t)std::clamp((g_bentEdgeRatio - 1.0f) * 4.0f + 0.5f, 1.0f, 15.0f)) << 14u)
                            | (svViewMode() << 9u));                    // bits 9-10: path-traced comparison view
                                                              // (9/10 were the never-committed split A/Bs)
                                                              // ⚠ bit4 stays RETIRED rather than reused —
@@ -58449,6 +58594,11 @@ void destroyHostWindow(Renderer* R);
     Shader*   g_pGrassEqShader      = nullptr;
     Pipeline* g_pGrassPipelineEQ    = nullptr;
     Shader*   g_pGrassDepthShader   = nullptr;
+    // GRASS VRSS twins (g_grassSsCutout / g_grassSsShade): same states, per-sample frags.
+    Shader*   g_pGrassDepthShaderSS = nullptr;
+    Pipeline* g_pGrassDepthPipelineSS = nullptr;
+    Shader*   g_pGrassEqShaderSS    = nullptr;
+    Pipeline* g_pGrassPipelineEQSS  = nullptr;
     Pipeline* g_pGrassDepthPipeline = nullptr;
     // ...and its sun caster (G1e): grass.vert paired with the EXISTING sunshadow_statics.frag. That
     // pairing is the whole reason grass.vert emits statics.vert's VSOutput field for field, and it is
@@ -62248,6 +62398,18 @@ void destroyHostWindow(Renderer* R);
                     if (!g_pGrassDepthPipeline) {
                         std::printf("[forge][grass] addPipeline(grass depth) FAILED — no grass prepass\n");
                     }
+                    // VRSS twin: the per-sample cutout. Non-fatal; the knob just has nothing to pick.
+                    ShaderLoadDesc gds = {};
+                    gds.mVert.pFileName = "grass.vert";
+                    gds.mFrag.pFileName = g_live.prepassNormal ? "grassdepth_n_ss.frag" : "grassdepth_ss.frag";
+                    addShader(R, &gds, &g_pGrassDepthShaderSS);
+                    if (g_pGrassDepthShaderSS) {
+                        dg.pShaderProgram = g_pGrassDepthShaderSS;
+                        addPipeline(R, &dpd, &g_pGrassDepthPipelineSS);
+                        dg.pShaderProgram = g_pGrassDepthShader;
+                    }
+                    LOG::logline(">> [grass-ss] per-sample cutout pipeline %s",
+                                 g_pGrassDepthPipelineSS ? "built" : "FAILED (knob inert)");
                 } else {
                     std::printf("[forge][grass] addShader(grass depth) FAILED — no grass prepass\n");
                 }
@@ -62280,6 +62442,18 @@ void destroyHostWindow(Renderer* R);
                     if (!g_pGrassPipelineEQ) {
                         std::printf("[forge][grass] addPipeline(grass EQ) FAILED — no grass prepass\n");
                     }
+                    // VRSS twin: per-sample shading on the EQ colour pass. Non-fatal.
+                    ShaderLoadDesc ges = {};
+                    ges.mVert.pFileName = "grass.vert";
+                    ges.mFrag.pFileName = "grass_eq_ss.frag";
+                    addShader(R, &ges, &g_pGrassEqShaderSS);
+                    if (g_pGrassEqShaderSS) {
+                        eg.pShaderProgram = g_pGrassEqShaderSS;
+                        addPipeline(R, &epd, &g_pGrassPipelineEQSS);
+                        eg.pShaderProgram = g_pGrassEqShader;
+                    }
+                    LOG::logline(">> [grass-ss] per-sample shade pipeline %s",
+                                 g_pGrassPipelineEQSS ? "built" : "FAILED (knob inert)");
                 } else {
                     std::printf("[forge][grass] addShader(grass_eq) FAILED — no grass prepass\n");
                 }
@@ -69119,7 +69293,8 @@ namespace ForgeRender {
         if (!g_grassPrepass || !g_pGrassDepthPipeline || !g_pGrassPipelineEQ) { return; }
         if (!grassDrawArmed()) { return; }
         cmdBeginDebugMarker(cmd, 0.35f, 0.75f, 0.3f, "GRASS (Z-prepass)");
-        grassRecordGeom(cmd, g_pGrassDepthPipeline);
+        grassRecordGeom(cmd, (g_grassSsCutout && g_pGrassDepthPipelineSS) ? g_pGrassDepthPipelineSS
+                                                                          : g_pGrassDepthPipeline);
         cmdEndDebugMarker(cmd);
         // LATCHED, not re-derived at colour time. Everything grassDrawArmed reads is settled before
         // the prepass and none of it moves during record — but "the prepass block ran" is not
@@ -69135,8 +69310,9 @@ namespace ForgeRender {
         // EQ twin whenever the prepass actually laid this frame's grass depth down: CMP_EQUAL +
         // depth-write OFF is what makes the shadow tap and the point-light loop run once per pixel
         // instead of once per overdrawn layer. Otherwise the original GEQUAL draw, unchanged.
-        Pipeline* const pso = (g_grassPrepassRecorded && g_pGrassPipelineEQ) ? g_pGrassPipelineEQ
-                                                                            : g_pGrassPipeline;
+        Pipeline* const eq  = (g_grassSsShade && g_pGrassPipelineEQSS) ? g_pGrassPipelineEQSS
+                                                                       : g_pGrassPipelineEQ;
+        Pipeline* const pso = (g_grassPrepassRecorded && g_pGrassPipelineEQ) ? eq : g_pGrassPipeline;
         cmdBeginDebugMarker(g_live.pCmd, 0.35f, 0.75f, 0.3f, "GRASS");
         grassRecordGeom(g_live.pCmd, pso);
         cmdEndDebugMarker(g_live.pCmd);
@@ -79395,6 +79571,10 @@ namespace ForgeRender {
         if (g_gobo.pArray)        { removeResource(g_gobo.pArray);           g_gobo.pArray = nullptr; }
         g_gobo.ready = false;
         if (g_pGrassPipeline)          { removePipeline(R, g_pGrassPipeline);          g_pGrassPipeline = nullptr; }
+        if (g_pGrassDepthPipelineSS)   { removePipeline(R, g_pGrassDepthPipelineSS);   g_pGrassDepthPipelineSS = nullptr; }
+        if (g_pGrassDepthShaderSS)     { removeShader(R, g_pGrassDepthShaderSS);       g_pGrassDepthShaderSS = nullptr; }
+        if (g_pGrassPipelineEQSS)      { removePipeline(R, g_pGrassPipelineEQSS);      g_pGrassPipelineEQSS = nullptr; }
+        if (g_pGrassEqShaderSS)        { removeShader(R, g_pGrassEqShaderSS);          g_pGrassEqShaderSS = nullptr; }
         if (g_pGrassSunShadowPipeline) { removePipeline(R, g_pGrassSunShadowPipeline); g_pGrassSunShadowPipeline = nullptr; }
         if (g_pGrassSunShadowShader)   { removeShader(R, g_pGrassSunShadowShader);     g_pGrassSunShadowShader = nullptr; }
         if (g_pGrassShader)            { removeShader(R, g_pGrassShader);              g_pGrassShader = nullptr; }
@@ -79661,6 +79841,14 @@ namespace ForgeRender {
         for (uint32_t s = 0; s < kMaxShadowLights; ++s) { g_shadowSlots[s] = ShadowSlot{}; }
         // Tier 2 compute (linearize + the four AO modes + AO bilateral blur + the half-res chain).
         if (g_live.pAOUpSet)          { removeDescriptorSet(R, g_live.pAOUpSet); }
+        if (g_live.pBentSmoothSet)    { removeDescriptorSet(R, g_live.pBentSmoothSet); g_live.pBentSmoothSet = nullptr; }
+        for (int i = 0; i < 2; ++i) {
+            if (g_live.pBentSmoothPipeline[i]) { removePipeline(R, g_live.pBentSmoothPipeline[i]); g_live.pBentSmoothPipeline[i] = nullptr; }
+            if (g_live.pBentSmoothShader[i])   { removeShader(R, g_live.pBentSmoothShader[i]);     g_live.pBentSmoothShader[i] = nullptr; }
+        }
+        if (g_live.pBentSmoothCbv)    { removeFrameBuf(g_live.pBentSmoothCbv); g_live.pBentSmoothCbv = nullptr; }
+        if (g_live.pBentTmp)          { removeResource(g_live.pBentTmp); g_live.pBentTmp = nullptr; }
+        g_live.bentSmoothReady = false;
         if (g_live.pAODownSet)        { removeDescriptorSet(R, g_live.pAODownSet); }
         if (g_live.pAOBlurSetHalf)    { removeDescriptorSet(R, g_live.pAOBlurSetHalf); }
         if (g_live.pGtaoBatchSetHalf) { removeDescriptorSet(R, g_live.pGtaoBatchSetHalf); }

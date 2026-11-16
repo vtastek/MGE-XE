@@ -1,0 +1,68 @@
+// mgeHost64 — BENT-NORMAL SMOOTHING, one axis per build (BS_VERTICAL 0 = H, 1 = V). See bentsmooth.srt.h.
+//
+// 13 taps along the axis at `stride` px (default 3: about +-18 px), Gaussian in the tap index, times a
+// DEPTH weight. Reverse-Z device depth is ~1/distance, so r = dev(centre)/dev(tap) - 1 is the relative
+// distance difference: a contact (two near surfaces, small r) blends, a silhouette against far ground
+// or sky (large r, or a sky tap with dev 0) does not — the trunk edge keeps its own bend instead of
+// averaging in the background's.
+#include "bentsmooth.srt.h"
+
+#ifndef BS_VERTICAL
+#define BS_VERTICAL 0
+#endif
+#define BS_RADIUS 6
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int2 px   = int2(DispatchThreadID.xy);
+    const int2 dims = int2(gBsParams.dims.xy);
+    if (px.x >= dims.x || px.y >= dims.y)
+    {
+        RETURN();
+    }
+#if BS_VERTICAL
+    const int2   dir  = int2(0, 1);
+    const float4 self = LoadRWTex2D(gBsTmp, px);
+#else
+    const int2   dir  = int2(1, 0);
+    const float4 self = LoadRWTex2D(gBsAO, px);
+#endif
+    const float  zc     = LoadTex2D(gBsDepth, NO_SAMPLER, px, 0).r;
+    const int    stride = max((int)(gBsParams.dims.z + 0.5f), 1);
+    const float  rel    = max(gBsParams.dims.w, 1.0e-3f);
+    const float  invRel2 = 1.0f / (rel * rel);
+
+    float3 acc  = float3(0.0f, 0.0f, 0.0f);
+    float  wsum = 0.0f;
+    if (zc > 0.0f)
+    {
+        UNROLL for (int k = -BS_RADIUS; k <= BS_RADIUS; ++k)
+        {
+            const int2  q  = clamp(px + dir * (k * stride), int2(0, 0), dims - int2(1, 1));
+            const float zq = LoadTex2D(gBsDepth, NO_SAMPLER, q, 0).r;
+            if (zq <= 0.0f)
+            {
+                continue;   // sky: no surface, no bend to borrow
+            }
+            const float r = zc / zq - 1.0f;
+            const float w = exp(-0.5f * float(k * k) * (1.0f / 9.0f)) * exp(-r * r * invRel2);
+#if BS_VERTICAL
+            acc += LoadRWTex2D(gBsTmp, q).rgb * w;
+#else
+            acc += LoadRWTex2D(gBsAO, q).rgb * w;
+#endif
+            wsum += w;
+        }
+    }
+    const float3 n = (wsum > 1.0e-6f) ? (acc / wsum) : self.rgb;
+#if BS_VERTICAL
+    // .a is the AO itself — re-read from pAOBlur at THIS texel (only this thread touches it).
+    Write2D(gBsAO, px, float4(n, LoadRWTex2D(gBsAO, px).a));
+#else
+    Write2D(gBsTmp, px, float4(n, self.a));
+#endif
+    RETURN();
+}

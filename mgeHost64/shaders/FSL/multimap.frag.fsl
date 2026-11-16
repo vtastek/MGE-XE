@@ -142,21 +142,51 @@ float4 PS_MAIN( VSOutput In )
     // reconstruction weights OUR smooth normal by gAO.a — see opaque.frag for the full reasoning
     // (open => rgb is exactly zero and N survives untouched; sealed => their normal has dropped out
     // and the measured direction stands alone, which is what carries an inside corner). Lockstep.
+    // ⚠ THE BEND FEEDS THE SKY AMBIENT ONLY, NEVER DIRECT LIGHT (user 2026-11-16). A bent normal
+    // says where the OPEN SKY is; dotted with the SUN it can only turn the surface away from it, i.e.
+    // a second, cruder shadow on top of the shadow map — and on thin cutouts against the sky (tree
+    // canopies) the half-res AO's bent direction swings frame to frame, so the sun term FLICKERED
+    // (ibograzelandsregionflicker.ess; gone with half-res off or the tick off). N stays the real
+    // normal for the sun and the point lights; Nbent goes to skyAmbientPx when the tick is on.
+    float3 Nbent  = N;
+    bool   bentOn = false;
     if ((aoFlags & 2u) != 0u && aoValid) {
         float3 bn  = N * aoSample.a + aoSample.rgb;
         float  bl2 = dot(bn, bn);
         float3 bnn = (bl2 > 1e-8f) ? (bn * rsqrt(bl2)) : N;
-        N = (dot(bnn, N) > 0.0f) ? bnn : N;
+        Nbent  = (dot(bnn, N) > 0.0f) ? bnn : N;
+        bentOn = true;
     }
+    // bit13 (bentDirect): lockstep with opaque.frag. Multi-map has no cutout path, so no AlphaRef gate.
+    // ...but not at DEPTH EDGES (bits 14-17 = q, k = 1 + 0.25 q, 0 = off): a pixel whose neighbour 2 px
+    // away (one half-res AO block) is more than k times farther is a silhouette, where the half-res bend
+    // swings frame to frame (the trunk shimmer). Reverse-Z device depth ~ 1/distance, so the distance
+    // ratio is dev(centre)/dev(neighbour) and sky (0) is an edge by construction. Contacts and gaps
+    // between near surfaces keep the bend whole, at any occlusion.
+    float bentMaskW = 1.0f;
+    {
+        const uint bq = (aoFlags >> 14u) & 15u;
+        if (bentOn && bq != 0u) {
+            const float k  = 1.0f + 0.25f * float(bq);
+            const float dc = LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx, 0).r;
+            const float dn = min(min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(-2, 0), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2( 2, 0), 0).r),
+                                 min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(0, -2), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2(0,  2), 0).r));
+            const float ratio = dc / max(dn, 1.0e-7f);
+            bentMaskW = 1.0f - smoothstep(k, 1.5f * k, ratio);
+        }
+    }
+    const float3 Nd = (bentOn && (aoFlags & 8192u) != 0u) ? normalize(lerp(N, Nbent, bentMaskW)) : N;
 
     // --- BEGIN lit block (DUPLICATED from opaque.frag — keep in lockstep) ---
-    float  ndl = saturate(dot(N, -gFrameData.sunDir.xyz));
+    float  ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
     float  sunVis = sunShadowVisibility(In.WorldPos, normalize(In.Normal));   // Phase B MSM sun shadow
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
     // "Ambient = white (debug)" tick (bit2): force ambient to 1.0 so AO darkening is visible.
     // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).
     float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbientPx(In.Normal, In.WorldPos, In.Position.xy);
+                                      : skyAmbientPx(bentOn ? Nbent : In.Normal, In.WorldPos, In.Position.xy);
     // W7b — absorption on the way IN, before the point-light loop adds into `d` (waterfog.h.fsl,
     // and see opaque.frag for why point lights are excluded). Lockstep with opaque.frag.
     { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
@@ -285,7 +315,7 @@ float4 PS_MAIN( VSOutput In )
                     }
                 }
 
-                float  lambert = saturate(dot(N, toLight) * invDist);
+                float  lambert = saturate(dot(Nd, toLight) * invDist);
                 // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second
                 // light: the reflected flux is extra energy, and adding it would move the frame's
                 // level and put the exposure servo to work.

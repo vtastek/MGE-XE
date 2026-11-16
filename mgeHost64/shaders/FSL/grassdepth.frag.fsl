@@ -29,6 +29,22 @@
 
 #include "opaque.srt.h"
 #include "a2c.h.fsl"        // a2cCoverageMaskFaded() — the SHARED cutout coverage + the G1 fade
+// ─── GRASS_PER_SAMPLE (VRSS, user 2026-11-16: "I want grass to look higher res. we track samples via
+// msaa already") ─────────────────────────────────────────────────────────────────────────────────────
+// The _ss builds run once PER MSAA SAMPLE (the SV_SampleIndex input forces sample frequency) and take
+// the blade's uv AT THAT SAMPLE (EvaluateAttributeAtSample), so 4x MSAA gives four distinct texel
+// reads per pixel instead of one shade broadcast to every covered sample. Under the MSAA 2x upsample
+// those four samples ARE the output pixels' worth of detail, so this is where grass gets real 4K
+// texture. The mip is biased one level finer (GRASS_SS_BIAS): implicit derivatives are still taken at
+// PIXEL spacing, but the samples sit on a grid twice as fine.
+#ifndef GRASS_PER_SAMPLE
+#define GRASS_PER_SAMPLE 0
+#endif
+#define GRASS_SS_BIAS (-1.0f)
+// Here (grassdepth_ss / grassdepth_n_ss) that makes the CUTOUT per sample: each sample alpha-tests
+// its own texel and is discarded on its own, so the blade's silhouette is resolved at sample density
+// instead of A2C dithering one pixel-centre alpha across the mask. The distance fade, which A2C spent
+// by thinning the mask, keeps that meaning as a per-sample rank: sample i survives while fade > (i+.5)/N.
 #ifdef PREPASS_NORMAL
 #include "prepassnormal.h.fsl"   // grassdepth_n.frag: + the facing normal into pSceneNormal (SPECVIS)
 #endif
@@ -62,7 +78,11 @@ STRUCT(PSOut)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+#if GRASS_PER_SAMPLE
+PSOut PS_MAIN( VSOutput In, SV_SampleIndex(uint) SampleIdx )
+#else
 PSOut PS_MAIN( VSOutput In )
+#endif
 {
     INIT_MAIN;
     // ===== BIT-IDENTICAL TO grass.frag's CUTOUT BLOCK. Do not "simplify" any of it. =============
@@ -73,11 +93,19 @@ PSOut PS_MAIN( VSOutput In )
     // The 2x-AF WRAP sampler, for the three reasons grass.frag gives — and here for a fourth that
     // subsumes them: it must be the SAME sampler, or the two passes disagree about alpha at exactly
     // the edge texels where the coverage ramp lives.
+#if GRASS_PER_SAMPLE
+    const float2 uvS = EvaluateAttributeAtSample(In.Uv, SampleIdx);
+    float4 tex = gStaticsArrays[bucket].SampleBias(gSampler2xWrapWrap, float3(uvS, (float)layer), GRASS_SS_BIAS);
+    const float ssRank = (float(SampleIdx) + 0.5f) / max(A2C_SAMPLES, 1.0f);
+    if (tex.a < gShadowParams.grassParams2.z || saturate(In.Color.a) <= ssRank) { discard; }
+    const uint cov = ~0u;   // per-sample: this invocation owns exactly one sample; discard is the mask
+#else
     float4 tex = SampleTex2DArray(gStaticsArrays[bucket], gSampler2xWrapWrap, uvw);
 
     // BEFORE ANY DISCARD: a2cCoverageMaskFaded takes a derivative and needs the whole 2x2 quad.
     uint cov = a2cCoverageMaskFaded(tex.a, gShadowParams.grassParams2.z, In.Color.a);
     if (cov == 0u) { discard; }
+#endif
 
     PSOut Out;
     Out.Coverage = cov;

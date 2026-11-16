@@ -55,6 +55,20 @@
 #ifndef GRASS_EARLY_Z
 #define GRASS_EARLY_Z 0
 #endif
+// ─── GRASS_PER_SAMPLE (VRSS, user 2026-11-16: "I want grass to look higher res. we track samples via
+// msaa already") ─────────────────────────────────────────────────────────────────────────────────────
+// The _ss builds run once PER MSAA SAMPLE (the SV_SampleIndex input forces sample frequency) and take
+// the blade's uv AT THAT SAMPLE (EvaluateAttributeAtSample), so 4x MSAA gives four distinct texel
+// reads per pixel instead of one shade broadcast to every covered sample. Under the MSAA 2x upsample
+// those four samples ARE the output pixels' worth of detail, so this is where grass gets real 4K
+// texture. The mip is biased one level finer (GRASS_SS_BIAS): implicit derivatives are still taken at
+// PIXEL spacing, but the samples sit on a grid twice as fine.
+#ifndef GRASS_PER_SAMPLE
+#define GRASS_PER_SAMPLE 0
+#endif
+#define GRASS_SS_BIAS (-1.0f)
+// Here (grass_eq_ss, the EQ twin only) it makes the SHADING per sample: every sample the prepass
+// kept reads its own texel. Lighting inputs stay pixel-interpolated; the texture is the detail.
 
 // MUST stay byte-identical to grass.vert.fsl's VSOutput (== statics.vert's).
 STRUCT(VSOutput)
@@ -87,7 +101,11 @@ STRUCT(PSOut)
 #endif
 
 ROOT_SIGNATURE(DefaultRootSignature)
+#if GRASS_PER_SAMPLE
+PSOut PS_MAIN( VSOutput In, SV_SampleIndex(uint) SampleIdx )
+#else
 PSOut PS_MAIN( VSOutput In )
+#endif
 {
     INIT_MAIN;
     uint bucket = In.TexIndex >> 16;
@@ -116,7 +134,13 @@ PSOut PS_MAIN( VSOutput In )
     // Dropping the branch also drops a per-frame uniform branch, which is not free even when every
     // lane agrees on it ([[project_uniform_branch_is_not_free]]). Statics textures are all sampled
     // WRAP (the LOD bake has no per-map clamp mode), so WrapWrap is the only variant grass needs.
+#if GRASS_PER_SAMPLE
+    float4 tex = gStaticsArrays[bucket].SampleBias(gSampler2xWrapWrap,
+                                                   float3(EvaluateAttributeAtSample(In.Uv, SampleIdx), (float)layer),
+                                                   GRASS_SS_BIAS);
+#else
     float4 tex = SampleTex2DArray(gStaticsArrays[bucket], gSampler2xWrapWrap, uvw);
+#endif
     tex.rgb = physAlbedo(tex.rgb);   // PHYSICAL ALBEDO (skyamb.h)
 
 #if !GRASS_EARLY_Z

@@ -349,17 +349,49 @@ float4 PS_MAIN( VSOutput In )
     // The bend's STRENGTH is a producer-side slider now (aoBentStrength, live in the AO panel), not
     // the compile-time AO_BENT_INTENSITY this used to carry — that needed a host restart to retune,
     // since graphics shaders do not hot-reload.
+    // ⚠ THE BEND FEEDS THE SKY AMBIENT ONLY, NEVER DIRECT LIGHT (user 2026-11-16). A bent normal
+    // says where the OPEN SKY is; dotted with the SUN it can only turn the surface away from it, i.e.
+    // a second, cruder shadow on top of the shadow map — and on thin cutouts against the sky (tree
+    // canopies) the half-res AO's bent direction swings frame to frame, so the sun term FLICKERED
+    // (ibograzelandsregionflicker.ess; gone with half-res off or the tick off). N stays the real
+    // normal for the sun and the point lights; Nbent goes to skyAmbientPx when the tick is on.
+    float3 Nbent  = N;
+    bool   bentOn = false;
     if ((aoFlags & 2u) != 0u && aoValid) {
         float3 bn  = N * aoSample.a + aoSample.rgb;
         float  bl2 = dot(bn, bn);
         float3 bnn = (bl2 > 1e-8f) ? (bn * rsqrt(bl2)) : N;
         // Strength, blur and upscale can all over-rotate past the true bent direction; never let it
         // tip below the surface, which would light the back of the polygon.
-        N = (dot(bnn, N) > 0.0f) ? bnn : N;
+        Nbent  = (dot(bnn, N) > 0.0f) ? bnn : N;
+        bentOn = true;
     }
+    // bit13 (bentDirect): the bend also shades DIRECT light on solid surfaces — contacts read as one
+    // object. Never on cutouts (AlphaRef > 0), whose bend is the canopy flicker. Nd = the direct normal.
+    // ...but not at DEPTH EDGES (bits 14-17 = q, k = 1 + 0.25 q, 0 = off): a pixel whose neighbour 2 px
+    // away (one half-res AO block) is more than k times farther is a silhouette, where the half-res bend
+    // swings frame to frame (the trunk shimmer). Reverse-Z device depth ~ 1/distance, so the distance
+    // ratio is dev(centre)/dev(neighbour) and sky (0) is an edge by construction. Contacts and gaps
+    // between near surfaces keep the bend whole, at any occlusion.
+    float bentMaskW = 1.0f;
+    {
+        const uint bq = (aoFlags >> 14u) & 15u;
+        if (bentOn && bq != 0u) {
+            const float k  = 1.0f + 0.25f * float(bq);
+            const float dc = LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx, 0).r;
+            const float dn = min(min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(-2, 0), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2( 2, 0), 0).r),
+                                 min(LoadTex2D(gSceneLinDepth, NO_SAMPLER, max(srcPx + int2(0, -2), int2(0, 0)), 0).r,
+                                     LoadTex2D(gSceneLinDepth, NO_SAMPLER, srcPx + int2(0,  2), 0).r));
+            const float ratio = dc / max(dn, 1.0e-7f);
+            bentMaskW = 1.0f - smoothstep(k, 1.5f * k, ratio);
+        }
+    }
+    const float3 Nd = (bentOn && (aoFlags & 8192u) != 0u && In.AlphaRef <= 0.0f)
+                    ? normalize(lerp(N, Nbent, bentMaskW)) : N;
 
     // MW lighting: sun diffuse (to-sun = -sunDir) + scene ambient. FFE convention.
-    float  ndl = saturate(dot(N, -gFrameData.sunDir.xyz));
+    float  ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
     // pbr.hlsl's geom_vis: a light BEHIND the actual surface must not light a bump that happens to
     // tilt toward it. Soft over the last ~7 degrees so the terminator does not alias. PBR draws only.
     if (pbrOn) { ndl *= saturate(8.0f * dot(pbrNg, -gFrameData.sunDir.xyz) + 1.0f); }
@@ -388,8 +420,11 @@ float4 PS_MAIN( VSOutput In )
     // shift (up-facing cooler, undersides warmer) rather than a brightness one — the v1 dome fills
     // the lower hemisphere with fogColNear, which is usually brighter than the zenith. See
     // tasks/lighting.md SH1 before tuning.
+    // (2026-11-16: the bend now lands HERE when the tick is on — it is the only place it means what
+    // it measures. The double-count worry above is the A/B: tick off = the geometric normal, as before.)
     float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbientPx(pbrOn ? pbrNb : In.Normal, In.WorldPos, In.Position.xy);
+                                      : skyAmbientPx(bentOn ? Nbent : (pbrOn ? pbrNb : In.Normal),
+                                                     In.WorldPos, In.Position.xy);
     // (PBR draws take the height-derived normal here — a relief that only the sun can see flattens
     // the moment the surface is in shadow. It is the UNBENT one, so the bend's double-count argument
     // above still holds.)
@@ -555,7 +590,7 @@ float4 PS_MAIN( VSOutput In )
                     }
                 }
 
-                float  lambert = saturate(dot(N, toLight) * invDist);
+                float  lambert = saturate(dot(Nd, toLight) * invDist);
                 if (pbrOn) { lambert *= saturate(8.0f * dot(pbrNg, toLight) * invDist + 1.0f); }   // geom_vis
                 // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second
                 // light: the reflected flux is extra energy, and adding it would move the frame's
