@@ -162,7 +162,8 @@ STRUCT(BloomParams)
     //     in (immediately after `straight *= tone.x`). Two reasons it lands here rather than in the
     //     composite: the threshold above is then naturally in post-exposure units, and one multiply
     //     per quarter-res texel is cheaper than one per full-res pixel.
-    // zw = reserved.
+    // z = SOURCE IS FIREFLY-COMPRESSED (prefilter only): 1 when it reads pDof at MSAA, which carries
+    //     resolvefilter's c/(1+L); the prefilter applies resolve.frag's exact inverse first. w = reserved.
     DATA(float4, opts, None);
 };
 

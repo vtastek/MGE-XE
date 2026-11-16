@@ -23,8 +23,8 @@ STRUCT(VSInput)
 STRUCT(VSOutput)
 {
     DATA(float4, Position, SV_Position);
-    DATA(float3, WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0 this frame)
-    DATA(float2, RestXY,   TEXCOORD1);     // S: the UNDISPLACED camera-relative XY (field lookups)
+    DATA(CENTROID(float3), WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0 this frame); CENTROID: see water.frag
+    DATA(CENTROID(float2), RestXY,   TEXCOORD1);     // S: the UNDISPLACED camera-relative XY (field lookups)
 };
 
 // S — the local water sim (swsim.srt.h). gBatch.worlds[15], host-written rows:

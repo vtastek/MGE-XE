@@ -80,6 +80,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     int2  hi        = int2(gBloomParams.src.xy) - int2(1, 1);
     float invLuma   = gBloomParams.opts.x;
     float exposure  = gBloomParams.opts.y;
+    float srcPacked = gBloomParams.opts.z;
     float threshold = gBloomParams.filt.x;
     float knee      = gBloomParams.filt.y;
 
@@ -166,6 +167,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // A negative radiance is meaningless and the resolve floors it too; do it before the
                 // luma so a ringing sample cannot invent a negative Karis weight.
                 smp = max(smp, float4(0.0f, 0.0f, 0.0f, 0.0f));
+
+                // ⚠ THE DoF SOURCE ARRIVES FIREFLY-COMPRESSED. At MSAA the DoF reads pResolveFiltered,
+                // which resolvefilter.comp leaves in the c/(1+L) domain; resolve.frag inverts it at the
+                // very end, so the frame is right, but bloom read it as radiance: the sun disc (L ~380)
+                // came in at ~1 and the sky at ~0.8, so bloom had no sun to spread and its lerp pulled
+                // the whole frame DOWN (waterline save: no halo, -10% sky with bloom on vs off). The
+                // exact inverse resolve.frag uses, same weights, same 0.999 cap. opts.z = 1 only then.
+                if (srcPacked > 0.5f)
+                {
+                    float Lc = dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
+                    if (Lc > 0.999f) { smp.rgb *= 0.999f / Lc; Lc = 0.999f; }
+                    smp.rgb *= 1.0f / (1.0f - Lc);
+                }
 
                 // ── RADIOMETRIC, rgb only ──
                 float3 rgb  = smp.rgb * exposure;

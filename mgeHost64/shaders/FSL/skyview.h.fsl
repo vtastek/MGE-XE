@@ -68,7 +68,10 @@ STRUCT(SkyViewData)
     // x = 1 while the pass is armed (exterior, model cooked), 0 otherwise. A hard gate rather than a
     //     zero radiance, so "the sky is legitimately black" and "nothing was published" stay
     //     distinguishable in a capture.
-    // yzw spare.
+    // y = the PHYSICAL SUN's visibility (skyhw.frag; knob skySunPhysical): MW's material alpha for the
+    //     sun, 0 = no disc (off, not found, or a GI capture). sunDisc.xyz is then that disc's radiance.
+    // z = sin(that disc's angular radius) (knob skySunRadiusDeg).
+    // w spare.
     DATA(float4, params, None);
     // ─── P2b: THE SUN DISC, AS RADIANCE ───────────────────────────────────────────────────────────
     // xyz = L_sunDisc, the disc's PEAK radiance in SCENE units, per channel: E_normal / Omega_sprite,

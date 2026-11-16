@@ -133,6 +133,34 @@ float4 PS_MAIN(VSOutput In)
     // S3.5b: the haze in front of it (skyradiance.h.fsl). skyHaze 0 = untouched.
     L = atmosSkyHazed(dir, L);
 
+    // --- THE PHYSICAL SUN (knob skySunPhysical; host forgerender.cpp g_skySunPhysical) ----------------
+    // A disc at MW's size (params.z = sin(radius), knob skySunRadiusDeg) replaces MW's ~30 deg glare sprite — whose skirt lived on the sky
+    // only, so every surface in front of the horizon cut it off and the eye drew a line along the whole
+    // horizon. The glow is now the medium's (already in L, and in what the fog saturates to) plus bloom.
+    // sunDisc.xyz = E_normal / Omega_disc in scene units, per channel (it reddens with the beam's
+    // transmittance); params.y = MW's own visibility for the sun (weather fade), 0 = no disc.
+    // Limb darkening I(mu) = 1 - u(1 - mu), u = 0.6 (visible band): its disc mean is 1 - u/3, so the
+    // centre is lifted by 1/(1 - u/3) and the integral stays E_normal. The haze extinguishes it like
+    // anything behind the haze. Above the eye's horizontal only: below it is the sea's. AA by the
+    // pixel footprint of the angular radius (fwidth), so the edge is one pixel wide at any resolution.
+    {
+        const float sunVis = gSkyView.params.y;
+        const float cosT  = dot(dir, gSkyView.sunDirW.xyz);
+        const float kSinR = max(gSkyView.params.z, 1.0e-4f);           // sin(disc radius)
+        // t and its footprint OUTSIDE the branch: derivatives are undefined in divergent flow.
+        const float t     = sqrt(max(1.0f - cosT * cosT, 0.0f)) / kSinR; // 1 = the limb
+        const float fw    = max(fwidth(t), 1.0e-3f);
+        if (sunVis > 0.0f && dir.z > 0.0f && cosT > 0.0f && t < 1.5f)
+        {
+            const float cov   = saturate((1.0f - t) / fw + 0.5f);
+            const float mu    = sqrt(max(1.0f - min(t * t, 1.0f), 0.0f));
+            const float limb  = (1.0f - 0.6f * (1.0f - mu)) * (1.0f / 0.8f);
+            float3 Ls = gSkyView.sunDisc.xyz * (sunVis * limb);
+            if (atmosHazeOn() > 0.0f) { Ls *= atmosHazeT(dir); }
+            L += clampSceneTerm(Ls) * cov;
+        }
+    }
+
     // --- S3.6: DEFAULT SEABED where the land is missing --------------------------------------------
     // User: "we should add the missing land as default seabed anyhow." The sea runs to the true horizon
     // now (infinite far plane), and the water is a BLENDED surface: what lies behind it arrives as the

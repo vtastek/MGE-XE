@@ -1145,7 +1145,19 @@ namespace {
     // 1 = MW's own reach (the S3.4 calibration). Above 1 the air is thinner than MW's curtain: the sea
     // (drawn to the true horizon since the far plane went to infinity) shows past the land's end, and
     // the land's own cut at the draw distance starts to show — S3.6 stage C's fade covers that.
-    float g_apVis = 1.0f;
+    // 16 = the clamp's maximum, since 2026-11-16 ("just max visibility"): the sky dome hides the land's
+    // end, so the air is free to be as clear as the medium; per-weather haze comes back as its own sim.
+    float g_apVis = 16.0f;
+    // THE SKY DOME (user 2026-11-16: "give sky a virtual position and fade it instead with depth. so sky
+    // looks hazeless appear in front" / "make sense to be inside a hemisphere"). The world sits inside a
+    // sky hemisphere at the LAND'S END: everything (land, statics, sea) melts into the drawn sky in its
+    // own direction as it nears that radius, so the cut at the draw distance never shows and the haze no
+    // longer has to hide it — the air can go as thin as the look wants (apVis up, skyHaze down).
+    // apDome = the radius as a multiple of the land's end (DrawDist x 8192 u); 0 = off. apDomeStart = where
+    // the fade begins, as a fraction of that radius. The sun's glint on the sea passes the dome: the disc
+    // is drawn ON the dome, so its reflection is not hidden by it either (water.frag).
+    float g_apDome      = 1.0f;
+    float g_apDomeStart = 0.6f;
     // The live weather row's sea-level green extinction (1/m), written by atmosDispatch's packing; 0 until
     // the chain has packed once (apCalibrate then falls back to the Clear row).
     float g_apBetaLiveG = 0.0f;
@@ -8557,6 +8569,7 @@ namespace {
         float  cloudAP, cloudApMinM;    // S3.5d: cloud aerial-perspective share, deck min height (m)  // S3.5c: MW's fog hue (linear, luma 1) and its share
         double cloudOverZenith;     // reported: the ratio the anchor implies, = albedo / q
         bool   sunDiscFound;        // a SUN-class item with an uploaded mesh was in this frame's list
+        float  sunDiscVis;          // that item's MW material alpha (weather/night fade), 0..1
         bool   active;              // exterior, armed, model cooked and non-degenerate
     };
     SkyPhysical g_skyPhys = {};
@@ -8730,6 +8743,25 @@ namespace {
     // ([[project_forge_wc_read_trap]]): reading one back to "only update what changed" would cost
     // more than writing all 64 floats, and a partially-written struct is how a stale coefficient
     // outlives the frame that cooked it.
+    // THE PHYSICAL SUN (user 2026-11-16: "no need to replicate MW sun, it is an orb, nothing special.
+    // we can just replace it with a physical sun"). MW's tx_sun_05 is a glare SPRITE ~35 deg across,
+    // painted on the sky only: the sea and fogged land never carried its skirt, so it was cut dead at
+    // the horizon (2.41 -> 1.94 in one row under the sun, ibovivecwaterlinefogline.ess) and the eye
+    // completed that seam into a line along the whole horizon. On: skyhw.frag draws the real 0.53 deg
+    // disc at E_normal / Omega_sun, limb-darkened, under the haze; the glow comes from bloom and the
+    // medium, which the fog already saturates to, so nothing is left with an edge. MW's visibility
+    // (the sprite's material alpha) still gates it. The sprite is skipped like the dome. Off = the sprite.
+    bool g_skySunPhysical = true;
+    // ...AT MW's SIZE (user: "disc size can match MW"). MW's sprite core, measured off the 112/118
+    // dumps (sprite on vs off): flat to ~1.9 deg, half at ~2.7 deg radius — about ten real suns. A
+    // fixed radius rather than the sprite's live one: MW rescales the billboard with its glare state
+    // every frame (Omega 0.20-0.36 sr), and a disc that followed it would pulse. The energy stays
+    // E_normal: a bigger disc is dimmer per steradian, by (R / 0.2665 deg)^2.
+    float g_skySunRadiusDeg = 2.5f;
+    float skySunOmega() {
+        const float r = std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f;
+        return 2.0f * 3.14159265f * (1.0f - std::cos(r));
+    }
     void publishSkyView(int view, const float* invVP)
     {
         if (view < 0 || view > 2) { return; }
@@ -8765,7 +8797,11 @@ namespace {
         // the radius has to ride here or the deparameterisation reads the wrong row of the LUT.
         v[23] = g_skyPhys.cameraRadiusM;
         v[24] = g_skyPhys.active ? 1.0f : 0.0f;
-        v[25] = 0.0f; v[26] = 0.0f; v[27] = 0.0f;   // params.yzw spare (S3.4 moved the haze to gShadowParams)
+        // params.y: the PHYSICAL SUN's visibility (skyhw.frag), 0 = no disc. sunDisc.xyz is then that
+        // disc's mean radiance (sunDiscMeasure takes Omega_sun instead of the sprite's).
+        v[25] = (g_skySunPhysical && g_skyPhys.active && g_skyPhys.sunDiscFound) ? g_skyPhys.sunDiscVis : 0.0f;
+        v[26] = std::sin(std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f);   // params.z: sin(disc radius)
+        v[27] = 0.0f;                                // params.w spare
         // P2b — the two sky ELEMENTS whose radiance the model sets rather than MW (skyview.h.fsl).
         // Identical in both views, like the coefficients: a moon's radiance does not depend on which
         // camera is looking at it. They ride here anyway, for the reason the coefficients do — the
@@ -24927,7 +24963,10 @@ namespace {
     // texture is the expected exposure"), hue from the medium's horizon. Below the eye plane = the
     // horizon's value, so the band between the eye plane and the world's edge (which widens as the
     // camera climbs) is never brighter than the clouds. skyHaze 0 = the pre-haze image, bit for bit.
-    float g_skyHaze      = 0.15f;    // tauZ: vertical optical depth from the ground (0 = off), x g_skyHazeW
+    // OFF BY DEFAULT since 2026-11-16 (user: "get rid of the haze, just max visibility ... start with the
+    // clearest weather and blue ozone. haze is a subsim like originally planned"). The sky dome now hides
+    // the land's end, so the haze no longer has a job there; it returns as its own per-weather sim.
+    float g_skyHaze      = 0.0f;     // tauZ: vertical optical depth from the ground (0 = off), x g_skyHazeW
     float g_skyHazeH     = 1200.0f;  // scale height, metres of the medium
     float g_skyHazeM     = 25.0f;    // horizon air mass
     // ...PER WEATHER, x tauZ, blended across MW's transition. *"haze is not for clear and cloudy weathers
@@ -27516,13 +27555,16 @@ namespace {
             { "apScale",            &g_apScale            },   // S3.2: medium m per MW m, 0 = calibrated
             { "apAltScale",         &g_apAltScale         },   // S3.4: altitude scale, 1 = real, 0 = = apScale
             { "apDistPow",          &g_apDistPow          },   // S3.4: optical depth ~ (d/D)^p, 1 = physical
-            { "apVis",              &g_apVis              },   // S3.6: air 2% at apVis x MW fog end
+            { "apVis",              &g_apVis              },
+            { "apDome",             &g_apDome             },
+            { "apDomeStart",        &g_apDomeStart        },   // S3.6: air 2% at apVis x MW fog end
             { "fogModel",           &g_fogModel           },   // S3.4: 1 = aerial perspective, 0 = MW curtain
             { "atmosMiePhase",      &g_atmosMiePhase      },
             { "atmosOzoneMul",      &g_atmosOzoneMul      },
             { "atmosMs",            &g_atmosMs            },
             { "atmosDeckDown",      &g_atmosDeckDown      },
             { "skyCloudAlbedo",     &g_skyCloudAlbedo     },
+            { "skySunRadiusDeg",    &g_skySunRadiusDeg    },   // the physical sun disc's angular radius (deg)
             { "skyHaze",            &g_skyHaze            },   // S3.5b: tau at the zenith, 0 = off
             { "skyHazeH",           &g_skyHazeH           },
             { "skyHazeM",           &g_skyHazeM           },
@@ -28434,6 +28476,7 @@ namespace {
             { "aoHalfRes",          &g_aoHalfRes          },
             { "aoHalfAuto",         &g_aoHalfAuto         },
             { "aoUpNearDepth",      &g_aoUpNearDepth      },
+            { "skySunPhysical",     &g_skySunPhysical     },   // skyhw draws a physical sun disc; off = MW's sprite
             { "aoEnable",           &g_aoEnable           },
             // aoEnable=0 alone still runs the AO dispatch: the bent normal consumes it (~1 ms).
             { "bentNormalEnable",   &g_bentNormalEnable   },
@@ -30879,6 +30922,22 @@ namespace {
           // so. Check `sunDisc omega=` on the heartbeat before reaching for this.
           t.sliderF("Sky: SUN DISC gain (1.0 = E_normal / Omega_sprite, i.e. the physics)",
                     &g_sunDiscGain, 0.0f, 4.0f, 0.05f, "%.2f");
+          t.checkbox("Sky: PHYSICAL SUN (a disc in the sky pass; off = MW's glare sprite)",
+                     &g_skySunPhysical);
+          t.sliderF("  ...its radius, deg (MW's core ~2.5; the real sun 0.27; same energy either way)",
+                    &g_skySunRadiusDeg, 0.25f, 6.0f, 0.05f, "%.2f");
+          // The air's thickness (S3.6 apVis / S3.4 apDistPow), here because it decides how far the sun's
+          // glint on the sea reaches (user 2026-11-16: "haze still too thick, covers specular").
+          t.sliderF("Air: VISIBILITY x MW fog end (air 2% there; 1 = MW's reach, higher = thinner haze)",
+                    &g_apVis, 0.25f, 16.0f, 0.05f, "%.2f");
+          t.sliderF("  ...distance power p (higher = clearer near, same 2% at the visibility)",
+                    &g_apDistPow, 0.25f, 4.0f, 0.05f, "%.2f");
+          t.sliderF("Air: AEROSOL x (Mie; lower = Rayleigh-blue air + deeper sky, higher = white haze)",
+                    &g_atmosMieMul, 0.0f, 3.0f, 0.01f, "%.2f");
+          t.sliderF("Sky DOME radius x land's end (everything melts into the sky there; 0 = off)",
+                    &g_apDome, 0.0f, 4.0f, 0.05f, "%.2f");
+          t.sliderF("  ...fade starts at (fraction of the radius)",
+                    &g_apDomeStart, 0.0f, 0.99f, 0.01f, "%.2f");
           // ⚠ 0 IS THE BRIGHT-SQUARE SETTING, and it is here to be SEEN once. tx_sun_05 is an
           // already-exposed glare sprite whose whole shape lives in ALPHA (99.4% of its RGB is
           // clipped white — tools/sun-sprite-census.py), so a uniform gain re-expands core and skirt
@@ -38642,6 +38701,7 @@ void destroyHostWindow(Renderer* R);
     void sunDiscMeasure(const void* skyBlob, unsigned skyCount, unsigned skyBytes)
     {
         g_skyPhys.sunDiscFound   = false;
+        g_skyPhys.sunDiscVis     = 0.0f;
         g_skyPhys.sunDiscOmega   = 0.0f;
         g_skyPhys.sunDiscHalfDeg = 0.0f;
         g_skyPhys.sunDiscExpand  = std::max(0.0f, g_sunDiscExpand);
@@ -38688,11 +38748,16 @@ void destroyHostWindow(Renderer* R);
             if (!(omega > 1.0e-12f)) { continue; }
 
             const float gain = std::max(0.0f, g_sunDiscGain) * std::max(0.0f, g_skyHwStrength);
+            // The physical disc spreads the same E_normal over the REAL sun's solid angle (0.53 deg
+            // across: 2 pi (1 - cos 0.2665 deg) = 6.80e-5 sr). The sprite's Omega is still measured
+            // and printed below — it is a finding about MW's art either way.
+            const float omegaL = g_skySunPhysical ? skySunOmega() : omega;
             for (int c = 0; c < 3; ++c) {
                 // sunScene IS E_normal/pi (the `lit = amb + sun*ndl` identity), so E_normal is
                 // pi times it. Per channel, so the disc reddens with the transmittance.
-                g_skyPhys.sunDiscL[c] = gain * g_skyPhys.sunScene[c] * (float)SceneCal::kPi / omega;
+                g_skyPhys.sunDiscL[c] = gain * g_skyPhys.sunScene[c] * (float)SceneCal::kPi / omegaL;
             }
+            g_skyPhys.sunDiscVis = std::max(0.0f, std::min(it.matAlpha, 1.0f));
             g_skyPhys.sunDiscOmega   = omega;
             g_skyPhys.sunDiscHalfDeg = theta * 180.0f / (float)SceneCal::kPi;
             g_skyPhys.sunDiscFound   = true;
@@ -50167,6 +50232,14 @@ void destroyHostWindow(Renderer* R);
                     for (int k = 0; k < 16; ++k) { reflInvVP[k] = (k % 5 == 0) ? 1.0f : 0.0f; }
                 }
                 publishSkyView(MV.skyView, reflInvVP);
+                // NO SUN DISC IN ANY MIRROR-PASS SKY. A probe-GI capture: a 1e5-scene disc in a 6-face
+                // capture is a firefly in every probe. The WATER mirror (user 2026-11-16: "both specular
+                // and sun in reflection, sun should go" / "sea probably never gets that calm"): the
+                // analytic sun specular IS the disc's reflection, spread by the waves' roughness into a
+                // glitter path; a sharp mirrored disc on top of it counted the sun twice, as a flat sea.
+                if (g_live.pSkyViewCbv[MV.skyView] && fbr(g_live.pSkyViewCbv[MV.skyView])) {
+                    ((float*)fbw(g_live.pSkyViewCbv[MV.skyView]))[25] = 0.0f;
+                }
             }
 
             // Into the pass: pReflectColor SHADER_RESOURCE -> RENDER_TARGET, and (W4c) pReflectDepth
@@ -50299,6 +50372,7 @@ void destroyHostWindow(Renderer* R);
                 for (uint32_t k = 0; k < nSkyR; ++k) {
                     const IPC::SkyDrawWire& it = skyItemsR[k];
                     if (drawReflSkyHw && it.skyClass == IPC::kSkyClassDome) { continue; }
+                    if (drawReflSkyHw && g_skySunPhysical && it.skyClass == IPC::kSkyClassSun) { continue; }   // skyhw draws the disc
                     // NO SUN in a probe capture: the relight adds the sun as direct light, and the disc
                     // (physically radiant) averaged into an 11-degree G-buffer texel next to the 5-degree
                     // exclusion cone made the probes' sky 2.3-2.6x the oracle's at dusk (2026-10-14).
@@ -50752,6 +50826,7 @@ void destroyHostWindow(Renderer* R);
                 // The ONE shape the Hosek-Wilkie field replaces. Skipped only while that field is
                 // actually drawn — with the physical sky off, MW's dome is the sky again.
                 if (drawSkyHw && it.skyClass == IPC::kSkyClassDome) { continue; }
+                if (drawSkyHw && g_skySunPhysical && it.skyClass == IPC::kSkyClassSun) { continue; }   // skyhw draws the disc
                 const uint32_t cls = skyElemPhys ? it.skyClass : (uint32_t)IPC::kSkyClassOther;
                 const uint32_t slot = it.slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid) {
@@ -55685,6 +55760,11 @@ void destroyHostWindow(Renderer* R);
             // strength becomes a function of the servo. Two receivers, ONE source — the house rule
             // opts.y and tone.y already follow for the same reason.
             const float bloomE = (g_live.sceneReferred && g_expEnable) ? (float)g_exposure : 1.0f;
+            // The DoF-source prefilter reads pDof, which at MSAA was filtered from pResolveFiltered and so
+            // is still in the firefly guard's c/(1+L) domain (only resolve.frag inverts it). opts.z = 1
+            // has the prefilter invert it; pSceneColor is raw. Same condition as bloomFromDof below.
+            const float srcPacked = (dofRan && g_live.bloomDofReady && g_live.sampleCount > 1
+                                     && g_resolveInvLuma) ? 1.0f : 0.0f;
 
             // Level m's extent within the DELIVERED rect. Not the allocation, and not GetDimensions
             // (which returns the allocation) — see bloomLevelDim. The allocation bound still applies:
@@ -55703,7 +55783,7 @@ void destroyHostWindow(Renderer* R);
                 p[11] = std::min(std::max(g_bloomPsf, 0.05f), 0.95f);   // PSF exponent; 0.5 = theta^-3
                 p[12] = g_bloomInvLuma ? 1.0f : 0.0f;
                 p[13] = bloomE;
-                p[14] = 0.0f; p[15] = 0.0f;
+                p[14] = srcPacked; p[15] = 0.0f;   // opts.z: source is resolvefilter's c/(1+L) (bloomprefilter)
             };
             // [0] THE PREFILTER, and this one line is where the two rects meet: it reads the full
             // RASTER rect (the raw scene) and writes a mip 0 sized from the DELIVERED rect. The
@@ -71285,11 +71365,13 @@ namespace ForgeRender {
             mp[kApFogFloat + 0] = (on && g_fogModel >= 0.5f) ? 1.0f : 0.0f;
             mp[kApFogFloat + 1] = cal.D;
             mp[kApFogFloat + 2] = cal.V;
-            mp[kApFogFloat + 3] = 0.0f;
+            // apFog0.w = the sky dome's radius in MW units (0 = off), apFog1.w = its fade start (fraction).
+            const float drawCells = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f);
+            mp[kApFogFloat + 3] = std::max(0.0f, std::min(g_apDome, 16.0f)) * drawCells * 8192.0f;
             mp[kApFogFloat + 4] = (float)kApFroxW;
             mp[kApFogFloat + 5] = (float)kApFroxH;
             mp[kApFogFloat + 6] = (float)kApSlices;
-            mp[kApFogFloat + 7] = 0.0f;
+            mp[kApFogFloat + 7] = std::max(0.0f, std::min(g_apDomeStart, 0.99f));
         };
         if (!g_live.atmosApReady || g_apOn < 0.5f || !rzViewProj
             || !g_live.atmosReady || !g_dlExterior || !g_skyHw || !g_atmosPkValid) {

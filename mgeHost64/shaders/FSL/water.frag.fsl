@@ -271,11 +271,17 @@ float fresnelDielectricRough(float cosI, float alpha, float eta)
 #define SampleGradArray(N, S, C, DX, DY) N.SampleGrad(S, C, DX, DY)
 #define SampleLvlArray(N, S, C, L)       N.SampleLevel(S, C, L)
 
+// ⚠ CENTROID, BOTH LANES (and in water.vert, byte for byte). The outer ring runs to 134M u, so its far
+// edge sits a fraction of a pixel under the vanishing line, and the edge pixel row is covered by only
+// some of its MSAA samples. Shaded at the pixel CENTRE, which lies ABOVE the vanishing line, the
+// perspective-correct interpolation extrapolated past w = 0: the position came out mirrored behind the
+// eye, the fog's phase saw the wrong azimuth, and the row drew a one-pixel line along the whole horizon,
+// lighter on the anti-sun side and darker toward the sun (ibowildernessbothlines.ess, +37% / -15%).
 STRUCT(VSOutput)
 {
     DATA(float4, Position, SV_Position);
-    DATA(float3, WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0)
-    DATA(float2, RestXY,   TEXCOORD1);     // S: undisplaced camera-relative XY (water.vert)
+    DATA(CENTROID(float3), WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0)
+    DATA(CENTROID(float2), RestXY,   TEXCOORD1);     // S: undisplaced camera-relative XY (water.vert)
 };
 
 // Reconstruct camera-relative world position from a screen UV + reverse-Z device depth, exactly as
@@ -2745,7 +2751,8 @@ float4 PS_MAIN( VSOutput In )
     // line above gives, so removing it needs no counterpart.
     // Clamped BEFORE the sum (scenemax.h.fsl): the calm-water core is the renderer's largest generated
     // value, and it scales with the sun's R.
-    if (!noReflect) { result += tonemapInPass(clampSceneTerm(spec)); }
+    float3 glintOwn = f3(0.0f);   // the glint's share of result, followed to the fog composite (sky dome)
+    if (!noReflect) { glintOwn = tonemapInPass(clampSceneTerm(spec)); result += glintOwn; }
 
     // --- water cut feature (vtastek) ---
     // W28: `wcut` and `wcutdark` are computed near the top of the shader now, because the cut also
@@ -2780,6 +2787,7 @@ float4 PS_MAIN( VSOutput In )
 	// lerp(result, refracted, shorefactor): the shore hands the pixel to what is behind it, so this is
 	// the second place weight crosses from `result` to `kDst`.
     result = result * (1.0f - shorefactor);
+    glintOwn *= wcut * wcutDim * (1.0f - shorefactor);   // the far-field scales it took above (foam is near-only)
     kDst   = kDst   * (1.0f - shorefactor) + shorefactor;
 
     // ─── FOAM (water bodies step 3; scene-walk-v2's FAR layer, ported) ───────────────────────────
@@ -2998,8 +3006,12 @@ float4 PS_MAIN( VSOutput In )
 	// Expanded: result*T + L*(1-kDst) + kDst*(seabed*T + L) = (result + kDst*seabed)*T + L.
 	if (!noFogMelt && apFogActive()) {
 	    float3 apT, apL;
-	    apSample(In.WorldPos, length(In.WorldPos), apT, apL);
-	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst);
+	    apSampleAir(In.WorldPos, length(In.WorldPos), apT, apL);
+	    // THE GLINT PASSES THE SKY DOME: the disc is drawn ON the dome, so its reflection is not hidden
+	    // by it either — only the air in front of it dims it (user: "specular should reach horizon").
+	    const float3 apTair = apT;
+	    apDome(In.WorldPos, apT, apL);
+	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst) + glintOwn * (apTair - apT);
 	} else if (!noFogMelt) {
 	    float E = fogExtinction(fog, 1.0f);
 	    result *= E;

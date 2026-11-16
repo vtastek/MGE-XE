@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1030 "FSL/shaders.list"
+#line 1041 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
@@ -989,15 +989,15 @@ STRUCT(BloomParams)
     float4 dst;
 #line 143 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 filt;
-#line 166 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
+#line 167 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 opts;
-#line 167
+#line 168
 };
 
         CBUFFER(BloomParams) gBloomParams :  register(b0,space0);
 
         Tex2DMS(float4, 4 ) gBloomSceneTex :  register(t1,space0);
-#line 182 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
+#line 183 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
         RTex2D(float4) gBloomSrc :  register(u2,space0);
         RWTex2D(float4) gBloomDst :  register(u3,space0);
 #line 39 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
@@ -1045,9 +1045,10 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     int2 hi = int2(gBloomParams.src.xy) - int2(1, 1);
     float invLuma = gBloomParams.opts.x;
     float exposure = gBloomParams.opts.y;
+    float srcPacked = gBloomParams.opts.z;
     float threshold = gBloomParams.filt.x;
     float knee = gBloomParams.filt.y;
-#line 134 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
+#line 135 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
     float2 srcN = gBloomParams.src.xy;
     float2 ratio = srcN / max(float2(dstN), float2(1.0f, 1.0f));
     float2 lo = float2(p) * ratio;
@@ -1077,8 +1078,21 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             {
 
                 float4 smp = LoadTex2DMS(gBloomSceneTex, NO_SAMPLER, q, s);
-#line 168 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
+#line 169 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
                 smp = max(smp, float4(0.0f, 0.0f, 0.0f, 0.0f));
+
+
+
+
+
+
+
+                if (srcPacked > 0.5f)
+                {
+                    float Lc = dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
+                    if (Lc > 0.999f) { smp.rgb *= 0.999f / Lc; Lc = 0.999f; }
+                    smp.rgb *= 1.0f / (1.0f - Lc);
+                }
 
 
                 float3 rgb = smp.rgb * exposure;
@@ -1100,10 +1114,10 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     }
 
     float4 outv = sum / max(wsum, 1.0e-5f);
-#line 202 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
+#line 216 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
     outv.rgb = min(outv.rgb, float3(60000.0f, 60000.0f, 60000.0f));
 
     Write2D(gBloomDst, p, outv);
     return;
 }
-#line 1031 "FSL/shaders.list"
+#line 1042 "FSL/shaders.list"

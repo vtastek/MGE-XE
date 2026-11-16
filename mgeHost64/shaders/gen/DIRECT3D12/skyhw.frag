@@ -1408,12 +1408,15 @@ STRUCT(SkyViewData)
 
 
 
+
+
+
     float4 params;
-#line 87 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
     float4 sunDisc;
-#line 115 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+#line 118 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
     float4 elemRadiance;
-#line 116
+#line 119
 };
 #line 28 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 35 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3424,7 +3427,7 @@ float2 apAtlasUv(float2 uv, float k, float row0)
 
 
 
-void apSample(float3 worldPosRel, float airLen, out(float3) T, out(float3) L)
+void apSampleAir(float3 worldPosRel, float airLen, out(float3) T, out(float3) L)
 {
     const float4 clip = mul(gFrameData.viewProj, float4(worldPosRel, 1.0f));
     const float2 ndc = clip.xy / max(clip.w, 1.0e-6f);
@@ -3460,6 +3463,40 @@ float3 apSampleFar(float3 worldPosRel)
     const float N = gShadowParams.apFog1.z;
     return SampleLvlTex2D(gAtmosAerial, gSamplerBilinearClamp, apAtlasUv(uv, N - 1.0f, 0.0f), 0).rgb
          * gFrameData.skyZenith.x;
+}
+
+
+
+
+
+
+
+float apDomeFade(float3 worldPosRel)
+{
+    const float R = gShadowParams.apFog0.w;
+    if (!(R > 0.0f)) { return 0.0f; }
+    const float3 ray = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+    return smoothstep(R * gShadowParams.apFog1.w, R, length(ray));
+}
+
+void apDome(float3 worldPosRel, inout(float3) T, inout(float3) L)
+{
+    const float w = apDomeFade(worldPosRel);
+    if (w > 0.0f)
+    {
+
+
+        L = lerp(L, apSampleFar(worldPosRel), w);
+        T = T * (1.0f - w);
+    }
+}
+
+
+
+void apSample(float3 worldPosRel, float airLen, out(float3) T, out(float3) L)
+{
+    apSampleAir(worldPosRel, airLen, T, L);
+    apDome(worldPosRel, T, L);
 }
 
 
@@ -3679,7 +3716,25 @@ float4 PS_MAIN(VSOutput In): SV_TARGET
     float3 L = Lnative * gSkyView.radiance.w;
 
     L = atmosSkyHazed(dir, L);
-#line 147 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"
+#line 146 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"
+    {
+        const float sunVis = gSkyView.params.y;
+        const float cosT = dot(dir, gSkyView.sunDirW.xyz);
+        const float kSinR = max(gSkyView.params.z, 1.0e-4f);
+
+        const float t = sqrt(max(1.0f - cosT * cosT, 0.0f)) / kSinR;
+        const float fw = max(fwidth(t), 1.0e-3f);
+        if (sunVis > 0.0f && dir.z > 0.0f && cosT > 0.0f && t < 1.5f)
+        {
+            const float cov = saturate((1.0f - t) / fw + 0.5f);
+            const float mu = sqrt(max(1.0f - min(t * t, 1.0f), 0.0f));
+            const float limb = (1.0f - 0.6f * (1.0f - mu)) * (1.0f / 0.8f);
+            float3 Ls = gSkyView.sunDisc.xyz * (sunVis * limb);
+            if (atmosHazeOn() > 0.0f) { Ls *= atmosHazeT(dir); }
+            L += clampSceneTerm(Ls) * cov;
+        }
+    }
+#line 175 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"
     if (dir.z < 0.0f && !waterFogCameraSubmerged() && apFogActive())
     {
         const float bedRel = -2048.0f - gFrameData.lodEye.z;
