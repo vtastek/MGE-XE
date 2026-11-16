@@ -53,7 +53,10 @@ namespace ForgeRender {
     // RT before handoff; if the device can't support the count the host logs and uses 1.
     // anisoLevel is MGE's Configuration.AnisoLevel (0 = off/linear, else max anisotropy);
     // it parameterises the texture sampler built in the Phase 2 texturing path.
-    bool init(unsigned width, unsigned height, unsigned sampleCount, unsigned anisoLevel);
+    // upscaleMode is MGE.ini's Upscaler (kUpscaleMode*, 0 = Off). Non-zero sets the startup DLSS
+    // mode and asks for the NGX backend; 0 leaves the dev knobs / saved panel as they are.
+    bool init(unsigned width, unsigned height, unsigned sampleCount, unsigned anisoLevel,
+              unsigned upscaleMode = 0);
 
     // Live render-scale (supersampling): set the CURRENT internal render resolution for the
     // next renderScene, clamped to the allocation size passed at init() (ceiling scale x

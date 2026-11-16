@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1233 "FSL/shaders.list"
+#line 1240 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcoc.comp.fsl"
 #line 10 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcoc.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dof.srt.h"
@@ -1106,12 +1106,40 @@ float2 dofKernelTap(float i, float R, float2 ab)
 
 
 
+
+
+
+
+
+
+#define srt_g_dofTapF g_dofTapF
+#line 79
+groupshared float4 g_dofTapF[ 64 ];
+
+void dofTapTableFill(uint li, int n, float Rk)
+{
+
+    if (int(li) <= n && li <  64 )
+    {
+        g_dofTapF[li] = float4(dofKernelTap(float(li), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(li), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+    }
+}
+
+float4 dofTapAt(int i, int n, float Rk)
+{
+    if (n <  64 )
+    {
+        return g_dofTapF[abs(i)];
+    }
+    return float4(dofKernelTap(float(i), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(i), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+}
+
 float dofCoverage(float cs, float cp, float d)
 {
     float eff = (cs > cp) ? min(abs(cs), abs(cp)) : abs(cs);
     return saturate(eff - d + 0.5f);
 }
-#line 97 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
+#line 123 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
 float dofNearMask(float c)
 {
     return saturate(-c - 0.5f);
@@ -1141,6 +1169,13 @@ float dofMainCoverage(float cs, float cp, float d)
 #define srt_g_dofTileMax g_dofTileMax
 #line 13
 groupshared float2 g_dofTileMax[256];
+
+
+
+
+#define srt_g_dofCocHalo g_dofCocHalo
+#line 18
+groupshared float g_dofCocHalo[324];
 
 
 float dofCocAt(int2 p, float2 delivered, float2 depthRect)
@@ -1181,10 +1216,19 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
     int2 deliverN = int2(delivered);
     bool inside = (p.x < deliverN.x) && (p.y < deliverN.y);
 
+    int2 origin = int2(GroupID.xy) *  16  - int2(1, 1);
+    for (uint h = li; h < 324u; h += 256u)
+    {
+        int2 q = clamp(origin + int2(int(h % 18u), int(h / 18u)), int2(0, 0), deliverN - int2(1, 1));
+        g_dofCocHalo[h] = dofCocAt(q, delivered, depthRect);
+    }
+    GroupMemoryBarrier();
+
     float c = 0.0f;
     if (inside)
     {
-        c = dofCocAt(p, delivered, depthRect);
+        int2 hc = int2(GroupThreadID.xy) + int2(1, 1);
+        c = g_dofCocHalo[hc.y * 18 + hc.x];
 
 
 
@@ -1192,8 +1236,8 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
         for (int k = 0; k < 4; ++k)
         {
             int2 o = (k == 0) ? int2(-1, 0) : (k == 1) ? int2(1, 0) : (k == 2) ? int2(0, -1) : int2(0, 1);
-            int2 n = clamp(p + o, int2(0, 0), deliverN - int2(1, 1));
-            float cn = dofCocAt(n, delivered, depthRect);
+            int2 hn = hc + o;
+            float cn = g_dofCocHalo[hn.y * 18 + hn.x];
             if (cn < c && dofNearMask(cn) > 0.0f)
             {
                 c = cn;
@@ -1216,4 +1260,4 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
         Write2D(gDofTile, int2(GroupID.xy), g_dofTileMax[0]);
     }
 }
-#line 1234 "FSL/shaders.list"
+#line 1241 "FSL/shaders.list"

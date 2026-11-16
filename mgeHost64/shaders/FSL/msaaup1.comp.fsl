@@ -1,0 +1,160 @@
+// mgeHost64 — MSAA 2x UPSAMPLE, SINGLE FRAME (the default). Read msaaup.comp.fsl first: the sample
+// pattern, the cell model, the firefly-space contract and the modes are all explained there.
+//
+// This is the original register-only reconstruction (0.69 ms at 4K with the wide tent). The
+// general-cell version in msaaup.comp.fsl serves the 2-FRAME option, whose extra known cells need an
+// LDS search; measured 2026-11-15 it cost 1.6 ms, and against native 4K MSAA truth the second frame's
+// samples moved the edge error by ~1% (the residual is 1080p shading, not coverage). So the default
+// keeps this path and the 2-frame pass is the opt-in (knob msaaUp2Frame).
+//
+// Rooks pattern, even parity only (no jitter here):
+//     row 0: .  0  .  .        row 1: .  .  .  1        row 2: 2  .  .  .        row 3: .  .  3  .
+// Per source pixel (one thread) the 16 cells are rebuilt from registers: a sample cell is the sample;
+// any other cell is interpolated along its ROW (nearest sample left and right — this pixel's or the
+// neighbour's) or its COLUMN, whichever pair differs less in luminance, distance-weighted. Each output
+// pixel is the box over its 2x2 cells, or with dims.w = 2 a 1 3 3 1 tent over a 4x4 window through LDS
+// (10x10 threads = an 8x8 interior plus a 1 px apron, 12.8 KB). 20 MSAA loads per source pixel.
+
+#include "msaaup.srt.h"
+
+float muLum(float4 c)
+{
+    return dot(c.rgb, float3(0.25f, 0.5f, 0.25f));
+}
+
+float4 muLoad(int2 q, int s, float invLuma)
+{
+    float4 smp = max(LoadTex2DMS(gMuSource, NO_SAMPLER, q, s), f4(0.0f));
+    if (invLuma > 0.5f)
+    {
+        smp.rgb *= 1.0f / (1.0f + dot(smp.rgb, float3(0.299f, 0.587f, 0.114f)));
+    }
+    return smp;
+}
+
+GroupShared(uint2, g_muCell[1600]);   // 40x40 cells: (10 px x 4) per side, fp16 rgba packed
+
+uint2 muPack(float4 v)
+{
+    return uint2(f32tof16(v.x) | (f32tof16(v.y) << 16), f32tof16(v.z) | (f32tof16(v.w) << 16));
+}
+float4 muUnpack(uint2 u)
+{
+    return float4(f16tof32(u.x & 0xFFFFu), f16tof32(u.x >> 16), f16tof32(u.y & 0xFFFFu), f16tof32(u.y >> 16));
+}
+float4 muCell(int y, int x)
+{
+    return muUnpack(g_muCell[y * 40 + x]);
+}
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(10, 10, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+
+    int2 outN = int2(gMuParams.dims.xy);
+    int2 srcN = (outN + int2(1, 1)) / 2;
+    int2 hi   = srcN - int2(1, 1);
+    int2 t    = int2(GroupThreadID.xy);
+    int2 p    = int2(GroupID.xy) * 8 - int2(1, 1) + t;   // this thread's SOURCE pixel (apron included)
+    int2 q    = clamp(p, int2(0, 0), hi);
+    float invLuma = gMuParams.opts.x;
+    float mode    = gMuParams.dims.w;
+    int2 pl = int2(max(q.x - 1, 0), q.y);
+    int2 pr = int2(min(q.x + 1, hi.x), q.y);
+    int2 pu = int2(q.x, max(q.y - 1, 0));
+    int2 pd = int2(q.x, min(q.y + 1, hi.y));
+
+    // Samples indexed by ROW of the sub-grid (row r holds sample r at column kRowC[r]).
+    float4 own[4];
+    float4 lft[4];
+    float4 rgt[4];
+    float4 up[4];
+    float4 dn[4];
+    UNROLL for (int s = 0; s < 4; ++s)
+    {
+        own[s] = muLoad(q,  s, invLuma);
+        lft[s] = muLoad(pl, s, invLuma);
+        rgt[s] = muLoad(pr, s, invLuma);
+        up[s]  = muLoad(pu, s, invLuma);
+        dn[s]  = muLoad(pd, s, invLuma);
+    }
+    const int kRowC[4] = { 1, 3, 0, 2 };   // the sample's column in row r (sample index == r)
+    const int kColR[4] = { 2, 0, 3, 1 };   // the sample's row in column c (== its sample index)
+
+    UNROLL for (int r = 0; r < 4; ++r)
+    {
+        UNROLL for (int c = 0; c < 4; ++c)
+        {
+            float4 v;
+            int cr = kRowC[r];
+            if (c == cr)
+            {
+                v = own[r];
+            }
+            else
+            {
+                float4 L  = (c > cr) ? own[r] : lft[r];
+                float  xL = (c > cr) ? float(cr) : float(cr - 4);
+                float4 R  = (c < cr) ? own[r] : rgt[r];
+                float  xR = (c < cr) ? float(cr) : float(cr + 4);
+                int    rc = kColR[c];
+                float4 U  = (r > rc) ? own[rc] : up[rc];
+                float  yU = (r > rc) ? float(rc) : float(rc - 4);
+                float4 D  = (r < rc) ? own[rc] : dn[rc];
+                float  yD = (r < rc) ? float(rc) : float(rc + 4);
+                float4 h  = lerp(L, R, (float(c) - xL) / (xR - xL));
+                float4 vv = lerp(U, D, (float(r) - yU) / (yD - yU));
+                float dh = abs(muLum(L) - muLum(R));
+                float dv = abs(muLum(U) - muLum(D));
+                if (mode > 0.5f)
+                {
+                    float e  = 1.0e-4f;
+                    v = lerp(vv, h, (dv + e) / (dh + dv + 2.0f * e));
+                }
+                else
+                {
+                    v = (dh <= dv) ? h : vv;   // Hable's smallest absolute difference
+                }
+            }
+            g_muCell[(t.y * 4 + r) * 40 + t.x * 4 + c] = muPack(v);
+        }
+    }
+    GroupMemoryBarrier();
+
+    if (t.x < 1 || t.y < 1 || t.x > 8 || t.y > 8 || p.x > hi.x || p.y > hi.y)
+    {
+        RETURN();
+    }
+    const float kTent[4] = { 0.125f, 0.375f, 0.375f, 0.125f };
+    UNROLL for (int oy = 0; oy < 2; ++oy)
+    {
+        UNROLL for (int ox = 0; ox < 2; ++ox)
+        {
+            int2 o = p * 2 + int2(ox, oy);
+            if (o.x >= outN.x || o.y >= outN.y)
+            {
+                continue;
+            }
+            int cy = t.y * 4 + oy * 2;
+            int cx = t.x * 4 + ox * 2;
+            float4 acc = f4(0.0f);
+            if (mode > 1.5f)
+            {
+                UNROLL for (int j = 0; j < 4; ++j)
+                {
+                    UNROLL for (int i = 0; i < 4; ++i)
+                    {
+                        acc += (kTent[j] * kTent[i]) * muCell(cy - 1 + j, cx - 1 + i);
+                    }
+                }
+            }
+            else
+            {
+                acc = 0.25f * (muCell(cy, cx) + muCell(cy, cx + 1) + muCell(cy + 1, cx) + muCell(cy + 1, cx + 1));
+            }
+            Write2D(gMuOut, o, acc);
+        }
+    }
+}

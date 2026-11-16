@@ -1743,11 +1743,17 @@ namespace MGEgui {
             "2x",
             "4x",
             "8x",
-            "16x"});
+            "DLAA",
+            "DLSS Quality",
+            "DLSS Balanced",
+            "DLSS Performance",
+            "DLSS Ultra Perf.",
+            "4x + 2x upsample"});
+            this.cmbAntiAlias.DropDownWidth = 220;
             this.cmbAntiAlias.Location = new System.Drawing.Point(4, 15);
             this.cmbAntiAlias.Margin = new System.Windows.Forms.Padding(4);
             this.cmbAntiAlias.Name = "cmbAntiAlias";
-            this.cmbAntiAlias.Size = new System.Drawing.Size(94, 33);
+            this.cmbAntiAlias.Size = new System.Drawing.Size(180, 33);
             this.cmbAntiAlias.TabIndex = 0;
             this.cmbAntiAlias.Text = "Off";
             this.cmbAntiAlias.SelectedIndexChanged += new System.EventHandler(this.cmbAlias_SelectedIndexChanged);

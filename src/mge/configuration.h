@@ -84,6 +84,9 @@ struct ConfigurationStruct {
     DWORD MGEFlags;
     bool OnlyProxyD3D8To9;
     BYTE AALevel;
+    // DLSS mode for the Forge host (0 Off, 1 DLAA, 2 Quality, 3 Balanced, 4 Performance,
+    // 5 Ultra Performance; upscale.h kUpscaleMode*). Non-zero replaces MSAA on the host.
+    BYTE Upscaler;
     BYTE ZBufFormat;
     BYTE VWait;
     BYTE RefreshRate;

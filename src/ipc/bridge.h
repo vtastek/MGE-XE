@@ -334,6 +334,11 @@ namespace IPC {
         // pair a frame used. Appended at the end: rebuild and deploy both binaries together.
         OUT HANDLE32 framebufferHandle1;
         OUT HANDLE32 frameEventHandle1;
+
+        // MGE.ini [Global Graphics] Upscaler: the startup DLSS mode (0 Off, 1 DLAA, 2 Quality,
+        // 3 Balanced, 4 Performance, 5 Ultra Performance — mgeHost64/upscale.h). Non-zero arms
+        // the NGX backend; the client sends sampleCount 1 with it. Appended: rebuild both binaries.
+        IN std::uint32_t upscaleMode;
     };
 
     // Dev overlay input snapshot forwarded client -> host each frame (Stage 2). Mouse is in host

@@ -364,6 +364,7 @@ VSOutput VS_MAIN( VSInput In )
     // must not move when a knob carves 6 units out of the ground under the player's feet, and 6
     // units against a fog band of thousands is not a distance the ramp can see anyway.
     float dist = length(worldPos - gFrameData.eyePos.xyz);
+    float dispZ = 0.0f;   // the total carve this vertex took (<= 0), for the texture re-projection below
 
     // ─── PHASE 4a: near-camera displacement (terraindisp.h.fsl) ────────────────────────
     // Armed by a cbuffer scalar, so with it off this is one uniform branch and not a texture fetch.
@@ -388,6 +389,7 @@ VSOutput VS_MAIN( VSInput In )
         if (axis != 0u)
         {
             worldPos.z += stitchCarve;
+            dispZ = stitchCarve;
         }
         else
         {
@@ -436,6 +438,7 @@ VSOutput VS_MAIN( VSInput In )
                 carve = lerp(carve, tgt, pm);
             }
             worldPos.z += carve;
+            dispZ = carve;
         }
     }
 #endif
@@ -474,7 +477,36 @@ VSOutput VS_MAIN( VSInput In )
     // ⚠ CELL-lattice, not template-lattice. The frag reconstructs MW's per-vertex texture-square
     // assignment from this, and a patch's own 0..4 Grid would put every patch in the cell's first
     // square. `base + Grid` is what the whole VS has been working in since the decode.
-    Out.Lattice  = float2(gxf, gyf);
+    float2 lattice = float2(gxf, gyf);
+#ifndef TERRAIN_NO_DISP
+    // ─── THE TEXTURE STAYS ON THE UNDISPLACED GROUND (user 2026-11-16) ──────────────────────────
+    // The carve is for SILHOUETTES and INTERSECTIONS only; the surface's look is parallax's job. With
+    // the lattice left at the vertex's own XY, a carved wall seen from above wore a stretched copy of
+    // the texture, and its 8 u triangles drew a zigzag along every stone edge and crack
+    // (ibobalmoradispwiggle.ess). So each displaced vertex takes the lattice where the EYE RAY to it
+    // crosses the ORIGINAL surface (the tangent plane of the undisplaced point, its normal being the
+    // undisplaced one above): every pixel inside the ground then reads exactly what it read with the
+    // carve off, and only what the carve OCCLUDES or what intersects it changes. Per vertex, so it
+    // is exact at the vertices and a near-identity homography between them (carve << eye distance).
+    // Clamped to 4x the carve, so a grazing ray cannot throw the texture across the ground.
+    // Amount = terrainDisp.x - 1 (panel tick + slider; 0 = the texture rides the carved geometry).
+    const float reproj = saturate(gShadowParams.terrainDisp.x - 1.0f);
+    if (dispZ < 0.0f && reproj > 0.0f)
+    {
+        const float3 N  = normalize(Out.Normal);
+        const float3 Pd = worldPos - gFrameData.eyePos.xyz;          // eye -> displaced vertex
+        const float3 Po = Pd - float3(0.0f, 0.0f, dispZ);            // eye -> undisplaced vertex
+        const float  den = dot(Pd, N);
+        if (den < -1.0e-3f)                                          // the ray meets the plane from above
+        {
+            const float3 off = Pd * (dot(Po, N) / den) - Po;         // plane hit - undisplaced point
+            const float  lim = 4.0f * (-dispZ);
+            const float  len = length(off.xy);
+            lattice += off.xy * (reproj * min(len, lim) / max(len, 1.0e-6f)) * (1.0f / TERRAIN_SPACING);
+        }
+    }
+#endif
+    Out.Lattice  = lattice;
     Out.Cell     = uint4(slot, (uint)lx, (uint)ly, In.Inst1.x);
 
     // (`dist` is measured above, before the displacement — see the note there.)

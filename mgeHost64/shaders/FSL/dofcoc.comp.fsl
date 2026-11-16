@@ -11,6 +11,11 @@
 #include "dofcommon.h.fsl"
 
 GroupShared(float2, g_dofTileMax[256]);
+// THE RAW CoC OF THE TILE AND A 1 PX HALO (18x18), each texel evaluated ONCE (4K PERF 2026-11-15). The
+// near-edge growth below reads every px's 4-neighbours, which cost 5 depth loads + 5 unprojections per
+// px; a halo texel holds dofCocAt(clamp(q)), exactly the value the old per-px call made for that
+// neighbour, so the result is bit-identical at ~1.27 evaluations per px.
+GroupShared(float, g_dofCocHalo[324]);
 
 // Px p's signed CoC radius from its own depth (with the target cap, dof.srt.h `look`).
 float dofCocAt(int2 p, float2 delivered, float2 depthRect)
@@ -51,10 +56,19 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     int2   deliverN  = int2(delivered);
     bool   inside    = (p.x < deliverN.x) && (p.y < deliverN.y);
 
+    int2 origin = int2(GroupID.xy) * DOF_TILE - int2(1, 1);
+    for (uint h = li; h < 324u; h += 256u)
+    {
+        int2 q = clamp(origin + int2(int(h % 18u), int(h / 18u)), int2(0, 0), deliverN - int2(1, 1));
+        g_dofCocHalo[h] = dofCocAt(q, delivered, depthRect);
+    }
+    GroupMemoryBarrier();
+
     float c = 0.0f;
     if (inside)
     {
-        c = dofCocAt(p, delivered, depthRect);
+        int2 hc = int2(GroupThreadID.xy) + int2(1, 1);
+        c = g_dofCocHalo[hc.y * 18 + hc.x];
         // NEAR EDGES GROW ONE PX. An anti-aliased near silhouette's edge pixels hold part of the near
         // object's colour over the depth of what is behind it, so they fell in neither layer: kept
         // sharp by the main one and seen through the near layer's fringe — a crisp line around the
@@ -62,8 +76,8 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
         for (int k = 0; k < 4; ++k)
         {
             int2 o = (k == 0) ? int2(-1, 0) : (k == 1) ? int2(1, 0) : (k == 2) ? int2(0, -1) : int2(0, 1);
-            int2 n = clamp(p + o, int2(0, 0), deliverN - int2(1, 1));
-            float cn = dofCocAt(n, delivered, depthRect);
+            int2 hn = hc + o;   // the halo texel holds dofCocAt(clamp(p + o)), the old call's value
+            float cn = g_dofCocHalo[hn.y * 18 + hn.x];
             if (cn < c && dofNearMask(cn) > 0.0f)
             {
                 c = cn;

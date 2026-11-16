@@ -1,0 +1,317 @@
+// mgeHost64 — MSAA 2x UPSAMPLE (4K PERF 2026-11-15; Hable, "Upsampling via Multisampling", 2025).
+//
+// The scene rasterises at HALF the output rect with MSAA 4x. The D3D12 standard 4x pattern is a
+// ROOKS pattern on a 4x4 sub-grid of each source pixel — one sample per row and per column:
+//     row 0: .  0  .  .        sample offsets (1/16 px): 0 (-2,-6)  1 (6,-2)  2 (-6,2)  3 (2,6)
+//     row 1: .  .  .  1        (resolve.frag subOffsets[4], same order)
+//     row 2: 2  .  .  .
+//     row 3: .  .  3  .
+// so each 2x2 OUTPUT block holds exactly one real sample per output pixel. Geometry edges therefore
+// arrive at output resolution (coverage is per sample); shading is per source pixel.
+//
+// THE CELLS. Per source pixel the 16 sub-grid cells are rebuilt in SCENE space: a cell holding a real
+// sample is that sample; any other is interpolated along its ROW (the nearest known cell left and right)
+// or its COLUMN, whichever pair differs less in luminance (Hable's "smallest absolute difference": an
+// edge is interpolated ALONG, never across), distance-weighted. dims.w: 0 = Hable's hard axis pick,
+// 1 = SOFT (both axes, each weighted by the other's difference), 2 = SOFT + WIDE (each output pixel
+// takes a 1 3 3 1 tent over a 4x4 cell window instead of the box over its own 2x2: ~5 edge levels per
+// output pixel instead of ~3, at a slight softening — user 2026-11-15, "DLSS has it better").
+//
+// THE 2-FRAME OPTION (user 2026-11-15: "okay with 2 frame options which wouldn't create trails"). On odd
+// frames the projection is shifted by ONE CELL (a quarter source pixel, host advanceJitter), which puts
+// all four samples on four NEW cells:
+//     even: 0 (c1,r0)  1 (c3,r1)  2 (c0,r2)  3 (c2,r3)
+//     odd:  0 (c2,r0)  1 (c4,r1) = the RIGHT neighbour's c0  2 (c1,r2)  3 (c3,r3)
+// Every output pixel still holds exactly one real sample per frame, in a DIFFERENT one of its four
+// cells each parity. Each frame writes its real sample per output pixel to gMuHistOut; the next frame
+// places those, at the previous parity's cells, as extra known cells — but only where the source pixel
+// is STILL (motion vector minus the known jitter difference under opts.w source px) and clamped to the
+// min/max of the 20 surrounding current samples (camera-only vectors cannot see an actor move; the
+// clamp is what keeps one from leaving a comb). The history is a frame's RAW samples, never a blended
+// output: nothing survives longer than one frame, so nothing can trail. Without it (opts.y 0, or a
+// moving pixel) the result is exactly the single-frame reconstruction.
+//
+// ⚠ PREMULTIPLIED rgba like every filter here: one weight for all four channels.
+// ⚠ THE FIREFLY SPACE IS A CONTRACT WITH resolve.frag (opts.x): samples are compressed c / (1 + L) with
+// resolvefilter's weights, and resolve.frag inverts whatever it reads from gResolveFiltered. Writing
+// linear colour there made every L >= 1 pixel hit the cap ("result looks clamped, tonemapping
+// explodes"). History is stored in that space too, so it needs no conversion either way.
+//
+// Threads: 10x10 per group = an 8x8 interior plus a 1 px apron (4 cells, enough for the 3-cell search
+// and the tent's 1-cell reach). LDS: one 40x40 cell array, fp16 packed, 12.8 KB.
+
+#include "msaaup.srt.h"
+
+float muLum(float4 c)
+{
+    return dot(c.rgb, float3(0.25f, 0.5f, 0.25f));
+}
+
+float4 muLoad(int2 q, int s, float invLuma)
+{
+    float4 smp = max(LoadTex2DMS(gMuSource, NO_SAMPLER, q, s), f4(0.0f));
+    if (invLuma > 0.5f)
+    {
+        smp.rgb *= 1.0f / (1.0f + dot(smp.rgb, float3(0.299f, 0.587f, 0.114f)));
+    }
+    return smp;
+}
+
+// ONE cell array: A writes the known cells, B reads ONLY known cells and writes ONLY unknown ones, so
+// the two never touch the same cell between barriers (a second array halved the groups per SM).
+GroupShared(uint2, g_muRec[1600]);    // 40x40 cells, cell-major (muIdx)
+GroupShared(uint,  g_muMask[100]);    // per thread: bit i = cell i current, bit 16+i = cell i history
+
+uint2 muPack(float4 v)
+{
+    return uint2(f32tof16(v.x) | (f32tof16(v.y) << 16), f32tof16(v.z) | (f32tof16(v.w) << 16));
+}
+// CELL-MAJOR LDS: cell k (= row * 4 + col within a source pixel) of thread i at k * 100 + i, so the
+// same cell across a wave is consecutive (a row-major 40x40 grid put a wave on 4 banks, 8-way).
+int muIdx(int y, int x)
+{
+    return ((y & 3) * 4 + (x & 3)) * 100 + (y >> 2) * 10 + (x >> 2);
+}
+float4 muUnpack(uint2 u)
+{
+    return float4(f16tof32(u.x & 0xFFFFu), f16tof32(u.x >> 16), f16tof32(u.y & 0xFFFFu), f16tof32(u.y >> 16));
+}
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(10, 10, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+
+    int2  outN    = int2(gMuParams.dims.xy);
+    int2  srcN    = int2(gMuParams.rect.xy);
+    int2  hi      = srcN - int2(1, 1);
+    int   par     = (gMuParams.dims.z > 0.5f) ? 1 : 0;
+    float mode    = gMuParams.dims.w;
+    float invLuma = gMuParams.opts.x;
+    int2  t       = int2(GroupThreadID.xy);
+    int2  p       = int2(GroupID.xy) * 8 - int2(1, 1) + t;   // this thread's SOURCE pixel (apron included)
+    int2  q       = clamp(p, int2(0, 0), hi);
+    int2  pl = int2(max(q.x - 1, 0), q.y);
+    int2  pr = int2(min(q.x + 1, hi.x), q.y);
+    int2  pu = int2(q.x, max(q.y - 1, 0));
+    int2  pd = int2(q.x, min(q.y + 1, hi.y));
+
+    // ── A: this pixel's known cells ─────────────────────────────────────────────────────────────
+    // Stillness first: the neighbours' samples are loaded only for the history's clamp box (and the
+    // left neighbour's s1 at odd parity) — every other neighbour value reaches this pixel through LDS.
+    bool useHist = false;
+    if (gMuParams.opts.y > 0.5f)
+    {
+        float2 mv = LoadTex2D(gMuMv, NO_SAMPLER, q, 0).xy - float2(gMuParams.opts.z, 0.0f);
+        float  th = gMuParams.opts.w;
+        useHist = dot(mv, mv) < th * th;
+    }
+    float4 own[4];
+    float4 mn = f4(1.0e9f);
+    float4 mx = f4(-1.0e9f);
+    float4 lft1 = f4(0.0f);
+    UNROLL for (int s = 0; s < 4; ++s)
+    {
+        own[s] = muLoad(q, s, invLuma);
+        mn = min(mn, own[s]);
+        mx = max(mx, own[s]);
+    }
+    if (par == 1 || useHist)
+    {
+        lft1 = muLoad(pl, 1, invLuma);
+    }
+    if (useHist)
+    {
+        mn = min(mn, lft1);
+        mx = max(mx, lft1);
+        UNROLL for (int s = 0; s < 4; ++s)
+        {
+            float4 b = muLoad(pr, s, invLuma);
+            float4 c = muLoad(pu, s, invLuma);
+            float4 d = muLoad(pd, s, invLuma);
+            mn = min(mn, min(b, min(c, d)));
+            mx = max(mx, max(b, max(c, d)));
+            if (s != 1)
+            {
+                float4 a = muLoad(pl, s, invLuma);
+                mn = min(mn, a);
+                mx = max(mx, a);
+            }
+        }
+    }
+    uint mask = 0u;
+    // Current samples at this parity's cells (row r, column col): even c1 c3 c0 c2, odd c2 [c0 = left
+    // neighbour's s1] c1 c3.
+    {
+        int    c0 = par == 1 ? 2 : 1;
+        int    c2 = par == 1 ? 1 : 0;
+        int    c3 = par == 1 ? 3 : 2;
+        int    c1 = par == 1 ? 0 : 3;
+        float4 v1 = par == 1 ? lft1 : own[1];
+        g_muRec[muIdx(t.y * 4 + 0, t.x * 4 + c0)] = muPack(own[0]); mask |= 1u << (0 * 4 + c0);
+        g_muRec[muIdx(t.y * 4 + 1, t.x * 4 + c1)] = muPack(v1);     mask |= 1u << (1 * 4 + c1);
+        g_muRec[muIdx(t.y * 4 + 2, t.x * 4 + c2)] = muPack(own[2]); mask |= 1u << (2 * 4 + c2);
+        g_muRec[muIdx(t.y * 4 + 3, t.x * 4 + c3)] = muPack(own[3]); mask |= 1u << (3 * 4 + c3);
+    }
+    // The previous frame's samples, where this pixel is still.
+    if (useHist)
+    {
+        {
+            int pp = 1 - par;   // the previous frame's parity
+            UNROLL for (int oy = 0; oy < 2; ++oy)
+            {
+                UNROLL for (int ox = 0; ox < 2; ++ox)
+                {
+                    int2 o = min(q * 2 + int2(ox, oy), outN - int2(1, 1));
+                    // The cell within output pixel (ox, oy) that held its real sample at parity pp.
+                    int  k  = oy * 2 + ox;
+                    int  lx = (pp == 0) ? ((k == 0 || k == 1) ? 1 : 0) : ((k == 0 || k == 1) ? 0 : (k == 2 ? 1 : 1));
+                    int  ly = (pp == 0) ? ((k == 0 || k == 2) ? 0 : 1) : ((k == 0) ? 1 : ((k == 1 || k == 2) ? 0 : 1));
+                    int  cc = ox * 2 + lx;
+                    int  rr = oy * 2 + ly;
+                    float4 h = clamp(LoadTex2D(gMuHistIn, NO_SAMPLER, o, 0), mn, mx);
+                    g_muRec[muIdx(t.y * 4 + rr, t.x * 4 + cc)] = muPack(h);
+                    mask |= 1u << (16 + rr * 4 + cc);
+                }
+            }
+        }
+    }
+    g_muMask[t.y * 10 + t.x] = mask;
+    GroupMemoryBarrier();
+
+    // ── B: every cell of this pixel, known or interpolated ──────────────────────────────────────
+    // The nearest known cell along a row / column comes from BIT OPS on five masks (this pixel and its
+    // four neighbours, read once), not from a per-cell LDS search: 12-bit lines, the neighbour's cells
+    // in bits 0-3, this pixel's in 4-7, the next one's in 8-11. A per-cell search cost 2.4 ms at 4K.
+    {
+        uint kn = mask | (mask >> 16);                     // known = current | history
+        uint kl = (t.x > 0) ? g_muMask[t.y * 10 + t.x - 1] : 0u;
+        uint kr = (t.x < 9) ? g_muMask[t.y * 10 + t.x + 1] : 0u;
+        uint ku = (t.y > 0) ? g_muMask[(t.y - 1) * 10 + t.x] : 0u;
+        uint kd = (t.y < 9) ? g_muMask[(t.y + 1) * 10 + t.x] : 0u;
+        kl = (kl | (kl >> 16)) & 0xFFFFu;
+        kr = (kr | (kr >> 16)) & 0xFFFFu;
+        ku = (ku | (ku >> 16)) & 0xFFFFu;
+        kd = (kd | (kd >> 16)) & 0xFFFFu;
+        kn &= 0xFFFFu;
+        UNROLL for (int r = 0; r < 4; ++r)
+        {
+            uint row = ((kl >> (r * 4)) & 0xFu) | (((kn >> (r * 4)) & 0xFu) << 4) | (((kr >> (r * 4)) & 0xFu) << 8);
+            UNROLL for (int c = 0; c < 4; ++c)
+            {
+                int Y = t.y * 4 + r;
+                int X = t.x * 4 + c;
+                float4 v;
+                if (((kn >> uint(r * 4 + c)) & 1u) != 0u)
+                {
+                    continue;   // known: already in place, and other threads may be reading it
+                }
+                {
+                    uint col = ((ku >> uint(c)) & 1u) | (((ku >> uint(4 + c)) & 1u) << 1)
+                             | (((ku >> uint(8 + c)) & 1u) << 2) | (((ku >> uint(12 + c)) & 1u) << 3);
+                    col = (col & 0xFu)
+                        | ((((kn >> uint(c)) & 1u) | (((kn >> uint(4 + c)) & 1u) << 1)
+                          | (((kn >> uint(8 + c)) & 1u) << 2) | (((kn >> uint(12 + c)) & 1u) << 3)) << 4)
+                        | ((((kd >> uint(c)) & 1u) | (((kd >> uint(4 + c)) & 1u) << 1)
+                          | (((kd >> uint(8 + c)) & 1u) << 2) | (((kd >> uint(12 + c)) & 1u) << 3)) << 8);
+                    uint ix = uint(4 + c), iy = uint(4 + r);
+                    uint lo = row & ((1u << ix) - 1u);
+                    uint hi = row >> (ix + 1u);
+                    uint up = col & ((1u << iy) - 1u);
+                    uint dn = col >> (iy + 1u);
+                    int  dl = (lo != 0u) ? int(ix) - int(firstbithigh(lo)) : 0;
+                    int  dr = (hi != 0u) ? int(firstbitlow(hi)) + 1 : 0;
+                    int  du = (up != 0u) ? int(iy) - int(firstbithigh(up)) : 0;
+                    int  dd = (dn != 0u) ? int(firstbitlow(dn)) + 1 : 0;
+                    float4 h = f4(0.0f), vv = f4(0.0f);
+                    float  dh = 1.0e3f, dv = 1.0e3f;
+                    bool   hOk = (dl > 0) || (dr > 0);
+                    bool   vOk = (du > 0) || (dd > 0);
+                    if (dl > 0 && dr > 0)
+                    {
+                        float4 L = muUnpack(g_muRec[muIdx(Y, X - dl)]);
+                        float4 R = muUnpack(g_muRec[muIdx(Y, X + dr)]);
+                        h  = lerp(L, R, float(dl) / float(dl + dr));
+                        dh = abs(muLum(L) - muLum(R));
+                    }
+                    else if (hOk)
+                    {
+                        h = muUnpack(g_muRec[muIdx(Y, X + (dl > 0 ? -dl : dr))]);
+                    }
+                    if (du > 0 && dd > 0)
+                    {
+                        float4 U = muUnpack(g_muRec[muIdx(Y - du, X)]);
+                        float4 D = muUnpack(g_muRec[muIdx(Y + dd, X)]);
+                        vv = lerp(U, D, float(du) / float(du + dd));
+                        dv = abs(muLum(U) - muLum(D));
+                    }
+                    else if (vOk)
+                    {
+                        vv = muUnpack(g_muRec[muIdx(Y + (du > 0 ? -du : dd), X)]);
+                    }
+                    if (!vOk)
+                    {
+                        v = h;
+                    }
+                    else if (!hOk)
+                    {
+                        v = vv;
+                    }
+                    else if (mode > 0.5f)
+                    {
+                        float e = 1.0e-4f;
+                        v = lerp(vv, h, (min(dv, 1.0f) + e) / (min(dh, 1.0f) + min(dv, 1.0f) + 2.0f * e));
+                    }
+                    else
+                    {
+                        v = (dh <= dv) ? h : vv;   // Hable's smallest absolute difference
+                    }
+                }
+                g_muRec[muIdx(Y, X)] = muPack(v);
+            }
+        }
+    }
+    GroupMemoryBarrier();
+
+    // ── C: the interior writes its 2x2 output block and this frame's samples ────────────────────
+    if (t.x < 1 || t.y < 1 || t.x > 8 || t.y > 8 || p.x > hi.x || p.y > hi.y)
+    {
+        RETURN();
+    }
+    const float kTent[4] = { 0.125f, 0.375f, 0.375f, 0.125f };
+    UNROLL for (int oy = 0; oy < 2; ++oy)
+    {
+        UNROLL for (int ox = 0; ox < 2; ++ox)
+        {
+            int2 o = p * 2 + int2(ox, oy);
+            if (o.x >= outN.x || o.y >= outN.y)
+            {
+                continue;
+            }
+            int cy = t.y * 4 + oy * 2;   // the output pixel's first own cell
+            int cx = t.x * 4 + ox * 2;
+            float4 acc = f4(0.0f);
+            if (mode > 1.5f)
+            {
+                UNROLL for (int j = 0; j < 4; ++j)
+                {
+                    UNROLL for (int i = 0; i < 4; ++i)
+                    {
+                        acc += (kTent[j] * kTent[i]) * muUnpack(g_muRec[muIdx(cy - 1 + j, cx - 1 + i)]);
+                    }
+                }
+            }
+            else
+            {
+                acc = 0.25f * (muUnpack(g_muRec[muIdx(cy, cx)]) + muUnpack(g_muRec[muIdx(cy, cx + 1)])
+                             + muUnpack(g_muRec[muIdx(cy + 1, cx)]) + muUnpack(g_muRec[muIdx(cy + 1, cx + 1)]));
+            }
+            Write2D(gMuOut, o, acc);
+            // This frame's real sample in output pixel (ox, oy): even s0 s1 s2 s3, odd [left s1] s0 s2 s3.
+            int    k  = oy * 2 + ox;
+            float4 hs = (k == 2) ? own[2] : ((k == 3) ? own[3]
+                      : ((par == 0) ? ((k == 0) ? own[0] : own[1]) : ((k == 0) ? lft1 : own[0])));
+            Write2D(gMuHistOut, o, hs);
+        }
+    }
+}

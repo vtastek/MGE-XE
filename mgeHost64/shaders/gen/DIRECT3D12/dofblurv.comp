@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1245 "FSL/shaders.list"
+#line 1252 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofblurv.comp.fsl"
 #line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofblurv.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dof.srt.h"
@@ -1106,12 +1106,40 @@ float2 dofKernelTap(float i, float R, float2 ab)
 
 
 
+
+
+
+
+
+
+#define srt_g_dofTapF g_dofTapF
+#line 79
+groupshared float4 g_dofTapF[ 64 ];
+
+void dofTapTableFill(uint li, int n, float Rk)
+{
+
+    if (int(li) <= n && li <  64 )
+    {
+        g_dofTapF[li] = float4(dofKernelTap(float(li), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(li), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+    }
+}
+
+float4 dofTapAt(int i, int n, float Rk)
+{
+    if (n <  64 )
+    {
+        return g_dofTapF[abs(i)];
+    }
+    return float4(dofKernelTap(float(i), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(i), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+}
+
 float dofCoverage(float cs, float cp, float d)
 {
     float eff = (cs > cp) ? min(abs(cs), abs(cp)) : abs(cs);
     return saturate(eff - d + 0.5f);
 }
-#line 97 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
+#line 123 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
 float dofNearMask(float c)
 {
     return saturate(-c - 0.5f);
@@ -1140,12 +1168,20 @@ float dofMainCoverage(float cs, float cp, float d)
 
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(8, 8, 1)
-void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
+void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID )
 {
     INIT_MAIN;
 
     int2 p = int2(DispatchThreadID.xy);
     int2 deliverN = int2(gDofParams.rects.xy);
+
+
+    {
+        float Rg = LoadRWTex2D(gDofTileNb, int2(GroupID.xy) / 2).x;
+        dofTapTableFill(GroupThreadID.y * 8u + GroupThreadID.x, (Rg >= 0.5f) ? int(ceil(Rg)) : -1,
+                        max(Rg, 1.0f));
+    }
+    GroupMemoryBarrier();
     if (p.x >= deliverN.x || p.y >= deliverN.y)
     {
         return;
@@ -1197,8 +1233,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 float w = dofMainCoverage(cs, cp, abs(float(j))) * lerp(1.0f - dofNearMask(cs), 1.0f, mp);
                 if (w > 0.0f)
                 {
-                    float2 F0 = dofKernelTap(float(j), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy) * w;
-                    float2 F1 = dofKernelTap(float(j), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy) * w;
+                    float4 F = dofTapAt(j, n, Rk);
+                    float2 F0 = F.xy * w;
+                    float2 F1 = F.zw * w;
                     float4 h0r = LoadRWTex2D(gDofRe, s);
                     float4 h0i = LoadRWTex2D(gDofIm, s);
                     float4 h1r = LoadRWTex2D(gDofRe1, s);
@@ -1232,6 +1269,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             for (int j = -nN; j <= nN; ++j)
             {
                 int2 s = int2(p.x, clamp(p.y + j, 0, deliverN.y - 1));
+
+
+                if (LoadRWTex2D(gDofTileNb, s /  16 ).y < 0.5f)
+                {
+                    continue;
+                }
                 float4 hr = LoadRWTex2D(gDofNear, s);
                 if (hr.w > 1.0e-6f)
                 {
@@ -1245,4 +1288,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     }
     Write2D(gDofOut, p, outv);
 }
-#line 1246 "FSL/shaders.list"
+#line 1253 "FSL/shaders.list"

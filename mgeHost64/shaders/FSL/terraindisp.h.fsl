@@ -71,12 +71,22 @@ uint landSquareIndexVS(int lx, int ly, uint spanX, uint spanY, int tx, int ty)
 // would be sampling a field at 1/256 of its rate, which is pure aliasing that crawls as the camera
 // moves. Level 8 is the band-limit that matches the BASE lattice; it is a knob because the right
 // answer moves with the map's resolution. The caller OFFSETS it by its rung (see terrainDispLevel).
+//
+// ⚠ THE KNOB IS A MIP OF A 1024 MAP (kTerrainTexCap), NOT AN ABSOLUTE LEVEL. Every bucket was capped
+// at 1024 when it was tuned, so "level 6" meant one world band-limit. The NEAR bucket (terrainNearLayers,
+// 2026-11-15) holds the same textures at 2048, where level 6 is twice the frequency — the 8 u lattice
+// then aliases it into a zigzag that crawls (user 2026-11-16, "displacement has some wiggle"). So a
+// bucket WIDER than the cap reads log2(w / 1024) levels coarser: the same world band-limit as its
+// capped twin. Buckets at or under the cap are untouched (max 0), so the old ground is bit-identical.
 float terrainDispZ(uint slot, float2 uv, float lvl, float scale, float gamma, float pivot)
 {
     const uint bucket = slot >> 16u;
     const uint layer  = slot & 0xFFFFu;
+    uint bw = 0u, bh = 0u, bn = 0u;
+    gTerrainParamArrays[bucket].GetDimensions(bw, bh, bn);
+    const float capLvl = max(log2(float(max(bw, 1u))) - 10.0f, 0.0f);   // 10 = log2(kTerrainTexCap)
     const float h = SampleLvlDispArray(gTerrainParamArrays[bucket], gSamplerBilinearWrap,
-                                       float3(uv, float(layer)), max(lvl, 0.0f)).a;
+                                       float3(uv, float(layer)), max(lvl + capLvl, 0.0f)).a;
     const float depth01 = saturate(1.0f - h);
     const float mag = min(1.0f, pow(depth01, 1.0f / max(gamma, 1e-4f)) / max(pivot, 1e-4f));
     return -mag * scale;

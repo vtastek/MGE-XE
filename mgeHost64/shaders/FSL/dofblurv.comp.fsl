@@ -21,12 +21,20 @@
 
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
 
     int2 p        = int2(DispatchThreadID.xy);
     int2 deliverN = int2(gDofParams.rects.xy);
+    // The tap table (dofcommon): the group's tile radius is uniform (an 8x8 group in one 16x16 tile),
+    // filled before any thread leaves. Only the blur mode reads it; the fill is cheap either way.
+    {
+        float Rg = LoadRWTex2D(gDofTileNb, int2(GroupID.xy) / 2).x;
+        dofTapTableFill(GroupThreadID.y * 8u + GroupThreadID.x, (Rg >= 0.5f) ? int(ceil(Rg)) : -1,
+                        max(Rg, 1.0f));
+    }
+    GroupMemoryBarrier();
     if (p.x >= deliverN.x || p.y >= deliverN.y)
     {
         RETURN();
@@ -78,8 +86,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float w  = dofMainCoverage(cs, cp, abs(float(j))) * lerp(1.0f - dofNearMask(cs), 1.0f, mp);
                 if (w > 0.0f)
                 {
-                    float2 F0 = dofKernelTap(float(j), Rk, DOF_K0.xy) * w;
-                    float2 F1 = dofKernelTap(float(j), Rk, DOF_K1.xy) * w;
+                    float4 F  = dofTapAt(j, n, Rk);
+                    float2 F0 = F.xy * w;
+                    float2 F1 = F.zw * w;
                     float4 h0r = LoadRWTex2D(gDofRe,  s);
                     float4 h0i = LoadRWTex2D(gDofIm,  s);
                     float4 h1r = LoadRWTex2D(gDofRe1, s);
@@ -113,6 +122,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             for (int j = -nN; j <= nN; ++j)
             {
                 int2   s  = int2(p.x, clamp(p.y + j, 0, deliverN.y - 1));
+                // A row in a tile whose near reach is under 0.5 px was not written this frame
+                // (dofblurh: a sharp tile writes nothing) and its true value is 0: skip it.
+                if (LoadRWTex2D(gDofTileNb, s / DOF_TILE).y < 0.5f)
+                {
+                    continue;
+                }
                 float4 hr = LoadRWTex2D(gDofNear, s);
                 if (hr.w > 1.0e-6f)
                 {

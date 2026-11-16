@@ -56,6 +56,19 @@ const tdictent dictentAA [] = {
 };
 const tdictionary dictAA = {countof(dictentAA), dictentAA};
 
+// Values are the host's kUpscaleMode* order (mgeHost64/upscale.h).
+const tdictent dictentUpscaler [] = {
+    {"Off", 0},
+    {"DLAA", 1},
+    {"DLSS Quality", 2},
+    {"DLSS Balanced", 3},
+    {"DLSS Performance", 4},
+    {"DLSS Ultra Performance", 5},
+    // Not DLSS: half-res MSAA 4x widened by the host's msaaup pass (kUpscaleIniMsaa2x on the host).
+    {"MSAA 4x + 2x upsample", 6}
+};
+const tdictionary dictUpscaler = {countof(dictentUpscaler), dictentUpscaler};
+
 const tdictent dictentZBuf [] = {
     {"D24S8", 75},
     {"D24X8", 77},
@@ -167,6 +180,7 @@ const iniSetting iniSettings[] = {
 
     // Renderer options
     {&Configuration.AALevel, t_uint8, 1, siniGlobGraph, "Antialiasing Level", "None", &dictAA, DICTONLY|DONT_SAVE, 0, 0},
+    {&Configuration.Upscaler, t_uint8, 1, siniGlobGraph, "Upscaler", "Off", &dictUpscaler, DICTONLY|DONT_SAVE, 0, 0},
     {&Configuration.ZBufFormat, t_uint8, 1, siniGlobGraph, "Z-Buffer Format", "D24S8", &dictZBuf, DICTONLY|DONT_SAVE, 0, 0},
     {&Configuration.VWait, t_uint8, 1, siniGlobGraph, "VWait", "Immediate", &dictVWait, DICTONLY|DONT_SAVE, 0, 0},
     {&Configuration.RefreshRate, t_uint8, 1, siniGlobGraph, "Refresh Rate", "Default", &dictRefrRate, MINMAX|DONT_SAVE, 0, 240},

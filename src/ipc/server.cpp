@@ -501,7 +501,8 @@ namespace IPC {
 			const std::uint32_t initArgs[4] = { params.width, params.height, params.sampleCount, params.anisoLevel };
 			Rec::write(Command::RenderInit, initArgs, sizeof(initArgs), nullptr, 0);
 		}
-		if (!ForgeRender::init(params.width, params.height, params.sampleCount, params.anisoLevel)) {
+		if (!ForgeRender::init(params.width, params.height, params.sampleCount, params.anisoLevel,
+		                       params.upscaleMode)) {
 			LOG::logline("!! [seam] ForgeRender::init(%ux%u, %ux MSAA, AF %u) failed", params.width, params.height, params.sampleCount, params.anisoLevel);
 			return;
 		}

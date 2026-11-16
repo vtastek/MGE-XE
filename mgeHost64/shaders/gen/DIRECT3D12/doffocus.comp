@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1229 "FSL/shaders.list"
+#line 1236 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/doffocus.comp.fsl"
 #line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/doffocus.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dof.srt.h"
@@ -1106,12 +1106,40 @@ float2 dofKernelTap(float i, float R, float2 ab)
 
 
 
+
+
+
+
+
+
+#define srt_g_dofTapF g_dofTapF
+#line 79
+groupshared float4 g_dofTapF[ 64 ];
+
+void dofTapTableFill(uint li, int n, float Rk)
+{
+
+    if (int(li) <= n && li <  64 )
+    {
+        g_dofTapF[li] = float4(dofKernelTap(float(li), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(li), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+    }
+}
+
+float4 dofTapAt(int i, int n, float Rk)
+{
+    if (n <  64 )
+    {
+        return g_dofTapF[abs(i)];
+    }
+    return float4(dofKernelTap(float(i), Rk,  float4(0.886528f, 5.268909f, 0.411259f, -0.548794f) .xy), dofKernelTap(float(i), Rk,  float4(1.960518f, 1.558213f, 0.513282f, 4.561110f) .xy));
+}
+
 float dofCoverage(float cs, float cp, float d)
 {
     float eff = (cs > cp) ? min(abs(cs), abs(cp)) : abs(cs);
     return saturate(eff - d + 0.5f);
 }
-#line 97 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
+#line 123 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/dofcommon.h.fsl"
 float dofNearMask(float c)
 {
     return saturate(-c - 0.5f);
@@ -1197,4 +1225,4 @@ void CS_MAIN( uint3 GTid : SV_GROUPTHREADID )
         gDofFocus[0] = float4(Df, Dt, g_dofW[0], 1.0f);
     }
 }
-#line 1230 "FSL/shaders.list"
+#line 1237 "FSL/shaders.list"

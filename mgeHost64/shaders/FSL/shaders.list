@@ -520,6 +520,20 @@
 #include "resolvefilter.comp.fsl"
 #end
 
+// MSAA 2x UPSAMPLE (msaaup.comp.fsl): half-res MSAA 4x -> the output rect, into the same
+// pResolveFiltered the filter above writes (knob msaaUpsample). Its own SRT (msaaup.srt.h) since the
+// 2-frame option: it reads its previous frame's samples and the motion vectors.
+#comp msaaup_sc4.comp
+#define SAMPLE_COUNT 4
+#include "msaaup.comp.fsl"
+#end
+
+// ...and its SINGLE-FRAME default (msaaup1.comp.fsl): the register-only reconstruction, 0.69 ms at 4K.
+#comp msaaup1_sc4.comp
+#define SAMPLE_COUNT 4
+#include "msaaup1.comp.fsl"
+#end
+
 #frag resolve_sc8.frag
 #define SAMPLE_COUNT 8
 #include "resolve.frag.fsl"

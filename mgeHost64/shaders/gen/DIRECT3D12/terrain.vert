@@ -923,8 +923,8 @@ inline int2 GetDimensions(TextureCube t, SamplerState smp) { return GetDimension
 
 #endif // _D3D_H
 
-#line 1 "FSL/shaders.list"
-#line 10 "FSL/shaders.list"
+#line 1 "FSL/_mu_only.list"
+#line 10 "FSL/_mu_only.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 25 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
@@ -971,8 +971,8 @@ SamplerState gSampler2xClampWrap : register( s16 , space100 ) ;
 SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
-#line 11 "FSL/shaders.list"
-#line 279 "FSL/shaders.list"
+#line 11 "FSL/_mu_only.list"
+#line 17 "FSL/_mu_only.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2719,13 +2719,16 @@ uint landSquareIndexVS(int lx, int ly, uint spanX, uint spanY, int tx, int ty)
     if (cell == 0u) { return  0xFFFFFFFFu ; }
     return (cell - 1u) *  256u  + (uint)(ty * 16 + tx);
 }
-#line 74 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 81 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainDispZ(uint slot, float2 uv, float lvl, float scale, float gamma, float pivot)
 {
     const uint bucket = slot >> 16u;
     const uint layer = slot & 0xFFFFu;
-    const float h =  gTerrainParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, float(layer)), max(lvl, 0.0f)) .
-#line 79 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+    uint bw = 0u, bh = 0u, bn = 0u;
+    gTerrainParamArrays[bucket].GetDimensions(bw, bh, bn);
+    const float capLvl = max(log2(float(max(bw, 1u))) - 10.0f, 0.0f);
+    const float h =  gTerrainParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, float(layer)), max(lvl + capLvl, 0.0f)) .
+#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 a;
     const float depth01 = saturate(1.0f - h);
     const float mag = min(1.0f, pow(depth01, 1.0f / max(gamma, 1e-4f)) / max(pivot, 1e-4f));
@@ -2759,7 +2762,7 @@ float terrainDispFade(float dist)
     const float r1 = max(gShadowParams.terrainDisp2.y, r0 + 1.0f);
     return 1.0f - smoothstep(r0, r1, dist);
 }
-#line 123 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 133 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainCarveAt(int lx, int ly, uint spanX, uint spanY, float gxf, float gyf,
                      float lvl, float sc, float gm, float pv)
 {
@@ -2795,7 +2798,7 @@ float terrainCarveAt(int lx, int ly, uint spanX, uint spanY, float gxf, float gy
     }
     return dz;
 }
-#line 170 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 180 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainCarveWorld(float2 worldXY, float lvl, float sc, float gm, float pv)
 {
     const uint spanX = (uint)gShadowParams.terrainDisp3.z;
@@ -3057,6 +3060,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float dist = length(worldPos - gFrameData.eyePos.xyz);
+    float dispZ = 0.0f;
 
 
 
@@ -3065,10 +3069,11 @@ VSOutput VS_MAIN( VSInput In )
 
     if (gShadowParams.terrainDisp.x != 0.0f)
     {
-#line 388 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 389 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
         if (axis != 0u)
         {
             worldPos.z += stitchCarve;
+            dispZ = stitchCarve;
         }
         else
         {
@@ -3117,9 +3122,10 @@ VSOutput VS_MAIN( VSInput In )
                 carve = lerp(carve, tgt, pm);
             }
             worldPos.z += carve;
+            dispZ = carve;
         }
     }
-#line 458 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 461 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     if (!fine) {
         Out.Normal = terrainCornerNormal(slot, lx, ly, spanX, spanY, (int)gxf, (int)gyf);
     } else {
@@ -3139,7 +3145,25 @@ VSOutput VS_MAIN( VSInput In )
 
 
 
-    Out.Lattice = float2(gxf, gyf);
+    float2 lattice = float2(gxf, gyf);
+#line 493 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+    const float reproj = saturate(gShadowParams.terrainDisp.x - 1.0f);
+    if (dispZ < 0.0f && reproj > 0.0f)
+    {
+        const float3 N = normalize(Out.Normal);
+        const float3 Pd = worldPos - gFrameData.eyePos.xyz;
+        const float3 Po = Pd - float3(0.0f, 0.0f, dispZ);
+        const float den = dot(Pd, N);
+        if (den < -1.0e-3f)
+        {
+            const float3 off = Pd * (dot(Po, N) / den) - Po;
+            const float lim = 4.0f * (-dispZ);
+            const float len = length(off.xy);
+            lattice += off.xy * (reproj * min(len, lim) / max(len, 1.0e-6f)) * (1.0f /  128.0f );
+        }
+    }
+
+    Out.Lattice = lattice;
     Out.Cell = uint4(slot, (uint)lx, (uint)ly, In.Inst1.x);
 
 
@@ -3148,4 +3172,4 @@ VSOutput VS_MAIN( VSInput In )
     Out.Clip = dot(gFrameData.gReflWaterClip.xyz, worldPos) + gFrameData.gReflWaterClip.w;
     return (Out);
 }
-#line 280 "FSL/shaders.list"
+#line 18 "FSL/_mu_only.list"

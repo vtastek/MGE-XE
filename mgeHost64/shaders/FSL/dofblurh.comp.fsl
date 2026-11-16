@@ -12,30 +12,34 @@
 
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
 
     int2 p        = int2(DispatchThreadID.xy);
     int2 deliverN = int2(gDofParams.rects.xy);
-    if (p.x >= deliverN.x || p.y >= deliverN.y)
-    {
-        RETURN();
-    }
-    float2 Rt     = LoadRWTex2D(gDofTileNb, p / DOF_TILE);
+    // The group's tile: an 8x8 group lies inside one 16x16 tile, so Rt is uniform over the group (and
+    // equals p / DOF_TILE for every px of it). Threads past the rect stay until the table's barrier.
+    float2 Rt     = LoadRWTex2D(gDofTileNb, int2(GroupID.xy) / 2);
     float  R      = Rt.x;
     bool   mainOn = R >= 0.5f;
     bool   nearOn = Rt.y >= 0.5f;   // dofNearMask is 0 under 0.5 px
     if (!mainOn && !nearOn)
     {
-        // The near row is written everywhere: the vertical pass's splats read past the tiles the
-        // main kernel reaches.
-        Write2D(gDofNear,  p, f4(0.0f));
-        Write2D(gDofNearS, p, 0.0f);
+        // A SHARP TILE WRITES NOTHING (4K PERF 2026-11-15; it used to zero gDofNear/S here). Its true
+        // near row is 0 — no near sample reaches it, or doftile would have dilated .y over it — and
+        // dofblurv now skips any row whose tile's .y is under 0.5 instead of reading it. Uniform over
+        // the group, so no thread is left at the barrier below.
         RETURN();
     }
     float  Rk  = max(R, 1.0f);
     int    nM  = mainOn ? int(ceil(R)) : -1;
+    dofTapTableFill(GroupThreadID.y * 8u + GroupThreadID.x, nM, Rk);
+    GroupMemoryBarrier();
+    if (p.x >= deliverN.x || p.y >= deliverN.y)
+    {
+        RETURN();
+    }
     int    nN  = nearOn ? int(ceil(DOF_NEAR_TAPS * DOF_NEAR_SIGMA * Rt.y)) : -1;
     int    n   = max(nM, nN);
     float  cp  = LoadRWTex2D(gDofCoc, p);
@@ -57,8 +61,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float2 F1 = f2(0.0f);
         if (abs(i) <= nM)
         {
-            F0 = dofKernelTap(float(i), Rk, DOF_K0.xy);
-            F1 = dofKernelTap(float(i), Rk, DOF_K1.xy);
+            float4 F = dofTapAt(i, nM, Rk);
+            F0 = F.xy;
+            F1 = F.zw;
+            // Component 0's envelope exp(-K0.x x^2) is |F0| — but summed as before, from the same exp,
+            // so the normaliser does not move by an ulp.
             float x = DOF_KEDGE * float(i) / Rk;
             env += exp(-DOF_K0.x * x * x);
             // The near samples are the near layer's, not the main layer's.

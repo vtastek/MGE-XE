@@ -2376,12 +2376,23 @@ namespace {
         HANDLE hostFence = nullptr;
         HANDLE hostEvent[2] = {};
         // MSAA: Configuration.AALevel is the D3DMULTISAMPLE value (0/2/4/8); map 0 -> 1 sample.
-        const std::uint32_t sampleCount = Configuration.AALevel > 0 ? (std::uint32_t)Configuration.AALevel : 1u;
+        // DLSS / DLAA (MGE.ini Upscaler) REPLACES MSAA: the host's upscaler only runs single-sample.
+        // ...except value 6, MSAA 4x + 2x UPSAMPLE: the host rasterises at half the output with MSAA 4x
+        // and widens it itself (msaaup), so it NEEDS the 4 samples whatever Antialiasing Level says.
+        const std::uint32_t upscaleMode = Configuration.Upscaler;
+        const bool msaaUpsample = (upscaleMode == 6u);
+        const std::uint32_t sampleCount = msaaUpsample ? 4u
+                                        : ((upscaleMode == 0 && Configuration.AALevel > 0)
+                                           ? (std::uint32_t)Configuration.AALevel : 1u);
+        if (upscaleMode != 0 && !msaaUpsample && Configuration.AALevel > 0) {
+            LOG::logline(">> [seam] Upscaler %u set: MSAA %ux ignored on the host", upscaleMode,
+                         (unsigned)Configuration.AALevel);
+        }
         // AF: Configuration.AnisoLevel (0 = off, else max anisotropy) — host sampler (Phase 2).
         const std::uint32_t anisoLevel = (std::uint32_t)Configuration.AnisoLevel;
         const bool initOk = g_client->renderInitBlocking(g_w, g_h, sampleCount, anisoLevel, nullptr, nullptr,
                                                          &hostHandle[0], &hostFence, &hostEvent[0],
-                                                         &hostHandle[1], &hostEvent[1]);
+                                                         &hostHandle[1], &hostEvent[1], upscaleMode);
         // Adopt everything we were handed first, so releaseAll() closes it on any failure below.
         for (unsigned i = 0; i < 2; ++i) {
             g_hostHandle[i] = hostHandle[i];

@@ -350,7 +350,8 @@ namespace IPC {
 		bool renderInitBlocking(std::uint32_t width, std::uint32_t height, std::uint32_t sampleCount,
 			std::uint32_t anisoLevel, HANDLE sharedTexture0, HANDLE sharedTexture1, HANDLE* outFramebufferHandle,
 			HANDLE* outFrameFenceHandle = nullptr, HANDLE* outFrameEventHandle = nullptr,
-			HANDLE* outFramebufferHandle1 = nullptr, HANDLE* outFrameEventHandle1 = nullptr);
+			HANDLE* outFramebufferHandle1 = nullptr, HANDLE* outFrameEventHandle1 = nullptr,
+			std::uint32_t upscaleMode = 0);
 
 		/**
 		* @brief Present-seam spike: render one frame into shared buffer targetIndex.

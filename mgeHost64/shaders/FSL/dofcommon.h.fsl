@@ -70,6 +70,32 @@ float2 dofKernelTap(float i, float R, float2 ab)
 // SCATTER-AS-GATHER COVERAGE of a sample with signed CoC cs, d px away, for a pixel with signed CoC
 // cp (+ far, - near). A sample FARTHER than the pixel (cs > cp) is clamped to the pixel's own radius:
 // the background cannot spread over what is in front of it. Half a px of soft edge.
+// THE TAP TABLE (4K PERF 2026-11-15). dofKernelTap depends on |i| and the TILE's radius only, and an 8x8
+// blur group always lies inside one 16x16 tile, so the group evaluates each |i| once into LDS instead of
+// every px paying 2 exp + 4 trig per tap (+ 1 exp for the envelope). Same function, same inputs: the
+// values are bit-identical (x = KEDGE * i / R is sign-symmetric, so x^2 is too). A radius past the table
+// (a max-CoC slider past DOF_TAP_MAX - 1) falls back to the inline call.
+#define DOF_TAP_MAX 64
+GroupShared(float4, g_dofTapF[DOF_TAP_MAX]);   // (F0, F1) at |i|
+
+void dofTapTableFill(uint li, int n, float Rk)
+{
+    // 64 threads, 64 entries: one write each, then the caller's barrier.
+    if (int(li) <= n && li < DOF_TAP_MAX)
+    {
+        g_dofTapF[li] = float4(dofKernelTap(float(li), Rk, DOF_K0.xy), dofKernelTap(float(li), Rk, DOF_K1.xy));
+    }
+}
+
+float4 dofTapAt(int i, int n, float Rk)
+{
+    if (n < DOF_TAP_MAX)
+    {
+        return g_dofTapF[abs(i)];
+    }
+    return float4(dofKernelTap(float(i), Rk, DOF_K0.xy), dofKernelTap(float(i), Rk, DOF_K1.xy));
+}
+
 float dofCoverage(float cs, float cp, float d)
 {
     float eff = (cs > cp) ? min(abs(cs), abs(cp)) : abs(cs);

@@ -96,6 +96,70 @@
 #include "Application/ThirdParty/OpenSource/imgui/imgui.h"
 #include "Application/Interfaces/IFont.h"
 #include "Utilities/ThirdParty/OpenSource/bstrlib/bstrlib.h"   // Phase 0 panel: DynamicTextWidget live stats
+// Forge fork (Direct3D12Hooks.c): replaces every Forge-issued ResourceBarrier call while set. The async
+// caustic path points it at xqBarrierOverride for the span it records into the compute cmd.
+extern "C" void (*gHookResourceBarrierOverride)(Cmd* pCmd, UINT NumBarriers, const D3D12_RESOURCE_BARRIER* pBarriers);
+// VRAM LEDGER (Forge fork: gHookAllocationTrack, D3D12MA_TrackAllocation). Every D3D12MA allocation is
+// added on create and subtracted on release under its resource NAME (pName), so the heartbeat can say
+// WHAT holds the memory instead of one "mem other" lump. Unnamed resources pool under "(unnamed ...)".
+// What the ledger cannot see: anything outside D3D12MA (the swapchain, NGX/DLSS's own allocations,
+// descriptor and query heaps, Forge's direct committed upload buffers, the driver) = local - blocks,
+// printed as "outside allocator". Heap-allocated and never freed: releases can run during teardown.
+extern "C" void (*gHookAllocationTrack)(const char* pName, uint64_t bytes, int kind, int sign);
+namespace vramledger {
+struct Entry {
+    int64_t bytes = 0, count = 0;
+    int64_t base = -1;      // bytes when the baseline settled (-1 = not yet / appeared later -> 0)
+    int64_t alarmAt = 0;    // bytes at the last growth alarm, so it re-fires only per further envelope
+};
+static std::mutex* g_mx = new std::mutex;
+static std::unordered_map<std::string, Entry>* g_map = new std::unordered_map<std::string, Entry>;
+static std::atomic<int64_t> g_kindBytes[2];
+static void track(const char* name, uint64_t bytes, int kind, int sign) {
+    const char* k = (name && *name) ? name : (kind ? "(unnamed texture)" : "(unnamed buffer)");
+    const int64_t d = (int64_t)sign * (int64_t)bytes;
+    g_kindBytes[kind ? 1 : 0] += d;
+    std::lock_guard<std::mutex> lk(*g_mx);
+    Entry& e = (*g_map)[k];
+    e.bytes += d;
+    e.count += sign;
+}
+struct Row { std::string name; Entry e; };
+static std::vector<Row> snapshot() {
+    std::vector<Row> v;
+    {
+        std::lock_guard<std::mutex> lk(*g_mx);
+        v.reserve(g_map->size());
+        for (auto& kv : *g_map) {
+            if (kv.second.count != 0 || kv.second.bytes != 0) { v.push_back({ kv.first, kv.second }); }
+        }
+    }
+    std::sort(v.begin(), v.end(), [](const Row& a, const Row& b) { return a.e.bytes > b.e.bytes; });
+    return v;
+}
+// STREAMED names: their size follows where the player stands and already has its own alarms (near
+// textures, arenas). Excluded from the per-name growth alarm only.
+static bool streamed(const std::string& n) {
+    return n == "mwTexture" || n == "mwParamTexture";
+}
+// The whole table, >= 1 MB, 6 per line. At the baseline and at every over-budget onset.
+static void dump(const char* why, const std::vector<Row>& v) {
+    LOG::logline(">> [mem-ledger] FULL TABLE (%s): name MB(allocations), largest first", why);
+    char line[1024];
+    int  n = 0, len = 0;
+    line[0] = 0;
+    int64_t smallB = 0, smallN = 0, smallNames = 0;
+    for (const Row& r : v) {
+        if (r.e.bytes < (1 << 20)) { smallB += r.e.bytes; smallN += r.e.count; ++smallNames; continue; }
+        len += std::snprintf(line + len, sizeof(line) - (size_t)len, "%s%s %lld(%lld)", n ? " | " : "",
+                             r.name.c_str(), (long long)(r.e.bytes >> 20), (long long)r.e.count);
+        if (++n == 6 || len > 800) { LOG::logline(">> [mem-ledger]   %s", line); n = 0; len = 0; line[0] = 0; }
+    }
+    if (n) { LOG::logline(">> [mem-ledger]   %s", line); }
+    LOG::logline(">> [mem-ledger]   + %lld names under 1 MB: %lld MB in %lld allocations",
+                 (long long)smallNames, (long long)(smallB >> 20), (long long)smallN);
+}
+}  // namespace vramledger
 #if defined(ENABLE_GRAPHICS_VALIDATION)
 // ID3D12InfoQueue (break-on-severity control). d3d12.h is already pulled in by
 // IGraphics.h for the D3D12 backend; this only adds the debug-layer interface.
@@ -333,6 +397,8 @@ static int forgeEcoQoSState()
 #undef SAMPLE_COUNT
 #define SAMPLE_COUNT 4
 #include "shaders/FSL/resolvefilter.srt.h"
+// MSAA 2x UPSAMPLE: MsaaUpSrtData, Persistent, TWO instances (this frame's jitter parity).
+#include "shaders/FSL/msaaup.srt.h"
 #undef SAMPLE_COUNT
 // ...and the two ends of the OPTIONAL half-res AO chain (AODownSrtData / AOUpSrtData, both
 // Persistent frequency). One SRT per header — see aohalfres.srt.h, which holds the AOUpParams
@@ -645,6 +711,7 @@ namespace {
         std::printf("[forge] initGPUConfiguration...\n");
         initGPUConfiguration(settings.pExtendedSettings);
         std::printf("[forge] initRenderer...\n");
+        gHookAllocationTrack = vramledger::track;   // VRAM ledger: before the first allocation
         initRenderer(kAppName, &settings, &pRenderer);
         if (!pRenderer) {
             std::printf("[forge] initRenderer FAILED (no compatible GPU?)\n");
@@ -2415,8 +2482,18 @@ namespace {
     // rect unchanged whenever the pass is not going to run — which is the invariant the whole 4b
     // "scale shrinks the view" post-mortem is about: **the input rect may narrow only while
     // something exists to widen it back.**
+    // MSAA 2x UPSAMPLE (msaaup.comp.fsl, Hable 2025): the scene rasterises at (out + 1) / 2 with MSAA 4x
+    // and the pre-filter slot widens it back to the output rect. Defined beside g_live (needs it).
+    bool msaaUpArmed();
     inline void upscaleInputRect(uint32_t outW, uint32_t outH, uint32_t* pInW, uint32_t* pInH) {
         *pInW = outW; *pInH = outH;
+        // The input rect may narrow only while something exists to widen it back: msaaUpArmed() is
+        // true only with the upsample pipeline, the pre-filter target and MSAA 4x all present.
+        if (msaaUpArmed() && outW > 1u && outH > 1u) {
+            *pInW = (outW + 1u) / 2u;
+            *pInH = (outH + 1u) / 2u;
+            return;
+        }
         if (!upscaleActive() || outW == 0u || outH == 0u) { return; }
         // ⚠ THE DEV OVERRIDE WINS, AND IT IS NAMED WHEREVER IT BITES. `upscaleInputScale` is no
         // longer a player control — it is the env/probe knob that sweeps rects the mode list cannot
@@ -2684,6 +2761,7 @@ namespace {
         // onward), and B2 waits the compute queue's semaphore. Same pool as A/B (each closes before
         // the next opens); the compute cmd has its own pool on its own queue.
         Cmd*            pCmdB2[kFrameSlots] = {};
+        Cmd*            pCmdA1[kFrameSlots] = {};   // async caustic: chunk A after the frame-head submit
         Queue*          pComputeQueue = nullptr;
         CmdPool*        pComputePool[kFrameSlots] = {};
         Cmd*            pComputeCmd[kFrameSlots] = {};
@@ -2744,6 +2822,14 @@ namespace {
         uint32_t        width = 0, height = 0;         // INPUT: scene raster rect (<= out)
         uint32_t        outWidth = 0, outHeight = 0;   // OUTPUT: delivered rect inside pRT (<= alloc)
         uint32_t        allocWidth = 0, allocHeight = 0; // fixed RT allocation size (ceiling scale x backbuffer)
+        // RENDER-RECT TARGETS' allocation (<= alloc): every target only the scene raster addresses —
+        // MSAA depth/colour/normal, AO, specVis, linear depth, motion vectors, Hi-Z, the colour copies
+        // (everything buildOpaquePath makes). Equal to alloc except under MSAA 2x UPSAMPLE chosen at
+        // startup, where the input rect is FIXED at (out + 1) / 2 and a full-size allocation held ~1 GB
+        // at 4K for nothing (VRAM ledger, 2026-11-15). Post targets (resolveFiltered, DoF, MB, bloom)
+        // stay at alloc: they work at the OUTPUT rect and map into the input rect themselves.
+        uint32_t        rtWidth = 0, rtHeight = 0;
+        bool            rtHalf = false;                // rt = (alloc + 1) / 2: msaaup is locked on
         bool            firstFrame = true;
 
         // MSAA: requested sample count (1 = off, validated against the device in init).
@@ -3048,6 +3134,13 @@ namespace {
         // fragment tap loop, which stays in the build as the reference and the A/B partner.
         Texture*       pResolveFiltered  = nullptr;   // RGBA16F, alloc-sized, SRV+UAV
         Shader*        pRFShader         = nullptr;
+        Shader*        pMuShader         = nullptr;   // msaaup_sc4.comp — MSAA 2x upsample (knob msaaUpsample)
+        Pipeline*      pMuPipeline       = nullptr;
+        DescriptorSet* pMuSet            = nullptr;   // msaaup.srt.h, 2 instances: the jitter parity
+        Shader*        pMu1Shader        = nullptr;   // msaaup1_sc4.comp — the single-frame DEFAULT (0.69 ms)
+        Pipeline*      pMu1Pipeline      = nullptr;   // (pMuPipeline = the 2-frame general-cell pass)
+        Texture*       pMuHist[2]        = {};        // each parity's raw sample per output pixel (fp16, alloc)
+        Buffer*        pMuParamsCbv      = nullptr;   // MuParams (frame buf)
         Pipeline*      pRFPipeline       = nullptr;
         DescriptorSet* pRFSet            = nullptr;
         bool           rfReady           = false;
@@ -4928,6 +5021,8 @@ namespace {
            kGpuPhaseSpecVis,       // inside PostDepth: SSR march + upsample (specvis/specvisup.comp); out of `ao=`
            kGpuPhaseSpecVisCopy,   // before the FP pass: SSR's colour snapshot (passSpecVisSnapshot)
            kGpuPhaseDdgi,          // inside Pgi: the interior DDGI probes (clear + trace + blend; knob pgiDdgi)
+           kGpuPhaseDofPrep,       // inside Dof: autofocus + CoC + tile neighbourhood (4K PERF split)
+           kGpuPhaseDofH,          // inside Dof: the horizontal row pass alone (Dof - Prep - H = vertical)
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -4944,7 +5039,7 @@ namespace {
         "HizMip0", "ReLinear", "Apl", "GrassDepth", "GrassColor", "SkyVis", "SkyVisScreen",
         "RippleSim", "FbCopyA", "FbCopyB", "CullCam", "CullScan", "CullSun", "CullGrass", "CullCount",
         "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
-        "SpecVis", "SpecVisCopy", "Ddgi"
+        "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -9423,6 +9518,18 @@ namespace {
     uint32_t g_memNearTexMB     = 2048u;
     uint32_t g_memBudgetWarnPct = 90u;
     uint32_t g_memOtherDriftMB  = 256u;
+    //   memLedgerGrowMB  growth of ONE named ledger entry (mem-ledger) past its settled size, streamed
+    //                    names excluded; also the outside-allocator remainder's envelope.
+    uint32_t g_memLedgerGrowMB  = 128u;
+    // NEAR TERRAIN AT FULL RESOLUTION (terrainNearUpdate). The world's land textures live capped at
+    // kTerrainTexCap (1024) — a 2048 pack showed one level short at the player's feet, a 4096 one two
+    // (user 2026-11-15: "terrain textures somehow uses lower resolution than the pack"). One extra
+    // 2048 bucket per set (albedo, _paramh) holds the land textures painted within
+    // terrainNearRadius cells of the player; their squares in the VTEX packs point at it. No shader
+    // change: it is one more bucket of the same arrays, with the full mip chain, so distance picks
+    // the same texels as before and only the top level is new. Load-time size; 0 = off.
+    uint32_t g_terrainNearLayers = 48u;     // Balmora's 5x5 window paints 38 (all above the cap); ~8.4 MB a layer (BC1 + BC3)
+    uint32_t g_terrainNearRadius = 2u;      // cells (Chebyshev) around the player's cell
 
     // ---- PBR MATERIAL KNOBS (tasks/forge-pbr-materials.md, Track C) --------------------------
     // Defaults reproduce the LIVE DX9 shader's reconstruction (a central difference at +-1.5 base
@@ -10057,6 +10164,13 @@ namespace {
     float    g_terrainDispScale  = 8.0f;      // DX9 displacementScale, WORLD UNITS, one-sided (down)
     float    g_terrainDispGamma  = 0.25f;     // DX9 displacementGamma — a 4th power, so only deep parts carve
     float    g_terrainDispPivot  = 0.25f;      // DX9 displacementPivot (1.0 = identity)
+    // TEXTURE RE-PROJECTION (terrain.vert, user 2026-11-16): a carved vertex takes the lattice where the
+    // eye ray to it crosses the UNDISPLACED ground, so the texture never stretches over a carved wall
+    // (the 8 u zigzag on ibobalmoradispwiggle.ess) and the carve shows only in silhouettes and
+    // intersections. Amount 0..1 blends from the plain lattice (0) to the full re-projection (1).
+    // Reaches the shader packed into terrainDisp.x = 1 + amount (every other reader tests x != 0).
+    bool     g_terrainDispReproj    = true;
+    float    g_terrainDispReprojAmt = 1.0f;
     // The disc. Near-player by design, and SHRUNK in 4b (was 1280/2560): the patch system spends
     // its triangles inside the disc rather than across whole cells, so the right reach is the one
     // the eye actually inspects — DX9's own inner figure is ~1500.
@@ -10212,7 +10326,7 @@ namespace {
     // = ~256 texels of a 1024 map tiling once per 512, so mip 0 would sample the field at 1/256 of
     // its rate: aliasing that crawls as the camera moves. 8 is the band-limit that matches the
     // lattice; it is a knob because the right answer moves with the map's resolution.
-    float    g_terrainDispLod    = 6.0f;
+    float    g_terrainDispLod    = 8.5f;   // user 2026-11-16 (was 6): with the texture re-projection on, the softer carve
     // THE fade end, as everything that consumes it must see it: the shader's own max(), and the
     // ring-bounding ceiling above. ONE accessor so the cbuffer lane, the geometry disc and the
     // panel read-back cannot disagree — [[feedback_one_knob_two_jobs]] / gate at the PRODUCER.
@@ -15021,6 +15135,29 @@ namespace {
                         DescriptorSetDesc rfsd = SRT_SET_DESC(ResolveFilterSrtData, PerBatch, 1, 0);
                         addDescriptorSet(R, &rfsd, &g_live.pRFSet);
                     }
+                    // The MSAA 2x upsample: its own set (msaaup.srt.h, bound below). Non-fatal. Two
+                    // pipelines on that one SRT: msaaup1 (single frame, the default) and msaaup (2-frame).
+                    {
+                        ShaderLoadDesc m1s = {};
+                        m1s.mComp.pFileName = "msaaup1_sc4.comp";
+                        addShader(R, &m1s, &g_live.pMu1Shader);
+                        if (g_live.pMu1Shader) {
+                            PipelineDesc m1p = {};
+                            m1p.mType = PIPELINE_TYPE_COMPUTE;
+                            m1p.mComputeDesc.pShaderProgram = g_live.pMu1Shader;
+                            addPipeline(R, &m1p, &g_live.pMu1Pipeline);
+                        }
+                        ShaderLoadDesc mus = {};
+                        mus.mComp.pFileName = "msaaup_sc4.comp";
+                        addShader(R, &mus, &g_live.pMuShader);
+                        if (g_live.pMuShader) {
+                            PipelineDesc mup = {};
+                            mup.mType = PIPELINE_TYPE_COMPUTE;
+                            mup.mComputeDesc.pShaderProgram = g_live.pMuShader;
+                            addPipeline(R, &mup, &g_live.pMuPipeline);
+                        }
+                        LOG::logline(">> [msaaup] MSAA 2x upsample %s", g_live.pMuPipeline ? "READY" : "UNAVAILABLE");
+                    }
                     g_live.rfReady = g_live.pResolveFiltered && g_live.pRFPipeline && g_live.pRFSet;
                     LOG::logline(">> [resolve] compute filter %s — %s",
                                  g_live.rfReady ? "READY" : "UNAVAILABLE",
@@ -18839,6 +18976,59 @@ namespace {
                     rf[2].ppTextures = &g_live.pResolveFiltered;
                     updateDescriptorSet(R, 0, g_live.pRFSet, 3, rf);
                 }
+                // The MSAA 2x upsample's own set (msaaup.srt.h). Non-fatal: without it msaaUpArmed is false.
+                if (g_live.rfReady && (g_live.pMuPipeline || g_live.pMu1Pipeline) && !g_live.pMuSet) {
+                    for (int i = 0; i < 2; ++i) {
+                        TextureDesc hd = {};
+                        hd.mWidth = g_live.allocWidth; hd.mHeight = g_live.allocHeight; hd.mDepth = 1;
+                        hd.mArraySize = 1; hd.mMipLevels = 1;
+                        hd.mSampleCount = SAMPLE_COUNT_1;
+                        hd.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;
+                        hd.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+                        hd.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+                        hd.pName = i ? "msaaupHist1" : "msaaupHist0";
+                        TextureLoadDesc hl = {}; hl.ppTexture = &g_live.pMuHist[i]; hl.pDesc = &hd;
+                        addResource(&hl, nullptr);
+                    }
+                    BufferLoadDesc mcb = {};
+                    mcb.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                    mcb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                    mcb.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                    mcb.mDesc.mSize        = 256;
+                    mcb.mDesc.pName        = "msaaupParams";
+                    mcb.ppBuffer           = &g_live.pMuParamsCbv;
+                    addFrameBuf(&mcb);
+                    waitForAllResourceLoads();
+                    if (g_live.pMuHist[0] && g_live.pMuHist[1] && g_live.pMuParamsCbv) {
+                        DescriptorSetDesc msd = SRT_SET_DESC(MsaaUpSrtData, Persistent, 2, 0);
+                        addDescriptorSet(R, &msd, &g_live.pMuSet);
+                    }
+                    if (g_live.pMuSet) {
+                        for (uint32_t i = 0; i < 2; ++i) {
+                            Texture* hin  = g_live.pMuHist[1 - i];
+                            Texture* hout = g_live.pMuHist[i];
+                            // Unread without vectors (opts.y = 0); bound to a resting SR texture regardless.
+                            Texture* mv   = g_live.pMotionVectors ? g_live.pMotionVectors : hin;
+                            DescriptorData md[6] = {};
+                            md[0].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuParams);
+                            md[0].ppBuffers = &g_live.pMuParamsCbv;
+                            md[1].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuSource);
+                            md[1].mCount = 1; md[1].ppTextures = &g_live.pSceneColor->pTexture;
+                            md[2].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuOut);
+                            md[2].mCount = 1; md[2].ppTextures = &g_live.pResolveFiltered;
+                            md[3].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuHistIn);
+                            md[3].mCount = 1; md[3].ppTextures = &hin;
+                            md[4].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuHistOut);
+                            md[4].mCount = 1; md[4].ppTextures = &hout;
+                            md[5].mIndex = SRT_RES_IDX(MsaaUpSrtData, Persistent, gMuMv);
+                            md[5].mCount = 1; md[5].ppTextures = &mv;
+                            updateDescriptorSet(R, i, g_live.pMuSet, 6, md);
+                        }
+                    }
+                    LOG::logline(">> [msaaup] own set %s (history 2 x %ux%u fp16, motion vectors %s)",
+                                 g_live.pMuSet ? "READY" : "FAILED — the upsample stays off",
+                                 g_live.allocWidth, g_live.allocHeight, g_live.pMotionVectors ? "bound" : "ABSENT");
+                }
             }
             {
                 // PerDraw set (root 0, distinct from linearize's PerBatch root 1): CBV + SRV + UAV.
@@ -20355,6 +20545,116 @@ namespace {
     // so the AO chain stretches to fit beside it instead of filling idle units. Overlap pays only
     // beside graphics work that leaves the SMs idle. Kept as the second-queue plumbing GI needs.
     bool      g_asyncAO = false;
+    // ASYNC CAUSTIC (4K PERF 2026-11-15): the ripple sims + caustic maps go on the COMPUTE queue and run
+    // beside the depth-only head of the frame (prepass, shadow faces, sun shadow, postdepth); the graphics
+    // queue waits them before chunk B (the mirror, water and colour are their only readers). The pairing
+    // asyncAO lacked: it overlapped the mirror, which already saturates the SMs (full-feature-budget.md).
+    // Exclusive with asyncAO (they share the compute cmd + the two semaphores).
+    bool      g_asyncCaustic = false;
+    // MSAA 2x UPSAMPLE (4K PERF 2026-11-15): half-res MSAA 4x -> output rect (msaaup.comp.fsl). Needs
+    // MGE.ini Antialiasing Level = 4x and no upscaler; the dev-panel A/B against DLSS.
+    bool      g_msaaUpsample = false;
+    bool      g_lastMuRan = false;
+    bool      g_msaaUpSoft = true;   // msaaup: blend both axes by the other's difference (false = Hable's hard pick)
+    bool      g_msaaUpWide = true;
+    bool      g_msaaUpHalfRT = true; // msaaup at startup: render-rect targets at half the allocation (0 = full, the A/B)
+    // THE 2-FRAME OPTION (msaaup.comp.fsl): odd frames shift the projection one sub-grid cell (a quarter
+    // source pixel) so two frames put 8 samples on 8 different cells; a STILL pixel takes last frame's
+    // samples as extra known cells, clamped to the current neighbourhood. One frame of history, raw
+    // samples only: nothing trails. g_msaaUpStillPx = the motion (source px, jitter removed) under which
+    // a pixel counts as still — half a cell, so a sample never lands more than half a cell from its place.
+    // ⚠ OFF BY DEFAULT (2026-11-15): against native 4K MSAA truth the second frame moved the edge error
+    // ~1% (white sphere 1.788 -> 1.771, chrome rim 3.072 -> 3.038; even an ideal blend of both parities
+    // scores the same as one frame — the residual is 1080p SHADING, not coverage), while its general-cell
+    // pass costs 1.6 ms against the single-frame pass's 0.69. Kept as the panel's opt-in.
+    bool      g_msaaUp2Frame  = false;
+    bool      g_muLastTwo     = false;    // the last dispatch was the 2-frame pass (it alone writes history)
+    float     g_msaaUpStillPx = 0.125f;
+    uint32_t  g_muParity      = 0;        // this frame's (advanceJitter)
+    uint64_t  g_muLastFrame   = 0;        // g_muFrame of the last 2-frame dispatch
+    uint64_t  g_muFrame       = 0;        // counts advanceJitter calls
+    uint32_t  g_muLastParity  = 0;
+    uint32_t  g_muLastW = 0, g_muLastH = 0;
+    uint32_t  g_muHistUsed = 0, g_muHistFrames = 0;   // heartbeat: frames that had a usable history   // msaaup: tent over a 4x4 cell window per output px (edge levels ~3 -> ~5)
+    bool msaaUpArmed() {
+        return (g_msaaUpsample || g_live.rtHalf) && g_live.sampleCount == 4 && g_live.rfReady
+            && (g_msaaUp2Frame ? (g_live.pMuPipeline != nullptr) : (g_live.pMu1Pipeline != nullptr))
+            && g_live.pMuSet && !upscaleActive();
+    }
+    bool      g_causticAsyncFrame = false;   // this frame recorded the sims + caustic into the compute cmd
+    uint32_t  g_xqLastDrop = 0, g_xqLastRestore = 0, g_xqLastStripped = 0;   // heartbeat: hand-off size
+
+    // THE COMPUTE-LIST BARRIER ADAPTER. Forge spells SHADER_RESOURCE as PIXEL | NON_PIXEL, and a compute
+    // command list may not name the pixel bit. While g_xq.cmd records, every Forge barrier on it goes
+    // through xqBarrierOverride (Forge fork: gHookResourceBarrierOverride): PS is replaced by NPS on both
+    // sides, a transition that becomes a no-op is dropped, and the first/last state of every resource is
+    // kept — so the graphics queue can drop PS before the hand-off (first had PS) and put it back after
+    // its wait (last had PS). The helpers recorded inside (ripple, sw sim, caustic) stay untouched.
+    struct XqTrack {
+        Cmd* cmd = nullptr;
+        struct E { ID3D12Resource* r; UINT sub; D3D12_RESOURCE_STATES first, last; };
+        std::vector<E> e;
+        uint32_t stripped = 0;
+    } g_xq;
+    D3D12_RESOURCE_STATES xqStrip(D3D12_RESOURCE_STATES st) {
+        return (st & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+             ? ((st & ~D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+             : st;
+    }
+    void xqBarrierOverride(Cmd* pCmd, UINT n, const D3D12_RESOURCE_BARRIER* b) {
+        if (pCmd != g_xq.cmd) { pCmd->mDx.pCmdList->ResourceBarrier(n, b); return; }
+        D3D12_RESOURCE_BARRIER out[32];
+        UINT m = 0;
+        for (UINT i = 0; i < n; ++i) {
+            D3D12_RESOURCE_BARRIER x = b[i];
+            if (x.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+                XqTrack::E* hit = nullptr;
+                for (auto& e : g_xq.e) {
+                    if (e.r == x.Transition.pResource && e.sub == x.Transition.Subresource) { hit = &e; break; }
+                }
+                if (!hit) {
+                    g_xq.e.push_back({ x.Transition.pResource, x.Transition.Subresource,
+                                       x.Transition.StateBefore, x.Transition.StateAfter });
+                } else {
+                    hit->last = x.Transition.StateAfter;
+                }
+                const D3D12_RESOURCE_STATES sb = xqStrip(x.Transition.StateBefore);
+                const D3D12_RESOURCE_STATES sa = xqStrip(x.Transition.StateAfter);
+                if (sb != x.Transition.StateBefore || sa != x.Transition.StateAfter) { ++g_xq.stripped; }
+                if (sb == sa) {
+                    // SR -> SR after the strip is NPS -> NPS: no transition at all. A UAV barrier keeps
+                    // the ordering a same-state transition would not have given anyway.
+                    continue;
+                }
+                x.Transition.StateBefore = sb;
+                x.Transition.StateAfter  = sa;
+            }
+            out[m++] = x;
+            if (m == 32u) { pCmd->mDx.pCmdList->ResourceBarrier(m, out); m = 0; }
+        }
+        if (m) { pCmd->mDx.pCmdList->ResourceBarrier(m, out); }
+    }
+    // The graphics side of the hand-off: before = drop PS from what the compute list will find in SR,
+    // after = give it back to what the compute list left in SR. Native barriers on a graphics list.
+    uint32_t xqHandoff(ID3D12GraphicsCommandList* cl, bool before) {
+        D3D12_RESOURCE_BARRIER out[32];
+        UINT m = 0, total = 0;
+        for (const auto& e : g_xq.e) {
+            const D3D12_RESOURCE_STATES st = before ? e.first : e.last;
+            if (!(st & D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)) { continue; }
+            D3D12_RESOURCE_BARRIER& x = out[m++];
+            x = {};
+            x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            x.Transition.pResource   = e.r;
+            x.Transition.Subresource = e.sub;
+            x.Transition.StateBefore = before ? st : xqStrip(st);
+            x.Transition.StateAfter  = before ? xqStrip(st) : st;
+            ++total;
+            if (m == 32u) { cl->ResourceBarrier(m, out); m = 0; }
+        }
+        if (m) { cl->ResourceBarrier(m, out); }
+        return total;
+    }
     bool      g_aoAsyncFrame = false;   // this frame recorded AO into the compute cmd
     double    g_lastGpuOverlapMs = 0.0;
     // GPU-side per-phase ms (breaks down the ~4ms gpu via timestamp queries). kGpuPhase* enum
@@ -20853,6 +21153,10 @@ namespace {
     // (user, 2026-09-20: "big statics has a slight change. I think DL is not picking the right texel
     // density for them"). 2048 bounds a pathological bake and otherwise lets the sizing stand.
     float g_staticsTexCap = 2048.0f;
+    // TEXEL DENSITY at the near slab ([statics-texel], buildStaticsTextureArrays): a library LOD texture
+    // more than half a mip short of 1 texel/px at the switch is replaced by its SOURCE texture's mip
+    // nearest that need. 0 = the bake's sizes, the A/B. Load-time.
+    bool  g_staticsTexDensity = true;
     // The authored vertex-colour flag (red: 0 = rigid prop, 1 = foliage). ON because this bake
     // measurably carries it — every grass vertex is (0,255,255,255) or (255,255,255,255), uniform
     // per subset. OFF for a pack that never painted the channel, which is stock's behaviour.
@@ -21365,15 +21669,18 @@ namespace {
     // VRS Tier 2 on the terrain colour pass (a DX12-only lever — user, 2026-10-06: match G7's
     // decisions, deviate where DX12 gives an advantage). Tiles whose NEAREST prepass depth is beyond
     // g_vrsDist world units shade once per 2x2 pixels; MSAA coverage stays per sample. Off = 1x1.
-    bool  g_terrainVrs = true;
+    // ⚠ OFF since 2026-11-15: interleaved 4K A/B colour 3.96 (on) vs 3.95 ms (off) — it buys nothing,
+    // and a 2x2 rate doubles the UV derivatives, i.e. one mip coarser on everything it covers (user:
+    // "whatever is making DL look low res, variable shading I think, not needed"). Knobs kept.
+    bool  g_terrainVrs = false;
     float g_vrsDist    = 6144.0f;
     // The same rate image around the DISTANT STATICS draws (all three layer PSOs) and the WATER
     // surface. Statics: far buildings are a few dozen pixels, their texels sub-pixel; the alpha-tested
     // subsets go coarse too, which is the thing to look at in a dump pair. Water: blended, so VRS
     // only changes how often the composite is evaluated; the depth the image was built from is the
     // seabed's, so near shallows stay per pixel.
-    bool  g_vrsStatics = true;
-    bool  g_vrsWater   = true;
+    bool  g_vrsStatics = false;
+    bool  g_vrsWater   = false;
     // DISTANT-STATICS LOD (heightocclusion.h.fsl cullLodOffset). At load every statics subset gets a
     // meshoptimizer-simplified copy appended after the originals (borders locked, so the seams
     // between a model's subsets stay closed); the GPU cull hands an instance its simplified subsets
@@ -21946,6 +22253,12 @@ namespace {
     // Safe to default ON — the three half-res targets ride s_aoHalfPrimed, not firstFrame, so the
     // first half-frame issues no barrier from a state they were never in.
     bool     g_aoHalfRes    = true;
+    // AUTO FULL-RES AO AT A LOW RENDER RECT (user 2026-11-16): half-res AO was tuned at NATIVE, where
+    // half of 4K is still 1080p. Under the MSAA 2x upsample (or DLSS Performance) the render rect is
+    // already half the output, so half-res AO ran at a QUARTER of output per axis (960x540 for 4K) and
+    // thin grass blades fell apart in it ("at 2x low, AO acts up with half-res"). With this on, half
+    // res stands down whenever the render rect is <= half the output on either axis.
+    bool     g_aoHalfAuto   = true;
     // 1 world unit is a deliberately TIGHT range sigma, and it is scale-coupled: the taps are pixel-
     // spaced, so it keeps the Lanczos up close and degrades toward nearest-tap in the distance —
     // free at a 14 u radius, because there is no AO out there to reconstruct. It also means this
@@ -27330,6 +27643,7 @@ namespace {
             { "terrainCut",          &g_terrainCut          },
             { "terrainLodScale",     &g_terrainLodScale     },
             { "vrsDist",             &g_vrsDist             },
+            { "msaaUpStillPx",       &g_msaaUpStillPx       },
             { "staticsLodK",         &g_staticsLodK         },
             { "staticsLodError",     &g_staticsLodError     },
             { "staticsLodRatio",     &g_staticsLodRatio     },
@@ -27360,6 +27674,7 @@ namespace {
             // boundary ghost) are watched in PLAY, but its COST and its fade geometry are read off
             // an unattended run — and the radius is the dial to shrink first if either bites.
             { "terrainDispScale",    &g_terrainDispScale    },
+            { "terrainDispReprojAmt", &g_terrainDispReprojAmt },
             { "terrainDispGamma",    &g_terrainDispGamma    },
             { "terrainDispPivot",    &g_terrainDispPivot    },
             { "terrainDispRadius",   &g_terrainDispRadius   },
@@ -27842,6 +28157,7 @@ namespace {
             { "heightBlend",     &g_heightBlend     },
             { "heightBlendSoft", &g_heightBlendSoft },
             { "terrainDisp",     &g_terrainDisp     },
+            { "terrainDispReproj", &g_terrainDispReproj },
             // ...and the view that judges the last one. Env-armed so a displacement run can be
             // LAUNCHED into the lattice view instead of arriving at a shaded frame and then hunting
             // for the checkbox: the thing being inspected (the fade ring, the skipped stitch rows)
@@ -27883,6 +28199,9 @@ namespace {
             { "terrainVrs",          &g_terrainVrs          },
             { "vrsStatics",          &g_vrsStatics          },
             { "vrsWater",            &g_vrsWater            },
+            { "staticsTexDensity",   &g_staticsTexDensity   },
+            { "msaaUpHalfRT",        &g_msaaUpHalfRT        },
+            { "msaaUp2Frame",        &g_msaaUp2Frame        },
             { "staticsLod",          &g_staticsLod          },
             { "reflCullVerify",      &g_reflCullVerify      },
             // H2b: the march itself. Needs `reflGpuCull=1` too — the test lives in the GPU lane.
@@ -27944,6 +28263,10 @@ namespace {
             // frames. Whether the split helps or hurts is now measurable rather than assumed.
             { "splitSubmit",         &g_splitSubmit         },
             { "asyncAO",             &g_asyncAO             },
+            { "asyncCaustic",        &g_asyncCaustic        },
+            { "msaaUpsample",        &g_msaaUpsample        },
+            { "msaaUpSoft",          &g_msaaUpSoft          },
+            { "msaaUpWide",          &g_msaaUpWide          },
             // P2's oracle (tasks/forge-pipeline-depth.md): read every FrameBuf back after its
             // upload and compare it with the CPU shadow. A dev cost, off by default.
             { "frameBufVerify",      &g_frameBufVerify      },
@@ -28013,6 +28336,7 @@ namespace {
             // behind a dev-panel checkbox, and the harness runs minimized — so the one A/B that
             // separates "AO is slow" from "AO is running full-res" could not be driven at all.
             { "aoHalfRes",          &g_aoHalfRes          },
+            { "aoHalfAuto",         &g_aoHalfAuto         },
             { "aoEnable",           &g_aoEnable           },
             // aoEnable=0 alone still runs the AO dispatch: the bent normal consumes it (~1 ms).
             { "bentNormalEnable",   &g_bentNormalEnable   },
@@ -28091,6 +28415,9 @@ namespace {
             { "memNearTexMB",     &g_memNearTexMB,     65536u },
             { "memBudgetWarnPct", &g_memBudgetWarnPct, 1000u },
             { "memOtherDriftMB",  &g_memOtherDriftMB,  65536u },
+            { "memLedgerGrowMB",  &g_memLedgerGrowMB,  65536u },
+            { "terrainNearLayers", &g_terrainNearLayers, 256u },
+            { "terrainNearRadius", &g_terrainNearRadius, 8u },
             // AO DITHER SOURCE: 0 = legacy 4x4 tile, 1 = blue noise FROZEN (slice 0), 2 =
             // spatiotemporal, 3 = complementary 2x2 quad frozen (the DEFAULT), 4 = that quad with a
             // rigid per-frame quarter turn. The A/B this milestone needs is 3 against 1 — same cost,
@@ -29490,6 +29817,12 @@ namespace {
           // THE GPU on runtime 310.8.0, measured — see upscale.h.
           t.dropdown("Model / render preset (rebuilds DLSS)", &g_upscalePreset,
                      kUpscalePresetNames, (uint32_t)kUpscalePresetCount);
+          // MSAA 2x UPSAMPLE: needs MGE.ini Antialiasing 4x and the upscaler Off. The rect halves on
+          // the next frame (setRenderSize restamps it every frame).
+          t.checkbox("MSAA 2x upsample (AA 4x, upscaler off): half-res raster -> output", &g_msaaUpsample);
+          t.checkbox("  ...soft axis blend (off = Hable's hard pick)", &g_msaaUpSoft);
+          t.checkbox("  ...wide tent (smoother edge steps, slightly softer; needs soft)", &g_msaaUpWide);
+          t.checkbox("  ...2-frame (still pixels add last frame's samples; no trails; +0.9 ms, ~1 pct vs 4K truth)", &g_msaaUp2Frame);
           t.dynamicText("", &g_upscaleStatusText, &g_upscaleStatusColor);
           // THE SPATIAL FILTER, and these two are here for a measurement rather than for taste.
           // Since 4c the bloom pyramid reads this pass's OUTPUT, so this filter is upstream of an
@@ -30105,6 +30438,10 @@ namespace {
                      &g_terrainWire);
           t.sliderF("  depth in world units (ONE-SIDED: only ever carves DOWN; 6.0 = DX9)",
                     &g_terrainDispScale, 0.0f, 32.0f, 0.5f);
+          t.checkbox("  texture stays on the UNDISPLACED ground (carve = silhouettes + intersections only)",
+                     &g_terrainDispReproj);
+          t.sliderF("  ...re-projection amount (0 = texture on the carved geometry, 1 = full)",
+                    &g_terrainDispReprojAmt, 0.0f, 1.0f, 0.05f);
           t.sliderF("  gamma (0.25 = a 4th power, so only deep parts carve; = DX9)",
                     &g_terrainDispGamma, 0.1f, 4.0f, 0.05f);
           t.sliderF("  pivot (1.0 = identity; = DX9)", &g_terrainDispPivot, 0.1f, 1.0f, 0.05f);
@@ -30193,6 +30530,8 @@ namespace {
           // to the depth-only weighting that cannot see an inside corner.
           t.sliderF("AO bend crease reject (sine; 0 = off)", &g_aoPlaneSig, 0.0f, 1.0f, 0.01f);
           t.checkbox("AO half-res (adaptive Lanczos upscale)", &g_aoHalfRes);
+          t.checkbox("  ...auto FULL res when the render rect is <= half the output (MSAA upsample, DLSS Perf)",
+                     &g_aoHalfAuto);
           t.sliderF("AO upscale depth sigma (world)", &g_aoUpSigma,  1.0f, 256.0f, 1.0f);
           // SPECVIS: what the traced rays hit replaces the probe radiance along them, in the env
           // specular and the ambient. Judge with F12 27 (env + direct lobe): a glossy floor should
@@ -35970,6 +36309,7 @@ namespace {
 }
 
 namespace ForgeRender {
+    void terrainNearUpdate(Renderer* R, const float eyeAbs[3]);   // near full-res land textures (defined with the terrain residency)
 
 // M1 4d follow-up: the ReShade/overlay surface. Declared up here because init() calls all three and
 // sits above their definitions in this same namespace — the arrangement logRectLine already uses one
@@ -36203,7 +36543,8 @@ void destroyHostWindow(Renderer* R);
         return (int)rows.size();
     }
 
-    bool init(unsigned width, unsigned height, unsigned sampleCount, unsigned anisoLevel) {
+    bool init(unsigned width, unsigned height, unsigned sampleCount, unsigned anisoLevel,
+              unsigned upscaleMode) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         if (g_live.pRenderer) {
             shutdown();
@@ -36265,6 +36606,25 @@ void destroyHostWindow(Renderer* R);
         }
         g_live.sampleCount = reqSamples;
         g_live.anisoLevel  = anisoLevel;   // consumed by the Phase 2 texture sampler
+        // MGEgui's Antialiasing choice (MGE.ini Upscaler): a DLSS mode picks NGX, unless a dev knob
+        // already named a backend other than the default. Applied after the env/panel knobs, so
+        // the player's setting wins; Off leaves them alone. The panel's mode list stays live.
+        // Value 6 (MGE.ini "MSAA 4x + 2x upsample") is not a DLSS mode: it arms the MSAA 2x upsample
+        // (msaaup) and leaves the upscaler off; the client already sent sampleCount 4 for it.
+        if (upscaleMode == 6u) {
+            g_msaaUpsample = true;
+            LOG::logline(">> [upscale] MGE.ini Upscaler = MSAA 4x + 2x upsample (msaaup armed, sampleCount %u)",
+                         g_live.sampleCount);
+        }
+        if (upscaleMode != 0u && upscaleMode < (unsigned)kUpscaleModeCount) {
+            g_upscaleMode = upscaleMode;
+            if (std::strcmp(g_upscaleBackend, "passthrough") == 0) {
+                std::strcpy(g_upscaleBackend, "ngx");
+            }
+            LOG::logline(">> [upscale] MGE.ini Upscaler = %s, backend %s%s",
+                         kUpscaleModeNames[upscaleMode], g_upscaleBackend,
+                         reqSamples > 1 ? " (MSAA is on: it will be DECLINED)" : "");
+        }
         std::printf("[forge] MSAA sample count = %u, AF = %u\n", g_live.sampleCount, g_live.anisoLevel);
 
         g_live.pShader = loadTriangleShader(R);
@@ -36453,6 +36813,7 @@ void destroyHostWindow(Renderer* R);
             initCmd(R, &cmdDesc, &g_live.pCmdA[s]);
             initCmd(R, &cmdDesc, &g_live.pCmdB[s]);   // O1: chunk-B cmd for the intra-frame split-submit
             initCmd(R, &cmdDesc, &g_live.pCmdB2[s]);  // async AO: chunk B2 (colour onward)
+            initCmd(R, &cmdDesc, &g_live.pCmdA1[s]);  // async caustic: chunk A1 (froxel .. postdepth)
             initFence(R, &g_live.pFence[s]);
         }
         // Async AO's compute queue. Optional: without it asyncAO simply never engages.
@@ -36502,6 +36863,11 @@ void destroyHostWindow(Renderer* R);
         // normally authors out/in, and it has not run yet when the bring-up path draws.
         g_live.allocWidth = width;
         g_live.allocHeight = height;
+        g_live.rtHalf   = g_msaaUpsample && g_live.sampleCount == 4u && g_msaaUpHalfRT;
+        g_live.rtWidth  = g_live.rtHalf ? (width  + 1u) / 2u : width;
+        g_live.rtHeight = g_live.rtHalf ? (height + 1u) / 2u : height;
+        LOG::logline(">> [rect] render-rect targets allocated at %ux%u%s", g_live.rtWidth, g_live.rtHeight,
+                     g_live.rtHalf ? " (MSAA 2x upsample: half the allocation, fixed for the session)" : "");
         g_live.outWidth = width;
         g_live.outHeight = height;
         g_live.width = width;
@@ -37051,8 +37417,17 @@ void destroyHostWindow(Renderer* R);
         // enough while the rect was never rounded — D3D12 rejects a zero-width viewport but accepts
         // an odd one — and clamping to 1 here would hand back exactly the odd rect the mask just
         // removed, on the one input (a degenerate output rect) where nobody would look.
-        g_live.width  = (inW < g_live.allocWidth)  ? (inW  >= 2u ? inW  : 2u) : g_live.allocWidth;
-        g_live.height = (inH < g_live.allocHeight) ? (inH  >= 2u ? inH  : 2u) : g_live.allocHeight;
+        g_live.width  = (inW < g_live.rtWidth)  ? (inW  >= 2u ? inW  : 2u) : g_live.rtWidth;
+        g_live.height = (inH < g_live.rtHeight) ? (inH  >= 2u ? inH  : 2u) : g_live.rtHeight;
+        if (g_live.rtHalf && !msaaUpArmed()) {
+            static bool s_said = false;
+            if (!s_said) {
+                s_said = true;
+                LOG::logline("!! [rect] render-rect targets are HALF size but the MSAA 2x upsample is not armed"
+                             " (rfReady %d, pipeline %d) — the frame will show only the input quarter",
+                             (int)g_live.rfReady, (int)(g_live.pMuPipeline != nullptr));
+            }
+        }
 
         // Say BOTH rects, once per change. They are equal in 4a and the entire point of the step is
         // that they no longer have to be; a divergence whose only symptom is a misplaced or
@@ -38819,6 +39194,17 @@ void destroyHostWindow(Renderer* R);
     // renderScene beside ++g_renderFrame — see g_jitterPx for why "rendered" is the load-bearing
     // word and why it is not recomputed at each use site.
     void advanceJitter() {
+        // THE MSAA 2x UPSAMPLE'S 2-FRAME SEQUENCE (msaaup.comp.fsl): odd frames move the samples one
+        // sub-grid cell RIGHT relative to the scene, i.e. the scene a quarter source pixel LEFT. Only
+        // while the upsample runs and no temporal upscaler does (msaaUpArmed excludes one).
+        ++g_muFrame;
+        if (g_msaaUp2Frame && msaaUpArmed() && g_live.pMuSet) {
+            g_muParity = (uint32_t)(g_muFrame & 1u);
+            g_jitterPx[0] = g_muParity ? -0.25f : 0.0f;
+            g_jitterPx[1] = 0.0f;
+            return;
+        }
+        g_muParity = 0;
         // ⚠ THROUGH jitterAmp(), NOT g_jitterAmp — the gate is at this producer, and this is the
         // producer. See jitterAmp() for why the knob and its one consumer may not be gated apart.
         const float amp = jitterAmp();
@@ -39014,6 +39400,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseSunBlur, "sun blur" }, { kGpuPhasePgi, "pgi" }, { kGpuPhaseDof, "dof" },
             { kGpuPhasePgiCap, "pgi capture" }, { kGpuPhaseSpecVis, "specvis" },
             { kGpuPhaseSpecVisCopy, "specvis copy" }, { kGpuPhaseDdgi, "ddgi" },
+            { kGpuPhaseDofPrep, "dof prep" }, { kGpuPhaseDofH, "dof h" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -39687,7 +40074,7 @@ void destroyHostWindow(Renderer* R);
     // pass's dependence on that shared lambda part of its signature instead of a fact you learn by
     // reading the 40 lines of commentary above its definition.
     template <class SceneColorToSR, class PhBegin, class PhEnd>
-    void passResolvePreFilter(bool rfRunning, SceneColorToSR&& sceneColorToSR,
+    void passResolvePreFilter(bool rfRunning, bool muRunning, SceneColorToSR&& sceneColorToSR,
                               PhBegin&& gpuPhaseBegin, PhEnd&& gpuPhaseEnd) {
         // Separable Catmull-Rom + firefly reconstruction of the MSAA samples into a single-sample
         // fp16 LINEAR image, so resolve.frag takes one Load instead of 64
@@ -39715,19 +40102,68 @@ void destroyHostWindow(Renderer* R);
             if (!g_live.firstFrame) {
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &rfb, 0, nullptr);
             }
-            cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.5f, 0.9f, "RESOLVE FILTER (separable, LDS)");
-            cmdBindPipeline(g_live.pCmd, g_live.pRFPipeline);
-            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pRFSet);
+            cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.5f, 0.9f,
+                                muRunning ? "MSAA 2x UPSAMPLE" : "RESOLVE FILTER (separable, LDS)");
+            cmdBindPipeline(g_live.pCmd, muRunning ? (g_msaaUp2Frame ? g_live.pMuPipeline : g_live.pMu1Pipeline)
+                                                   : g_live.pRFPipeline);
+            if (muRunning) {
+                // MuParams, and this parity's history target to UAV for the dispatch.
+                const bool     two  = g_msaaUp2Frame;
+                const uint32_t par  = two ? g_muParity : 0u;
+                // Usable history: the previous frame ran this pass, at the other parity, at this rect,
+                // and the vectors exist to tell still pixels from moving ones.
+                const bool histOk = two && g_muLastTwo && g_live.pMotionVectors && g_lastMvRan
+                                 && g_muLastFrame + 1u == g_muFrame && g_muLastParity != par
+                                 && g_muLastW == g_live.outWidth && g_muLastH == g_live.outHeight;
+                ++g_muHistFrames;
+                if (histOk) { ++g_muHistUsed; }
+                if (g_muHistFrames >= 600u) {
+                    LOG::logline(">> [msaaup] 2-frame %s: history usable on %u of %u frames (still threshold %.3f source px)",
+                                 two ? "ON" : "off", g_muHistUsed, g_muHistFrames, (double)g_msaaUpStillPx);
+                    g_muHistFrames = 0; g_muHistUsed = 0;
+                }
+                if (fbr(g_live.pMuParamsCbv)) {
+                    float* mp = (float*)fbw(g_live.pMuParamsCbv);
+                    std::memset(mp, 0, 12 * sizeof(float));
+                    mp[0] = (float)g_live.outWidth; mp[1] = (float)g_live.outHeight;
+                    mp[2] = (float)par;
+                    mp[3] = g_msaaUpSoft ? (g_msaaUpWide ? 2.0f : 1.0f) : 0.0f;
+                    mp[4] = g_resolveInvLuma ? 1.0f : 0.0f;
+                    mp[5] = histOk ? 1.0f : 0.0f;
+                    // jPrev - jCur in SOURCE px: the motion vectors are jittered (motionvectors.srt.h).
+                    mp[6] = (par ? 0.0f : -0.25f) - (par ? -0.25f : 0.0f);
+                    mp[7] = std::max(0.0f, g_msaaUpStillPx);
+                    mp[8] = (float)g_live.width; mp[9] = (float)g_live.height;
+                }
+                g_muLastFrame = g_muFrame; g_muLastParity = par; g_muLastTwo = two;
+                g_muLastW = g_live.outWidth; g_muLastH = g_live.outHeight;
+                TextureBarrier hb = {};
+                hb.pTexture = g_live.pMuHist[par];
+                hb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+                hb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &hb, 0, nullptr);
+                cmdBindDescriptorSet(g_live.pCmd, par, g_live.pMuSet);
+            } else {
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pRFSet);
+            }
             // The SOURCE rect — the same extent gResolveParams.dims.xy clamps to, which on an
             // upscaled frame is the output rect. (Unreachable at sampleCount 4, where rfReady lives,
             // but the two must not drift apart if that ever changes.)
+            // MSAA 2x upsample: one thread per SOURCE pixel (it writes the 2x2 block).
             cmdDispatch(g_live.pCmd,
-                        (g_live.outWidth  + 7u) / 8u,
-                        (g_live.outHeight + 7u) / 8u, 1);
+                        ((muRunning ? g_live.width  : g_live.outWidth)  + 7u) / 8u,
+                        ((muRunning ? g_live.height : g_live.outHeight) + 7u) / 8u, 1);
             cmdEndDebugMarker(g_live.pCmd);
             rfb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
             rfb.mNewState     = RESOURCE_STATE_SHADER_RESOURCE;
             cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &rfb, 0, nullptr);
+            if (muRunning) {
+                TextureBarrier hb = {};
+                hb.pTexture = g_live.pMuHist[g_msaaUp2Frame ? g_muParity : 0u];
+                hb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                hb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &hb, 0, nullptr);
+            }
             gpuPhaseEnd(kGpuPhaseResolveFilter);
         }
     }
@@ -40320,7 +40756,9 @@ void destroyHostWindow(Renderer* R);
         // adaptive Lanczos upscale. Only armed when the AO dispatches themselves are — with them
         // gated off there is nothing to downsample FOR, and pAOBlur must be left exactly as the
         // full-res path leaves it (stale but state-valid) rather than half-written.
-        const bool aoHalf = g_aoHalfRes && g_live.aoHalfReady && aoDispatchRuns;
+        const bool aoLowRect = g_aoHalfAuto && g_live.outWidth > 0u
+                            && (g_live.width * 2u <= g_live.outWidth + 1u || g_live.height * 2u <= g_live.outHeight + 1u);
+        const bool aoHalf = g_aoHalfRes && !aoLowRect && g_live.aoHalfReady && aoDispatchRuns;
         // Hoisted from the shadow-mask dispatch below: the pre-colour linearize gate reads it too.
         const bool maskNeeded = !g_live.shadowMaskPrimed || g_lastShadowActive > 0u || g_debugMode == 10u
                              || g_shadowFaceDebug || g_shadowAtlasDebug;
@@ -42045,7 +42483,7 @@ void destroyHostWindow(Renderer* R);
             // Reduce over the FULL allocation (matches the alloc-covering mip-0 fill above) so the
             // whole pyramid — including the far-cleared border — is conservatively valid at any
             // render scale. hizMips was computed from the allocation size, so the loop bound fits.
-            uint32_t mw = g_live.allocWidth, mh = g_live.allocHeight;
+            uint32_t mw = g_live.rtWidth, mh = g_live.rtHeight;
             for (uint32_t m = 1; m < g_live.hizMips; ++m) {
                 TextureBarrier tb = {};
                 tb.pTexture = g_live.pHiz;
@@ -42706,6 +43144,70 @@ void destroyHostWindow(Renderer* R);
                                                  " slack %lld MB",
                                                  (unsigned long long)(blockB >> 20), (unsigned long long)(allocB >> 20),
                                                  (long long)((int64_t)(blockB >> 20) - (int64_t)(allocB >> 20)));
+                                    // VRAM LEDGER (vramledger): who holds it, by resource name.
+                                    {
+                                        std::vector<vramledger::Row> rows = vramledger::snapshot();
+                                        const int64_t texB = vramledger::g_kindBytes[1].load();
+                                        const int64_t bufB = vramledger::g_kindBytes[0].load();
+                                        const int64_t outsideMB = (int64_t)useMB - (int64_t)(blockB >> 20);
+                                        LOG::logline(">> [forge-hb] mem ledger: %lld MB named (tex %lld + buf %lld) vs"
+                                                     " allocator %llu | outside allocator %lld MB (swapchain, NGX,"
+                                                     " heaps, driver) | %zu names",
+                                                     (long long)((texB + bufB) >> 20), (long long)(texB >> 20),
+                                                     (long long)(bufB >> 20), (unsigned long long)(allocB >> 20),
+                                                     (long long)outsideMB, rows.size());
+                                        char top[1024];
+                                        int  len = 0;
+                                        top[0] = 0;
+                                        for (size_t i = 0; i < rows.size() && i < 14; ++i) {
+                                            len += std::snprintf(top + len, sizeof(top) - (size_t)len, "%s%s %lld(%lld)",
+                                                                 i ? " | " : "", rows[i].name.c_str(),
+                                                                 (long long)(rows[i].e.bytes >> 20),
+                                                                 (long long)rows[i].e.count);
+                                            if (len > 900) { break; }
+                                        }
+                                        LOG::logline(">> [forge-hb] mem top: %s", top);
+                                        // Baseline at the same settle as "mem other"; then per-name growth
+                                        // and the outside remainder are alarms.
+                                        static bool    s_ledgerBase = false;
+                                        static int64_t s_outsideBase = 0;
+                                        static bool    s_wasOver = false;
+                                        if (!s_ledgerBase && s_settle >= 3) {
+                                            s_ledgerBase  = true;
+                                            s_outsideBase = outsideMB;
+                                            std::lock_guard<std::mutex> lk(*vramledger::g_mx);
+                                            for (auto& kv : *vramledger::g_map) {
+                                                kv.second.base = kv.second.bytes;
+                                                kv.second.alarmAt = kv.second.bytes;
+                                            }
+                                            vramledger::dump("baseline", rows);
+                                        } else if (s_ledgerBase) {
+                                            const int64_t env = (int64_t)g_memLedgerGrowMB << 20;
+                                            std::lock_guard<std::mutex> lk(*vramledger::g_mx);
+                                            for (auto& kv : *vramledger::g_map) {
+                                                vramledger::Entry& e = kv.second;
+                                                if (vramledger::streamed(kv.first)) { continue; }
+                                                const int64_t base = e.base < 0 ? 0 : e.base;
+                                                if (e.bytes > base + env && e.bytes > e.alarmAt + env / 2) {
+                                                    LOG::logline("!! [mem] ledger: \"%s\" GREW %lld -> %lld MB"
+                                                                 " (%lld allocations) since the baseline — a fixed"
+                                                                 " resource should stay fixed",
+                                                                 kv.first.c_str(), (long long)(base >> 20),
+                                                                 (long long)(e.bytes >> 20), (long long)e.count);
+                                                    e.alarmAt = e.bytes;
+                                                }
+                                            }
+                                            if (outsideMB > s_outsideBase + (int64_t)g_memLedgerGrowMB) {
+                                                LOG::logline("!! [mem] OUTSIDE the allocator GREW %lld -> %lld MB —"
+                                                             " not ours by name: NGX, swapchain, descriptor/query"
+                                                             " heaps or the driver",
+                                                             (long long)s_outsideBase, (long long)outsideMB);
+                                            }
+                                        }
+                                        const bool over = pct > 100.0;
+                                        if (over && !s_wasOver) { vramledger::dump("VRAM went OVER budget", rows); }
+                                        s_wasOver = over;
+                                    }
                                 }
                                 if (s_settle >= 3 && otherMB > s_otherBase + (int64_t)g_memOtherDriftMB) {
                                     LOG::logline("!! [mem] unattributed VRAM GREW %lld MB past its baseline (%lld -> %lld MB,"
@@ -43338,6 +43840,16 @@ void destroyHostWindow(Renderer* R);
             // when no dispatch happened. Two states that are identical in the timing alone — the knob
             // off, and the pass failing to build — read differently here, which is the same argument
             // the upscale bracket beside it is made of.
+            // dof=<ms>(on prep=<ms> h=<ms> v=<ms>) — the 4K PERF split; v = the rest of the bracket.
+            char dofText[96];
+            if (!g_live.dofReady) { std::snprintf(dofText, sizeof(dofText), "NOT BUILT"); }
+            else if (!g_lastDofRan) { std::snprintf(dofText, sizeof(dofText), "off"); }
+            else {
+                std::snprintf(dofText, sizeof(dofText), "on prep=%.2f h=%.2f v=%.2f",
+                              g_lastGpuPhaseMs[kGpuPhaseDofPrep], g_lastGpuPhaseMs[kGpuPhaseDofH],
+                              g_lastGpuPhaseMs[kGpuPhaseDof] - g_lastGpuPhaseMs[kGpuPhaseDofPrep]
+                                  - g_lastGpuPhaseMs[kGpuPhaseDofH]);
+            }
             char mbText[80];
             if (g_lastMbRan) {
                 std::snprintf(mbText, sizeof(mbText), "K%u %ux%u tiles",
@@ -43480,8 +43992,7 @@ void destroyHostWindow(Renderer* R);
                          // the whole MB-1 producer costs 0.030 ms.
                          g_lastGpuPhaseMs[kGpuPhaseMotionBlur], mbText,
                          // dof=<ms>(on|off|NOT BUILT) — tasks/forge-dof.md. `off` = no dispatch.
-                         g_lastGpuPhaseMs[kGpuPhaseDof],
-                         !g_live.dofReady ? "NOT BUILT" : (g_lastDofRan ? "on" : "off"),
+                         g_lastGpuPhaseMs[kGpuPhaseDof], dofText,
                          // bloom=<ms>(L<levels>) — step 4. L0 means the pass did not run this frame
                          // (checkbox off, not scene-referred, or the pyramid failed to build), which is
                          // the distinction worth logging: a 0.00 with L7 would be a timing problem,
@@ -44400,7 +44911,7 @@ void destroyHostWindow(Renderer* R);
             std::printf("[forge] renderScene: lazy buildOpaquePath...\n");
             // Allocate every size-dependent RT at the ALLOCATION size (ceiling), never the current
             // render size — the per-frame viewport (g_live.width/height) draws a sub-rect of these.
-            if (!buildOpaquePath(R, g_live.allocWidth, g_live.allocHeight)) {
+            if (!buildOpaquePath(R, g_live.rtWidth, g_live.rtHeight)) {
                 std::printf("[forge] lazy buildOpaquePath FAILED — scene path disabled\n");
                 return false;   // caller falls back to triangle
             }
@@ -44701,6 +45212,7 @@ void destroyHostWindow(Renderer* R);
             g_eyeAbsShadow[0] = lighting[24];
             g_eyeAbsShadow[1] = lighting[25];
             g_eyeAbsShadow[2] = lighting[26];
+            terrainNearUpdate(g_live.pRenderer, g_eyeAbsShadow);   // full-res land textures near the player
             // lighting[36..37] = the client's SMOOTHED wind VECTOR ((0,0) in interiors — it gates on
             // IsExterior there). G1 moved this lane from the magnitude to the vector: the flame
             // flicker only ever needed |wind| (it is isotropic) but grass needs the direction, and
@@ -45016,8 +45528,8 @@ void destroyHostWindow(Renderer* R);
             // two with its own 1/reflectSize() in dlReflectGeoCull. Both lanes carried wind/cell-epoch,
             // which the host reads CPU-side straight off `lighting` and no shader ever read.
             {
-                const float aw = (float)(g_live.allocWidth  ? g_live.allocWidth  : g_live.width);
-                const float ah = (float)(g_live.allocHeight ? g_live.allocHeight : g_live.height);
+                const float aw = (float)(g_live.rtWidth  ? g_live.rtWidth  : g_live.width);
+                const float ah = (float)(g_live.rtHeight ? g_live.rtHeight : g_live.height);
                 fd[34] = (aw > 0.0f) ? (1.0f / aw) : 0.0f;
                 fd[35] = (ah > 0.0f) ? (1.0f / ah) : 0.0f;
             }
@@ -45984,8 +46496,8 @@ void destroyHostWindow(Renderer* R);
             // A shader addressing one of those textures by uv must divide the pixel by ALLOC;
             // rebuilding NDC must divide by RENDER. Published next to each other precisely so the
             // pair is visibly two different numbers at the point of use.
-            const uint32_t aw = g_live.allocWidth  ? g_live.allocWidth  : g_live.width;
-            const uint32_t ah = g_live.allocHeight ? g_live.allocHeight : g_live.height;
+            const uint32_t aw = g_live.rtWidth  ? g_live.rtWidth  : g_live.width;
+            const uint32_t ah = g_live.rtHeight ? g_live.rtHeight : g_live.height;
             cp[kScreenAllocFloat + 0] = (float)aw;        cp[kScreenAllocFloat + 1] = (float)ah;
             cp[kScreenAllocFloat + 2] = 1.0f / (float)aw; cp[kScreenAllocFloat + 3] = 1.0f / (float)ah;
             // SCENE COLOUR UNITS (step 6a) — skydome.h.fsl's tonemapInPass() reads this and every
@@ -47792,7 +48304,10 @@ void destroyHostWindow(Renderer* R);
             // it within a frame. They do: it is one scalar written once, here.
             // Gated on pbrTerrain for the same reason as the arms above — the displacement reads the
             // ground's `_paramh` height, and with terrain PBR off there is no material path at all.
-            mp[kTerrainDispFloat + 0] = (g_terrainDisp && g_pbrTerrain) ? 1.0f : 0.0f;
+            // x: 0 = off, else 1 + the texture re-projection amount (terrain.vert reads x - 1).
+            mp[kTerrainDispFloat + 0] = (g_terrainDisp && g_pbrTerrain)
+                ? 1.0f + (g_terrainDispReproj ? std::clamp(g_terrainDispReprojAmt, 0.0f, 1.0f) : 0.0f)
+                : 0.0f;
             mp[kTerrainDispFloat + 1] = std::max(0.0f, g_terrainDispScale);
             mp[kTerrainDispFloat + 2] = std::max(1e-4f, g_terrainDispGamma);
             mp[kTerrainDispFloat + 3] = std::max(1e-4f, g_terrainDispPivot);
@@ -48501,6 +49016,22 @@ void destroyHostWindow(Renderer* R);
         // ⚠ waterParams/waterEnabled directly, NOT g_waterFogOn: that global is assigned in the
         // water block below, so reading it here would gate this frame's sim on last frame's water.
         const bool ripWaterNow = (waterParams && waterEnabled);
+        // ASYNC CAUSTIC (g_asyncCaustic): from here to the end of the caustic block everything records
+        // into the COMPUTE cmd. Not on the first frame (creation states), never with asyncAO (shared
+        // cmd + semaphores), and only on the split-submit path (chunk B is where the graphics queue waits).
+        const bool causticAsync = g_asyncCaustic && !g_asyncAO && g_live.asyncReady && g_splitSubmit
+                               && !g_live.firstFrame && g_live.pCmdB[g_live.recSlot]
+                               && g_live.pCmdA1[g_live.recSlot] && g_live.pComputeCmd[g_live.recSlot];
+        g_causticAsyncFrame = false;
+        Cmd* const xqGfxCmd = g_live.pCmd;
+        if (causticAsync) {
+            g_live.pCmd = g_live.pComputeCmd[g_live.recSlot];
+            beginCmd(g_live.pCmd);
+            g_xq.cmd = g_live.pCmd;
+            g_xq.e.clear();
+            g_xq.stripped = 0;
+            gHookResourceBarrierOverride = xqBarrierOverride;
+        }
         gpuPhaseBegin(kGpuPhaseRippleSim);
         {
             // ONE clock for both grids, and it is real elapsed time. The fine grid does not use it
@@ -49018,6 +49549,46 @@ void destroyHostWindow(Renderer* R);
               g_live.causticInSrv = false;
             }
         }
+        if (causticAsync) {
+            // The compute cmd is complete. The graphics head (sky-vis, atmos, cull) is submitted with the
+            // FrameBuf flush that carries the sims' and caustic's cbuffers, signalling the compute queue;
+            // chunk A1 (froxel onward: prepass, shadows, postdepth) then records into its own cmd and
+            // runs beside it. Chunk B waits pSemAODone (below, at the split).
+            gHookResourceBarrierOverride = nullptr;
+            g_xq.cmd = nullptr;
+            endCmd(g_live.pCmd);
+            g_live.pCmd = xqGfxCmd;
+            g_xqLastDrop     = xqHandoff(g_live.pCmd->mDx.pCmdList, /*before*/true);
+            g_xqLastStripped = g_xq.stripped;
+            endCmd(g_live.pCmd);
+            Cmd* head = g_live.pCmd;
+            QueueSubmitDesc s0 = {};
+            s0.mCmdCount = 1;
+            s0.ppCmds = &head;
+            s0.mSubmitDone = true;
+            s0.ppSignalSemaphores    = &g_live.pSemPreAO;
+            s0.mSignalSemaphoreCount = 1;
+            frameSubmit(&s0, /*frameEnd*/false);
+            Cmd* cc = g_live.pComputeCmd[g_live.recSlot];
+            QueueSubmitDesc cs = {};
+            cs.mCmdCount = 1;
+            cs.ppCmds = &cc;
+            cs.ppWaitSemaphores = &g_live.pSemPreAO;
+            cs.mWaitSemaphoreCount = 1;
+            cs.ppSignalSemaphores = &g_live.pSemAODone;
+            cs.mSignalSemaphoreCount = 1;
+            cs.mSubmitDone = true;
+            queueSubmit(g_live.pComputeQueue, &cs);
+            g_live.pCmd = g_live.pCmdA1[g_live.recSlot];
+            beginCmd(g_live.pCmd);
+            g_causticAsyncFrame = true;
+            static bool s_once = false;
+            if (!s_once) {
+                s_once = true;
+                LOG::logline(">> [async] caustic on the compute queue: %u resources handed over "
+                             "(%u PS strips on the compute list)", g_xqLastDrop, g_xqLastStripped);
+            }
+        }
 
         // ---- G7: the GRASS CRUSH field ----------------------------------------------------------
         // In the same pure-compute section as the ripple sims and the caustic maps, and for the same
@@ -49274,8 +49845,15 @@ void destroyHostWindow(Renderer* R);
                 queueSubmit(g_live.pComputeQueue, &cs);
             }
             tSubmitA = hostNowMs();
+            if (g_causticAsyncFrame) {
+                // The mirror, water and colour read the sims' and caustic's outputs: chunk B waits them.
+                g_live.pQueue->mDx.pQueue->Wait(g_live.pSemAODone->mDx.pFence, g_live.pSemAODone->mDx.mFenceValue);
+            }
             g_live.pCmd = g_live.pCmdB[g_live.recSlot];   // everything below (incl. drawDevUI) records into B
             beginCmd(g_live.pCmd);
+            if (g_causticAsyncFrame) {
+                g_xqLastRestore = xqHandoff(g_live.pCmd->mDx.pCmdList, /*before*/false);
+            }
         }
 
         gpuPhaseBegin(kGpuPhaseReflect);
@@ -50896,6 +51474,7 @@ void destroyHostWindow(Renderer* R);
         // one level up: not the wrong artifact, the wrong CONFIGURATION.
         const bool mvActive = (g_mvEnable || upscaleTemporalActive()
                                || (g_mbEnable && g_live.mbReady)
+                               || (g_msaaUp2Frame && msaaUpArmed())   // the 2-frame upsample's stillness test
                                || g_debugMode == 17u || g_debugMode == 18u)
                            && g_live.mvReady && aoBlockRan && g_live.pLinearizeSet;
         // Gate on aoBlockRan, not on the pipeline alone: that block is what leaves pLinearDepth in
@@ -50920,7 +51499,7 @@ void destroyHostWindow(Renderer* R);
                   && !g_volFog && !mvActive && !g_waterZWrite
                   && !(waterParams && waterParams[7] > 0.5f)
                   && !waterDebugBitsSet() && g_debugMode == 0u
-                  && g_live.width == g_live.allocWidth && g_live.height == g_live.allocHeight;
+                  && g_live.width == g_live.rtWidth && g_live.height == g_live.rtHeight;
         const bool doSeamLinearize = !g_wddFrame && aoBlockRan && g_live.pLinearizeSet
                                   && (waterWillDraw || g_volFog || mvActive);
         if (doHizMip0 || doSeamLinearize || g_wddFrame) {
@@ -50968,7 +51547,7 @@ void destroyHostWindow(Renderer* R);
                 // texels reduce to far = conservative no-occlude. The occlusion test (hizParams.xy =
                 // current render size) still addresses only the [0..render] sub-rect, but its edge taps
                 // now read a fully-built pyramid instead of a stale border. Correct at every scale.
-                cmdDispatch(g_live.pCmd, (g_live.allocWidth + 7u) / 8u, (g_live.allocHeight + 7u) / 8u, 1);
+                cmdDispatch(g_live.pCmd, (g_live.rtWidth + 7u) / 8u, (g_live.rtHeight + 7u) / 8u, 1);
                 cmdEndDebugMarker(g_live.pCmd);
                 gpuPhaseEnd(kGpuPhaseHizMip0);
             }
@@ -51104,8 +51683,8 @@ void destroyHostWindow(Renderer* R);
                 mp[39] = 0.0f;
                 // [40..43] allocParams: 1/ALLOCATION. ⚠ NOT 1/render — the previous-depth SAMPLE is
                 // into an alloc-sized texture ([[project_forge_alloc_vs_render_uv]]).
-                mp[40] = 1.0f / (float)std::max(1u, g_live.allocWidth);
-                mp[41] = 1.0f / (float)std::max(1u, g_live.allocHeight);
+                mp[40] = 1.0f / (float)std::max(1u, g_live.rtWidth);
+                mp[41] = 1.0f / (float)std::max(1u, g_live.rtHeight);
                 mp[42] = 0.0f; mp[43] = 0.0f;
                 // [44..47] opts.x = previous frame valid.
                 mp[44] = (g_prevViewProjValid && sp) ? 1.0f : 0.0f;
@@ -54217,8 +54796,16 @@ void destroyHostWindow(Renderer* R);
         // the kernel is the pixel's own samples (a box-like resolve, what a hardware resolve does), so
         // the frag loop is SAMPLE_COUNT loads and a full-screen compute pass in front of it is pure
         // cost — ~1.1-1.3 ms on the 1660S at 1080p 4x (Release 1, bare A/B against G7).
-        const bool  rfRunning = shaderResolve && g_live.rfReady && g_resolveCompute
-                             && rfRadius <= 2.0f && (rfRadius >= 1.0f || g_mbEnable);
+        // MSAA 2x UPSAMPLE runs IN the pre-filter slot (same target, same set), so it counts as the
+        // pre-filter for every reader downstream (resolve prefilter lane, MB / DoF sources). Only when
+        // this frame's rect IS the half rect — the rect is restamped per frame by setRenderSize.
+        const bool  muRunning = shaderResolve && msaaUpArmed()
+                             && g_live.width  == (g_live.outWidth  + 1u) / 2u
+                             && g_live.height == (g_live.outHeight + 1u) / 2u;
+        g_lastMuRan = muRunning;
+        const bool  rfRunning = muRunning
+                             || (shaderResolve && g_live.rfReady && g_resolveCompute
+                                 && rfRadius <= 2.0f && (rfRadius >= 1.0f || g_mbEnable));
         g_lastRfRan = rfRunning;   // heartbeat only — the mb= bracket names this as a reason
 
         // ⚠ THE BARRIER HOIST, NOW A LAMBDA WITH THREE CALLERS (M1 4b). pSceneColor sits in
@@ -54451,11 +55038,11 @@ void destroyHostWindow(Renderer* R);
         // it binds (`upscaled ? 1 : 0`), written once at path-build time. A Texture* here would be a
         // second, silent copy of that same decision. Bloom no longer chooses at all — it always
         // reads pSceneColor.
-        const uint32_t deliveredW = upscaled ? g_live.outWidth  : g_live.width;
-        const uint32_t deliveredH = upscaled ? g_live.outHeight : g_live.height;
+        const uint32_t deliveredW = (upscaled || muRunning) ? g_live.outWidth  : g_live.width;
+        const uint32_t deliveredH = (upscaled || muRunning) ? g_live.outHeight : g_live.height;
 
         // ===================== THE RESOLVE'S COMPUTE PRE-FILTER ==================================
-        passResolvePreFilter(rfRunning, sceneColorToSR, gpuPhaseBegin, gpuPhaseEnd);
+        passResolvePreFilter(rfRunning, muRunning, sceneColorToSR, gpuPhaseBegin, gpuPhaseEnd);
 
         // ===================== MB-2: MOTION BLUR (tasks/forge-postprocess.md) ====================
         // AFTER the upscale, BEFORE bloom, on the DELIVERED image and still PRE-TONEMAP — the resolve
@@ -54859,14 +55446,18 @@ void destroyHostWindow(Renderer* R);
             // (1) AUTOFOCUS: one group -> gDofFocus[0].  (2) CoC: one group per tile -> gDofCoc,
             // gDofTile.  (3) the tile neighbourhood -> gDofTileNb.  (4)/(5) the disc kernel's rows
             // -> gDofRe/Im/W, then its columns + recombine -> pDof (or the CoC view / identity).
+            gpuPhaseBegin(kGpuPhaseDofPrep);
             dofPass(LiveRenderer::kDofPassFocus, 1u, 1u);
             dofUavBarrier();
             dofPass(LiveRenderer::kDofPassCoc, tilesW, tilesH);
             dofUavBarrier();
             dofPass(LiveRenderer::kDofPassTile, (tilesW + 7u) / 8u, (tilesH + 7u) / 8u);
             dofUavBarrier();
+            gpuPhaseEnd(kGpuPhaseDofPrep);
+            gpuPhaseBegin(kGpuPhaseDofH);
             dofPass(LiveRenderer::kDofPassBlurH, gx8, gy8);
             dofUavBarrier();
+            gpuPhaseEnd(kGpuPhaseDofH);
             dofPass(LiveRenderer::kDofPassBlurV, gx8, gy8);
             {
                 TextureBarrier tb = { g_live.pDof, RESOURCE_STATE_UNORDERED_ACCESS,
@@ -55143,7 +55734,31 @@ void destroyHostWindow(Renderer* R);
                 g_expPublishedExt = g_dlExterior;                                                // ...and in which context
                 g_expPublishedPhys = g_skyPhys.active;
                 const bool gammaOn = (g_swGamma > 0.5f) && (g_displayGamma[3] > 0.5f);
-                const float p[44] = { (float)deliveredW, (float)deliveredH, diam, radius,
+                // ⚠ AT ONE SAMPLE THE NEIGHBOURHOOD IS A PASS-THROUGH, SO ITS LOOP IS SKIPPED (4K PERF
+                // 2026-11-15). With a single sample the offsets are integers, and a B = 0 cubic (any C)
+                // is INTERPOLATING: exactly 0 at |arg| = 1 and 2. Every off-centre tap then either
+                // fails the support test or lands on a zero, so the 5x5 loop at the shipped diameter 4
+                // returned the centre texel for 25 loads a pixel — ~0.9 ms at 4K after DLSS, the whole
+                // frame's output-res tail paying for an identity. Radius 0 is the same answer bit for
+                // bit (centre weight rFilterCubic(0) = 1). A diameter that puts a tap OFF a zero
+                // (3, 5, 6: "a plain cubic downsample-in-place") keeps its loop.
+                float resolveRad = radius;
+                if (g_live.sampleCount == 1) {
+                    const float fr = std::max(diam, 0.001f) * 0.5f;
+                    bool identity = true;
+                    for (int k = 1; k <= (int)radius && identity; ++k) {
+                        const float sd = (float)k / fr;
+                        if (sd > 1.0f) { continue; }                    // outside the support
+                        const float a = 2.0f * sd;                      // rFilterCubic's argument
+                        if (std::fabs(a - std::round(a)) > 1.0e-6f) { identity = false; }
+                    }
+                    if (identity) { resolveRad = 0.0f; }
+                }
+                // dims.w doubles as the MSAA 2x upsample's axis-blend switch while it runs (msaaup.comp
+                // reads it; resolve.frag takes the prefilter lane then and never reads the radius).
+                // 0 = hard axis pick, 1 = soft blend, 2 = soft + WIDE tent reconstruction.
+                if (muRunning) { resolveRad = g_msaaUpSoft ? (g_msaaUpWide ? 2.0f : 1.0f) : 0.0f; }
+                const float p[44] = { (float)deliveredW, (float)deliveredH, diam, resolveRad,
                                       g_resolveInvLuma ? 1.0f : 0.0f,
                                       g_live.sceneReferred ? 1.0f : 0.0f,
                                       std::max(0.0f, g_resolveSharp),
@@ -57006,7 +57621,7 @@ void destroyHostWindow(Renderer* R);
         // reason the build is lazy (geometry first, on a clean resource loader) still holds.
         if (g_live.pRenderer && !g_live.pOpaquePipeline) {
             std::printf("[forge] uploadTextures: lazy buildOpaquePath (first textures before first frame)...\n");
-            if (!buildOpaquePath(g_live.pRenderer, g_live.allocWidth, g_live.allocHeight)) {
+            if (!buildOpaquePath(g_live.pRenderer, g_live.rtWidth, g_live.rtHeight)) {
                 std::printf("[forge] lazy buildOpaquePath FAILED — scene path disabled\n");
             }
         }
@@ -57858,6 +58473,14 @@ void destroyHostWindow(Renderer* R);
     std::vector<StaticsSubsetGPU> g_staticsSubsets;
     std::vector<StaticsDefCPU>    g_staticsDefs;
     std::vector<std::string>      g_staticsSubsetTex;   // per-subset basename (lowercased)
+    // TEXEL DENSITY (the [statics-texel] audit): per subset, WORLD units per UV unit in MODEL space,
+    // sqrt(world area / uv area) over its triangles (0 = degenerate uv). Times the def's largest placed
+    // scale and the screen's pixels-per-world at the near->far switch, it is how many texels per UV
+    // unit the subset needs there. The bake sizes LOD textures from the object's BOUNDING BOX instead,
+    // which assumes the texture is mapped once across it — wrong for an object whose UV islands use a
+    // fraction of the sheet (rocks, cliffs), and those then show skipped mips.
+    std::vector<float>            g_staticsSubsetWpu;
+    std::vector<float>            g_staticsDefMaxScale;   // per def: the largest usage.data scale (exterior)
 
     // Hero distant statics (ghostfence/lava): real per-subset UV animation + alpha blend, parsed from
     // Data Files\distantland\statics\hero_anim.data (owned by the bake). Phase 3 = animation only.
@@ -58833,6 +59456,10 @@ void destroyHostWindow(Renderer* R);
     // extra bits in g_pTerrainTex: a texture slot already spends the full 32 bits (see
     // Terrain::kTexStrideUints on what packing two per uint cost the first time).
     Buffer*   g_pTerrainParamTex   = nullptr;   // VTEX -> _paramh slot     (GPU_ONLY SRV, 0 = none)
+    // terrainNearUpdate's CPU side: the LTEX id per square, the two packs AS BUILT (the capped
+    // slots a square returns to), and what the GPU holds now. 4.8 MB each at 4704 cells.
+    std::vector<uint32_t> g_terrIdPack, g_terrSlotBase, g_terrParamBase, g_terrSlotCur, g_terrParamCur;
+    uint32_t  g_terrNearA = 0, g_terrNearP = 0;    // near bucket index in each set (0 = none)
     Buffer*   g_pTerrainCellGrid   = nullptr;   // world grid -> slot+1     (GPU_ONLY SRV)
     // (the per-frame instance rings live in TerrainView — one per view)
     // World grid the cell lookup is addressed in (from Terrain::extent) — the per-instance rows
@@ -59286,6 +59913,7 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint32_t>    slots;         // LTEX id -> (bucket<<16)|layer ; 0 = none
         std::vector<std::string> missingNames;  // the first few that did not resolve
         uint32_t uploaded = 0, missing = 0, overflow = 0, shortChain = 0;
+        uint32_t nearBucket = 0;                // the full-resolution near bucket (0 = none)
         uint64_t vram = 0;
     };
     // Pass 1 needs only the DDS header, and a land texture's file is up to 22 MB — reading them
@@ -59374,6 +60002,32 @@ void destroyHostWindow(Renderer* R);
             p.layer = b.count++;
             bucketMembers[p.bucket].push_back(id);
             plan[id] = p;
+        }
+
+        // THE NEAR BUCKET (terrainNearUpdate): kNearRes square, full chain, the format of the most
+        // populated CAPPED bucket — the one whose sources were cut to fit. Empty here; filled per
+        // cell change. Its layers are referenced only once uploaded, so creating it unfilled is safe.
+        {
+            constexpr uint32_t kNearRes = 2048u;
+            uint32_t best = 0, bestCount = 0;
+            for (uint32_t b = 1; b < buckets.size(); ++b) {
+                const TerrainTexBucket& bk = buckets[b];
+                if ((bk.w == kTerrainTexCap || bk.h == kTerrainTexCap) && bk.count > bestCount) {
+                    best = b; bestCount = bk.count;
+                }
+            }
+            if (g_terrainNearLayers > 0u && best != 0u && buckets.size() < kTerrainBuckets) {
+                TerrainTexBucket nb;
+                nb.fmt = buckets[best].fmt; nb.w = kNearRes; nb.h = kNearRes;
+                nb.mips = fullMipCount(kNearRes, kNearRes);
+                nb.count = std::min(g_terrainNearLayers, 2048u);
+                nb.isData = isData;
+                out.nearBucket = (uint32_t)buckets.size();
+                buckets.push_back(nb);
+                bucketMembers.emplace_back();   // no planned members: the near update fills it
+                LOG::logline(">> [terrain-near] %s: near bucket %u = %u layers of %ux%u (format of bucket %u, %u slices)",
+                             label, out.nearBucket, nb.count, kNearRes, kNearRes, best, bestCount);
+            }
         }
 
         // Pass 2: create + bind one Texture2DArray per real bucket.
@@ -59571,6 +60225,7 @@ void destroyHostWindow(Renderer* R);
                 return Terrain::readLandTextureFile(id, sz);   // whole-file reader; no partial arm
             });
         outSlots = base.slots;
+        g_terrNearA = base.nearBucket;
         LOG::logline(">> [terrain-tex] %u textures: %u uploaded, %u missing, %u overflow;"
                      " %zu/%u buckets (size cap %u), short-chain slices=%u, ~%llu MB VRAM",
                      texCount - 1u, base.uploaded, base.missing, base.overflow,
@@ -59610,6 +60265,7 @@ void destroyHostWindow(Renderer* R);
                 return b ? b : Terrain::readLandCompanionFile(id, "_paramh_np.dds", sz, want);
             });
         outParamSlots = param.slots;
+        g_terrNearP = param.nearBucket;
 
 
         LOG::logline(">> [terrain-tex] PBR companions: _paramh %u of %u land textures"
@@ -59631,6 +60287,228 @@ void destroyHostWindow(Renderer* R);
                     (unsigned long long)(base.vram >> 20), param.uploaded,
                     (unsigned long long)(param.vram >> 20));
         return true;
+    }
+
+    // ─── NEAR TERRAIN AT FULL RESOLUTION (g_terrainNearLayers) ─────────────────────────────────
+    // Per frame, cheap unless the player crossed a cell: the wanted set is the land textures painted
+    // in the cells within g_terrainNearRadius, nearest cell first, capped at the layer count. Each
+    // frame: (1) a layer uploaded on an EARLIER frame goes live, (2) one not wanted is dropped and its
+    // layer rested 6 frames before reuse (frames in flight may still sample it), (3) at most one new
+    // texture uploads (both maps), (4) the touched cells' 256-square VTEX rows are rewritten. Uploads
+    // and rows ride the arena path: the frame queue waits on the copy GPU-side, the CPU never does.
+    // A row points at a layer only on the frame AFTER its upload, so no frame can see a slot whose
+    // texels are still in the copy.
+    struct TerrNearState {
+        int32_t  cx = INT32_MIN, cy = INT32_MIN;
+        uint64_t frame = 0;
+        std::vector<int32_t>  layerId;        // LTEX id per layer, -1 free
+        std::vector<uint64_t> layerFreeAt;    // frame from which a free layer may be reused
+        std::vector<uint64_t> layerUpAt;      // frame it was uploaded
+        std::vector<uint8_t>  layerLive, layerHasA, layerHasP;
+        std::unordered_map<uint32_t, uint32_t> idLayer;
+        std::unordered_set<uint32_t> ineligible;   // nothing above the cap in either map
+        std::vector<uint32_t> want;                // ids, nearest first
+        std::vector<int32_t>  windowCells;         // cell slots inside the radius
+        std::vector<int32_t>  rowsDirty;           // cell slots to rewrite
+        uint32_t uploads = 0, drops = 0, rowsWritten = 0;
+        uint32_t windowDistinct = 0;               // distinct land textures painted in the window
+        double   loadMs = 0.0;
+    };
+    TerrNearState g_tn;
+
+    // One map into one layer of a near bucket: the mip at kNearRes and its full chain, or nothing.
+    static bool terrNearUploadMap(const uint8_t* bytes, uint32_t sz, const TerrainTexBucket& bk, uint32_t layer) {
+        if (!bytes || !bk.tex) { return false; }
+        DdsInfo info = parseDds(bytes, sz);
+        if (!info.ok || info.fmt != bk.fmt) { return false; }
+        uint32_t w = info.width, h = info.height, k = 0;
+        const uint8_t* src = bytes + info.dataOffset;
+        const uint8_t* end = bytes + sz;
+        while ((w > bk.w || h > bk.h) && (k + 1) < info.mipLevels) {
+            src += ddsTightMipBytes(info.fmt, w, h);
+            w = std::max(1u, w >> 1); h = std::max(1u, h >> 1); ++k;
+        }
+        if (w != bk.w || h != bk.h || info.mipLevels - k < bk.mips) { return false; }
+        TextureUpdateDesc upd = {};
+        upd.pTexture = bk.tex;
+        upd.mBaseMipLevel = 0; upd.mMipLevels = bk.mips;
+        upd.mBaseArrayLayer = layer; upd.mLayerCount = 1;
+        upd.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+        beginUpdateResource(&upd);
+        bool ok = true;
+        for (uint32_t m = 0; m < bk.mips; ++m) {
+            TextureSubresourceUpdate su = upd.getSubresourceUpdateDesc(m, layer);
+            const uint32_t mipBytes = su.mRowCount * su.mSrcRowStride;
+            if (src + mipBytes > end) { ok = false; break; }
+            for (uint32_t row = 0; row < su.mRowCount; ++row) {
+                std::memcpy(su.pMappedData + (size_t)row * su.mDstRowStride,
+                            src + (size_t)row * su.mSrcRowStride, su.mSrcRowStride);
+            }
+            src += mipBytes;
+        }
+        endUpdateResource(&upd);
+        return ok;   // a truncated file leaves the layer partly old: never pointed at (caller)
+    }
+
+    void terrainNearUpdate(Renderer* R, const float eyeAbs[3]) {
+        if (!g_terrainReady || !g_dlExterior || (g_terrNearA == 0u && g_terrNearP == 0u)
+            || g_terrIdPack.empty() || g_terrSlotCur.empty()) {
+            return;
+        }
+        TerrNearState& t = g_tn;
+        const TerrainTexBucket* bA = (g_terrNearA && g_terrNearA < g_terrainBuckets.size()) ? &g_terrainBuckets[g_terrNearA] : nullptr;
+        const TerrainTexBucket* bP = (g_terrNearP && g_terrNearP < g_terrainParamBuckets.size()) ? &g_terrainParamBuckets[g_terrNearP] : nullptr;
+        const uint32_t L = bA ? bA->count : (bP ? bP->count : 0u);
+        if (L == 0u) { return; }
+        if (t.layerId.empty()) {
+            t.layerId.assign(L, -1); t.layerFreeAt.assign(L, 0); t.layerUpAt.assign(L, 0);
+            t.layerLive.assign(L, 0); t.layerHasA.assign(L, 0); t.layerHasP.assign(L, 0);
+        }
+        ++t.frame;
+        bool submit = false;
+
+        // The wanted set, on a cell change.
+        const int32_t cx = (int32_t)std::floor(eyeAbs[0] / 8192.0f);
+        const int32_t cy = (int32_t)std::floor(eyeAbs[1] / 8192.0f);
+        if (cx != t.cx || cy != t.cy) {
+            if (t.cx != INT32_MIN) {
+                uint32_t live = 0;
+                for (uint32_t l = 0; l < L; ++l) { live += t.layerLive[l]; }
+                LOG::logline(">> [terrain-near] left cell (%d,%d): wanted %zu, live %u/%u layers, ineligible %zu |"
+                             " session: %u uploads (%.1f ms reading+staging), %u drops, %u rows",
+                             t.cx, t.cy, t.want.size(), live, L, t.ineligible.size(),
+                             t.uploads, t.loadMs, t.drops, t.rowsWritten);
+            }
+            t.cx = cx; t.cy = cy;
+            for (int32_t c : t.windowCells) { t.rowsDirty.push_back(c); }   // the old window, restored
+            t.windowCells.clear();
+            t.want.clear();
+            std::unordered_set<uint32_t> seen;
+            const int32_t Rr = (int32_t)g_terrainNearRadius;
+            for (int32_t r = 0; r <= Rr; ++r) {
+                for (int32_t dy = -r; dy <= r; ++dy) {
+                    for (int32_t dx = -r; dx <= r; ++dx) {
+                        if (std::max(std::abs(dx), std::abs(dy)) != r) { continue; }
+                        const int32_t slot = Terrain::slotAt(cx + dx, cy + dy);
+                        if (slot < 0) { continue; }
+                        t.windowCells.push_back(slot);
+                        t.rowsDirty.push_back(slot);
+                        const uint32_t* ids = &g_terrIdPack[(size_t)slot * Terrain::kTexStrideUints];
+                        for (uint32_t i = 0; i < Terrain::kTexStrideUints; ++i) {
+                            const uint32_t id = ids[i];
+                            if (!seen.insert(id).second || t.ineligible.count(id)) { continue; }
+                            if (t.want.size() < L) { t.want.push_back(id); }
+                        }
+                    }
+                }
+            }
+            t.windowDistinct = (uint32_t)seen.size();
+        }
+        std::unordered_set<uint32_t> wantSet(t.want.begin(), t.want.end());
+
+        // (1) promote uploads from earlier frames.
+        for (uint32_t l = 0; l < L; ++l) {
+            if (t.layerId[l] >= 0 && !t.layerLive[l] && t.layerUpAt[l] < t.frame) {
+                t.layerLive[l] = 1;
+                for (int32_t c : t.windowCells) { t.rowsDirty.push_back(c); }
+            }
+        }
+        // (2) drop what is no longer wanted (rows first, layer rested before reuse).
+        for (uint32_t l = 0; l < L; ++l) {
+            if (t.layerId[l] >= 0 && !wantSet.count((uint32_t)t.layerId[l])) {
+                t.idLayer.erase((uint32_t)t.layerId[l]);
+                t.layerId[l] = -1; t.layerLive[l] = 0; t.layerHasA[l] = 0; t.layerHasP[l] = 0;
+                t.layerFreeAt[l] = t.frame + 6u;
+                ++t.drops;
+                for (int32_t c : t.windowCells) { t.rowsDirty.push_back(c); }
+            }
+        }
+        // (3) one upload per frame.
+        for (uint32_t id : t.want) {
+            if (t.idLayer.count(id) || t.ineligible.count(id)) { continue; }
+            uint32_t l = L;
+            for (uint32_t k = 0; k < L; ++k) {
+                if (t.layerId[k] < 0 && t.frame >= t.layerFreeAt[k]) { l = k; break; }
+            }
+            if (l == L) { break; }
+            const auto t0 = std::chrono::steady_clock::now();
+            bool hasA = false, hasP = false;
+            if (bA) {
+                uint32_t sz = 0;
+                const uint8_t* b = Terrain::readLandTextureFile(id, &sz);
+                hasA = terrNearUploadMap(b, sz, *bA, l);
+            }
+            if (bP) {
+                uint32_t sz = 0;
+                const uint8_t* b = Terrain::readLandCompanionFile(id, "_paramh.dds", &sz, 0);
+                if (!b) { b = Terrain::readLandCompanionFile(id, "_paramh_np.dds", &sz, 0); }
+                hasP = terrNearUploadMap(b, sz, *bP, l);
+            }
+            t.loadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!hasA && !hasP) { t.ineligible.insert(id); continue; }   // try the next id this frame
+            t.layerId[l] = (int32_t)id; t.layerLive[l] = 0; t.layerUpAt[l] = t.frame;
+            t.layerHasA[l] = hasA ? 1 : 0; t.layerHasP[l] = hasP ? 1 : 0;
+            t.idLayer[id] = l;
+            ++t.uploads;
+            submit = true;
+            break;
+        }
+        // (4) rewrite the dirty rows.
+        if (!t.rowsDirty.empty()) {
+            std::sort(t.rowsDirty.begin(), t.rowsDirty.end());
+            t.rowsDirty.erase(std::unique(t.rowsDirty.begin(), t.rowsDirty.end()), t.rowsDirty.end());
+            std::unordered_set<int32_t> inWin(t.windowCells.begin(), t.windowCells.end());
+            const uint32_t S = Terrain::kTexStrideUints;
+            for (int32_t c : t.rowsDirty) {
+                const size_t o = (size_t)c * S;
+                if (o + S > g_terrSlotCur.size()) { continue; }
+                uint32_t rowA[256], rowP[256];
+                bool chA = false, chP = false;
+                for (uint32_t i = 0; i < S; ++i) {
+                    uint32_t a = g_terrSlotBase[o + i];
+                    uint32_t p = g_terrParamBase.empty() ? 0u : g_terrParamBase[o + i];
+                    if (inWin.count(c)) {
+                        auto it = t.idLayer.find(g_terrIdPack[o + i]);
+                        if (it != t.idLayer.end() && t.layerLive[it->second]) {
+                            if (t.layerHasA[it->second]) { a = (g_terrNearA << 16) | it->second; }
+                            if (t.layerHasP[it->second]) { p = (g_terrNearP << 16) | it->second; }
+                        }
+                    }
+                    rowA[i] = a; rowP[i] = p;
+                    chA |= (a != g_terrSlotCur[o + i]);
+                    if (!g_terrParamCur.empty()) { chP |= (p != g_terrParamCur[o + i]); }
+                }
+                auto writeRow = [&](Buffer* buf, std::vector<uint32_t>& cur, const uint32_t* row) {
+                    BufferUpdateDesc u = { buf, (uint64_t)o * 4u, (uint64_t)S * 4u };
+                    beginUpdateResource(&u);
+                    std::memcpy(u.pMappedData, row, (size_t)S * 4u);
+                    endUpdateResource(&u);
+                    std::memcpy(&cur[o], row, (size_t)S * 4u);
+                    ++t.rowsWritten;
+                };
+                if (chA && g_pTerrainTex)      { writeRow(g_pTerrainTex, g_terrSlotCur, rowA); submit = true; }
+                if (chP && g_pTerrainParamTex) { writeRow(g_pTerrainParamTex, g_terrParamCur, rowP); submit = true; }
+            }
+            t.rowsDirty.clear();
+        }
+        if (submit) { flushArenaUploads(R); }
+        // Once per cell: the moment everything wanted is live (or no layer is left to fill).
+        {
+            static int32_t s_saidX = INT32_MIN, s_saidY = INT32_MIN;
+            uint32_t live = 0, pending = 0;
+            for (uint32_t id : t.want) {
+                auto it = t.idLayer.find(id);
+                if (it != t.idLayer.end() && t.layerLive[it->second]) { ++live; }
+                else if (!t.ineligible.count(id)) { ++pending; }
+            }
+            if (pending == 0 && (s_saidX != t.cx || s_saidY != t.cy)) {
+                s_saidX = t.cx; s_saidY = t.cy;
+                LOG::logline(">> [terrain-near] cell (%d,%d) settled: %u full-res land textures live (%zu wanted of %u painted in the window,"
+                             " %zu at or under the cap) | session %u uploads, %.1f ms reading+staging (%.1f per upload),"
+                             " %u rows", t.cx, t.cy, live, t.want.size(), t.windowDistinct, t.ineligible.size(), t.uploads, t.loadMs,
+                             t.uploads ? t.loadMs / (double)t.uploads : 0.0, t.rowsWritten);
+            }
+        }
     }
 
     // Upload the whole world's heights + VCLR and build the CPU cull table. One-shot; waits on the
@@ -59756,6 +60634,9 @@ void destroyHostWindow(Renderer* R);
                 sq = (id < idToSlot.size()) ? idToSlot[id] : 0u;
                 if (sq == 0u) { ++unresolved; }
             }
+            g_terrIdPack.assign(Terrain::packedTex(), Terrain::packedTex() + (size_t)(tBytes / 4));
+            g_terrSlotBase = texSlots;
+            g_terrSlotCur  = texSlots;
             upload(g_pTerrainTex, texSlots.data(), tBytes);
             // Count what stayed at slot 0 (= the white fill). This is the tripwire that would have
             // caught the first version of this remap immediately: it packed two slots per uint, so
@@ -59823,6 +60704,7 @@ void destroyHostWindow(Renderer* R);
                     if (v != 0u) { ++covered; }
                 }
                 upload(*dst, sq.data(), tBytes);
+                if (dst == &g_pTerrainParamTex) { g_terrParamBase = sq; g_terrParamCur = sq; }
                 // WORLD COVERAGE, which is the number the plan wanted and the texture count is not:
                 // 96 of 551 land textures could still be most or almost none of the painted world.
                 // F12 mode 19 shows WHERE; this says HOW MUCH.
@@ -61734,6 +62616,7 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint8_t> megaVB, megaIB;             // packed library geometry
         megaVB.reserve(160u << 20); megaIB.reserve(64u << 20);
         g_staticsSubsets.clear(); g_staticsDefs.clear(); g_staticsSubsetTex.clear();
+        g_staticsSubsetWpu.clear(); g_staticsDefMaxScale.clear();
         g_staticsDefs.reserve(distantStaticCount);
         std::vector<uint32_t> subsetVerts;   // per subset: its vertex count (the LOD build needs it)
 
@@ -61827,6 +62710,29 @@ void destroyHostWindow(Renderer* R);
                 g_staticsSubsets.push_back(sub);
                 g_staticsSubsetTex.push_back(name);
                 subsetVerts.push_back((verts > 0 && faces > 0) ? (uint32_t)verts : 0u);
+                {
+                    double aW = 0.0, aU = 0.0;
+                    auto hv = [&](int v, int c) {
+                        uint16_t h; std::memcpy(&h, vbSrc + (size_t)v * 20 + (size_t)c * 2, 2);
+                        return (double)halfToFloatHost(h);
+                    };
+                    auto huv = [&](int v, int c) {
+                        uint16_t h; std::memcpy(&h, vbSrc + (size_t)v * 20 + 16 + (size_t)c * 2, 2);
+                        return (double)halfToFloatHost(h);
+                    };
+                    for (int f = 0; f < faces; ++f) {
+                        uint16_t ix[3]; std::memcpy(ix, ibSrc + (size_t)f * 6, 6);
+                        if (ix[0] >= verts || ix[1] >= verts || ix[2] >= verts) { continue; }
+                        const double e1[3] = { hv(ix[1],0)-hv(ix[0],0), hv(ix[1],1)-hv(ix[0],1), hv(ix[1],2)-hv(ix[0],2) };
+                        const double e2[3] = { hv(ix[2],0)-hv(ix[0],0), hv(ix[2],1)-hv(ix[0],1), hv(ix[2],2)-hv(ix[0],2) };
+                        const double cx = e1[1]*e2[2]-e1[2]*e2[1], cy = e1[2]*e2[0]-e1[0]*e2[2], cz = e1[0]*e2[1]-e1[1]*e2[0];
+                        aW += 0.5 * std::sqrt(cx*cx + cy*cy + cz*cz);
+                        const double u1 = huv(ix[1],0)-huv(ix[0],0), v1 = huv(ix[1],1)-huv(ix[0],1);
+                        const double u2 = huv(ix[2],0)-huv(ix[0],0), v2 = huv(ix[2],1)-huv(ix[0],1);
+                        aU += 0.5 * std::fabs(u1*v2 - u2*v1);
+                    }
+                    g_staticsSubsetWpu.push_back((aU > 1e-12 && aW > 0.0) ? (float)std::sqrt(aW / aU) : 0.0f);
+                }
             }
             g_staticsDefs.push_back(def);
         }
@@ -62809,7 +63715,9 @@ void destroyHostWindow(Renderer* R);
         const std::string srcTexDir = "Data Files\\textures\\";
         uint32_t fromSource = 0;
         // Read a statics texture, library first, source second. Returns which tree answered.
+        std::unordered_set<std::string>* texFromSrcP = nullptr;   // set once the density pass ran
         auto readStaticsTex = [&](const std::string& nm, std::vector<uint8_t>& out) -> bool {
+            if (texFromSrcP && texFromSrcP->count(nm) && dlReadWholeFile((srcTexDir + nm).c_str(), out)) { return true; }
             if (dlReadWholeFile((texDir + nm).c_str(), out)) { return true; }
             return dlReadWholeFile((srcTexDir + nm).c_str(), out);
         };
@@ -62842,6 +63750,45 @@ void destroyHostWindow(Renderer* R);
             }
         }
 
+        // TEXEL DENSITY (g_staticsSubsetWpu; [statics-texel]). The bake sizes each LOD texture from the
+        // object's bounding box at Near Statics End — the FAR edge of the near DL tier (39322 u at 4.8
+        // cells). Distant statics actually take over at the near slab, g_dlNearViewRange (7168,
+        // project_forge_handover_slab): 5.5x closer, ~2.5 mips. Big rocks and cliffs, whose UV islands
+        // use part of the sheet, came out up to 3 mips short ("these rocks are skipping too many mips",
+        // user 2026-11-15). Per texture: texels per UV unit its largest placed user needs for 1 texel
+        // per OUTPUT pixel at the slab. A library copy short by more than half a mip is replaced by the
+        // SOURCE texture's mip nearest that need — never above it: DL stays low-res by design.
+        std::unordered_map<std::string, float>    texNeed;      // name -> texels per UV unit needed
+        std::unordered_map<std::string, uint32_t> texLibSize;   // name -> library size it replaced
+        std::unordered_set<std::string>           texFromSrc;   // read from the source tree in pass 2
+        uint64_t texUpBytes = 0;
+        float texNeedD = 0.0f, texNeedH = 0.0f, texNeedFov = 0.0f, texNeedPpw = 0.0f;
+        {
+            g_staticsDefMaxScale.assign(g_staticsDefs.size(), 1.0f);
+            const uint8_t* rec = g_usageData.data() + g_ws0Off;
+            for (uint32_t i = 0; i < g_ws0Count; ++i, rec += 34) {
+                uint32_t ref; float sc; std::memcpy(&ref, rec, 4); std::memcpy(&sc, rec + 30, 4);
+                if (ref < g_staticsDefs.size() && sc > g_staticsDefMaxScale[ref]) { g_staticsDefMaxScale[ref] = sc; }
+            }
+            texNeedD   = std::max(1.0f, g_dlNearViewRange);
+            texNeedH   = (float)std::max(1u, std::max(g_live.outHeight, g_live.height));
+            const float W = (float)std::max(1u, std::max(g_live.outWidth, g_live.width));
+            texNeedFov = (Configuration.ScreenFOV > 10.0f && Configuration.ScreenFOV < 170.0f)
+                       ? Configuration.ScreenFOV : 75.0f;
+            const float tv = std::tan(texNeedFov * 0.5f * 3.14159265f / 180.0f) / (W / texNeedH);
+            texNeedPpw = texNeedH / (2.0f * texNeedD * tv);
+            for (uint32_t di = 0; di < g_staticsDefs.size(); ++di) {
+                const StaticsDefCPU& df = g_staticsDefs[di];
+                if (df.type == (uint8_t)DL_STATIC_GRASS) { continue; }
+                for (uint32_t si = df.firstSubset; si < df.firstSubset + df.numSubsets && si < g_staticsSubsetWpu.size(); ++si) {
+                    const float t = g_staticsSubsetWpu[si] * g_staticsDefMaxScale[di] * texNeedPpw;
+                    float& n = texNeed[g_staticsSubsetTex[si]];
+                    n = std::max(n, t);
+                }
+            }
+        }
+
+        texFromSrcP = &texFromSrc;
         // Pass 1: header scan -> bucket plan (dedup by name). The fixture-gobo library's textures ride
         // along (tasks/forge-light-gobo.md): the bake cuts out their alpha through these same arrays,
         // and a candle too small for distant land has no other route into them.
@@ -62860,7 +63807,35 @@ void destroyHostWindow(Renderer* R);
             DdsInfo info = hdr.empty() ? DdsInfo{} : parseDds(hdr.data(), (uint32_t)hdr.size());
             if (!info.ok) { plan[nm] = UTexPlan{}; ++missing; continue; }   // -> white (bucket 0)
             const bool isGrass = (grassTex.find(nm) != grassTex.end());
-            const uint32_t cap = (uint32_t)std::max(1.0f, isGrass ? g_grassTexCap : g_staticsTexCap);
+            uint32_t cap = (uint32_t)std::max(1.0f, isGrass ? g_grassTexCap : g_staticsTexCap);
+            if (g_staticsTexDensity && inLib && !isGrass) {
+                auto nt = texNeed.find(nm);
+                const float libSz = (float)std::sqrt((double)info.width * (double)info.height);
+                if (nt != texNeed.end() && libSz * 1.41421356f < nt->second) {
+                    std::vector<uint8_t> sh;
+                    if (dlReadWholeFile((srcTexDir + nm).c_str(), sh)) {
+                        DdsInfo si = parseDds(sh.data(), (uint32_t)sh.size());
+                        if (si.ok && (float)std::sqrt((double)si.width * (double)si.height) > libSz * 1.41421356f) {
+                            // The source mip nearest the need: the cap is the need's power of two, on
+                            // the long side, so a 2:1 sheet keeps its texel density.
+                            const float aspect = (float)std::max(si.width, si.height)
+                                               / (float)std::sqrt((double)si.width * (double)si.height);
+                            uint32_t want = 1u;
+                            while ((float)want < nt->second * aspect / 1.41421356f) { want <<= 1; }
+                            cap = std::min(cap, want);
+                            const uint64_t libB = (uint64_t)ddsTightMipBytes(info.fmt, info.width, info.height) * 4ull / 3ull;
+                            texLibSize[nm] = (uint32_t)libSz;
+                            hdr.swap(sh);
+                            info = si;
+                            texFromSrc.insert(nm);
+                            uint32_t w2 = info.width, h2 = info.height, k2 = 0;
+                            while ((w2 > cap || h2 > cap) && (k2 + 1) < info.mipLevels) { w2 = std::max(1u, w2 >> 1); h2 = std::max(1u, h2 >> 1); ++k2; }
+                            const uint64_t upB = (uint64_t)ddsTightMipBytes(info.fmt, w2, h2) * 4ull / 3ull;
+                            texUpBytes += (upB > libB) ? (upB - libB) : 0ull;
+                        }
+                    }
+                }
+            }
             uint32_t k = 0, w = info.width, h = info.height;
             while ((w > cap || h > cap) && (k + 1) < info.mipLevels) {
                 w = (w > 1) ? w >> 1 : 1; h = (h > 1) ? h >> 1 : 1; ++k;    // clamp to leave >=1 mip
@@ -62888,6 +63863,37 @@ void destroyHostWindow(Renderer* R);
             up.layer = b.count++;
             bucketMembers[up.bucket].push_back(nm);
             plan[nm] = up;
+        }
+
+        // [statics-texel] report: the density pass above, after the fact.
+        {
+            uint32_t histB[5] = {}, histA[5] = {};
+            auto bin = [](float d) { return d < 0.5f ? 0 : d < 1.5f ? 1 : d < 2.5f ? 2 : d < 3.5f ? 3 : 4; };
+            struct Row { const std::string* nm; float need; uint32_t lib, up; };
+            std::vector<Row> rows;
+            for (auto& kv : texNeed) {
+                auto it = plan.find(kv.first);
+                if (it == plan.end() || it->second.cw == 0) { continue; }
+                const uint32_t up  = (uint32_t)std::sqrt((double)it->second.cw * (double)it->second.ch);
+                auto lt = texLibSize.find(kv.first);
+                const uint32_t lib = (lt != texLibSize.end()) ? lt->second : up;
+                ++histB[bin(std::log2(kv.second / (float)std::max(1u, lib)))];
+                ++histA[bin(std::log2(kv.second / (float)std::max(1u, up)))];
+                if (up != lib) { rows.push_back({ &kv.first, kv.second, lib, up }); }
+            }
+            LOG::logline(">> [statics-texel] switch d=%.0f u (the near slab), H=%.0f, hFOV=%.0f -> %.4f px/unit."
+                         " Mips SHORT of 1 texel/px there — library: ok %u | 1: %u | 2: %u | 3: %u | 4+: %u"
+                         " -> uploaded: ok %u | 1: %u | 2: %u | 3: %u | 4+: %u",
+                         texNeedD, texNeedH, texNeedFov, texNeedPpw, histB[0], histB[1], histB[2], histB[3], histB[4],
+                         histA[0], histA[1], histA[2], histA[3], histA[4]);
+            LOG::logline(">> [statics-texel] staticsTexDensity=%d: %zu textures raised from the SOURCE tree, +%.1f MB",
+                         (int)g_staticsTexDensity, rows.size(), (double)texUpBytes / (1024.0 * 1024.0));
+            std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) {
+                return (float)x.up / (float)x.lib > (float)y.up / (float)y.lib; });
+            for (size_t i = 0; i < rows.size() && i < 20; ++i) {
+                LOG::logline(">> [statics-texel]   %-44s %u -> %u (needs %.0f)", rows[i].nm->c_str(),
+                             rows[i].lib, rows[i].up, rows[i].need);
+            }
         }
 
         // Pass 2: create + bind one Texture2DArray per real bucket.
@@ -67013,7 +68019,7 @@ void destroyHostWindow(Renderer* R);
         // at startup the sets are still null: updateDescriptorSet AV'd here (2026-10-03). Build it
         // first, exactly as the standalone viewer does before the same load.
         if (!g_live.pOpaquePipeline) {
-            if (!buildOpaquePath(R, g_live.allocWidth, g_live.allocHeight)) {
+            if (!buildOpaquePath(R, g_live.rtWidth, g_live.rtHeight)) {
                 LOG::logline("!! [startup] host DL prewarm: buildOpaquePath FAILED, prewarm skipped");
                 return;
             }
@@ -78395,6 +79401,7 @@ namespace ForgeRender {
         if (g_pStaticsBlendShader) { removeShader(R, g_pStaticsBlendShader); g_pStaticsBlendShader = nullptr; }
         if (g_pStaticsShader)   { removeShader(R, g_pStaticsShader);   g_pStaticsShader = nullptr; }
         g_staticsSubsets.clear(); g_staticsDefs.clear(); g_staticsSubsetTex.clear();
+        g_staticsSubsetWpu.clear(); g_staticsDefMaxScale.clear();
         // Bucketed statics texture arrays (gStaticsArrays). Bucket 0 aliases the white array — free
         // it once, separately, below; don't double-free here.
         for (size_t b = 1; b < g_staticsBuckets.size(); ++b) {
@@ -78796,6 +79803,13 @@ namespace ForgeRender {
         if (g_live.pRFSet)           { removeDescriptorSet(R, g_live.pRFSet);      g_live.pRFSet = nullptr; }
         if (g_live.pRFPipeline)      { removePipeline(R, g_live.pRFPipeline);      g_live.pRFPipeline = nullptr; }
         if (g_live.pRFShader)        { removeShader(R, g_live.pRFShader);          g_live.pRFShader = nullptr; }
+        if (g_live.pMuSet)           { removeDescriptorSet(R, g_live.pMuSet);      g_live.pMuSet = nullptr; }
+        for (Texture*& h : g_live.pMuHist) { if (h) { removeResource(h); h = nullptr; } }
+        if (g_live.pMuParamsCbv)     { removeFrameBuf(g_live.pMuParamsCbv);        g_live.pMuParamsCbv = nullptr; }
+        if (g_live.pMu1Pipeline)     { removePipeline(R, g_live.pMu1Pipeline);     g_live.pMu1Pipeline = nullptr; }
+        if (g_live.pMu1Shader)       { removeShader(R, g_live.pMu1Shader);         g_live.pMu1Shader = nullptr; }
+        if (g_live.pMuPipeline)      { removePipeline(R, g_live.pMuPipeline);      g_live.pMuPipeline = nullptr; }
+        if (g_live.pMuShader)        { removeShader(R, g_live.pMuShader);          g_live.pMuShader = nullptr; }
         if (g_live.pResolveFiltered) { removeResource(g_live.pResolveFiltered);    g_live.pResolveFiltered = nullptr; }
         if (g_live.pResolveSet)      { removeDescriptorSet(R, g_live.pResolveSet); g_live.pResolveSet = nullptr; }
         if (g_live.pResolvePipeline) { removePipeline(R, g_live.pResolvePipeline); g_live.pResolvePipeline = nullptr; }
@@ -78954,6 +79968,7 @@ namespace ForgeRender {
             if (g_live.pCmdA[s])         { exitCmd(R, g_live.pCmdA[s]); }
             if (g_live.pCmdB[s])         { exitCmd(R, g_live.pCmdB[s]); }
             if (g_live.pCmdB2[s])        { exitCmd(R, g_live.pCmdB2[s]); }
+            if (g_live.pCmdA1[s])        { exitCmd(R, g_live.pCmdA1[s]); }
             if (g_live.pComputeCmd[s])   { exitCmd(R, g_live.pComputeCmd[s]); }
             if (g_live.pComputePool[s])  { exitCmdPool(R, g_live.pComputePool[s]); }
             if (g_live.pCmdPool[s])      { exitCmdPool(R, g_live.pCmdPool[s]); }

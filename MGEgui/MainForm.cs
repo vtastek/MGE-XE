@@ -247,6 +247,21 @@ namespace MGEgui {
             { "8x", 3 }
         };
 
+        // MGE.ini [Global Graphics] Upscaler: the Forge host's DLSS mode (mgeHost64/upscale.h
+        // kUpscaleMode* order). Shares the Antialiasing dropdown: entries past the MSAA levels are
+        // these modes, and picking one stores Antialiasing Level=None (DLSS replaces MSAA).
+        private static Dictionary<string, double> upscalerDict = new Dictionary<string, double> {
+            { "Off", 0 },
+            { "DLAA", 1 },
+            { "DLSS Quality", 2 },
+            { "DLSS Balanced", 3 },
+            { "DLSS Performance", 4 },
+            { "DLSS Ultra Performance", 5 },
+            { "MSAA 4x + 2x upsample", 6 }
+        };
+        // Index of the first upscaler entry in cmbAntiAlias (Off, 2x, 4x, 8x come first).
+        private const int kFirstUpscalerItem = 4;
+
         private static Dictionary<string, double> zBufferDict = new Dictionary<string, double> {
             { "D24S8", 0 },
             { "D24X8", 1 },
@@ -351,6 +366,7 @@ namespace MGEgui {
         public static INIFile.INIVariableDef iniAutoLang = new INIFile.INIVariableDef("AutoLang", siniMain, "Language Autodetection", INIFile.INIBoolType.Text, "True");
         // Graphics
         private static INIFile.INIVariableDef iniAntiAlias = new INIFile.INIVariableDef("AntiAlias", siniGlobGraph, "Antialiasing Level", INIFile.INIVariableType.Dictionary, "None", antiAliasDict);
+        private static INIFile.INIVariableDef iniUpscaler = new INIFile.INIVariableDef("Upscaler", siniGlobGraph, "Upscaler", INIFile.INIVariableType.Dictionary, "Off", upscalerDict);
         private static INIFile.INIVariableDef iniVWait = new INIFile.INIVariableDef("VWait", siniGlobGraph, "VWait", INIFile.INIVariableType.Dictionary, "Immediate", vWaitDict);
         private static INIFile.INIVariableDef iniRefresh = new INIFile.INIVariableDef("Refresh", siniGlobGraph, "Refresh Rate", INIFile.INIVariableType.Byte, "Default", refreshDict, 0, 240);
         private static INIFile.INIVariableDef iniBorderless = new INIFile.INIVariableDef("Borderless", siniGlobGraph, "Borderless Window", INIFile.INIBoolType.Text, "True");
@@ -435,7 +451,7 @@ namespace MGEgui {
             // Main
             iniVersion, iniTipSpeed, iniLanguage, iniAutoLang,
             // Graphics
-            iniAntiAlias, iniAnisoLvl, iniTransparencyAA, iniVWait, iniRefresh, iniBorderless, iniFPSLimit,
+            iniAntiAlias, iniUpscaler, iniAnisoLvl, iniTransparencyAA, iniVWait, iniRefresh, iniBorderless, iniFPSLimit,
             iniFOVAuto, iniFOV, iniUIScaleAuto, iniUIScale, iniWindowAlignX, iniWindowAlignY,
             iniFogMode, iniHWShader, iniHDRTime, iniFPSCount, iniReduceTexMemUse,
             iniSSFormat, iniSSSuffix, iniSSName, iniSSDir, iniUseSharedMemory,
@@ -493,7 +509,10 @@ namespace MGEgui {
             // Config
             cmbTipReadSpd.SelectedIndex = (int)iniFile.getKeyValue("TipSpeed");
             // Graphics
-            cmbAntiAlias.SelectedIndex = (int)iniFile.getKeyValue("AntiAlias");
+            int upscaler = (int)iniFile.getKeyValue("Upscaler");
+            cmbAntiAlias.SelectedIndex = upscaler > 0 && kFirstUpscalerItem - 1 + upscaler < cmbAntiAlias.Items.Count
+                ? kFirstUpscalerItem - 1 + upscaler
+                : (int)iniFile.getKeyValue("AntiAlias");
             cmbVWait.SelectedIndex = (int)iniFile.getKeyValue("VWait");
             // MGE-owned frame limiter (MGE.ini "FPS Limit"). Clamp to the control's
             // range so an out-of-range ini value can't throw on assignment.
@@ -585,7 +604,9 @@ namespace MGEgui {
             iniFile.setKey("Language", cmbUILanguage.Text);
             iniFile.setKey("AutoLang", cbUILangAuto.Checked);
             // Graphics
-            iniFile.setKey("AntiAlias", cmbAntiAlias.SelectedIndex);
+            bool upscalerPicked = cmbAntiAlias.SelectedIndex >= kFirstUpscalerItem;
+            iniFile.setKey("AntiAlias", upscalerPicked ? 0 : cmbAntiAlias.SelectedIndex);
+            iniFile.setKey("Upscaler", upscalerPicked ? cmbAntiAlias.SelectedIndex - kFirstUpscalerItem + 1 : 0);
             iniFile.setKey("VWait", cmbVWait.SelectedIndex);
             iniFile.setKey("FPSLimit", (int)udFPSLimit.Value);
             iniFile.setKey("Refresh", tbRefreshRate.Text);
@@ -1232,8 +1253,8 @@ namespace MGEgui {
         }
 
         private void cmbAlias_SelectedIndexChanged(object sender, EventArgs e) {
-            if (cmbAntiAlias.SelectedIndex == 0) {
-                return;
+            if (cmbAntiAlias.SelectedIndex == 0 || cmbAntiAlias.SelectedIndex >= kFirstUpscalerItem) {
+                return;   // Off, or DLAA/DLSS (host-side, no D3D MSAA level to check)
             }
             if (!DXMain.CheckAALevel(cmbAntiAlias.SelectedIndex, cbWindowed.Checked)) {
                 MessageBox.Show(strings["TooHighAA"], Statics.strings["Error"]);

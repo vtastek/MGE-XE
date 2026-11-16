@@ -538,7 +538,7 @@ namespace IPC {
 	bool Client::renderInitBlocking(std::uint32_t width, std::uint32_t height, std::uint32_t sampleCount,
 		std::uint32_t anisoLevel, HANDLE sharedTexture0, HANDLE sharedTexture1, HANDLE* outFramebufferHandle,
 		HANDLE* outFrameFenceHandle, HANDLE* outFrameEventHandle,
-		HANDLE* outFramebufferHandle1, HANDLE* outFrameEventHandle1) {
+		HANDLE* outFramebufferHandle1, HANDLE* outFrameEventHandle1, std::uint32_t upscaleMode) {
 		WAIT_FOR_PREVIOUS_COMMAND;
 
 		auto& params = m_ipcParameters->params.renderInitParams;
@@ -546,6 +546,7 @@ namespace IPC {
 		params.height = height;
 		params.sampleCount = sampleCount;
 		params.anisoLevel = anisoLevel;
+		params.upscaleMode = upscaleMode;
 #pragma warning(push)
 #pragma warning(disable: 4244 4302 4311)
 		params.sharedTextureHandles[0] = static_cast<HANDLE32>(sharedTexture0);
