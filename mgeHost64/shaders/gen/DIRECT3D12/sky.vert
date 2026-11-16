@@ -923,8 +923,8 @@ inline int2 GetDimensions(TextureCube t, SamplerState smp) { return GetDimension
 
 #endif // _D3D_H
 
-#line 1 "FSL/shaders.list"
-#line 10 "FSL/shaders.list"
+#line 1 "FSL/tmp_sky.list"
+#line 10 "FSL/tmp_sky.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 25 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
@@ -971,8 +971,8 @@ SamplerState gSampler2xClampWrap : register( s16 , space100 ) ;
 SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
-#line 11 "FSL/shaders.list"
-#line 216 "FSL/shaders.list"
+#line 11 "FSL/tmp_sky.list"
+#line 12 "FSL/tmp_sky.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.vert.fsl"
 #line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2135,12 +2135,22 @@ VSOutput VS_MAIN( VSInput In )
     Out.VColSource = (In.TexAlpha >> 24u) & 0x3u;
     Out.MatDiffuse = decodeAuthored(In.MatDiffuse);
     Out.MatAlpha = asfloat(In.MatAlphaBits);
-
-
-
-    Out.WorldDir = worldPos.xyz;
-#line 83 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.vert.fsl"
+#line 79 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.vert.fsl"
+    {
+        const float4 r0 = gFrameData.viewProj[0];
+        const float4 r1 = gFrameData.viewProj[1];
+        const float4 r3 = gFrameData.viewProj[3];
+        const float3 c12 = cross(r1.xyz, r3.xyz);
+        const float3 c20 = cross(r3.xyz, r0.xyz);
+        const float3 c01 = cross(r0.xyz, r1.xyz);
+        const float det = dot(r0.xyz, c12);
+        const float3 eye = (abs(det) > 1.0e-20f)
+                         ? -(r0.w * c12 + r1.w * c20 + r3.w * c01) / det
+                         : float3(0.0f, 0.0f, 0.0f);
+        Out.WorldDir = worldPos.xyz - eye * worldPos.w;
+    }
+#line 104 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.vert.fsl"
     Out.SkyClass = (uint)(In.UvOff.z + 0.5f);
     return (Out);
 }
-#line 217 "FSL/shaders.list"
+#line 13 "FSL/tmp_sky.list"

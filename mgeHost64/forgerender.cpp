@@ -38668,11 +38668,18 @@ void destroyHostWindow(Renderer* R);
             const float sy = std::sqrt(w[4]*w[4] + w[5]*w[5] + w[6]*w[6]);
             const float rw = m.localRadius * 0.5f * (sx + sy);
 
-            // ...and its distance. The sky is shipped CAMERA-RELATIVE, so the transformed centre is
-            // already the vector from the eye.
-            const float cx = w[12] + (w[0]*m.localCenter[0] + w[4]*m.localCenter[1] + w[8]*m.localCenter[2]);
-            const float cy = w[13] + (w[1]*m.localCenter[0] + w[5]*m.localCenter[1] + w[9]*m.localCenter[2]);
-            const float cz = w[14] + (w[2]*m.localCenter[0] + w[6]*m.localCenter[1] + w[10]*m.localCenter[2]);
+            // ...and its distance. The sky is shipped camera-relative, but ⚠ NOT eye-at-origin: in a
+            // park fire the client pre-cancels the restamp by +d = (eyeNow - bakeEye), so the item
+            // sits at (vector from eye) + d and the camera at d. Without the subtraction the distance,
+            // and so Omega and L, swung with walking direction — the sun disc brightened one way and
+            // dimmed the other, steady when standing (user 2026-11-16; sky.vert had the same bug for
+            // the clouds). d = 0 on serial paths. [[project_park_restamp_eye_origin]]
+            const float cx = w[12] + (w[0]*m.localCenter[0] + w[4]*m.localCenter[1] + w[8]*m.localCenter[2])
+                           - g_skyParkEyeDelta[0];
+            const float cy = w[13] + (w[1]*m.localCenter[0] + w[5]*m.localCenter[1] + w[9]*m.localCenter[2])
+                           - g_skyParkEyeDelta[1];
+            const float cz = w[14] + (w[2]*m.localCenter[0] + w[6]*m.localCenter[1] + w[10]*m.localCenter[2])
+                           - g_skyParkEyeDelta[2];
             const float d  = std::sqrt(cx*cx + cy*cy + cz*cz);
             if (!(d > 1.0e-3f) || !(rw > 1.0e-6f)) { continue; }
 
