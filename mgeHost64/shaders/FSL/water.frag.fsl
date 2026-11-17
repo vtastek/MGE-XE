@@ -121,104 +121,8 @@ float waterSceneDevZ(float2 uvAlloc)
 // file can never collide with a future shared one.
 #define kWaterPI 3.14159265359f
 
-// --- PHYSICAL DIELECTRIC FRESNEL --------------------------------------------------------------
-// EXACT unpolarised Fresnel reflectance for a smooth dielectric interface. `eta` is
-// n_incident / n_transmitted, so ONE function serves both sides of the surface:
-//
-//   above water (air -> water)   eta = 1/1.333 = 0.750   no TIR; F climbs 0.020 -> 1 at grazing
-//   below water (water -> air)   eta = 1.333             TIR at 48.6 deg; F is EXACTLY 1 past it
-//
-// ⚠ THE SECOND CASE IS THE WHOLE POINT, AND THE CURVE THIS REPLACES COULD NOT EXPRESS IT. XE's
-// `pow(saturate(1.12 - 0.65*cos), 8)` was fitted to LOOK like a total-internal-reflection ramp, but
-// it has no critical angle anywhere in it — it only reaches 1 at cos = 0.1846, i.e. 79 degrees. So
-// the Snell window it drew was a 79-degree cone rather than a 48.6-degree one, 2.6x the solid angle,
-// and every direction between the two showed 84-95% REFRACTED SKY where the surface is physically a
-// perfect mirror. It is also 8.6x too dark looking straight up (0.0024 against F0 = 0.0204). Both
-// errors are structural: no refit of a two-constant power curve produces a hard edge at 48.6 degrees,
-// because the edge is a square-root singularity in cosT and a polynomial has none.
-//
-// Derived, not fitted: Snell gives sinT = eta*sinI, and the s/p amplitude ratios are the standard
-// interface equations. sin2T >= 1 has no real transmitted angle — that IS total internal reflection,
-// and it falls out of the algebra rather than being tested for at a hard-coded 48.6 degrees.
-//
-// The two max()es guard only the corner where TIR meets exactly grazing incidence (cosI = 0 with
-// eta > 1), where both numerator and denominator vanish; the select overrides that pixel with the
-// exact answer anyway, so they can never shape a value anyone sees. Branchless because this is
-// data-divergent per pixel across the window's rim, unlike a cbuffer bit
-// ([[project_uniform_branch_is_not_free]]).
-float fresnelDielectric(float cosI, float eta)
-{
-    cosI        = saturate(cosI);
-    float sin2T = eta * eta * (1.0f - cosI * cosI);
-    float cosT  = sqrt(max(1.0f - sin2T, 0.0f));
-    float a     = eta * cosI;
-    float rs    = (a - cosT)          / max(a + cosT,          1.0e-6f);
-    float rp    = (cosI - eta * cosT) / max(cosI + eta * cosT, 1.0e-6f);
-    return (sin2T >= 1.0f) ? 1.0f : saturate(0.5f * (rs * rs + rp * rp));
-}
-
-// ...and the same thing on a ROUGH surface, which is what actually softens the window's rim.
-//
-// The angle Fresnel wants is measured against the MICROFACET normal, not the macro one. Tilt N by
-// delta within the plane of incidence and theta_i shifts by exactly delta (out-of-plane tilt is
-// second order), so averaging F over the surface's slope distribution is a ONE-dimensional integral
-// in angle. GGX alpha is an RMS slope; per axis that is alpha/sqrt(2), and at the slopes water
-// actually has, slope and angle are the same number to better than a percent.
-//
-// Three-point Gauss-Hermite: nodes at 0 and +-sqrt(3)*sigma, weights 2/3, 1/6, 1/6. Textbook
-// quadrature, exact through fifth order, and NO tuned constant anywhere — sigma is the same `alpha`
-// the reflection LOD and the GGX lobe already read, so the three cannot drift apart. Rotating the
-// cosine directly (one sincos) instead of going through acos costs two transcendentals less.
-//
-// ⚠ IT SUBSUMES THE `f90 = max(1 - alpha, F0)` CEILING the Schlick branch used above water. That
-// ceiling existed because rough water must not reach a perfect mirror at grazing — and the REASON it
-// must not is that some of its microfacets face the eye more squarely, which is precisely what this
-// average computes. One mechanism, derived, instead of a hand-placed cap.
-//
-// Both clamps inside fresnelDielectric are exact here rather than merely safe: a node past normal
-// incidence (cLo > 1) folds to 0 degrees by symmetry, and a node past grazing (cHi < 0) is grazing.
-float fresnelDielectricRough(float cosI, float alpha, float eta)
-{
-    // ⚠ W17: THE NODE IS AN ANGLE AND alpha IS A SLOPE, AND AT GRAZING THE TWO STOP BEING THE SAME
-    // NUMBER. The comment above is right that "at the slopes water actually has, slope and angle are
-    // the same number to better than a percent" — but `alpha` is not only the wave field's slope. It
-    // is `sqrt(alphaBase^2 + sigma2)`, and sigma2 is the FILTERED-NORMAL variance over the pixel
-    // footprint, which at grazing incidence is an enormously elongated ellipse
-    // ([[project_anisotropic_footprint_filter]]). Underwater, grazing is where the whole
-    // total-internal-reflection region lives, so alpha routinely leaves the small-angle regime there
-    // and nothing bounded it.
-    //
-    // Past alpha ~1.28 the raw expression gives d > pi/2, cos(d) goes NEGATIVE, and the outer node
-    // `cosI*cd + sinI*sd` stops being a perturbation of theta_i at all — it rotates a direction
-    // clean out of TIR. Worked at cosI = 0.3 (deep TIR, F must be 1) with d = 2.0 rad: the node
-    // lands at 0.742, PAST the critical 0.6612, returns F = 0.076, and the average drops to 0.846.
-    // A sixth of `refractedU` — the above-water world, sampled along the UNREFRACTED view ray, i.e.
-    // the sky — then leaks into a surface that is supposed to be a perfect mirror, shaped by the
-    // local normal because alpha is. "TIR parts underwater has bright blue reflections, normals
-    // shaped", at any depth, which is where the depth dependence of W14/W15 stopped.
-    //
-    // So: convert the slope to an angle properly (atan, which IS what the derivation wanted) and
-    // bound the node at grazing. sqrt(3)*sigma <= pi/2 caps sigma at 0.9069 rad; a microfacet tilted
-    // further than 90 degrees is edge-on and contributes nothing, so there is nothing past the cap
-    // to represent. Identical to the old expression to within a percent everywhere the old comment
-    // claimed it was valid.
-    //
-    // ⚠ WHAT THIS DOES NOT FIX: the residual F < 1 in TIR is PHYSICAL — a genuinely rough surface
-    // does transmit through microfacets tilted toward the eye, and at the cap it is still ~0.16.
-    // What that fraction multiplies is not: `refractedU` is a screen-space tap along the view ray,
-    // so a grazing microfacet's transmission is fetched from straight ahead instead of from near the
-    // horizon (this file's own note at the fetch: "the window's rim shows sky from ~48 degrees up
-    // where it should show the horizon"). Bounding the node removes the NONSENSE; the wrong-
-    // direction tap is a separate, known defect and needs the reprojection that note describes.
-    float sigA = min(atan(alpha * 0.70710678f), 0.9069f);   // per-axis RMS slope -> angle, capped
-    float d    = 1.7320508f * sigA;                          // sqrt(3) * sigma, <= pi/2
-    float sinI = sqrt(saturate(1.0f - cosI * cosI));
-    float cd   = cos(d);
-    float sd   = sin(d);
-    return (2.0f / 3.0f) * fresnelDielectric(cosI, eta)
-         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd + sinI * sd, eta)    // theta - d
-         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd - sinI * sd, eta);   // theta + d
-}
+// fresnelDielectric / fresnelDielectricRough live in waterplane.h.fsl now (2026-11-17): the sky dome's
+// far-sea melt target (skydome.h apDomeTarget) reflects by the same law as this surface.
 // Highest LOD in gReflectMips (kReflectMipCount - 1 host-side). A compile-time constant rather than
 // a param because the pyramid's depth is a fixed property of the host's resource, and because
 // SampleLevel's own clamp already handles the "pyramid didn't build" fallback safely.
@@ -2102,7 +2006,9 @@ float4 PS_MAIN( VSOutput In )
         // on this side (a denser transmitted medium always has a real refracted ray), so what changes
         // versus Schlick is only the mid-range: exact runs a few percent lower from 50-80 degrees and
         // reaches 1 slightly later. The roughness ceiling comes free — see fresnelDielectricRough.
-        fresnel = fresnelDielectricRough(NoV, alpha, 1.0f / kWaterIOR);
+        // VISIBLE facets (waterplane.h, 2026-11-17): at grazing the faces turned toward the eye,
+        // met steeper, are what is seen — the distribution average reached ~0.8 at the horizon.
+        fresnel = fresnelDielectricRoughVis(NoV, alpha, 1.0f / kWaterIOR);
     } else if (useSchlick) {
         // TRUE Schlick with the roughness ceiling (P4). max(1-alpha, F0) stops rough water reaching
         // full mirror reflectance at grazing angles — THIS is what fixes "distant water is a hard
@@ -2440,6 +2346,42 @@ float4 PS_MAIN( VSOutput In )
                                        gFrameData.lodParams.w);
     float2 reflUV   = reflBase + (1.0f - reflOccl) * reflOff;
     float4 reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
+    // ─── THE FACETS THE NORMAL MAP CANNOT DRAW (2026-11-17) ──────────────────────────────────────
+    // A sea's waves tilt its surface ~0.2 RMS (Cox-Munk; kSeaSlopeAlpha, skydome.h). Where they are
+    // resolved, the normal map tilts this tap and the mirror shows it. Where they are SUB-PIXEL (the far
+    // sea: their slope is in `alpha` only as filtered variance) the tap stayed a flat mirror — and a flat
+    // mirror at grazing reflects the white band right above the horizon, nearly in full. The user's
+    // reference photos show the opposite: the far sea darkest, and bluer than the sky above it.
+    // So the unresolved slope is spent on the VISIBLE facets (waterplane.h seaFacetNodes): three mirror
+    // taps at the elevations the centre / toward / away facets mirror the ray to, each weighted by the
+    // area the eye sees of it x its own Fresnel, Fresnel divided back out (the `fresnel` below — the same
+    // visible-facet law — multiplies it). A higher elevation is further DOWN the screen, toward the
+    // viewer: projected exactly through viewProj, the wave offset carried along — the downward streak
+    // real reflections on rough water have. Near water (unresolved ~0) is untouched.
+    {
+        const float unres = min(sqrt(max(alpha * alpha - alphaBase * alphaBase, 0.0f)), kSeaSlopeAlpha);
+        if (unres > 1.0e-3f && EyeVec.z < 0.0f) {
+            float3 fw, fcos, felev;
+            seaFacetNodes(asin(saturate(-EyeVec.z)), atan(unres * 0.70710678f), fw, fcos, felev);
+            const float  eta = 1.0f / kWaterIOR;
+            const float3 wF  = fw * float3(fresnelDielectric(saturate(fcos.x), eta),
+                                           fresnelDielectric(saturate(fcos.y), eta),
+                                           fresnelDielectric(saturate(fcos.z), eta));
+            const float  swF = wF.x + wF.y + wF.z;
+            if (swF > 1.0e-6f) {
+                const float2 hz   = EyeVec.xy * rsqrt(max(dot(EyeVec.xy, EyeVec.xy), 1.0e-12f));
+                const float2 wave = reflUV - reflBase;
+                const float4 c1 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.y), -sin(felev.y)), 1.0f));
+                const float4 c2 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.z), -sin(felev.z)), 1.0f));
+                const float2 n1 = c1.xy / max(c1.w, 1.0e-6f), n2 = c2.xy / max(c2.w, 1.0e-6f);
+                const float2 uv1 = float2(n1.x * 0.5f + 0.5f, 0.5f - n1.y * 0.5f) + wave;
+                const float2 uv2 = float2(n2.x * 0.5f + 0.5f, 0.5f - n2.y * 0.5f) + wave;
+                reflSample = (wF.x * reflSample
+                            + wF.y * sampleReflectSmear(uv1, reflLod, smearUV, smearN)
+                            + wF.z * sampleReflectSmear(uv2, reflLod, smearUV, smearN)) / swF;
+            }
+        }
+    }
 
     // ⚠ W22d — THE HOLE FILL WAS THE LAST TERM ON THIS SIDE STILL USING THE PRIVATE FLAT fogCol.
     // Reported as "the hole fill only works underwater, with cam above holes are back", and that is
@@ -2464,7 +2406,16 @@ float4 PS_MAIN( VSOutput In )
     // that the fill and the handover share a target becomes structural instead of a coincidence
     // two separate expressions have to keep agreeing on. At reflSkyMix = 1 the lerp lands exactly
     // on the fill, which is the correct limit — a fully rough mirror IS its far field.
-    float3 reflHole  = fogSkyColor(In.Position.xy);
+    // ⚠ 2026-11-17: THE FAR FIELD OF A ROUGH SEA IS THE SKY ITS FACETS SEE, NOT THE SKY BEHIND THIS
+    // PIXEL. fogSkyColor(In.Position.xy) is the drawn sky at the water pixel's own screen position —
+    // the band below the eye plane, drawn as the HORIZON sky — so wherever roughness handed the mirror
+    // over (reflSkyMix -> 1, all of the far sea) the sea became a copy of the palest sky there is: a
+    // grey-lavender strip under the horizon where both of the user's reference photos are at their
+    // darkest and bluest. seaFacetSky (skydome.h) is the facet-averaged reflection the far-sea melt
+    // target already used. The sky-off / LDR path keeps the old sample.
+    float  reflHoleF = 0.0f;   // seaFacetReflect's effective Fresnel; `fresnel` above already carries it
+    float3 reflHole  = (gFrameData.skyZenith.x > 0.0f && EyeVec.z < 0.0f)
+                     ? seaFacetReflect(EyeVec, reflHoleF) : fogSkyColor(In.Position.xy);
     float3 reflected = reflSample.rgb + reflHole * (1.0f - reflSample.a);
     // Roughness past what the chain can represent -> the sky (see reflSkyMix). Applied BEFORE the
     // fog melt below, and toward the SAME target, so the two compose instead of competing: a rough
@@ -2751,8 +2702,7 @@ float4 PS_MAIN( VSOutput In )
     // line above gives, so removing it needs no counterpart.
     // Clamped BEFORE the sum (scenemax.h.fsl): the calm-water core is the renderer's largest generated
     // value, and it scales with the sun's R.
-    float3 glintOwn = f3(0.0f);   // the glint's share of result, followed to the fog composite (sky dome)
-    if (!noReflect) { glintOwn = tonemapInPass(clampSceneTerm(spec)); result += glintOwn; }
+    if (!noReflect) { result += tonemapInPass(clampSceneTerm(spec)); }
 
     // --- water cut feature (vtastek) ---
     // W28: `wcut` and `wcutdark` are computed near the top of the shader now, because the cut also
@@ -2787,7 +2737,6 @@ float4 PS_MAIN( VSOutput In )
 	// lerp(result, refracted, shorefactor): the shore hands the pixel to what is behind it, so this is
 	// the second place weight crosses from `result` to `kDst`.
     result = result * (1.0f - shorefactor);
-    glintOwn *= wcut * wcutDim * (1.0f - shorefactor);   // the far-field scales it took above (foam is near-only)
     kDst   = kDst   * (1.0f - shorefactor) + shorefactor;
 
     // ─── FOAM (water bodies step 3; scene-walk-v2's FAR layer, ported) ───────────────────────────
@@ -3006,12 +2955,15 @@ float4 PS_MAIN( VSOutput In )
 	// Expanded: result*T + L*(1-kDst) + kDst*(seabed*T + L) = (result + kDst*seabed)*T + L.
 	if (!noFogMelt && apFogActive()) {
 	    float3 apT, apL;
-	    apSampleAir(In.WorldPos, length(In.WorldPos), apT, apL);
-	    // THE GLINT PASSES THE SKY DOME: the disc is drawn ON the dome, so its reflection is not hidden
-	    // by it either — only the air in front of it dims it (user: "specular should reach horizon").
-	    const float3 apTair = apT;
-	    apDome(In.WorldPos, apT, apL);
-	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst) + glintOwn * (apTair - apT);
+	    apSampleAir(In.WorldPos, apSeaAirLen(In.WorldPos), apT, apL);   // ends at the true horizon (skydome.h)
+	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst);
+	    // THE SEA IS OUT OF THE SKY DOME (2026-11-17). It IS what the far land melts into below the horizon
+	    // (skydome.h apDomeTarget), so it runs to its true horizon in the air alone, glint included (user:
+	    // "specular should reach horizon"). A first cut melted the sea into that same analytic colour too;
+	    // from a beach eye height the dome's whole fade lands in the last 2-3 rows, and the analytic DEEP
+	    // water there met this surface's own shallow, sandy seabed as a 3-pixel dark band at the horizon
+	    // (user: "3 pixel high band at horizon, a dark middle one"). The surface's far field reads the same
+	    // visible-facet model (seaFacetReflect, the mirror taps), so the two agree but for the seabed.
 	} else if (!noFogMelt) {
 	    float E = fogExtinction(fog, 1.0f);
 	    result *= E;

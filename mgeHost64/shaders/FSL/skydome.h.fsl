@@ -338,14 +338,119 @@ float3 apSkyMatch(float3 worldPosRel, float3 L)
     return Lsky * saturate(L / max(Lfar, f3(1.0e-6f)));
 }
 
+// ─── THE SKY DOME'S MELT TARGET (user 2026-11-17: "melting sphere should have the blue of the sea, so
+// it melts into that. we did it with clouds, mountains melted into clouds") ─────────────────────────
+// What is drawn BEHIND a surface at the land's end, in its own direction. Above the horizon that is the
+// sky (apSkyMatch's Lsky: through the haze, so mountains melt into the clouds). BELOW it, from an eye
+// above the water, it is the SEA: a downward ray past the land meets the water plane. Melting there to
+// the sky's below-horizon colour painted the far land as pale cut-outs on a dark sea, and painted the
+// sea itself pale from ~10 deg under the horizon (seen from 325 m).
+//
+// The far sea, analytic, as water.frag would draw a flat patch of it: Fresnel x the reflected sky (the
+// same haze-path sample, mirrored dir) + (1 - Fresnel) x the deep column's own in-scatter (waterColumn
+// open-ended: nothing behind it — the value water.frag's refraction saturates to), then the air out to
+// the hit point from the same volume, matched to the drawn sky exactly as every surface's air is. Waves,
+// roughness and the glint are left out: at the land's end the sea is its Fresnel sky + deep colour.
+// The sea and the seabed under it are OUT of the dome (water.frag, wf.y > 0 below): the target is them.
+// The water mirror's virtual eye (skyZenith.y != 0) keeps the sky: its "below" is the reflected world.
+// ─── THE SEA ENDS AT ITS TRUE HORIZON (user 2026-11-17: "sea looks like it is ending much closer with
+// much less fog" — a sunset photo, eye ~2 m) ──────────────────────────────────────────────────────────
+// The drawn sea is a flat plane to the vanishing line, so the air in front of it grew without bound and
+// its far end fogged out MORE than the sky above it. A real sea stops at the geometric horizon,
+// sqrt(2 R h): 5 km from 2 m, 31 km from 77 m, 64 km from 325 m — and everything just above that line
+// (clouds, sky) lies far beyond it over the curve. So the sea's AIR path is capped there: the sea keeps
+// its colour to a crisp line under a foggier sky. Real Earth radius, MW units at the medium's own
+// kMwUnitToMetre (atmosphere.h, 0.9144/64 m). 0 = the eye is not above the water (no cap applies).
+float apSeaHorizonDist()
+{
+    const float hW = -waterFogPlaneRelZ();
+    if (!(hW > 0.0f)) { return 0.0f; }
+    const float kUnitM = 0.9144f / 64.0f;
+    return sqrt(2.0f * 6371000.0f * hW * kUnitM) / kUnitM;
+}
+
+// The air path to a point ON THE SEA, capped at the sea's horizon.
+float apSeaAirLen(float3 worldPosRel)
+{
+    const float d  = length(worldPosRel);
+    const float dH = apSeaHorizonDist();
+    return (dH > 0.0f) ? min(d, dH) : d;
+}
+
+// ─── THE SKY A ROUGH SEA REFLECTS (2026-11-17; user's references: a clear sea is darkest, and bluer
+// than the sky above it, right at the horizon) ───────────────────────────────────────────────────────
+// The open sea's slopes (Cox-Munk: mean-square slope ~0.003 + 0.005 U, ~0.03 at 5 m/s, so alpha ~0.2)
+// over the VISIBLE facets (waterplane.h seaFacetNodes: the faces turned toward the eye dominate at
+// grazing, met at a steeper angle — lower Fresnel — and mirroring sky from higher up, which is blue).
+// `dir` = the VIEW ray (downward, unit). Returns the reflected radiance as the eye receives it with
+// Fresnel divided back out (sum wFL / sum wF), and the effective Fresnel (sum wF / sum w) in Feff, so a
+// caller writes Feff x radiance + (1 - Feff) x below. The rough-water far field in water.frag (reflHole)
+// and the dome's far-sea target both read this, so the surface and the colour the land melts into cannot
+// disagree. Scene units, through the haze path.
+#define kSeaSlopeAlpha 0.2f
+float3 seaSkyAtElev(float2 hz, float e)
+{
+    const float  scale = gFrameData.skyZenith.x;
+    const float  r     = gAtmosParams.planet.w;
+    const float3 d = float3(hz * cos(e), sin(e));
+    return atmosSkyHazedAt(d, atmosSkyRadianceNative(d, r) * scale, r, scale);
+}
+
+float3 seaFacetReflect(float3 dir, out float Feff)
+{
+    const float  azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
+    const float2 hz  = float2(dir.x, dir.y) * azN;
+    float3 w, cosL, elev;
+    seaFacetNodes(asin(saturate(-dir.z)), atan(kSeaSlopeAlpha * 0.70710678f), w, cosL, elev);
+    const float  eta = 1.0f / kWaterIOR;
+    const float3 F = float3(fresnelDielectric(saturate(cosL.x), eta),
+                            fresnelDielectric(saturate(cosL.y), eta),
+                            fresnelDielectric(saturate(cosL.z), eta));
+    const float3 wF = w * F;
+    const float  sw = max(w.x + w.y + w.z, 1.0e-6f);
+    const float  swF = max(wF.x + wF.y + wF.z, 1.0e-6f);
+    Feff = swF / sw;
+    return (wF.x * seaSkyAtElev(hz, elev.x) + wF.y * seaSkyAtElev(hz, elev.y)
+          + wF.z * seaSkyAtElev(hz, elev.z)) / swF;
+}
+
+float3 apDomeTarget(float3 worldPosRel)
+{
+    const float  scale = gFrameData.skyZenith.x;
+    const float  r     = gAtmosParams.planet.w;
+    const float3 ray   = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+    const float3 dir   = ray * rsqrt(max(dot(ray, ray), 1.0e-12f));
+    const float  hW    = -waterFogPlaneRelZ();            // eye height above the water plane
+    if (dir.z >= 0.0f || gFrameData.skyZenith.y != 0.0f || !(hW > 0.0f) || !waterFogActive())
+    {
+        const float3 d = (dir.z < 0.0f) ? atmosHorizonDirSameAngle(dir) : dir;
+        return atmosSkyHazedAt(d, atmosSkyRadianceNative(d, r) * scale, r, scale);
+    }
+    const float3 hit  = dir * (hW / max(-dir.z, 1.0e-6f));
+    float Fr;
+    const float3 Lrefl = seaFacetReflect(dir, Fr);       // visible facets: radiance + effective Fresnel
+    float3 deep, tr;
+    waterColumn(hit, 0.0f, true, deep, tr);
+    const float3 sea = Lrefl * Fr + deep * (1.0f - Fr);
+    float3 T, L;
+    apSampleAir(hit, apSeaAirLen(hit), T, L);   // the far sea's air ends at its horizon
+    return sea * T + apSkyMatch(hit, L);
+}
+
 float3 apApplyFog(float3 lit, float3 worldPosRel)
 {
     float2 wf = waterFogSample(worldPosRel);
     float3 behind = waterFogComposite(lit, worldPosRel, wf);
     if (waterCameraSubmerged()) { return behind; }
     float3 T, L;
-    apSample(worldPosRel, length(worldPosRel) * (1.0f - wf.y), T, L);
-    return behind * T + apSkyMatch(worldPosRel, L);
+    apSampleAir(worldPosRel, length(worldPosRel) * (1.0f - wf.y), T, L);
+    float3 c = behind * T + apSkyMatch(worldPosRel, L);
+    // The dome, as a melt toward what is behind (apDomeTarget). Same blend the first cut made through
+    // T and L — (1-w)(behind T + air) + w target — with the target no longer always the sky. A fragment
+    // with water on its ray is seen through the sea, which is the target: no dome for it.
+    const float w = (wf.y > 0.0f) ? 0.0f : apDomeFade(worldPosRel);
+    if (w > 0.0f) { c = lerp(c, apDomeTarget(worldPosRel), w); }
+    return c;
 }
 
 // THE fog operation: extinguish, then melt. The fog is MW's scalar — 1 = clear, 0 = fully fogged —

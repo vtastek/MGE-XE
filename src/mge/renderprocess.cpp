@@ -6373,6 +6373,10 @@ namespace {
 
         IPC::SkyDrawWire item;
         std::uint32_t count = 0;
+        // The first cloud layer's texture + scroll offset (see the same-texture rule below).
+        bool          cloudSeen = false;
+        std::uint32_t cloudTex  = 0;
+        float         cloudUV0[2] = { 0.0f, 0.0f };   // its vertex-0 UV as drawn (bake + scroll)
         for (const auto& c : cands) {
             const auto& e = *c.e;
             item.slot      = c.slot;
@@ -6407,6 +6411,27 @@ namespace {
             const IPC::SkyClass cls = classifySky(e.textureName, e.d3dTexture != nullptr,
                                                   e.vertexCount, e.triangleCount);
             item.skyClass = (std::uint32_t)cls;
+            // ONE CLOUD IMAGE, NEVER TWO OFFSET COPIES OF IT (2026-11-17). Through a weather
+            // transition MW draws two cloud layers (current + next), each scrolled by its own UV
+            // bake. When both weathers bind the SAME texture — a same-weather transition, which
+            // MWSE's switchTransition allows and mods start (Glass Domes' random pick, Tamriel
+            // Data's re-switch, our own weather ring until it was guarded) — that is one image
+            // drawn twice at an offset: "the clouds look blurry, as if slightly offset double
+            // superimposed", in vanilla MW too. Same texture => the second layer is scrolled to
+            // the first layer's drawn UV, so the cross-fade is of identical images and draws exactly one. A
+            // real transition (two different textures) keeps each layer's own scroll.
+            if (cls == IPC::kSkyClassCloud && item.texIndex != 0u) {
+                if (!cloudSeen) {
+                    cloudSeen   = true;
+                    cloudTex    = item.texIndex;
+                    cloudUV0[0] = e.skyBaseUV[0] + item.uvOffset[0];
+                    cloudUV0[1] = e.skyBaseUV[1] + item.uvOffset[1];
+                } else if (item.texIndex == cloudTex) {
+                    // Aligned on the DRAWN uv (each offset is relative to its own shape's bake).
+                    item.uvOffset[0] = cloudUV0[0] - e.skyBaseUV[0];
+                    item.uvOffset[1] = cloudUV0[1] - e.skyBaseUV[1];
+                }
+            }
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
             // SK2 billboard fix (SUN ONLY): the sun disc hangs under a NiBillboardNode that MW
             // re-faces to the camera each frame via rotateToCamera — but that runs AFTER our

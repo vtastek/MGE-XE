@@ -1994,6 +1994,53 @@ bool waterFogCameraSubmerged()
 {
     return waterFogActive() && waterCameraSubmerged();
 }
+#line 109 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
+float fresnelDielectric(float cosI, float eta)
+{
+    cosI = saturate(cosI);
+    float sin2T = eta * eta * (1.0f - cosI * cosI);
+    float cosT = sqrt(max(1.0f - sin2T, 0.0f));
+    float a = eta * cosI;
+    float rs = (a - cosT) / max(a + cosT, 1.0e-6f);
+    float rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1.0e-6f);
+    return (sin2T >= 1.0f) ? 1.0f : saturate(0.5f * (rs * rs + rp * rp));
+}
+#line 140 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
+float fresnelDielectricRough(float cosI, float alpha, float eta)
+{
+#line 173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
+    float sigA = min(atan(alpha * 0.70710678f), 0.9069f);
+    float d = 1.7320508f * sigA;
+    float sinI = sqrt(saturate(1.0f - cosI * cosI));
+    float cd = cos(d);
+    float sd = sin(d);
+    return (2.0f / 3.0f) * fresnelDielectric(cosI, eta)
+         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd + sinI * sd, eta)
+         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd - sinI * sd, eta);
+}
+#line 201 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
+void seaFacetNodes(float g, float sigma, out float3 w, out float3 cosL, out float3 elev)
+{
+    const float d = 1.7320508f * sigma;
+    cosL = sin(float3(g, g + d, g - d));
+    w = float3(2.0f / 3.0f, 1.0f / 6.0f, 1.0f / 6.0f) * max(cosL, f3(0.0f));
+    elev = abs(float3(g, g + 2.0f * d, g - 2.0f * d));
+}
+
+
+
+
+float fresnelDielectricRoughVis(float cosI, float alpha, float eta)
+{
+    const float sigA = min(atan(alpha * 0.70710678f), 0.9069f);
+    float3 w, cosL, elev;
+    seaFacetNodes(asin(saturate(cosI)), sigA, w, cosL, elev);
+    const float3 F = float3(fresnelDielectric(saturate(cosL.x), eta),
+                            fresnelDielectric(saturate(cosL.y), eta),
+                            fresnelDielectric(saturate(cosL.z), eta));
+    const float sw = w.x + w.y + w.z;
+    return (sw > 1.0e-6f) ? dot(w, F) / sw : fresnelDielectric(saturate(cosI), eta);
+}
 #line 79 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterfog.h.fsl"
 #line 40 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterfog.h.fsl"

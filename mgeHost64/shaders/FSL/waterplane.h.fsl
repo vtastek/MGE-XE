@@ -81,4 +81,144 @@ bool waterFogCameraSubmerged()
     return waterFogActive() && waterCameraSubmerged();
 }
 
+// --- PHYSICAL DIELECTRIC FRESNEL --------------------------------------------------------------
+// EXACT unpolarised Fresnel reflectance for a smooth dielectric interface. `eta` is
+// n_incident / n_transmitted, so ONE function serves both sides of the surface:
+//
+//   above water (air -> water)   eta = 1/1.333 = 0.750   no TIR; F climbs 0.020 -> 1 at grazing
+//   below water (water -> air)   eta = 1.333             TIR at 48.6 deg; F is EXACTLY 1 past it
+//
+// ⚠ THE SECOND CASE IS THE WHOLE POINT, AND THE CURVE THIS REPLACES COULD NOT EXPRESS IT. XE's
+// `pow(saturate(1.12 - 0.65*cos), 8)` was fitted to LOOK like a total-internal-reflection ramp, but
+// it has no critical angle anywhere in it — it only reaches 1 at cos = 0.1846, i.e. 79 degrees. So
+// the Snell window it drew was a 79-degree cone rather than a 48.6-degree one, 2.6x the solid angle,
+// and every direction between the two showed 84-95% REFRACTED SKY where the surface is physically a
+// perfect mirror. It is also 8.6x too dark looking straight up (0.0024 against F0 = 0.0204). Both
+// errors are structural: no refit of a two-constant power curve produces a hard edge at 48.6 degrees,
+// because the edge is a square-root singularity in cosT and a polynomial has none.
+//
+// Derived, not fitted: Snell gives sinT = eta*sinI, and the s/p amplitude ratios are the standard
+// interface equations. sin2T >= 1 has no real transmitted angle — that IS total internal reflection,
+// and it falls out of the algebra rather than being tested for at a hard-coded 48.6 degrees.
+//
+// The two max()es guard only the corner where TIR meets exactly grazing incidence (cosI = 0 with
+// eta > 1), where both numerator and denominator vanish; the select overrides that pixel with the
+// exact answer anyway, so they can never shape a value anyone sees. Branchless because this is
+// data-divergent per pixel across the window's rim, unlike a cbuffer bit
+// ([[project_uniform_branch_is_not_free]]).
+float fresnelDielectric(float cosI, float eta)
+{
+    cosI        = saturate(cosI);
+    float sin2T = eta * eta * (1.0f - cosI * cosI);
+    float cosT  = sqrt(max(1.0f - sin2T, 0.0f));
+    float a     = eta * cosI;
+    float rs    = (a - cosT)          / max(a + cosT,          1.0e-6f);
+    float rp    = (cosI - eta * cosT) / max(cosI + eta * cosT, 1.0e-6f);
+    return (sin2T >= 1.0f) ? 1.0f : saturate(0.5f * (rs * rs + rp * rp));
+}
+
+// ...and the same thing on a ROUGH surface, which is what actually softens the window's rim.
+//
+// The angle Fresnel wants is measured against the MICROFACET normal, not the macro one. Tilt N by
+// delta within the plane of incidence and theta_i shifts by exactly delta (out-of-plane tilt is
+// second order), so averaging F over the surface's slope distribution is a ONE-dimensional integral
+// in angle. GGX alpha is an RMS slope; per axis that is alpha/sqrt(2), and at the slopes water
+// actually has, slope and angle are the same number to better than a percent.
+//
+// Three-point Gauss-Hermite: nodes at 0 and +-sqrt(3)*sigma, weights 2/3, 1/6, 1/6. Textbook
+// quadrature, exact through fifth order, and NO tuned constant anywhere — sigma is the same `alpha`
+// the reflection LOD and the GGX lobe already read, so the three cannot drift apart. Rotating the
+// cosine directly (one sincos) instead of going through acos costs two transcendentals less.
+//
+// ⚠ IT SUBSUMES THE `f90 = max(1 - alpha, F0)` CEILING the Schlick branch used above water. That
+// ceiling existed because rough water must not reach a perfect mirror at grazing — and the REASON it
+// must not is that some of its microfacets face the eye more squarely, which is precisely what this
+// average computes. One mechanism, derived, instead of a hand-placed cap.
+//
+// Both clamps inside fresnelDielectric are exact here rather than merely safe: a node past normal
+// incidence (cLo > 1) folds to 0 degrees by symmetry, and a node past grazing (cHi < 0) is grazing.
+float fresnelDielectricRough(float cosI, float alpha, float eta)
+{
+    // ⚠ W17: THE NODE IS AN ANGLE AND alpha IS A SLOPE, AND AT GRAZING THE TWO STOP BEING THE SAME
+    // NUMBER. The comment above is right that "at the slopes water actually has, slope and angle are
+    // the same number to better than a percent" — but `alpha` is not only the wave field's slope. It
+    // is `sqrt(alphaBase^2 + sigma2)`, and sigma2 is the FILTERED-NORMAL variance over the pixel
+    // footprint, which at grazing incidence is an enormously elongated ellipse
+    // ([[project_anisotropic_footprint_filter]]). Underwater, grazing is where the whole
+    // total-internal-reflection region lives, so alpha routinely leaves the small-angle regime there
+    // and nothing bounded it.
+    //
+    // Past alpha ~1.28 the raw expression gives d > pi/2, cos(d) goes NEGATIVE, and the outer node
+    // `cosI*cd + sinI*sd` stops being a perturbation of theta_i at all — it rotates a direction
+    // clean out of TIR. Worked at cosI = 0.3 (deep TIR, F must be 1) with d = 2.0 rad: the node
+    // lands at 0.742, PAST the critical 0.6612, returns F = 0.076, and the average drops to 0.846.
+    // A sixth of `refractedU` — the above-water world, sampled along the UNREFRACTED view ray, i.e.
+    // the sky — then leaks into a surface that is supposed to be a perfect mirror, shaped by the
+    // local normal because alpha is. "TIR parts underwater has bright blue reflections, normals
+    // shaped", at any depth, which is where the depth dependence of W14/W15 stopped.
+    //
+    // So: convert the slope to an angle properly (atan, which IS what the derivation wanted) and
+    // bound the node at grazing. sqrt(3)*sigma <= pi/2 caps sigma at 0.9069 rad; a microfacet tilted
+    // further than 90 degrees is edge-on and contributes nothing, so there is nothing past the cap
+    // to represent. Identical to the old expression to within a percent everywhere the old comment
+    // claimed it was valid.
+    //
+    // ⚠ WHAT THIS DOES NOT FIX: the residual F < 1 in TIR is PHYSICAL — a genuinely rough surface
+    // does transmit through microfacets tilted toward the eye, and at the cap it is still ~0.16.
+    // What that fraction multiplies is not: `refractedU` is a screen-space tap along the view ray,
+    // so a grazing microfacet's transmission is fetched from straight ahead instead of from near the
+    // horizon (this file's own note at the fetch: "the window's rim shows sky from ~48 degrees up
+    // where it should show the horizon"). Bounding the node removes the NONSENSE; the wrong-
+    // direction tap is a separate, known defect and needs the reprojection that note describes.
+    float sigA = min(atan(alpha * 0.70710678f), 0.9069f);   // per-axis RMS slope -> angle, capped
+    float d    = 1.7320508f * sigA;                          // sqrt(3) * sigma, <= pi/2
+    float sinI = sqrt(saturate(1.0f - cosI * cosI));
+    float cd   = cos(d);
+    float sd   = sin(d);
+    return (2.0f / 3.0f) * fresnelDielectric(cosI, eta)
+         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd + sinI * sd, eta)    // theta - d
+         + (1.0f / 6.0f) * fresnelDielectric(cosI * cd - sinI * sd, eta);   // theta + d
+}
+
+// ─── VISIBLE FACETS (2026-11-17) ─────────────────────────────────────────────────────────────────
+// fresnelDielectricRough averages over how COMMON each slope is. What the eye receives is weighted by
+// how much of each facet it SEES: a facet's projected area is the cosine of its local incidence, and a
+// facet turned away past grazing is a back face, hidden behind the crest in front of it (masking).
+// At normal viewing angles the two weightings agree; at GRAZING they part completely — the
+// distribution-weighted average reaches F ~0.8 at the horizon (the far node folds to grazing, F = 1),
+// while the faces actually in view are the ones tilted TOWARD the eye, met at a steeper angle where
+// Fresnel is low, mirroring sky from higher up. The user's references show exactly that: a clear sea
+// darkest — and bluer than the sky above it — at the horizon.
+//
+// The three nodes are fresnelDielectricRough's (Gauss-Hermite 0, +-sqrt(3) sigma; 2/3, 1/6, 1/6), in
+// the plane of incidence. For a view ray meeting the MEAN surface at grazing angle g, the facet tilted
+// d TOWARD the eye meets it at grazing g + d and mirrors it to elevation g + 2d; the one tilted away,
+// g - d and g - 2d. Returned per node: x/y/z = centre / toward / away.
+//   w    = quadrature weight x visible area (0 for a back face)
+//   cosL = cos of the local incidence (= sin of the local grazing angle), for Fresnel
+//   elev = the mirrored ray's elevation (folded up: a ray mirrored below the horizon meets the sea
+//          again, and the nearest sky it then reaches is at the same angle above)
+void seaFacetNodes(float g, float sigma, out float3 w, out float3 cosL, out float3 elev)
+{
+    const float d = 1.7320508f * sigma;
+    cosL = sin(float3(g, g + d, g - d));
+    w    = float3(2.0f / 3.0f, 1.0f / 6.0f, 1.0f / 6.0f) * max(cosL, f3(0.0f));
+    elev = abs(float3(g, g + 2.0f * d, g - 2.0f * d));
+}
+
+// The Fresnel the eye receives from a rough surface, visible-facet weighted (above water: eta < 1).
+// cosI = N.V of the mean (normal-mapped) surface; alpha = GGX roughness, converted and capped exactly
+// as fresnelDielectricRough does. Head-on it is that function to within the weights' cosine spread.
+float fresnelDielectricRoughVis(float cosI, float alpha, float eta)
+{
+    const float sigA = min(atan(alpha * 0.70710678f), 0.9069f);
+    float3 w, cosL, elev;
+    seaFacetNodes(asin(saturate(cosI)), sigA, w, cosL, elev);
+    const float3 F = float3(fresnelDielectric(saturate(cosL.x), eta),
+                            fresnelDielectric(saturate(cosL.y), eta),
+                            fresnelDielectric(saturate(cosL.z), eta));
+    const float sw = w.x + w.y + w.z;
+    return (sw > 1.0e-6f) ? dot(w, F) / sw : fresnelDielectric(saturate(cosI), eta);
+}
+
 #endif // WATER_PLANE_H

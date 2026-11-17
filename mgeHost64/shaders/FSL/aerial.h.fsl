@@ -107,8 +107,9 @@ void apDome(float3 worldPosRel, inout(float3) T, inout(float3) L)
     }
 }
 
-// The air AND the dome: what every fog consumer reads. apSampleAir is the medium alone (water.frag uses
-// it to let the sun's glint through the dome).
+// The air AND the dome melting to the SKY. applyFog no longer uses it (skydome.h apApplyFog melts
+// toward apDomeTarget: the sky above the horizon, the sea below); the blend layers keep it for T only,
+// which is the same either way. The sea reads apSampleAir: it is out of the dome.
 void apSample(float3 worldPosRel, float airLen, out(float3) T, out(float3) L)
 {
     apSampleAir(worldPosRel, airLen, T, L);
