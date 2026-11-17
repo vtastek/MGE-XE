@@ -300,7 +300,7 @@ static bool loadFileBytesExact(const char* filename, void** outData, unsigned* o
 // skipDistantStatics: pass true for near-geometry texturing (the Forge host) so the
 // distantland\statics downscaled-LOD copies are NOT preferred over the full-res loose/BSA
 // source — see loadFileBytesExact.
-bool loadFileBytes(const char* filename, void** outData, unsigned* outSize, bool skipDistantStatics) {
+static bool loadFileBytesNamed(const char* filename, void** outData, unsigned* outSize, bool skipDistantStatics) {
     char pathbuf[MAX_PATH];
 
     // Prefer the .dds extension first (matches loadTexture).
@@ -330,7 +330,7 @@ static bool existsExact(const char* filename, bool skipDistantStatics) {
     return cacheMap.find(hashString(filename).LValue) != cacheMap.end();
 }
 
-bool fileExists(const char* filename, bool skipDistantStatics) {
+static bool fileExistsNamed(const char* filename, bool skipDistantStatics) {
     char pathbuf[MAX_PATH];
     std::snprintf(pathbuf, sizeof(pathbuf), "textures\\%s", filename);
     size_t len = strlen(pathbuf);
@@ -342,7 +342,7 @@ bool fileExists(const char* filename, bool skipDistantStatics) {
     return existsExact(pathbuf, skipDistantStatics);
 }
 
-bool loadDistantLodBytes(const char* filename, void** outData, unsigned* outSize) {
+static bool loadDistantLodBytesNamed(const char* filename, void** outData, unsigned* outSize) {
     char pathbuf[MAX_PATH];
     for (int pass = 0; pass < 2; ++pass) {
         std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\distantland\\statics\\textures\\%s", filename);
@@ -359,6 +359,34 @@ bool loadDistantLodBytes(const char* filename, void** outData, unsigned* outSize
         }
     }
     return false;
+}
+
+// MW's OWN FALLBACK: a texture path the data does not have resolves to its bare file name in textures\.
+// towershield_glass.nif names "armor\texture\tx_a_glass_towershield.dds", which exists only as
+// textures\TX_A_Glass_towershield.dds: MW drew the shield, the Forge near path took the path literally
+// and drew it white. Every name-keyed read (first sight, the full stream, the LOD stand-in) goes through
+// these three, so they all resolve alike.
+static const char* bareName(const char* filename) {
+    const char* s = std::strrchr(filename, '\\');
+    return (s && s[1]) ? s + 1 : nullptr;
+}
+
+bool loadFileBytes(const char* filename, void** outData, unsigned* outSize, bool skipDistantStatics) {
+    if (loadFileBytesNamed(filename, outData, outSize, skipDistantStatics)) { return true; }
+    const char* bare = bareName(filename);
+    return bare && loadFileBytesNamed(bare, outData, outSize, skipDistantStatics);
+}
+
+bool fileExists(const char* filename, bool skipDistantStatics) {
+    if (fileExistsNamed(filename, skipDistantStatics)) { return true; }
+    const char* bare = bareName(filename);
+    return bare && fileExistsNamed(bare, skipDistantStatics);
+}
+
+bool loadDistantLodBytes(const char* filename, void** outData, unsigned* outSize) {
+    if (loadDistantLodBytesNamed(filename, outData, outSize)) { return true; }
+    const char* bare = bareName(filename);
+    return bare && loadDistantLodBytesNamed(bare, outData, outSize);
 }
 
 // clearTextureCache - Clear texture cache.
