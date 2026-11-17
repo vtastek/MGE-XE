@@ -164,6 +164,41 @@ namespace {
     //               wait past EndScene would race that. Non-early frames (interior/menu/warm-up)
     //               fence like mode 1 (the finish follows immediately, no window to overlap).
     int    g_produceMode = 3;          // 0 OFF / 1 FENCED / 2 OVERLAP / 3 PARK; NUMPAD8/panel cycles. DEFAULT PARK
+    // The panel's REQUEST (-1 = none). A live switch applied mid-frame stranded whatever the old mode had in
+    // flight (PARK -> FENCED left the host's RPC window open for good: "IPC RPC attempted inside the async
+    // RenderFrame window" every frame, the world frozen). onFrameAheadCollect drains the old mode completely
+    // and only then switches.
+    int    g_produceModeReq = -1;
+
+    // THE SCENE-READ GATE. The produce worker reads the LIVE scene graph (ensureLive's shapes and bone
+    // palettes, lights, sky, the FP frame) while main runs on. In the overlapped modes main used to leave
+    // for MW's next frame (input/sim/AI/animation) with the worker still reading, so the worker saw bones
+    // MW was rewriting: an animated-dialogue head bob (written on the render event, reset by the next
+    // animation update) came out as a violent shake, PARK only, gone under FENCED (user 2026-11-17).
+    // Main opens the gate at every kick; the worker closes it after its last scene read; main waits for
+    // it where it hands control back to MW (noteEnginePresentReturn). Only the reads are fenced — the
+    // emit/sort/pack and the shared-memory half keep overlapping.
+    std::mutex              g_sceneReadMx;
+    std::condition_variable g_sceneReadCv;
+    bool                    g_sceneReading = false;
+    double                  g_sceneReadWaitMs = 0.0, g_sceneReadWaitMax = 0.0;   // heartbeat accumulators
+    unsigned                g_sceneReadWaitN = 0;
+    // OPT-IN (MGE_SCENE_READ_GATE=1): measured at 3.5-3.8 ms of main-thread wait per frame in PARK (dt 19.4 ->
+    // 21.5-24.7 ms, ibonarsiscouncildialogzoom): main reaches Present soon after the BeginScene kick, so the
+    // build's overlap is almost all with MW's next frame and fencing the reads is nearly fencing the build.
+    // Kept as the A/B oracle for "a worker read raced MW" until the reads come from a main-thread snapshot.
+    bool sceneReadGateOn() {
+        static const bool on = [] { const char* e = std::getenv("MGE_SCENE_READ_GATE"); return e && e[0] == '1'; }();
+        return on;
+    }
+    void sceneReadsBegin() {
+        if (!sceneReadGateOn()) return;
+        std::lock_guard<std::mutex> l(g_sceneReadMx); g_sceneReading = true;
+    }
+    void sceneReadsDone() {
+        { std::lock_guard<std::mutex> l(g_sceneReadMx); g_sceneReading = false; }
+        g_sceneReadCv.notify_all();
+    }
                                        // (user 2026-07-18: keep overlap always on) — degrades to a
                                        // fence on non-early frames, so it's safe as the boot default.
     bool   g_produceInFlight = false;  // an async (mode 2) produce is running / not yet waited
@@ -8286,17 +8321,19 @@ namespace RenderProcess {
             markWorkerPhase(WK_BUILD_FP);
             fpHave = buildFPFrame(fpFrame, fpDraws, fpSkinnedDraws, fpAlphaDraws, fpMMDraws);
             buildPgiEmitters();        // probe-GI near emitters (captures only), beside the FP lists
-            prefetchGridTextures();    // budgeted against this frame's first sights, so before streaming
-            streamPendingTextures();   // after every resolver of the frame has queued its first sights
         }
+        // bakeEye == eyePos here ⇒ the camera restamp inside flushAssignAndKick is the exact identity
+        // (byte-identical constants). Read before the scene-read gate opens for main.
+        const double* eyeNow = MGE::ExactPos::eye();
+        const double bakeEye[3] = { eyeNow[0], eyeNow[1], eyeNow[2] };
+        prefetchGridTextures();        // budgeted against this frame's first sights, so before streaming; reads cells
+        sceneReadsDone();              // the last live scene read (before the finish gate: no deadlock)
+        streamPendingTextures();       // after every resolver of the frame has queued its first sights
         const double tBuild = nowMs();
 
         // Everything above wrote only client-private scratch; the shared-memory half
         // (gate → flushes → assigns → constants → renderSceneKickoff) is the extracted
-        // flushAssignAndKick, shared verbatim with the mode-3 park fire. bakeEye == eyePos
-        // here ⇒ the camera restamp inside is the exact identity (byte-identical constants).
-        const double* eyeNow = MGE::ExactPos::eye();
-        const double bakeEye[3] = { eyeNow[0], eyeNow[1], eyeNow[2] };
+        // flushAssignAndKick, shared verbatim with the mode-3 park fire.
         flushAssignAndKick(device, frame, drawCount, skinnedCount, multiMapCount, lightCount,
                            skyCount, alphaCount, fpFrame, fpDraws, fpSkinnedDraws, fpAlphaDraws,
                            fpMMDraws, fpHave, bakeEye, /*parkFired=*/false, dtPresent, tStart, tBuild);
@@ -9734,15 +9771,16 @@ namespace RenderProcess {
             markWorkerPhase(WK_BUILD_FP);
             fpHave = buildFPFrame(fpFrame, fpDraws, fpSkinnedDraws, fpAlphaDraws, fpMMDraws);
             buildPgiEmitters();        // probe-GI near emitters (captures only), beside the FP lists
-            prefetchGridTextures();    // same place as the serial kickoff (see its comment)
+            g_park.bake3rd         = MWBridge::get()->is3rdPerson();
+            g_park.bakeEye[0]      = MGE::ExactPos::eye()[0];
+            g_park.bakeEye[1]      = MGE::ExactPos::eye()[1];
+            g_park.bakeEye[2]      = MGE::ExactPos::eye()[2];
+            prefetchGridTextures();    // same place as the serial kickoff (see its comment); reads DataHandler cells
+            sceneReadsDone();          // the last live scene read: main may hand control back to MW
             streamPendingTextures();   // worker-side, like the resolvers above (see its comment)
         }
         g_park.epoch           = g_cellEpoch;
         g_park.nearCells       = snapNearCells();
-        g_park.bake3rd         = MWBridge::get()->is3rdPerson();
-        g_park.bakeEye[0]      = MGE::ExactPos::eye()[0];
-        g_park.bakeEye[1]      = MGE::ExactPos::eye()[1];
-        g_park.bakeEye[2]      = MGE::ExactPos::eye()[2];
         g_park.drawCount       = drawCount;
         g_park.skinnedCount    = skinnedCount;
         g_park.multiMapCount   = multiMapCount;
@@ -9789,6 +9827,7 @@ namespace RenderProcess {
         // buildOnly (mode 3): run buildOnlyBody (park, no RPC) instead of kickoffBody.
         void kick(IDirect3DDevice9* device, bool buildOnly = false) {
             MGE::GeometryCache::adoptVisiblePins();   // this job's classify set stays alive until wait()
+            sceneReadsBegin();                         // closed by the body after its last scene read
             {
                 std::lock_guard<std::mutex> lk(m_mx);
                 m_device = device;
@@ -9835,6 +9874,7 @@ namespace RenderProcess {
                     kickoffBody(device);
                 }
                 markWorkerPhase(WK_IDLE);            // body returned (covers every body exit path)
+                sceneReadsDone();                    // backstop: an early return never left the gate shut
                 g_produceWorkerMs = nowMs() - t0;   // published under the lock below (happens-before)
                 {
                     std::lock_guard<std::mutex> lk(m_mx);
@@ -10155,6 +10195,25 @@ namespace RenderProcess {
     }
 
     void noteEnginePresentReturn() {
+        // The scene-read gate (see g_sceneReading): MW must not start mutating the scene graph while the
+        // produce worker is still reading it.
+        {
+            const double tw0 = nowMs();
+            std::unique_lock<std::mutex> l(g_sceneReadMx);
+            if (g_sceneReading) {
+                markMainPhase(MP_WAIT_PRODUCE);
+                g_sceneReadCv.wait(l, [] { return !g_sceneReading; });
+            }
+            l.unlock();
+            const double w = nowMs() - tw0;
+            g_sceneReadWaitMs += w;
+            g_sceneReadWaitMax = std::max(g_sceneReadWaitMax, w);
+            if (sceneReadGateOn() && ++g_sceneReadWaitN % 300u == 0u) {
+                LOG::logline(">> [produce] scene-read gate at Present: wait avg %.3f max %.3f ms (300 frames)",
+                             g_sceneReadWaitMs / 300.0, g_sceneReadWaitMax);
+                g_sceneReadWaitMs = g_sceneReadWaitMax = 0.0;
+            }
+        }
         g_presentReturnMs = nowMs();
         // Main now leaves our code and runs MW's un-zoned between-frame work (input/sim/AI/anim)
         // until the next BeginScene(0). A stall breadcrumbed here == wedged in MW itself (or MW
@@ -10227,10 +10286,42 @@ namespace RenderProcess {
         // g_kick. The parkFired arm still covers the reverse 3->2 switch (a mode-3 fire's finish
         // stranded in g_kick after the mode flips away). stash/finish are no-ops when g_kick holds
         // nothing deferred (priming frames), so the mode==3 arm is harmless in steady state.
-        if (g_produceMode == 3 || g_kick.parkFired || g_pendingFinish.parkFired) {
+        // Modes 0/1 (OFF / FENCED) take the same close: with frame-ahead on their serial kickoff still
+        // DEFERS the host finish, which otherwise ran only at the next frame's composite kickoff, after
+        // frameSetupEarly's RPCs had all been refused inside the open window ("IPC RPC attempted inside
+        // the async RenderFrame window" every frame, geometry never uploaded: the world froze in FENCED).
+        if (g_produceMode == 3 || g_produceMode <= 1 || g_kick.parkFired || g_pendingFinish.parkFired) {
             stashDeferredFinish();
-            doDeferredFinish(/*allowCopyDefer=*/true);   // 1.5-ahead: the copy waits for the blit
+            doDeferredFinish(/*allowCopyDefer=*/g_produceMode == 3);   // 1.5-ahead: park's copy waits for the blit
             g_kick.parkFired = g_pendingFinish.parkFired = false;   // consumed — reset the keyed state
+        }
+        // MGE_PRODUCE_MODE=<0..3> (harness): request that mode once, 600 frames in, so a run exercises the LIVE
+        // switch below exactly as the panel does.
+        {
+            static int s_envMode = [] { const char* e = std::getenv("MGE_PRODUCE_MODE");
+                                        return (e && e[0] >= '0' && e[0] <= '3') ? (e[0] - '0') : -1; }();
+            if (s_envMode >= 0 && g_frame >= 600u) {
+                g_produceModeReq = s_envMode;
+                s_envMode = -1;
+            }
+        }
+        // A REQUESTED produce-mode switch lands here, at the frame boundary, after the old mode's own drain:
+        // the worker idle, every deferred finish and parked copy closed (collectDeferredFinish is the device
+        // reset's quiesce), an undeferred kick finished, and a parked payload dropped (one repeated frame).
+        if (g_produceModeReq >= 0) {
+            const int m = g_produceModeReq;
+            g_produceModeReq = -1;
+            if (m != g_produceMode && m >= 0 && m <= 3) {
+                collectDeferredFinish(nullptr);
+                finishUndeferred("produce mode switch", /*atCollect=*/true);
+                g_kick.parkFired = g_pendingFinish.parkFired = false;
+                g_park.valid = false;
+                static const char* kNames[] = { "OFF (inline)", "FENCED (Tier 1b)", "OVERLAP (Tier 2)",
+                                                "PARK (fire-at-frame-start)" };
+                LOG::logline(">> [seam] produce worker: %s -> %s (drained at the frame boundary)",
+                             kNames[g_produceMode], kNames[m]);
+                g_produceMode = m;
+            }
         }
     }
 
@@ -11926,10 +12017,9 @@ void DrawForgeDevPanel() {
     ImGui::Text("Produce worker (NUMPAD8)");
     const char* modes[] = { "OFF (inline)", "FENCED (Tier 1b)", "OVERLAP (Tier 2)",
                             "PARK (fire-at-frame-start)" };
-    int mode = g_produceMode;
+    int mode = (g_produceModeReq >= 0) ? g_produceModeReq : g_produceMode;
     if (ImGui::Combo("produce mode", &mode, modes, 4)) {
-        g_produceMode = mode;
-        LOG::logline(">> [seam] produce worker: %s", modes[mode]);
+        g_produceModeReq = mode;   // applied at the next frame boundary, after a full drain
     }
 
     ImGui::Separator();
