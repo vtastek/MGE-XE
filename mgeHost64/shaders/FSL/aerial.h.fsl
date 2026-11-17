@@ -95,6 +95,15 @@ float apDomeFade(float3 worldPosRel)
     return smoothstep(R * gShadowParams.apFog1.w, R, length(ray));
 }
 
+// The SEA's fade (apFog2.x, host g_apSeaDomeStart): its own start, the same end. See shadowparams.h.fsl apFog2.
+float apSeaDomeFade(float3 worldPosRel)
+{
+    const float R = gShadowParams.apFog0.w;
+    if (!(R > 0.0f)) { return 0.0f; }
+    const float3 ray = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+    return smoothstep(R * gShadowParams.apFog2.x, R, length(ray));
+}
+
 void apDome(float3 worldPosRel, inout(float3) T, inout(float3) L)
 {
     const float w = apDomeFade(worldPosRel);

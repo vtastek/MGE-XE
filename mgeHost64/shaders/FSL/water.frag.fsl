@@ -2347,7 +2347,7 @@ float4 PS_MAIN( VSOutput In )
     float2 reflUV   = reflBase + (1.0f - reflOccl) * reflOff;
     float4 reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
     // ─── THE FACETS THE NORMAL MAP CANNOT DRAW (2026-11-17) ──────────────────────────────────────
-    // A sea's waves tilt its surface ~0.2 RMS (Cox-Munk; kSeaSlopeAlpha, skydome.h). Where they are
+    // A sea's waves tilt its surface (Cox-Munk for the wind: alphaBase, host waterAlphaBase). Where they are
     // resolved, the normal map tilts this tap and the mirror shows it. Where they are SUB-PIXEL (the far
     // sea: their slope is in `alpha` only as filtered variance) the tap stayed a flat mirror — and a flat
     // mirror at grazing reflects the white band right above the horizon, nearly in full. The user's
@@ -2357,9 +2357,10 @@ float4 PS_MAIN( VSOutput In )
     // area the eye sees of it x its own Fresnel, Fresnel divided back out (the `fresnel` below — the same
     // visible-facet law — multiplies it). A higher elevation is further DOWN the screen, toward the
     // viewer: projected exactly through viewProj, the wave offset carried along — the downward streak
-    // real reflections on rough water have. Near water (unresolved ~0) is untouched.
+    // real reflections on rough water have. ALL of `alpha` is unresolved by the mirror image: the filtered
+    // variance (the map's waves below the pixel) AND alphaBase (the wind's capillary slope, never drawn).
     {
-        const float unres = min(sqrt(max(alpha * alpha - alphaBase * alphaBase, 0.0f)), kSeaSlopeAlpha);
+        const float unres = alpha;
         if (unres > 1.0e-3f && EyeVec.z < 0.0f) {
             float3 fw, fcos, felev;
             seaFacetNodes(asin(saturate(-EyeVec.z)), atan(unres * 0.70710678f), fw, fcos, felev);
@@ -2371,14 +2372,23 @@ float4 PS_MAIN( VSOutput In )
             if (swF > 1.0e-6f) {
                 const float2 hz   = EyeVec.xy * rsqrt(max(dot(EyeVec.xy, EyeVec.xy), 1.0e-12f));
                 const float2 wave = reflUV - reflBase;
-                const float4 c1 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.y), -sin(felev.y)), 1.0f));
-                const float4 c2 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.z), -sin(felev.z)), 1.0f));
+                // Directions: w = 0 (skydome.h seaMirrorReflect — with w = 1 the moving camera's trailing
+                // origin threw every tap off-screen).
+                const float4 c1 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.y), -sin(felev.y)), 0.0f));
+                const float4 c2 = mul(gFrameData.viewProj, float4(float3(hz * cos(felev.z), -sin(felev.z)), 0.0f));
                 const float2 n1 = c1.xy / max(c1.w, 1.0e-6f), n2 = c2.xy / max(c2.w, 1.0e-6f);
                 const float2 uv1 = float2(n1.x * 0.5f + 0.5f, 0.5f - n1.y * 0.5f) + wave;
                 const float2 uv2 = float2(n2.x * 0.5f + 0.5f, 0.5f - n2.y * 0.5f) + wave;
+                // The outer nodes are BLURS of the lobe they stand for, faded to the facet sky past
+                // the usable mips and at the image edge (skydome.h seaFacetMirrorTap): read sharp they
+                // were shifted copies of the mirror — clouds at the horizon, and a circle where the
+                // shift left the screen. A tap behind the eye (w <= 0) is all sky.
+                const float2 cuv = reflBase + wave;
+                const float2 t1 = (c1.w > 0.0f) ? uv1 : f2(-1.0f);
+                const float2 t2 = (c2.w > 0.0f) ? uv2 : f2(-1.0f);
                 reflSample = (wF.x * reflSample
-                            + wF.y * sampleReflectSmear(uv1, reflLod, smearUV, smearN)
-                            + wF.z * sampleReflectSmear(uv2, reflLod, smearUV, smearN)) / swF;
+                            + wF.y * seaFacetMirrorTap(t1, cuv, reflLod, reflSize)
+                            + wF.z * seaFacetMirrorTap(t2, cuv, reflLod, reflSize)) / swF;
             }
         }
     }
@@ -2628,6 +2638,18 @@ float4 PS_MAIN( VSOutput In )
     // same number. Energy-conserving as it stands: T = 1 - R, with no normalisation to add.
     float3 result = reflected * fresnel;          // was lerp(refracted, reflected, fresnel)
     float  kDst   = 1.0f - fresnel;
+    // ─── NO SEABED BEHIND THIS PIXEL: THE TRANSMITTED SHARE IS DEEP WATER, NOT THE SKY (2026-11-17) ───
+    // kDst hands the blend whatever the colour target holds behind the surface. Over real seabed that is
+    // right — the bed went through applyFog's water segment. Past the last seabed geometry it is the
+    // full-screen SKY (skyhw draws opaque everywhere, and the fill backstop runs after water): the far
+    // sea transmitted the pale below-horizon band through 1 - F of itself, which is why it read lighter
+    // than the analytic far sea the land melts into, and the far land showed faint outlines against it.
+    // Where the depth behind is the far plane (reverse-Z: 0), the transmitted share is the open column
+    // itself (skydome.h seaDeepColumn, the dome target's own term) and the blend is asked for nothing.
+    if (gFrameData.skyZenith.x > 0.0f && EyeVec.z < 0.0f && !(waterSceneDevZ(baseUV) > 0.0f)) {
+        result += seaDeepColumn(EyeVec) * kDst;
+        kDst    = 0.0f;
+    }
 
     // --- SUN SPECULAR: GGX, sun as a sphere light (WT4d/P1) --------------------------------------
     // Replaces `pow(vdotr,170) + 0.07*pow(vdotr,4)` — two Phong lobes faking one wide lobe, with two
@@ -2702,7 +2724,8 @@ float4 PS_MAIN( VSOutput In )
     // line above gives, so removing it needs no counterpart.
     // Clamped BEFORE the sum (scenemax.h.fsl): the calm-water core is the renderer's largest generated
     // value, and it scales with the sun's R.
-    if (!noReflect) { result += tonemapInPass(clampSceneTerm(spec)); }
+    float3 glintOwn = f3(0.0f);   // the glint's share of result, followed to the sea's dome melt below
+    if (!noReflect) { glintOwn = tonemapInPass(clampSceneTerm(spec)); result += glintOwn; }
 
     // --- water cut feature (vtastek) ---
     // W28: `wcut` and `wcutdark` are computed near the top of the shader now, because the cut also
@@ -2737,6 +2760,7 @@ float4 PS_MAIN( VSOutput In )
 	// lerp(result, refracted, shorefactor): the shore hands the pixel to what is behind it, so this is
 	// the second place weight crosses from `result` to `kDst`.
     result = result * (1.0f - shorefactor);
+    glintOwn *= wcut * wcutDim * (1.0f - shorefactor);   // the far-field scales it took above (foam is near-only)
     kDst   = kDst   * (1.0f - shorefactor) + shorefactor;
 
     // ─── FOAM (water bodies step 3; scene-walk-v2's FAR layer, ported) ───────────────────────────
@@ -2957,13 +2981,21 @@ float4 PS_MAIN( VSOutput In )
 	    float3 apT, apL;
 	    apSampleAir(In.WorldPos, apSeaAirLen(In.WorldPos), apT, apL);   // ends at the true horizon (skydome.h)
 	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst);
-	    // THE SEA IS OUT OF THE SKY DOME (2026-11-17). It IS what the far land melts into below the horizon
-	    // (skydome.h apDomeTarget), so it runs to its true horizon in the air alone, glint included (user:
-	    // "specular should reach horizon"). A first cut melted the sea into that same analytic colour too;
-	    // from a beach eye height the dome's whole fade lands in the last 2-3 rows, and the analytic DEEP
-	    // water there met this surface's own shallow, sandy seabed as a 3-pixel dark band at the horizon
-	    // (user: "3 pixel high band at horizon, a dark middle one"). The surface's far field reads the same
-	    // visible-facet model (seaFacetReflect, the mirror taps), so the two agree but for the seabed.
+	    // THE SEA MELTS INTO THE FAR-SEA COLOUR, OVER ITS OWN WIDER RANGE (2026-11-17). Measured with the
+	    // sea drawn AS apDomeTarget: the far land melts into it with no outline at all, and it reads like the
+	    // user's references (deep, darker to a crisp line); the shaded surface ran a uniform ~15% lighter.
+	    // The first cut used the land's range, 0.6-1.0 of the radius — from a beach eye height that is the
+	    // last 2-3 rows, and the gap read as "a 3 pixel high band at horizon". apSeaDomeFade starts nearer
+	    // (knob apSeaDomeStart) and ends at the radius with the land's, so at the land's end both are one
+	    // colour. Opaque as it melts (kDst with it: the seabed is behind that colour). The GLINT stays out
+	    // of the melt: the disc is on the dome, its reflection reaches the horizon (user: "specular should
+	    // reach horizon"), dimmed only by the air.
+	    const float wSea = apSeaDomeFade(In.WorldPos);
+	    if (wSea > 0.0f) {
+	        const float3 g = glintOwn * apT;
+	        result = (result - g) * (1.0f - wSea) + apDomeTarget(In.WorldPos) * wSea + g;
+	        kDst  *= 1.0f - wSea;
+	    }
 	} else if (!noFogMelt) {
 	    float E = fogExtinction(fog, 1.0f);
 	    result *= E;

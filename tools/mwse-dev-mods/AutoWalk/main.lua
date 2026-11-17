@@ -34,6 +34,7 @@
 --             of the save's camera (absent = the save's camera).
 --   route     [[x, y], ...] waypoints walked in turn, in place of `heading` and `distance`.
 --   keepFacing true = the walk never turns the player: route legs strafe with the save's facing (probe GI camera tests).
+--   holdZ     true = keep the start altitude instead of following the ground (a high-altitude camera walked backwards).
 --
 -- INTERIOR TIMELINE (tasks/forge-gi.md, interior ramp): the same path every arm, so a convergence run
 -- can be read while moving. From `loaded`: parked `delay` real seconds -> a 360 in place over `turnTime`
@@ -165,6 +166,7 @@ onSimulate = function(e)
             tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading)
         end
     end
+    if cfg.holdZ then z = startPos.z end
     tes3.player.position = tes3vector3.new(x, y, z)
     if not cfg.fly and not cfg.keepFacing then
         tes3.player.orientation = tes3vector3.new(0, 0, heading)
@@ -212,7 +214,7 @@ local function beginWalk()
         log("fly: camera vector (%.3f, %.3f, %.3f)", v.x, v.y, v.z)
     end
     lastZ = startPos.z
-    if cfg.fly then
+    if cfg.fly or cfg.holdZ then
         -- A bare position write does not hold against the player's own update (gridwalk, 2026-09-19).
         tes3.mobilePlayer.movementCollision = false
         tes3.mobilePlayer.isFlying = true

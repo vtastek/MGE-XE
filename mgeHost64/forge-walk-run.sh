@@ -80,6 +80,7 @@ with open(aw, "w") as f:
                "fly": bool(fly),
                # AW_KEEPFACING=1: route legs keep the save's facing (a strafe, not a turn) - camera-dependence tests
                **({"keepFacing": True} if __import__("os").environ.get("AW_KEEPFACING") == "1" else {}),
+               **({"holdZ": True} if __import__("os").environ.get("AW_HOLDZ") == "1" else {}),
                **({"interior": True, "turnTime": float(iv.get("turn", 6)), "back": iv.get("back", "1") != "0",
                    "levelView": iv.get("level", "0") != "0", "activate": float(iv.get("activate", 0))} if iv is not None else {}),
                **({"route": [[float(v) for v in p.split(",")] for p in route.split(";")]} if route else {}),

@@ -1181,4 +1181,11 @@ STRUCT(ShadowMaskParams)
     // Appended last.
     DATA(float4x4, contactVP,        None);
     DATA(float4,   contactParams,    None);
+    // THE SEA'S OWN SKY-DOME FADE (aerial.h.fsl apSeaDomeFade, knob apSeaDomeStart): x = where the sea starts
+    // melting into the far-sea colour, as a fraction of the dome radius (apFog0.w); it ends AT the radius, where
+    // the land's fade ends too, so land and sea are one colour exactly where an outline could form.
+    // y = the open sea's far-field slope alpha (host seaFarAlpha: Cox-Munk for MW's wind + the normal map's
+    // resolved variance), what the far-sea target reflects with. zw reserved.
+    // Appended last.
+    DATA(float4,   apFog2,           None);
 };

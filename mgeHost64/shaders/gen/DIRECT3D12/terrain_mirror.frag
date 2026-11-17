@@ -1379,7 +1379,14 @@ STRUCT(ShadowMaskParams)
 
     float4x4 contactVP;
     float4 contactParams;
-#line 1184
+
+
+
+
+
+
+    float4 apFog2;
+#line 1191
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -7103,6 +7110,15 @@ float apDomeFade(float3 worldPosRel)
     return smoothstep(R * gShadowParams.apFog1.w, R, length(ray));
 }
 
+
+float apSeaDomeFade(float3 worldPosRel)
+{
+    const float R = gShadowParams.apFog0.w;
+    if (!(R > 0.0f)) { return 0.0f; }
+    const float3 ray = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+    return smoothstep(R * gShadowParams.apFog2.x, R, length(ray));
+}
+
 void apDome(float3 worldPosRel, inout(float3) T, inout(float3) L)
 {
     const float w = apDomeFade(worldPosRel);
@@ -7250,7 +7266,12 @@ float apSeaAirLen(float3 worldPosRel)
     const float dH = apSeaHorizonDist();
     return (dH > 0.0f) ? min(d, dH) : d;
 }
-#line 391 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 392 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+float seaSlopeAlpha()
+{
+    const float a = gShadowParams.apFog2.y;
+    return (a > 0.0f) ? a : 0.2f;
+}
 float3 seaSkyAtElev(float2 hz, float e)
 {
     const float scale = gFrameData.skyZenith.x;
@@ -7264,7 +7285,7 @@ float3 seaFacetReflect(float3 dir, out float Feff)
     const float azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
     const float2 hz = float2(dir.x, dir.y) * azN;
     float3 w, cosL, elev;
-    seaFacetNodes(asin(saturate(-dir.z)), atan( 0.2f  * 0.70710678f), w, cosL, elev);
+    seaFacetNodes(asin(saturate(-dir.z)), atan(seaSlopeAlpha() * 0.70710678f), w, cosL, elev);
     const float eta = 1.0f /  1.333f ;
     const float3 F = float3(fresnelDielectric(saturate(cosL.x), eta),
                             fresnelDielectric(saturate(cosL.y), eta),
@@ -7275,6 +7296,73 @@ float3 seaFacetReflect(float3 dir, out float Feff)
     Feff = swF / sw;
     return (wF.x * seaSkyAtElev(hz, elev.x) + wF.y * seaSkyAtElev(hz, elev.y)
           + wF.z * seaSkyAtElev(hz, elev.z)) / swF;
+}
+
+
+
+
+float3 seaDeepColumn(float3 dir)
+{
+    float3 ins, tr;
+    waterColumn(dir, 0.0f, true, ins, tr);
+    return ins;
+}
+#line 460 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+float4 seaFacetMirrorTap(float2 uv, float2 uvC, float lodMin, float reflSize)
+{
+    const float sep = length((uv - uvC) * reflSize);
+    const float lod = max(lodMin, log2(max(0.5f * sep, 1.0f)));
+    const float lodC = min(lod,  3.0f );
+    const float reach = max(0.5f * sep, exp2(lodC)) / max(reflSize, 1.0f);
+    const float2 lim = min(uv, f2(1.0f) - uv);
+    const float keep = saturate(min(lim.x, lim.y) / max(reach, 1.0e-4f)) * exp2(lodC - lod);
+    if (!(keep > 0.0f)) { return f4(0.0f); }
+    return SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, saturate(uv), lodC) * keep;
+}
+float3 seaMirrorReflect(float3 dir, out float Feff)
+{
+
+
+
+
+    if (gFrameData.gReflWaterClip.z != 0.0f) { return seaFacetReflect(dir, Feff); }
+    const float azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
+    const float2 hz = float2(dir.x, dir.y) * azN;
+    float3 w, cosL, elev;
+    seaFacetNodes(asin(saturate(-dir.z)), atan(seaSlopeAlpha() * 0.70710678f), w, cosL, elev);
+    const float eta = 1.0f /  1.333f ;
+    const float3 wF = w * float3(fresnelDielectric(saturate(cosL.x), eta),
+                                 fresnelDielectric(saturate(cosL.y), eta),
+                                 fresnelDielectric(saturate(cosL.z), eta));
+    const float sw = max(w.x + w.y + w.z, 1.0e-6f);
+    const float swF = max(wF.x + wF.y + wF.z, 1.0e-6f);
+    Feff = swF / sw;
+    const float reflSize = (float)GetDimensions(gReflectMips, NO_SAMPLER).x;
+    float3 acc = f3(0.0f);
+    float2 uvC = f2(-1.0f);
+    [unroll] for (int i = 0; i < 3; ++i) {
+        const float e = (i == 0) ? elev.x : ((i == 1) ? elev.y : elev.z);
+        const float wi = (i == 0) ? wF.x : ((i == 1) ? wF.y : wF.z);
+
+
+
+
+        const float4 c = mul(gFrameData.viewProj, float4(float3(hz * cos(e), -sin(e)), 0.0f));
+        const float2 n = c.xy / max(c.w, 1.0e-6f);
+        const float2 uv = (c.w > 0.0f) ? float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) : f2(-1.0f);
+        const float3 sky = seaSkyAtElev(hz, e);
+        float4 m = f4(0.0f);
+        if (i == 0) {
+            uvC = uv;
+            if (all(uv >= f2(0.0f)) && all(uv <= f2(1.0f))) {
+                m = SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uv,  2.0f );
+            }
+        } else {
+            m = seaFacetMirrorTap(uv, uvC,  2.0f , reflSize);
+        }
+        acc += wi * (m.rgb + sky * (1.0f - m.a));
+    }
+    return acc / swF;
 }
 
 float3 apDomeTarget(float3 worldPosRel)
@@ -7291,10 +7379,8 @@ float3 apDomeTarget(float3 worldPosRel)
     }
     const float3 hit = dir * (hW / max(-dir.z, 1.0e-6f));
     float Fr;
-    const float3 Lrefl = seaFacetReflect(dir, Fr);
-    float3 deep, tr;
-    waterColumn(hit, 0.0f, true, deep, tr);
-    const float3 sea = Lrefl * Fr + deep * (1.0f - Fr);
+    const float3 Lrefl = seaMirrorReflect(dir, Fr);
+    const float3 sea = Lrefl * Fr + seaDeepColumn(dir) * (1.0f - Fr);
     float3 T, L;
     apSampleAir(hit, apSeaAirLen(hit), T, L);
     return sea * T + apSkyMatch(hit, L);
@@ -7353,14 +7439,14 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
     if (fog >= 1.0f && wf.x == 0.0f && wf.y == 0.0f && !waterCameraSubmerged()) { return lit; }
 
     float4 s = fogSkySample(pixelXy);
-#line 563 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 661 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float fogAir = mwFogAirShare(fog, wf.y, length(worldPosRel));
-#line 589 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 687 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     if (waterCameraSubmerged()) { fogAir = 1.0f; }
-#line 623 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 721 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float upness = worldPosRel.z * rsqrt(max(dot(worldPosRel, worldPosRel), 1.0e-12f));
     float skyBehind = max(s.a, saturate(upness *  38.0f ));
-#line 680 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 778 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float3 behind = waterFogComposite(lit, worldPosRel, wf);
 
 

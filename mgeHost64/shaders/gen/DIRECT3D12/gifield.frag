@@ -1379,7 +1379,14 @@ STRUCT(ShadowMaskParams)
 
     float4x4 contactVP;
     float4 contactParams;
-#line 1184
+
+
+
+
+
+
+    float4 apFog2;
+#line 1191
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

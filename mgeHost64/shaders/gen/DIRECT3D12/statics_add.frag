@@ -1379,7 +1379,14 @@ STRUCT(ShadowMaskParams)
 
     float4x4 contactVP;
     float4 contactParams;
-#line 1184
+
+
+
+
+
+
+    float4 apFog2;
+#line 1191
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2818,6 +2825,15 @@ float apDomeFade(float3 worldPosRel)
     if (!(R > 0.0f)) { return 0.0f; }
     const float3 ray = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
     return smoothstep(R * gShadowParams.apFog1.w, R, length(ray));
+}
+
+
+float apSeaDomeFade(float3 worldPosRel)
+{
+    const float R = gShadowParams.apFog0.w;
+    if (!(R > 0.0f)) { return 0.0f; }
+    const float3 ray = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
+    return smoothstep(R * gShadowParams.apFog2.x, R, length(ray));
 }
 
 void apDome(float3 worldPosRel, inout(float3) T, inout(float3) L)

@@ -387,7 +387,13 @@ float apSeaAirLen(float3 worldPosRel)
 // caller writes Feff x radiance + (1 - Feff) x below. The rough-water far field in water.frag (reflHole)
 // and the dome's far-sea target both read this, so the surface and the colour the land melts into cannot
 // disagree. Scene units, through the haze path.
-#define kSeaSlopeAlpha 0.2f
+// The open sea's far-field slope: the host's Cox-Munk value for this weather's wind (apFog2.y), so the
+// far-sea target reflects with the slope the surface actually has. 0.2 (~5 m/s) if never published.
+float seaSlopeAlpha()
+{
+    const float a = gShadowParams.apFog2.y;
+    return (a > 0.0f) ? a : 0.2f;
+}
 float3 seaSkyAtElev(float2 hz, float e)
 {
     const float  scale = gFrameData.skyZenith.x;
@@ -401,7 +407,7 @@ float3 seaFacetReflect(float3 dir, out float Feff)
     const float  azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
     const float2 hz  = float2(dir.x, dir.y) * azN;
     float3 w, cosL, elev;
-    seaFacetNodes(asin(saturate(-dir.z)), atan(kSeaSlopeAlpha * 0.70710678f), w, cosL, elev);
+    seaFacetNodes(asin(saturate(-dir.z)), atan(seaSlopeAlpha() * 0.70710678f), w, cosL, elev);
     const float  eta = 1.0f / kWaterIOR;
     const float3 F = float3(fresnelDielectric(saturate(cosL.x), eta),
                             fresnelDielectric(saturate(cosL.y), eta),
@@ -412,6 +418,100 @@ float3 seaFacetReflect(float3 dir, out float Feff)
     Feff = swF / sw;
     return (wF.x * seaSkyAtElev(hz, elev.x) + wF.y * seaSkyAtElev(hz, elev.y)
           + wF.z * seaSkyAtElev(hz, elev.z)) / swF;
+}
+
+// DEEP WATER ALONG A VIEW RAY: the open-ended column's own in-scatter (nothing behind it), the value a
+// sea with no seabed in reach shows through its surface. One definition for the dome's far-sea target and
+// water.frag's no-seabed transmission (2026-11-17), so the two meet exactly. `dir` = downward view ray.
+float3 seaDeepColumn(float3 dir)
+{
+    float3 ins, tr;
+    waterColumn(dir, 0.0f, true, ins, tr);
+    return ins;
+}
+
+// ─── THE SEA'S REFLECTION AS THE SEA ITSELF SHOWS IT (2026-11-17; user: "if blend can hold clouds, it
+// can hold anything, fresnel, detail etc for sea surface too") ──────────────────────────────────────────
+// seaFacetReflect reflects a CLEAR-SKY model; the real far sea reflects the mirror pass — the sky with
+// today's clouds in it, and the reflected far land. Measured with the sea drawn as the target: the
+// shaded surface ran a uniform ~15% brighter (beach: ~25%), which a fade into the target drew as a band.
+// The mirror pass and its pyramid (gReflectMips) are finished before the colour pass, in MAIN-screen
+// space, so a far-land fragment can read, at its own screen point, exactly what the sea behind it would
+// reflect there. Same recipe as water.frag's far field: the three visible-facet taps (a tap at mirrored
+// elevation e sits where a view ray of depression e lands — projected through viewProj), each filled
+// through its holes with the facet sky, weighted by visible area x its own Fresnel. Returns radiance and
+// Feff as seaFacetReflect does; falls back to it where a tap leaves the screen (and in probe views).
+#define kSeaMirrorLod 2.0f
+// ─── AN OUTER FACET TAP IS A BLUR, NOT A COPY (2026-11-17) ─────────────────────────────────────────────
+// The toward / away facets mirror the ray from g +- 2d, which for a wind-rough sea is 15-20 deg of
+// elevation from the centre tap. Read sharp, each was a second and third IMAGE of the mirror shifted down
+// the screen: clouds from high up drawn again at the horizon, where the sky above has none, sliding
+// against the real reflection as the camera moved (user: "reflections of clouds ... appear near horizon,
+// doesn't match sky, and there is lag/jitter"). And where the shifted position left the screen the tap
+// switched to the sky at once — at a fixed depression angle, i.e. a CIRCLE on the water around the eye
+// ("a round seam in some angles", moving with the camera). A node stands for a third of the facet lobe,
+// so it is read as that lobe: blurred to half the node spacing (mip = log2 of it in mirror texels), the
+// three nodes then joining into the vertical smear a rough sea really shows. Past the mips the pyramid can
+// carry (kSeaFacetLodMax = water.frag kReflectMipUsable) the share it cannot is handed to the sky, by the
+// surface's own law (2^-over), and near the image edge it fades out over the blur's own reach, so neither
+// can draw a line. Returns the PREMULTIPLIED mirror scaled by what is kept: the caller's hole fill (the
+// facet sky) takes the rest, exactly as it fills the mirror's own holes.
+#define kSeaFacetLodMax 3.0f
+float4 seaFacetMirrorTap(float2 uv, float2 uvC, float lodMin, float reflSize)
+{
+    const float sep  = length((uv - uvC) * reflSize);              // node spacing, mirror texels
+    const float lod  = max(lodMin, log2(max(0.5f * sep, 1.0f)));
+    const float lodC = min(lod, kSeaFacetLodMax);
+    const float reach = max(0.5f * sep, exp2(lodC)) / max(reflSize, 1.0f);   // the blur's reach, uv
+    const float2 lim = min(uv, f2(1.0f) - uv);
+    const float keep = saturate(min(lim.x, lim.y) / max(reach, 1.0e-4f)) * exp2(lodC - lod);
+    if (!(keep > 0.0f)) { return f4(0.0f); }
+    return SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, saturate(uv), lodC) * keep;
+}
+float3 seaMirrorReflect(float3 dir, out float Feff)
+{
+    // gReflectMips is the MAIN view's mirror, in main-screen space: a capture face (probe GI / oracle) or the
+    // mirror itself (gReflWaterClip.z != 0, the colour frags' inReflect) cannot index it — through its own
+    // viewProj the taps read unrelated texels, and the probes' far sea (and the SH and exposure fed from
+    // them) took that colour. Those views reflect the clear-sky facet model.
+    if (gFrameData.gReflWaterClip.z != 0.0f) { return seaFacetReflect(dir, Feff); }
+    const float  azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
+    const float2 hz  = float2(dir.x, dir.y) * azN;
+    float3 w, cosL, elev;
+    seaFacetNodes(asin(saturate(-dir.z)), atan(seaSlopeAlpha() * 0.70710678f), w, cosL, elev);
+    const float  eta = 1.0f / kWaterIOR;
+    const float3 wF = w * float3(fresnelDielectric(saturate(cosL.x), eta),
+                                 fresnelDielectric(saturate(cosL.y), eta),
+                                 fresnelDielectric(saturate(cosL.z), eta));
+    const float  sw  = max(w.x + w.y + w.z, 1.0e-6f);
+    const float  swF = max(wF.x + wF.y + wF.z, 1.0e-6f);
+    Feff = swF / sw;
+    const float  reflSize = (float)GetDimensions(gReflectMips, NO_SAMPLER).x;
+    float3 acc = f3(0.0f);
+    float2 uvC = f2(-1.0f);
+    [unroll] for (int i = 0; i < 3; ++i) {
+        const float  e  = (i == 0) ? elev.x : ((i == 1) ? elev.y : elev.z);
+        const float  wi = (i == 0) ? wF.x   : ((i == 1) ? wF.y   : wF.z);
+        // A DIRECTION, projected with w = 0 (a point at infinity). As float4(dir, 1) it was a point ONE UNIT
+        // from the origin, and viewProj's origin is not the eye while the camera moves (it trails by the
+        // frame's motion: a few units of translation in row 4): every tap landed off-screen and fell back
+        // to the bare sky — the far sea went grey the moment the camera moved, blue again when it stopped.
+        const float4 c  = mul(gFrameData.viewProj, float4(float3(hz * cos(e), -sin(e)), 0.0f));
+        const float2 n  = c.xy / max(c.w, 1.0e-6f);
+        const float2 uv = (c.w > 0.0f) ? float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) : f2(-1.0f);
+        const float3 sky = seaSkyAtElev(hz, e);
+        float4 m = f4(0.0f);
+        if (i == 0) {
+            uvC = uv;   // the centre: this pixel's own mirror point, sharp
+            if (all(uv >= f2(0.0f)) && all(uv <= f2(1.0f))) {
+                m = SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uv, kSeaMirrorLod);
+            }
+        } else {
+            m = seaFacetMirrorTap(uv, uvC, kSeaMirrorLod, reflSize);
+        }
+        acc += wi * (m.rgb + sky * (1.0f - m.a));   // premultiplied mirror over the sky its holes show
+    }
+    return acc / swF;
 }
 
 float3 apDomeTarget(float3 worldPosRel)
@@ -428,10 +528,8 @@ float3 apDomeTarget(float3 worldPosRel)
     }
     const float3 hit  = dir * (hW / max(-dir.z, 1.0e-6f));
     float Fr;
-    const float3 Lrefl = seaFacetReflect(dir, Fr);       // visible facets: radiance + effective Fresnel
-    float3 deep, tr;
-    waterColumn(hit, 0.0f, true, deep, tr);
-    const float3 sea = Lrefl * Fr + deep * (1.0f - Fr);
+    const float3 Lrefl = seaMirrorReflect(dir, Fr);      // the sea's own mirror, visible facets (clouds, land)
+    const float3 sea = Lrefl * Fr + seaDeepColumn(dir) * (1.0f - Fr);
     float3 T, L;
     apSampleAir(hit, apSeaAirLen(hit), T, L);   // the far sea's air ends at its horizon
     return sea * T + apSkyMatch(hit, L);

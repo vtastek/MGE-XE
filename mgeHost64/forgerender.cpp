@@ -1158,6 +1158,13 @@ namespace {
     // is drawn ON the dome, so its reflection is not hidden by it either (water.frag).
     float g_apDome      = 1.0f;
     float g_apDomeStart = 0.6f;
+    // THE SEA'S OWN FADE START (2026-11-17), as a fraction of the dome radius. The sea melts into the analytic
+    // far sea (skydome.h apDomeTarget) — the colour the far land melts into — so at the land's end the two are
+    // one colour and no outline can form (user: the split capture "don't have high6_crop seams"). Wider than
+    // the land's: from a beach eye height the land's 0.6-1.0 range is the last 2-3 rows above the horizon,
+    // and any difference between the sea and its target read as a 3-pixel band. Nearer = smoother, at the
+    // cost of the sea's own detail (tiling, seabed tint) from there out — which from height nobody can see.
+    float g_apSeaDomeStart = 0.3f;
     // The live weather row's sea-level green extinction (1/m), written by atmosDispatch's packing; 0 until
     // the chain has packed once (apCalibrate then falls back to the Clear row).
     float g_apBetaLiveG = 0.0f;
@@ -8299,6 +8306,7 @@ namespace {
     constexpr uint32_t kDdgiRecvFloat         = kPgiVisFloat + 16;      // the DDGI probes' receivers (ddgiR0, ddgiR1)
     constexpr uint32_t kShadowOrgFloat        = kDdgiRecvFloat + 12;    // shadowOrg: the origin gap's request bits
     constexpr uint32_t kContactFloat          = kShadowOrgFloat + 4;    // contactVP (16) + contactParams (4): contact shadows
+    constexpr uint32_t kApFog2Float           = kContactFloat + 20;     // apFog2: the sea's own sky-dome fade start
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -8398,6 +8406,7 @@ namespace {
     static_assert((kShadowOrgFloat + 4) * sizeof(float) <= kShadowParamsBytes, "shadowOrg must fit inside the ShadowMaskParams CBV");
     static_assert(offsetof(ShadowMaskParams, contactVP) == kContactFloat * sizeof(float), "kContactFloat does not land on contactVP");
     static_assert((kContactFloat + 20) * sizeof(float) <= kShadowParamsBytes, "contactVP + contactParams must fit inside the ShadowMaskParams CBV");
+    static_assert((kApFog2Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog2 must fit inside the ShadowMaskParams CBV");
     static_assert((kDdgiRecvFloat + 12) * sizeof(float) <= kShadowParamsBytes,
                   "ddgiR0/R1/R2 must fit inside the ShadowMaskParams CBV");
     static_assert((kApFogFloat + 8) * sizeof(float) <= kShadowParamsBytes,
@@ -26535,8 +26544,38 @@ namespace {
         const uint32_t f = (uint32_t)waterFlagsWord();
         return (f & (3u | 32u | 4096u | 131072u | 524288u | 1048576u)) != 0u;
     }
+    // ─── THE SEA'S SUB-TEXEL SLOPE FROM THE WIND (Cox-Munk; 2026-11-17) ───────────────────────────
+    // User, on a reference photo: "the example photo has more waves facing camera and canceling fresnel
+    // and looks dark. we should be able to support all wind conditions." A real sea's total mean-square
+    // slope is Cox & Munk's 0.003 + 0.00512 U (U = wind at 12.5 m, m/s), capillary ripple included; our
+    // normal map resolves only part of it — its global slope variance (the bake's g_waveSrcSigma2) times
+    // the wave amplitude squared, measured in the frag at 0.0032 = alpha 0.057, a ~1 m/s sea, at every
+    // wind. The REST is sub-texel by construction, which is exactly what alphaBase is the slot for. So
+    // alphaBase = sqrt(max(MSS(U) - resolved, 0)) (alpha^2 = summed-axis variance, the frag's own
+    // convention), never below the old hand floor. U from MW's own per-weather wind (Morrowind.ini Wind
+    // Speed, blended through transitions by the live atmosphere row): x20 m/s puts Clear 0.1 at 2 m/s,
+    // Rain 0.3 at 6, Thunder 0.5 at 10, the ash and blight storms at 16-18 — Beaufort's own spread.
+    // waterCoxMunk 0 = the old hand-tuned base alone (the A/B arm).
+    float g_waterCoxMunk     = 1.0f;
+    float g_seaWindMsPerMw   = 20.0f;
+    inline float waterResolvedSlopeVar() {
+        return (float)g_waveSrcSigma2 * g_waterWaveAmp * g_waterWaveAmp;
+    }
+    inline float seaWindMs() {
+        return std::max(0.0f, g_seaWindMsPerMw) * std::max(0.0f, std::min(g_skyPhysLastRow.mwWindSpeed, 1.0f));
+    }
     inline float waterAlphaBase(float windFactor) {
-        return g_waterRoughBase * (windFactor / kWaterWindRef);
+        const float legacy = g_waterRoughBase * (windFactor / kWaterWindRef);
+        if (g_waterCoxMunk < 0.5f) { return legacy; }
+        const float missing = 0.003f + 0.00512f * seaWindMs() - waterResolvedSlopeVar();
+        return std::max(legacy, std::sqrt(std::max(missing, 0.0f)));
+    }
+    // The open sea's TOTAL far-field slope (sub-texel + the map's resolved variance, fully mip-collapsed):
+    // what the dome's far-sea target reflects with (shadowparams.h.fsl apFog2.y), so the land melts into
+    // the sea the surface actually is, in every wind.
+    inline float seaFarAlpha() {
+        const float b = waterAlphaBase(kWaterWindRef);
+        return std::sqrt(b * b + waterResolvedSlopeVar());
     }
     // No waterReflMipMax(): SampleLevel clamps the LOD to the resource's own mip range, so the
     // pyramid-failed fallback (gReflectMips bound to the 1-mip pReflectColor) pins itself to mip 0.
@@ -27558,6 +27597,7 @@ namespace {
             { "apVis",              &g_apVis              },
             { "apDome",             &g_apDome             },
             { "apDomeStart",        &g_apDomeStart        },   // S3.6: air 2% at apVis x MW fog end
+            { "apSeaDomeStart",     &g_apSeaDomeStart     },   // the sea's own fade start (fraction of the dome)
             { "fogModel",           &g_fogModel           },   // S3.4: 1 = aerial perspective, 0 = MW curtain
             { "atmosMiePhase",      &g_atmosMiePhase      },
             { "atmosOzoneMul",      &g_atmosOzoneMul      },
@@ -27660,6 +27700,8 @@ namespace {
             // lever as well as the surface's — `waterWaveAmp=0` is how the harness isolates the
             // ripple and wake layers with no checkbox to click.
             { "waterWaveAmp",        &g_waterWaveAmp        },
+            { "waterCoxMunk",        &g_waterCoxMunk        },   // 1 = sub-texel slope from the wind (Cox-Munk)
+            { "seaWindMsPerMw",      &g_seaWindMsPerMw      },   // m/s per unit of MW's weather wind speed
             { "causticStrength",     &g_causticStrength     },
             { "causticTileUnits",    &g_causticTileUnits    },
             { "causticSlopeRms",     &g_causticSlopeRms     },
@@ -30938,6 +30980,8 @@ namespace {
                     &g_apDome, 0.0f, 4.0f, 0.05f, "%.2f");
           t.sliderF("  ...fade starts at (fraction of the radius)",
                     &g_apDomeStart, 0.0f, 0.99f, 0.01f, "%.2f");
+          t.sliderF("  ...SEA fade starts at (fraction; the sea melts into the far-sea colour)",
+                    &g_apSeaDomeStart, 0.0f, 0.99f, 0.01f, "%.2f");
           // ⚠ 0 IS THE BRIGHT-SQUARE SETTING, and it is here to be SEEN once. tx_sun_05 is an
           // already-exposed glare sprite whose whole shape lives in ALPHA (99.4% of its RGB is
           // clipped white — tools/sun-sprite-census.py), so a uniform gain re-expands core and skirt
@@ -31021,6 +31065,10 @@ namespace {
           // perfect mirror with a delta highlight and the A/B against pre-WT4d water is exact.
           t.sliderF("Water: base roughness (sub-texel GGX alpha; 0 = perfect mirror)",
                     &g_waterRoughBase, 0.0f, 0.05f, 0.0005f, "%.4f");
+          t.sliderF("Water: Cox-Munk sub-texel slope from the wind (1 = on, 0 = base roughness alone)",
+                    &g_waterCoxMunk, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("  ...wind m/s per MW wind unit (Clear 0.1, Rain 0.3, Thunder 0.5, Ash 0.8)",
+                    &g_seaWindMsPerMw, 0.0f, 40.0f, 0.5f, "%.1f");
           // Step 0.01, not 0.05: the interesting region is the low end (this multiplies INSIDE a
           // log2, so 0.05 -> 1.0 is already 4.3 mip levels) and a 0.05 step made the bottom of the
           // range unreachable while it was the only place the knob could do anything.
@@ -71372,6 +71420,13 @@ namespace ForgeRender {
             mp[kApFogFloat + 5] = (float)kApFroxH;
             mp[kApFogFloat + 6] = (float)kApSlices;
             mp[kApFogFloat + 7] = std::max(0.0f, std::min(g_apDomeStart, 0.99f));
+            if (float* m2 = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kApFog2Float * sizeof(float),
+                                             4 * sizeof(float))) {
+                m2[kApFog2Float + 0] = std::max(0.0f, std::min(g_apSeaDomeStart, 0.99f));
+                m2[kApFog2Float + 1] = seaFarAlpha();   // the sea's far-field slope (Cox-Munk)
+                m2[kApFog2Float + 2] = 0.0f;
+                m2[kApFog2Float + 3] = 0.0f;
+            }
         };
         if (!g_live.atmosApReady || g_apOn < 0.5f || !rzViewProj
             || !g_live.atmosReady || !g_dlExterior || !g_skyHw || !g_atmosPkValid) {
