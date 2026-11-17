@@ -19476,7 +19476,7 @@ namespace {
                         od.ppBuffers = &g_live.pShadowOrgOut;
                         updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 1, &od);
                     }
-                    DescriptorData d[5] = {};
+                    DescriptorData d[6] = {};
                     d[0].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowMaskParams);
                     d[0].ppBuffers = &g_live.pShadowMaskParamsCbv;
                     d[1].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowLinDepth);
@@ -19491,7 +19491,11 @@ namespace {
                     d[4].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowAtlasDyn);
                     d[4].mCount = 1;
                     d[4].ppTextures = &g_live.pShadowAtlasDyn->pTexture;
-                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 5, d);
+                    // The smooth normal (shadowVtxN); never read without it (sunPcf1.w = 0).
+                    d[5].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowNormal);
+                    d[5].mCount = 1;
+                    d[5].ppTextures = g_live.pSceneNormal1x ? &g_live.pSceneNormal1x : &g_live.pLinearDepth;
+                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 6, d);
                 }
                 // (No alpha shadow-mask set any more — alpha receivers test the atlas directly.)
                 // (No FP shadow-mask set — first-person reception is a direct cube-atlas test in the
@@ -26748,6 +26752,10 @@ namespace {
                                         // CULL_FRONT casters (light-facing faces stored — see g_shadowCasterCull):
                                         // with the slack it holds the receiver's own surface off itself.
     float g_shadowCapRank = 0.0f;       // knob shadowCapRank: 1 = the per-light caster cap ranks by surface distance over size (0 = nearest surface first)
+    // shadowVtxN (live): the point shadow mask's normal offset (and its contact / flicker tests) along the prepass's SMOOTH
+    // normal instead of the depth-reconstructed face normal, whose per-triangle jumps made a low-poly head's shadow edge
+    // blocky (tr_m7_faurwin, ibonarsisarenafaceblocky). Needs prepassNormal; costs the 1x normal resolve when specvis is off.
+    float g_shadowVtxN = 1.0f;
     float g_shadowNormalOffset = 4.84f; // user panel 2026-11-07 (3 = very little door leak (hallway allleak 3312-7649 -> 0-1 px). NORMAL-OFFSET bias in atlas texels (live via mask params). Offsets
                                         // the receiver sample along its depth-reconstructed normal, scaled by
                                         // grazing angle (PSO slope bias is 0). Tuned to 1.0; raise to kill any
@@ -27493,6 +27501,7 @@ namespace {
             { "contactThick",       &g_contactThick       },
             { "shadowCapRank",      &g_shadowCapRank      },
             { "shadowNormalOffset", &g_shadowNormalOffset },
+            { "shadowVtxN",         &g_shadowVtxN         },   // point mask offsets along the smooth prepass normal (0 = depth normal)
             { "shadowOriginGap",    &g_shadowOriginGap    },  // u: the shadow origin kept this far from its nearest static caster (0 = off)  // point-shadow normal-offset bias, atlas texels
             { "shadowSlack",        &g_shadowSlack        },
             { "shadowGap",          &g_shadowGap          },  // contact gap in atlas texels (0 = slack + bias)  // point-shadow relative depth slack
@@ -41183,10 +41192,15 @@ void destroyHostWindow(Renderer* R);
                                    || (g_live.shadowReady && maskNeeded) || skyVisArmed()
                                    || g_debugMode != 0u || specVisRuns;
             // prepassNormal: the same dispatch resolves sample 0 of the prepass's normal into
-            // pSceneNormal1x (linnormal_sc*.comp), only for SPECVIS, the one reader. pSceneNormal
-            // rests RENDER_TARGET and pSceneNormal1x SHADER_RESOURCE; both walk out and back here.
-            const bool svNormal = preLinNeeded && specVisRuns && g_live.prepassNormal
+            // pSceneNormal1x (linnormal_sc*.comp) for its readers: SPECVIS and the point shadow mask
+            // (shadowVtxN). pSceneNormal rests RENDER_TARGET and pSceneNormal1x SHADER_RESOURCE; both walk
+            // out and back here.
+            const bool maskVtxN = g_shadowVtxN > 0.5f && g_live.shadowReady && maskNeeded;
+            const bool svNormal = preLinNeeded && (specVisRuns || maskVtxN) && g_live.prepassNormal
                                && g_live.pLinNormalPipeline;
+            if (g_live.pShadowMaskParamsCbv && fbr(g_live.pShadowMaskParamsCbv)) {
+                ((float*)fbw(g_live.pShadowMaskParamsCbv))[kSunPcf1Float + 3] = (svNormal && maskVtxN) ? 1.0f : 0.0f;
+            }
             if (preLinNeeded) {
                 if (svNormal) {
                     RenderTargetBarrier nrt = {};

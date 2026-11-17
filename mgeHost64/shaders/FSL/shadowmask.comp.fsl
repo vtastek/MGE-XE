@@ -561,6 +561,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float3 dpy = (dot(dUp, dUp) < dot(dDn, dDn)) ? dUp : dDn;
         float3 N   = normalize(cross(dpx, dpy));
         if (dot(N, -P) < 0.0f) { N = -N; }             // face the eye (camera at origin)
+        // The offset along the SMOOTH vertex normal when the prepass wrote one (shadowVtxN). The depth normal is
+        // flat per triangle: on a low-poly head each facet pushed its lookup its own way and the shadow edge
+        // snapped to the triangles (tr_m7_faurwin's face, ibonarsisarenafaceblocky). Oriented to the face, as
+        // specvis does: two-sided and back-faced parts carry a normal pointing away from the face they drew.
+        if (gShadowMaskParams.sunPcf1.w > 0.5f) {
+            const float4 nv = LoadTex2D(gShadowNormal, NO_SAMPLER, px, 0);
+            float3 Nv = nv.xyz * 2.0f - 1.0f;
+            const float l2 = dot(Nv, Nv);
+            if (nv.a > 0.5f && l2 > 1e-6f) {
+                Nv *= rsqrt(l2);
+                N = (dot(Nv, N) < 0.0f) ? -Nv : Nv;
+            }
+        }
         float  normalOffsetK = gShadowMaskParams.biasParams.y;   // offset in atlas texels (live)
         uint   dynBits       = gShadowMaskParams.slotBits.y;   // C4b: slots with a valid dyn tile
         // Drop the C4b composite entirely: one atlas load per tap instead of two, so the pass's

@@ -34,5 +34,8 @@ BEGIN_SRT(ShadowMaskSrtData)
         // frame its static tile bakes; the mask reads Map1 for the flicker wobble's parallax. Kept UAV (read with LoadRWTex2D). Appended last.
         DECL_RWTEXTURE(PerBatch, RWTex2D(float), gShadowCasterMap0)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float), gShadowCasterMap1)
+        // THE SMOOTH NORMAL (pSceneNormal1x, R10G10B10A2: the Z-prepass's interpolated vertex normal, a = 0 where none),
+        // read only when gShadowMaskParams.sunPcf1.w is set (resolved THIS frame); else pLinearDepth stands in. Appended last.
+        DECL_TEXTURE(PerBatch, Tex2D(float4), gShadowNormal)
     END_SRT_SET(PerBatch)
 END_SRT(ShadowMaskSrtData)

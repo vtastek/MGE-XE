@@ -107,7 +107,8 @@ STRUCT(ShadowMaskParams)
     //              than MSM's quadrature, so it does not share that number),
     //          y = slope-scaled bias in the same units, multiplied by tan(acos(N.L)),
     //          z = 1 = PCSS/PCF near cascade ON, 0 = fall back to MSM everywhere (the A/B),
-    //          w = spare.
+    //          w = POINT shadow mask (shadowmask.comp): 1 = the normal offset follows the prepass's SMOOTH
+    //              normal (gShadowNormal, resolved this frame), 0 = the depth-reconstructed face normal.
     DATA(float4,   sunPcf1,     None);
     // --- VOLUMETRIC height fog (volfog.frag.fsl) ------------------------------------------------
     // The moments map's actual job now that PCSS owns the colour pass: a ray march wants ONE cheap
