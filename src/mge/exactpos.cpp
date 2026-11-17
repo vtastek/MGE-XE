@@ -218,6 +218,17 @@ namespace MGE::ExactPos {
 
         double g_eyeExact[3] = {};     // truth, every mode (the diagnostic's reference)
         double g_eyeShip[3]  = {};     // what the payload subtracts (exact under kEye)
+        // THE PRODUCE WORKER'S EYE, latched on main at the kick (latchEye). beginFrame rewrites the
+        // two above from MW's setView, i.e. while MW runs the NEXT frame, which under PARK/OVERLAP is
+        // while the worker is still building: items built before that call subtracted the old eye,
+        // items after it the new one, and bakeEye (read at the end) named the new one. Whatever was
+        // built against the old eye then sat one frame of camera motion off the rest of the scene
+        // (user 2026-11-17: a band of a rock's submerged slope showing past its silhouette on the
+        // water while climbing, gone a frame after stopping; FENCED cured it). The worker reads
+        // these only (useLatchedEye), so one build names one eye.
+        double g_eyeLatch[3]      = {};
+        double g_eyeExactLatch[3] = {};
+        thread_local bool t_latched = false;
 
         // Beyond this the "exact" eye disagrees with the view MW is rendering with by more than
         // any float rounding can explain: the node is not the render camera this frame (vanity,
@@ -369,7 +380,16 @@ namespace MGE::ExactPos {
     }
 
     const double* eye() {
-        return g_eyeShip;
+        return t_latched ? g_eyeLatch : g_eyeShip;
+    }
+
+    void latchEye() {
+        std::memcpy(g_eyeLatch, g_eyeShip, sizeof(g_eyeLatch));
+        std::memcpy(g_eyeExactLatch, g_eyeExact, sizeof(g_eyeExactLatch));
+    }
+
+    void useLatchedEye() {
+        t_latched = true;
     }
 
     void captureArmCamera(const NI::AVObject* armCamera) {
@@ -410,7 +430,7 @@ namespace MGE::ExactPos {
             }
         } else {
             for (int i = 0; i < 3; ++i) {
-                truth[i]   = exactT[i] - g_eyeExact[i];
+                truth[i]   = exactT[i] - (t_latched ? g_eyeExactLatch[i] : g_eyeExact[i]);
                 shipped[i] = shippedRel[i];
             }
         }

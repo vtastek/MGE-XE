@@ -125,19 +125,21 @@ local function finish()
 end
 
 -- ROUTE: the next leg once this one is covered. The leg's own distance is cut from the walk's total.
-local function nextLeg(x, y)
+-- A waypoint's optional third value is an absolute z (holdZ only): the leg climbs or sinks to it.
+local function nextLeg(x, y, z)
     while legAt <= #cfg.route do
         local w = cfg.route[legAt]
         local dx, dy = w[1] - x, w[2] - y
-        local d = math.sqrt(dx * dx + dy * dy)
+        local dz = (cfg.holdZ and w[3]) and (w[3] - z) or 0.0
+        local d = math.sqrt(dx * dx + dy * dy + dz * dz)
         legAt = legAt + 1
         if d > 1.0 then
-            startPos.x, startPos.y = x, y
+            startPos.x, startPos.y, startPos.z = x, y, z
             walkedBase = walked
-            dirX, dirY = dx / d, dy / d
-            heading = math.atan2(dx, dy)
+            dirX, dirY, dirZ = dx / d, dy / d, dz / d
+            if dx * dx + dy * dy > 1.0 then heading = math.atan2(dx, dy) end
             legEnd = walked + d
-            log("leg %d: to (%.0f, %.0f), %.0f units", legAt - 2, w[1], w[2], d)
+            log("leg %d: to (%.0f, %.0f, %.0f), %.0f units", legAt - 2, w[1], w[2], z + dz, d)
             return
         end
     end
@@ -150,7 +152,8 @@ onSimulate = function(e)
     walked = math.min(walked + cfg.speed * e.delta, cfg.distance)
     if cfg.route and walked >= legEnd then
         walked = legEnd
-        nextLeg(startPos.x + dirX * (legEnd - walkedBase), startPos.y + dirY * (legEnd - walkedBase))
+        nextLeg(startPos.x + dirX * (legEnd - walkedBase), startPos.y + dirY * (legEnd - walkedBase),
+                startPos.z + dirZ * (legEnd - walkedBase))
     end
     local x = startPos.x + dirX * (walked - walkedBase)
     local y = startPos.y + dirY * (walked - walkedBase)
@@ -166,7 +169,7 @@ onSimulate = function(e)
             tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading)
         end
     end
-    if cfg.holdZ then z = startPos.z end
+    if cfg.holdZ then z = cfg.route and (startPos.z + dirZ * (walked - walkedBase)) or startPos.z end
     tes3.player.position = tes3vector3.new(x, y, z)
     if not cfg.fly and not cfg.keepFacing then
         tes3.player.orientation = tes3vector3.new(0, 0, heading)
@@ -223,7 +226,7 @@ local function beginWalk()
     if cfg.route then
         cfg.distance = 1.0e9
         legAt, walkedBase = 1, 0.0
-        nextLeg(startPos.x, startPos.y)
+        nextLeg(startPos.x, startPos.y, startPos.z)
     end
     local gx, gy = gridOf(startPos.x, startPos.y)
     log("WALK START: %.0f units at %.0f u/s, heading %.1f deg, from (%.0f, %.0f, %.0f) grid (%d,%d)%s",

@@ -40560,12 +40560,25 @@ void destroyHostWindow(Renderer* R);
         if (!rzVP || !(eyeAboveWater > 256.0f) || H == 0) { return false; }
         float inv[16];
         if (!invert4x4(rzVP, inv)) { return false; }
-        auto dirZ = [&](float x, float y) {   // camera-relative world z of the near-plane point (reverse-Z near = 1)
-            const float c[4] = { x, y, 1.0f, 1.0f };
+        // The view ray's world z at NDC (x, y): the DIFFERENCE of two points on that ray (reverse-Z
+        // device 0.75 and 0.25, the far one minus the near one), so it carries no assumption about
+        // where the eye is. ⚠ It used to be the near-plane point's z read as a direction, which
+        // asserts the eye is at the origin. Under a mode-3 park fire the eye sits at (eyeNow -
+        // bakeEye) — one frame of camera motion, and MW's camera moves a little even on a pure
+        // mouse turn, since it pivots about the head — and the near plane is only units away, so that
+        // offset flipped the sign test, the band missed rows that hold water, and those rows of
+        // pRefractColor kept an old frame (user 2026-11-17, albedo view: "seabed appear frozen for
+        // a few frames ... it just slides with camera ... just the near view distance part"; FENCED
+        // cured it). Same disease and same cure as water.frag's rayDir
+        // ([[project_park_restamp_eye_origin]]). The ray's z is still linear in NDC up to a positive
+        // per-ray scale, which leaves every sign below unchanged.
+        auto pointZ = [&](float x, float y, float dz) {
+            const float c[4] = { x, y, dz, 1.0f };
             float v[4];
             for (int j = 0; j < 4; ++j) { v[j] = c[0]*inv[j] + c[1]*inv[4+j] + c[2]*inv[8+j] + c[3]*inv[12+j]; }
             return (std::fabs(v[3]) > 1e-12f) ? v[2] / v[3] : 0.0f;
         };
+        auto dirZ = [&](float x, float y) { return pointZ(x, y, 0.25f) - pointZ(x, y, 0.75f); };
         float yTop = -1.0f, yBot = 1.0f;   // NDC (y up): the band's top, and its bottom
         bool any = false;
         for (float x : { -1.0f, 1.0f }) {

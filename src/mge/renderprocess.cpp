@@ -9270,6 +9270,19 @@ namespace RenderProcess {
             }
         }
 
+        // THE SHADING EYE in the payload's space. The payload is relative to bakeEye; under a mode-3
+        // park fire the camera is restamped to eyeNow, so it sits at (eyeNow - bakeEye), not at the
+        // origin. gFrameData.eyePos is every shader's view origin: parallax / PBR view direction,
+        // terrain displacement's eye ray, morph and fade distances, fog distance, AO, specvis. Shipped
+        // as 0 it put all of them one frame of camera motion behind the picture while moving (user
+        // 2026-11-17: "the delay can be seen in other debug modes without reflections, like waterbed
+        // is delayed"; a rock's surroundings smeared on the water while climbing, settled a frame
+        // after stopping, FENCED cured it). 0 on the serial paths, where bakeEye == eyeNow.
+        float shadeEye[3];
+        {
+            const double* eyeNow = MGE::ExactPos::eye();
+            for (int i = 0; i < 3; ++i) { shadeEye[i] = static_cast<float>(eyeNow[i] - bakeEye[i]); }
+        }
         const float lighting[40] = {
             // [3] = the SUN DISC's elevation sine, MGE's bounce-corrected DistantLand::sunPos.z —
             // a sun that actually SETS, unlike sunVec.xyz beside it, which keeps bouncing because
@@ -9287,9 +9300,10 @@ namespace RenderProcess {
             // fogParams.zw, which no shader reads — the host consumes them CPU-side (epoch change →
             // evict all shadow slots + caster records).
             fogStartShip,              fogEndShip,                0.0f,                      float(g_cellEpoch),
-            // CAMERA-RELATIVE: WorldPos reaches the shader already relative to the eye, so the
-            // eyePos used for the per-vertex fog distance |worldPos - eyePos| is the origin (0).
-            0.0f,                      0.0f,                      0.0f,                      0.0f,
+            // CAMERA-RELATIVE: WorldPos reaches the shader relative to bakeEye, so the eye is
+            // (eyeNow - bakeEye): the origin on the serial paths, one frame of motion off it on a
+            // park fire (see shadeEye above).
+            shadeEye[0],               shadeEye[1],               shadeEye[2],               0.0f,
             // Phase 1a/1b: the absolute camera eye the payload is RELATIVE to (host shifts
             // resident DL by -this eye — it must match the payload's relative space, so on a
             // mode-3 park fire this is the BUILD-time eye, not the current one; serial paths
@@ -9828,6 +9842,7 @@ namespace RenderProcess {
         void kick(IDirect3DDevice9* device, bool buildOnly = false) {
             MGE::GeometryCache::adoptVisiblePins();   // this job's classify set stays alive until wait()
             sceneReadsBegin();                         // closed by the body after its last scene read
+            MGE::ExactPos::latchEye();                 // the build's one eye (published by m_mx below)
             {
                 std::lock_guard<std::mutex> lk(m_mx);
                 m_device = device;
@@ -9857,6 +9872,7 @@ namespace RenderProcess {
             MGE_TracyNameThread("Forge Produce Worker");   // labels the worker's lane in Tracy
             // Identify this thread to waitFinishGate — only the produce worker blocks on the gate.
             g_produceThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
+            MGE::ExactPos::useLatchedEye();   // every ExactPos::eye() on this thread = the kick's latch
             for (;;) {
                 IDirect3DDevice9* device;
                 bool buildOnly;
