@@ -314,19 +314,34 @@ bool aoSurface(int2 px, float2 uv, float2 invScreen,
     P = aoReconstructWorld(uv, deviceZ);
     V = normalize(gAOParams.eyePos.xyz - P);
 
-    float3 Pr = aoReconstructWorld(uv + float2(invScreen.x, 0.0f), aoLoadZ(px + int2(1, 0)));
-    float3 Pl = aoReconstructWorld(uv - float2(invScreen.x, 0.0f), aoLoadZ(px - int2(1, 0)));
-    float3 Pu = aoReconstructWorld(uv + float2(0.0f, invScreen.y), aoLoadZ(px + int2(0, 1)));
-    float3 Pd = aoReconstructWorld(uv - float2(0.0f, invScreen.y), aoLoadZ(px - int2(0, 1)));
+    // A neighbour with no surface (sky, or OFF SCREEN: an out-of-range Load returns 0) is not a
+    // point: depth 0 reconstructs with w = 0, at infinity, and aoMinDiff's lerp then takes 0 * inf =
+    // NaN. That NaN bend sat on every screen-edge texel and the blur + bentSmooth spread it ~25 px in
+    // (ibonarsisforeignbent: alternating dark strips down the stairs at both screen edges). Such a
+    // side is simply not used; with neither side valid the texel has no tangent on that axis.
+    const float zR = aoLoadZ(px + int2(1, 0)), zL = aoLoadZ(px - int2(1, 0));
+    const float zU = aoLoadZ(px + int2(0, 1)), zD = aoLoadZ(px - int2(0, 1));
+    if ((zR <= 0.0f && zL <= 0.0f) || (zU <= 0.0f && zD <= 0.0f))
+    {
+        return false;
+    }
+    float3 Pr = aoReconstructWorld(uv + float2(invScreen.x, 0.0f), zR);
+    float3 Pl = aoReconstructWorld(uv - float2(invScreen.x, 0.0f), zL);
+    float3 Pu = aoReconstructWorld(uv + float2(0.0f, invScreen.y), zU);
+    float3 Pd = aoReconstructWorld(uv - float2(0.0f, invScreen.y), zD);
 
     // Min-difference neighbours: the SMALLER world gap is the one on this surface, so a silhouette
     // neighbour can never tilt the normal. Softened at a tie, where the rule is arbitrary and a hard
     // pick coin-flips the normal along every crease — see aoMinDiff.
     float3 dxr = Pr - P;
     float3 dxl = P - Pl;
+    if (zR <= 0.0f) { dxr = dxl; }
+    if (zL <= 0.0f) { dxl = dxr; }
     ddxv = aoMinDiff(dxr, dxl);
     float3 dyr = Pu - P;
     float3 dyl = P - Pd;
+    if (zU <= 0.0f) { dyr = dyl; }
+    if (zD <= 0.0f) { dyl = dyr; }
     ddyv = aoMinDiff(dyr, dyl);
     N = normalize(cross(ddxv, ddyv));
     if (dot(N, V) < 0.0f)
