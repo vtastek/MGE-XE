@@ -6557,6 +6557,69 @@ namespace MGE::GeometryCache {
         return restored;
     }
 
+    // A rigid entry's per-frame pose: world transform (billboards facing the camera), its exact twin,
+    // the move stamp and the mirror flag — shared by ensureLive and snapshotMoverPoses.
+    static void refreshRigidPose(CachedGeometry& e, NI::TriBasedGeometry* geom) {
+        float newTransform[16];
+        buildD3DTransform(newTransform, geom);
+        if (e.billboard) applyBillboardFacing(newTransform);
+        if (memcmp(newTransform, e.worldTransformD3D, sizeof(newTransform)) != 0) {
+            memcpy(e.worldTransformD3D, newTransform, sizeof(newTransform));
+            ExactPos::worldT(geom, e.worldT);   // captureWorld's twin, on change only
+            e.dynamicHint = 4;
+            e.lastMoveFrame = g_frame;
+            e.mirrored = computeMirrored(e);
+        } else if (e.dynamicHint > 0) {
+            --e.dynamicHint;
+        }
+    }
+
+    // The actor parts the produce refreshed LAST frame (ensureLive appends them, worker side; main reads and
+    // clears them in snapshotMoverPoses with the worker idle). Walking g_moverCandidates instead meant ~6000
+    // hash lookups to keep ~1000 (doors, activators, multimap statics): 0.7 of the snapshot's 1.09 ms.
+    static std::vector<uint32_t> g_poseKeys;
+
+    uint32_t snapshotMoverPoses() {
+        if (!g_device) return 0;
+        MGE_ZoneScopedN("GeomCache:snapshotMoverPoses");
+        uint32_t n = 0;
+        // Actors only (their bones and the parts riding them are what MW's animation rewrites; every mover
+        // candidate would be ~6000 entries, 2.75 ms on main), and only those the produce used last frame
+        // (drawn, or fed as near offscreen casters). A part first seen this frame reads live once.
+        for (const uint32_t key : g_poseKeys) {
+            auto it = g_cache.find(key);
+            if (it == g_cache.end()) continue;   // evicted since
+            CachedGeometry& e = it->second;
+            if (e.poseFrame == g_frame) continue;
+            // Cached => g_geomRefs holds an engine reference: the shape is alive (ensureLive's rule).
+            auto* geom = reinterpret_cast<NI::TriBasedGeometry*>(key);
+            auto* data = geom->getModelData().get();
+            if (!data || data != e.dataPtr) continue;                                         // swapped: worker re-captures
+            NI::SkinInstance* si = geom->skinInstance.get();
+            NI::SkinData*     sd = si ? si->skinData.get() : nullptr;
+            const bool sk = (si && sd && si->bones);
+            if (sk != e.isSkinned) continue;                                                  // reclassify: worker
+            // A revision change is VERTEX data: neither the rigid world transform (uploadEntry writes none) nor
+            // the bone palette (si->bones x sd->boneData, which buildSkinnedVB reads from the same sd) depends
+            // on it. And it is the case that matters: a lip-synced FACE morphs its vertices every frame it
+            // talks, so its revision moves every frame (the face kept shaking while neck and hair, snapped,
+            // were still). Only a skinned <-> rigid switch (above) goes back to the worker's live read.
+            if (sk && sd->numBones > kMaxBones) continue;   // buildSkinnedVB will mark it unsupported
+            if (sk) {
+                if (!e.skinnedUnsupported) buildBonePalette(e, geom, si, sd);
+                captureWorld(e, geom);
+                e.dynamicHint = 4;
+                e.mirrored = computeMirrored(e);
+            } else {
+                refreshRigidPose(e, geom);
+            }
+            e.poseFrame = g_frame;
+            ++n;
+        }
+        g_poseKeys.clear();
+        return n;
+    }
+
     const CachedGeometry* ensureLive(uint32_t key) {
         if (!g_device) return nullptr;
         auto* geom = reinterpret_cast<NI::TriBasedGeometry*>(key);
@@ -6634,6 +6697,10 @@ namespace MGE::GeometryCache {
         auto& e = it->second;
         e.lastFrame = g_frame;
         ++g_liveRefreshThisFrame;
+        // The main thread already took this entry's pose at the frame start (snapshotMoverPoses): the
+        // live nodes may since be MW's NEXT frame. A revision change below re-extracts and then
+        // re-reads live (a snapshot is never taken for a changed revision).
+        bool posed = (e.poseFrame == g_frame);
 
         NI::SkinInstance* si = geom->skinInstance.get();
         NI::SkinData*     sd = si ? si->skinData.get() : nullptr;
@@ -6643,18 +6710,23 @@ namespace MGE::GeometryCache {
         // off the hot per-visible-key path unless something actually reclassified.
         bool reclassified = false;
         if (sk) {
+            const bool wasSkinned = e.isSkinned;
             if (data->revisionID != e.revisionID || !e.isSkinned) {
                 MGE_ZoneScopedN("GeomCache:live.skinRebuild");
                 extractMaterial(e, geom);
                 buildSkinnedVB(e, geom, data, si, sd);
                 reclassified = true;
+                if (!wasSkinned) posed = false;   // rigid -> skinned: no snapped palette exists
             }
-            if (!e.skinnedUnsupported) buildBonePalette(e, geom, si, sd);
-            captureWorld(e, geom);
-            e.dynamicHint = 4;
-            e.mirrored = computeMirrored(e);
+            if (!posed) {
+                if (!e.skinnedUnsupported) buildBonePalette(e, geom, si, sd);
+                captureWorld(e, geom);
+                e.dynamicHint = 4;
+                e.mirrored = computeMirrored(e);
+            }
         } else {
             if (data->revisionID != e.revisionID || e.isSkinned) {
+                if (e.isSkinned) posed = false;   // skinned -> rigid reclassify; a rigid re-upload keeps the snapped pose
                 MGE_ZoneScopedN("GeomCache:live.reupload");
                 g_walkingLandscape = e.isLandscape;   // landscape re-upload keeps single-UV
                 extractMaterial(e, geom);
@@ -6668,18 +6740,7 @@ namespace MGE::GeometryCache {
                 // cached shape gets.
                 refreshAnimatedTexture(e, geom);
             }
-            float newTransform[16];
-            buildD3DTransform(newTransform, geom);
-            if (e.billboard) applyBillboardFacing(newTransform);
-            if (memcmp(newTransform, e.worldTransformD3D, sizeof(newTransform)) != 0) {
-                memcpy(e.worldTransformD3D, newTransform, sizeof(newTransform));
-                ExactPos::worldT(geom, e.worldT);   // captureWorld's twin, on change only
-                e.dynamicHint = 4;
-                e.lastMoveFrame = g_frame;
-                e.mirrored = computeMirrored(e);
-            } else if (e.dynamicHint > 0) {
-                --e.dynamicHint;
-            }
+            if (!posed) refreshRigidPose(e, geom);
         }
         // Animated material, same rule as the walk's cached branch — and, as with the flip book,
         // THIS is the copy that matters in normal play: under the Forge seam the refresh walk does
@@ -6687,6 +6748,10 @@ namespace MGE::GeometryCache {
         // a cached shape gets.
         if (e.matAnimated) refreshAnimatedMaterial(e, geom);
         if (reclassified) updateDerivedMembership(key, e);
+        if ((e.isSkinned && !e.skinnedUnsupported) || e.isActorPart) {   // next frame's snapshot
+            if (g_poseKeys.size() >= 16384u) g_poseKeys.clear();   // serial modes never snapshot (nothing races there)
+            g_poseKeys.push_back(key);
+        }
         return &e;
     }
 

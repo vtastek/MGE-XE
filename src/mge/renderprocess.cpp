@@ -10021,6 +10021,21 @@ namespace RenderProcess {
             return;   // every other path is main-thread-serial and kicks from the dispatcher
         }
         waitProduce();          // belt-and-braces: never kick over an in-flight produce
+        // POSE SNAPSHOT (worker idle, the scene graph still the one MW is about to draw): the worker's
+        // ensureLive reads these poses, not the live nodes MW's next frame rewrites under it (the
+        // animated-dialogue head shake). See MGE::GeometryCache::snapshotMoverPoses.
+        {
+            const double ts0 = nowMs();
+            const std::uint32_t snapped = MGE::GeometryCache::snapshotMoverPoses();
+            static double s_ms = 0.0, s_max = 0.0; static std::uint32_t s_cnt = 0, s_n = 0;
+            const double ms = nowMs() - ts0;
+            s_ms += ms; s_max = std::max(s_max, ms); s_cnt += snapped;
+            if (++s_n % 300u == 0u) {
+                LOG::logline(">> [produce] pose snapshot: avg %.3f max %.3f ms, %.0f movers/frame (300 frames)",
+                             s_ms / 300.0, s_max, (double)s_cnt / 300.0);
+                s_ms = s_max = 0.0; s_cnt = 0;
+            }
+        }
         // Capture swap point is the same in both modes: in mode 3 the fire (frame start, before
         // this) already shipped + cleared the previous consume-side captures, so the swap hands
         // the worker exactly one frame of main-thread captures — invariants unchanged.

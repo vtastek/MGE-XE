@@ -57,6 +57,9 @@ namespace MGE::GeometryCache {
         // the host's settle window (kCasterSettleFrames), or the host still reads its last sighting
         // as "moving" and its mover expiry drops the shadow (the rope lantern on a pause menu).
         uint64_t lastMoveFrame;
+        // g_frame whose POSE (bone palette / world transform / mirrored) the main thread already took
+        // in snapshotMoverPoses; ensureLive then skips its own live pose reads (see there).
+        uint64_t poseFrame;
         // Parent is a NiBillboardNode. The shipped rotation is then built by the cache itself
         // (applyBillboardFacing), not read off the scene graph — see that function.
         bool     billboard;
@@ -504,6 +507,15 @@ namespace MGE::GeometryCache {
     // context (object/pick/landscape). Returns null if the shape has no model data or
     // capture failed. A no-op lookup on entries the full walk already stamped.
     const CachedGeometry* ensureLive(uint32_t key);
+
+    // MAIN THREAD, worker idle, right before an overlapped produce kick: take every mover candidate's
+    // pose (skinned bone palette + world, rigid world transform) NOW, while the scene graph is the one
+    // MW is about to draw. The worker's ensureLive then reads these instead of the live nodes, which
+    // MW's NEXT frame (sim/AI/animation) is already rewriting while the worker builds. Reading them
+    // live is what turned the animated-dialogue head bob (written on MWSE's render event, reset by the
+    // next animation update) into a violent shake in PARK only. Entries whose geometry revision
+    // changed are left to the worker's live path (re-extract). Returns the count snapped.
+    uint32_t snapshotMoverPoses();
 
     // Run the full refresh walk NOW if this frame hasn't run one — the fail-safe for
     // live-draw-build frames where no classify result exists (the frustum fallback
