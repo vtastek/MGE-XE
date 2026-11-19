@@ -59,6 +59,34 @@ namespace Atmosphere {
     // the same numbers the GPU integrates. Two copies of a coefficient is exactly the defect the SH
     // readback exists to delete from the Hosek path; do not start a second one here.
     constexpr float kRayleighSeaLevel[3] = { 5.802e-6f, 13.558e-6f, 33.100e-6f };  // 1/m
+    // ─── THE SPECTRAL FIT (2026-11-19): THREE PRIMARIES ARE NOT THREE WAVELENGTHS ────────────────
+    // kRayleighSeaLevel / kOzoneAbsorb are the coefficients AT 680 / 550 / 440 nm (Hillaire, Bruneton).
+    // A march that uses them as "the red, green and blue channel" treats each sRGB primary as a
+    // monochromatic line, and the sRGB blue of daylight behaves like ~460 nm, not 440: the sunbeam
+    // reddens too hard (b/r 0.61 at 43 deg with NO aerosol; the Prague sky model 0.70 with its own),
+    // the clean sky is too blue, and at sunset the error explodes (zenith b/r 1.0 vs 1.55 spectral).
+    // These are EFFECTIVE coefficients, least-squares fitted so the 3-channel march reproduces the
+    // SAME physics integrated over 360-830 nm (Bodhaine-like lambda^-4 Rayleigh, Serdyuchenko ozone,
+    // ASTM G-173 sun) then taken to linear sRGB: sun 80 deg .. -6 deg, aerosol 0 .. 2x, alpha 0 .. 1.36,
+    // sky + sunbeam. rms (delta rgb / Y) 1.63 -> 0.055; twilight sky 2.7 -> 0.06; sunbeam at 4 deg
+    // 0.77 -> 0.02. Tool: scratchpad spec/fit.py (spec.py = the spectral reference). The aerosol's
+    // Angstrom slope uses its own fitted wavelengths. Knob atmosSpectralFit: 1 = these, 0 = the old.
+    constexpr float kRayleighSeaLevelFit[3] = { 7.413e-6f, 14.552e-6f, 32.075e-6f };  // 1/m
+    constexpr float kOzoneAbsorbFit[3]      = { 2.233e-6f, 1.715e-6f, 0.0f };        // 1/m at peak
+    constexpr float kMieLambdaFit[3]        = { 628.9f, 533.4f, 444.6f };            // nm, for alpha
+    // ─── THE REAL AIR (2026-11-19): Bodhaine 1999 Rayleigh over the US Standard Atmosphere 1976 ────
+    // Bruneton's 1.24062e-6 lambda^-4 sea-level coefficient is ~18% above Bodhaine's measured one and
+    // a single 8 km exponential only half hides it: tau_R(550) 0.1085 vs the real 0.0971 (our noon
+    // zenith sat ~10% above the Prague model's). And above ~20 km the cold stratosphere is 1.2-2x
+    // thinner than that exponential, which is the air that lights the twilight sky: single scattering
+    // at the zenith with the sun at -3.6 deg came out 9.4 cd/m2 against Prague's COMPLETE sky 7.2;
+    // the real profile gives 5.8 and leaves daytime within 1%. The profile is a continuous piecewise
+    // exponential through USSA76's density at 0/5/11/20/32/47/71/100 km (atmosphere.h.fsl
+    // atmosAirDensityUssa: within 1.4% below 20 km, 5% to 47 km). These primaries are the spectral fit
+    // redone on that physics (scratchpad spec/fit.py with PHYS=1), rms 0.038. Knob atmosAirUssa.
+    constexpr float kRayleighSeaLevelPhys[3] = { 6.104e-6f, 12.325e-6f, 27.723e-6f };  // 1/m, USSA shape
+    constexpr float kOzoneAbsorbPhys[3]      = { 2.312e-6f, 1.724e-6f, 0.022e-6f };   // 1/m at peak
+    constexpr float kMieLambdaPhys[3]        = { 637.1f, 536.2f, 446.4f };            // nm, for alpha
     constexpr float kRayleighHeightKm    = 8.0f;
     // Aerosol at 550 nm, single-scattering albedo 0.9 — the 0.9 is where kMieAbsorbFractionClear
     // comes from and it is the number every row's `mieAbsorption` is a departure from.
@@ -460,6 +488,29 @@ namespace Atmosphere {
     namespace detail {
         inline Params s_row  = kWeatherTable[0];
         inline Live   s_live = {};
+        // Per-weather aerosol, the panel's override of each row's mieScale (forgerender.cpp
+        // g_atmosMieW, sliders "Air: AEROSOL <weather>"). nullptr = the table. The user judges the
+        // clear range against the fog / overcast range here (2026-11-17), and the values that survive
+        // go back into kWeatherTable.
+        inline const float* s_mieW = nullptr;
+        // ...and each row's spike weight (mieSpike), panel "...SPIKE <weather>", knobs atmosSpikeW0..9.
+        // The photo (sunatzenith.png, 2026-11-17) has a bright aureole round a distinct sun AND a deep
+        // blue sky: less aerosol, more of it in the forward spike.
+        inline const float* s_spikeW = nullptr;
+        // The spike's sharpness (HG g), live from the panel "...SPIKE g" / knob atmosSpikeG; kMieSpikeG = the
+        // BHMIE fit. 2026-11-17: the photo's aureole whitens ~1.7x further out than ours at 0.97.
+        inline float s_spikeG = 0.97f;
+        // The aerosol's Angstrom exponent: tau(lambda) = tau550 x (lambda/550)^-alpha on BOTH scattering
+        // and extinction (albedo and the 550 nm column unchanged). 0 = grey, the pre-2026-11-18 sky.
+        // The Prague sky model's aerosol (Wilkie 2021) measures alpha 1.36 at every visibility
+        // (scratchpad psm/aod.cpp, sun transmission 440/550/680): grey haze swamps red Rayleigh 13x near
+        // the sun and pales the whole sky white-pink; a real haze is bluish-white and keeps it blue.
+        inline float s_mieAngstrom = 0.0f;
+        // atmosSpectralFit: true = the fitted primaries + the G-173 sun; false = 680/550/440 + 5772 K.
+        inline bool s_spectralFit = true;
+        // atmosAirUssa: true = Bodhaine + USSA76 profile (with the spectral fit: kRayleighSeaLevelPhys);
+        // false = Bruneton's coefficient over one 8 km exponential.
+        inline bool s_airUssa = true;
 
         inline float lerpf(float a, float b, float t) { return a + t * (b - a); }
 
@@ -497,6 +548,25 @@ namespace Atmosphere {
     // do that. An invalid row (interior, menu, no world) parks the medium at Clear and clears the
     // frame state; nothing consumes it there, and a parked-at-Clear medium is a safer stale value
     // than a parked-at-Blizzard one.
+    inline void setMieOverrides(const float* perWeather, const float* spikePerWeather, float spikeG,
+                                float angstrom) {
+        detail::s_mieW = perWeather; detail::s_spikeW = spikePerWeather;
+        detail::s_spikeG = std::max(0.0f, std::min(0.995f, spikeG));
+        detail::s_mieAngstrom = std::max(-1.0f, std::min(3.0f, angstrom));
+    }
+    inline void setSpectralFit(bool on) { detail::s_spectralFit = on; }
+    inline bool spectralFit() { return detail::s_spectralFit; }
+    inline void setAirUssa(bool on) { detail::s_airUssa = on; }
+    inline bool physicalAir() { return detail::s_spectralFit && detail::s_airUssa; }
+    inline float rayleighSeaLevel(int c) {
+        if (!detail::s_spectralFit) { return kRayleighSeaLevel[c]; }
+        return detail::s_airUssa ? kRayleighSeaLevelPhys[c] : kRayleighSeaLevelFit[c];
+    }
+    inline float ozoneAbsorb(int c) {
+        if (!detail::s_spectralFit) { return kOzoneAbsorb[c]; }
+        return detail::s_airUssa ? kOzoneAbsorbPhys[c] : kOzoneAbsorbFit[c];
+    }
+
     inline void setWeather(const IPC::WeatherWire& w) {
         Live lv = {};
         lv.valid = (w.valid != 0);
@@ -521,7 +591,12 @@ namespace Atmosphere {
         // eleventh weather must degrade to "ordinary air", not to "blizzard".
         const int a = (w.cur  >= 0 && w.cur  < kWeatherCount) ? w.cur  : 0;
         const int b = (w.next >= 0 && w.next < kWeatherCount) ? w.next : a;
-        Params row = detail::lerpRow(kWeatherTable[a], kWeatherTable[b], lv.transition);
+        Params ra = kWeatherTable[a], rb = kWeatherTable[b];
+        if (detail::s_mieW) { ra.mieScale = std::max(0.0f, detail::s_mieW[a]);
+                              rb.mieScale = std::max(0.0f, detail::s_mieW[b]); }
+        if (detail::s_spikeW) { ra.mieSpike = std::max(0.0f, std::min(1.0f, detail::s_spikeW[a]));
+                                rb.mieSpike = std::max(0.0f, std::min(1.0f, detail::s_spikeW[b])); }
+        Params row = detail::lerpRow(ra, rb, lv.transition);
 
         // MW's authored scalars ride along already interpolated (the client holds both Weather
         // objects; see renderprocess.cpp). Carried, not consumed — see the warning on Params.
@@ -938,13 +1013,20 @@ namespace Atmosphere {
 
         int i = 0;
         // row 0: Rayleigh scattering (1/m) + its scale height (m)
-        for (int c = 0; c < 3; ++c) { dst[i++] = kRayleighSeaLevel[c] * std::max(0.0f, p.rayleighScale); }
-        dst[i++] = kRayleighHeightKm * 1000.0f;
+        for (int c = 0; c < 3; ++c) { dst[i++] = rayleighSeaLevel(c) * std::max(0.0f, p.rayleighScale); }
+        // NEGATIVE = the USSA76 profile (atmosphere.h.fsl atmosAirDensityUssa), else the 8 km exponential.
+        dst[i++] = detail::s_airUssa ? -1.0f : kRayleighHeightKm * 1000.0f;
         // row 1: Mie SCATTERING (1/m, tinted) + its scale height (m)
-        for (int c = 0; c < 3; ++c) { dst[i++] = mieExt * ssa * std::max(0.0f, p.mieTint[c]); }
+        // The primaries' wavelengths are the ones kRayleighSeaLevel is quoted at (Hillaire: 680/550/440).
+        const float kMieLambdaMono[3] = { 680.0f, 550.0f, 440.0f };
+        const float* kMieLambda = !detail::s_spectralFit ? kMieLambdaMono
+                                : (detail::s_airUssa ? kMieLambdaPhys : kMieLambdaFit);
+        float mieSlope[3];
+        for (int c = 0; c < 3; ++c) { mieSlope[c] = std::pow(kMieLambda[c] / 550.0f, -detail::s_mieAngstrom); }
+        for (int c = 0; c < 3; ++c) { dst[i++] = mieExt * mieSlope[c] * ssa * std::max(0.0f, p.mieTint[c]); }
         dst[i++] = std::max(1.0f, p.mieHeightKm * 1000.0f);
         // row 2: Mie EXTINCTION (1/m, grey) + the HG asymmetry
-        for (int c = 0; c < 3; ++c) { dst[i++] = mieExt; }
+        for (int c = 0; c < 3; ++c) { dst[i++] = mieExt * mieSlope[c]; }
         dst[i++] = std::max(-0.95f, std::min(0.95f, p.mieG));
         // row 3: ozone absorption at the tent's peak (1/m)
         // ⚠ ozoneMul IS A UNIFORM MULTIPLIER ON THE COLUMN, AND IT IS THE ONLY LEVER IN THIS FILE
@@ -961,10 +1043,10 @@ namespace Atmosphere {
         // atmosphere Earth has. So a value above ~1.7 is a STYLISTIC choice about Vvardenfell's air
         // and must be labelled as one; it is not a calibration and no gate will ever endorse it.
         for (int c = 0; c < 3; ++c) {
-            dst[i++] = kOzoneAbsorb[c] * std::max(0.0f, p.ozoneScale) * std::max(0.0f, ozoneMul);
+            dst[i++] = ozoneAbsorb(c) * std::max(0.0f, p.ozoneScale) * std::max(0.0f, ozoneMul);
         }
         // .w: the aerosol spike's HG g (S2l) — riding a spare lane, not an ozone property.
-        dst[i++] = kMieSpikeG;
+        dst[i++] = detail::s_spikeG;   // kMieSpikeG unless the panel moved it
         // row 4: the geometry of the two BOUNDED profiles, metres above the ground — the ozone tent
         // and the cloud deck. ⚠ A DECK WITH NO EXTINCTION STILL PUBLISHES ITS GEOMETRY, and that is
         // deliberate: atmosDeckSpan() gates on beta_ext, so a clear sky costs one compare rather than

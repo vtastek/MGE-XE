@@ -100,8 +100,40 @@ namespace {
              + 0.681 * lobe(l, 459.0, 26.0, 13.8);
     }
 
-    SolarReport s_report = {};
+    // ASTM G-173 extraterrestrial spectrum, 10 nm bins from 360 nm (bin = mean of 360..369 etc.),
+    // W m^-2 nm^-1: Bruneton's demo table (precomputed_atmospheric_scattering demo.cc). The REAL sun,
+    // used with the spectral-fit primaries (atmosphere.h kRayleighSeaLevelFit): it is bluer than a
+    // 5772 K body in the visible (linear sRGB b/r 0.877 vs 0.822) and integrates to ~132.6 klx.
+    constexpr double kSolarG173[48] = {
+        1.11776, 1.14259, 1.01249, 1.14716, 1.72765, 1.73054, 1.6887, 1.61253,
+        1.91198, 2.03474, 2.02042, 2.02212, 1.93377, 1.95809, 1.91686, 1.8298,
+        1.8685, 1.8931, 1.85149, 1.8504, 1.8341, 1.8345, 1.8147, 1.78158, 1.7533,
+        1.6965, 1.68194, 1.64654, 1.6048, 1.52143, 1.55622, 1.5113, 1.474, 1.4482,
+        1.41018, 1.36775, 1.34188, 1.31429, 1.28303, 1.26758, 1.2367, 1.2082,
+        1.18737, 1.14683, 1.12362, 1.1058, 1.07124, 1.04992 };
+
+    SolarReport s_report    = {};     // 5772 K blackbody (atmosSpectralFit 0)
+    SolarReport s_reportFit = {};     // ASTM G-173      (atmosSpectralFit 1)
     bool        s_done   = false;
+
+    void fillReport(SolarReport& rep, double X, double Y, double Z, double ybarIntegral, double tempK)
+    {
+        const double r =  3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
+        const double g = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
+        const double b =  0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
+        rep.rgb[0] = (float)((r > 0.0) ? r : 0.0);
+        rep.rgb[1] = (float)((g > 0.0) ? g : 0.0);
+        rep.rgb[2] = (float)((b > 0.0) ? b : 0.0);
+        rep.visibleWm2   = Y;
+        rep.lux          = 683.0 * Y;
+        rep.efficacyLmW  = rep.lux / kSolarConstantWm2;
+        rep.totalWm2     = kSolarConstantWm2;
+        rep.tempK        = tempK;
+        rep.ybarIntegral = ybarIntegral;
+        const double sum = X + Y + Z;
+        rep.chromX = (sum > 0.0) ? (X / sum) : 0.0;
+        rep.chromY = (sum > 0.0) ? (Y / sum) : 0.0;
+    }
 
     void integrateOnce()
     {
@@ -147,6 +179,16 @@ namespace {
         const double sum = X + Y + Z;
         s_report.chromX = (sum > 0.0) ? (X / sum) : 0.0;
         s_report.chromY = (sum > 0.0) ? (Y / sum) : 0.0;
+
+        // The same observer over the measured spectrum (piecewise-constant 10 nm bins).
+        double Xf = 0.0, Yf = 0.0, Zf = 0.0, ybf = 0.0;
+        for (int nm = 360; nm <= 830; ++nm) {
+            const double l  = (double)nm;
+            const double El = kSolarG173[std::min(47, (nm - 360) / 10)];
+            const double yb = cieY(l);
+            Xf += El * cieX(l); Yf += El * yb; Zf += El * cieZ(l); ybf += yb;
+        }
+        fillReport(s_reportFit, Xf, Yf, Zf, ybf, 0.0);
     }
 
 }   // namespace
@@ -154,13 +196,13 @@ namespace {
 const float* solarIrradianceTOA()
 {
     integrateOnce();
-    return s_report.rgb;
+    return detail::s_spectralFit ? s_reportFit.rgb : s_report.rgb;
 }
 
 SolarReport solarReport()
 {
     integrateOnce();
-    return s_report;
+    return detail::s_spectralFit ? s_reportFit : s_report;
 }
 
 }   // namespace Atmosphere

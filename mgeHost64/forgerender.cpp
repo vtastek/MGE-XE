@@ -1126,6 +1126,30 @@ namespace {
     // at its use in atmosphere.h for why this is a calibration of a constant rather than a look knob,
     // and why the value that survives belongs folded into kMieScatterSeaLevel with this deleted.
     float g_atmosMieMul = 1.0f;
+    // Each weather's own aerosol (the row's mieScale), panel "Air: AEROSOL <weather>", knobs atmosMieW0..9
+    // in TES3 weather order. Defaults = kWeatherTable; Atmosphere::setWeather reads them (setMieOverrides).
+    // User 2026-11-17: Clear's sun "disappears into the mie" — 0.60 x 0.25 made the sun and the blue read;
+    // the clear range is judged against the foggy / overcast range here, then folded back into the table.
+    float g_atmosMieW[Atmosphere::kWeatherCount] = {
+        Atmosphere::kWeatherTable[0].mieScale, Atmosphere::kWeatherTable[1].mieScale,
+        Atmosphere::kWeatherTable[2].mieScale, Atmosphere::kWeatherTable[3].mieScale,
+        Atmosphere::kWeatherTable[4].mieScale, Atmosphere::kWeatherTable[5].mieScale,
+        Atmosphere::kWeatherTable[6].mieScale, Atmosphere::kWeatherTable[7].mieScale,
+        Atmosphere::kWeatherTable[8].mieScale, Atmosphere::kWeatherTable[9].mieScale };
+    // ...and each weather's diffraction-spike weight (mieSpike: the share of the aerosol's light in the
+    // HG 0.97 forward lobe, a bright aureole hugging the sun). Knobs atmosSpikeW0..9.
+    float g_atmosSpikeW[Atmosphere::kWeatherCount] = {
+        Atmosphere::kWeatherTable[0].mieSpike, Atmosphere::kWeatherTable[1].mieSpike,
+        Atmosphere::kWeatherTable[2].mieSpike, Atmosphere::kWeatherTable[3].mieSpike,
+        Atmosphere::kWeatherTable[4].mieSpike, Atmosphere::kWeatherTable[5].mieSpike,
+        Atmosphere::kWeatherTable[6].mieSpike, Atmosphere::kWeatherTable[7].mieSpike,
+        Atmosphere::kWeatherTable[8].mieSpike, Atmosphere::kWeatherTable[9].mieSpike };
+    float g_atmosSpikeG = Atmosphere::kMieSpikeG;   // the spike's HG g (its sharpness), every weather
+    float g_atmosMieAngstrom = 0.0f;                // aerosol Angstrom exponent, every weather (0 = grey)
+    // The spectral fit (atmosphere.h kRayleighSeaLevelFit): effective primaries + the G-173 sun. 0 = the
+    // old 680/550/440 nm lines + 5772 K body, kept as the A/B arm until the fit is judged.
+    bool  g_atmosSpectralFit = true;
+    bool  g_atmosAirUssa     = true;    // Bodhaine Rayleigh over the USSA76 profile; 0 = Bruneton over 8 km exp
 
     // S3.3 THE AERIAL-PERSPECTIVE VOLUME (atmos_aerial.comp). apOn = dispatch it (the cost A/B arm;
     // nothing samples it before S3.4). apScale = the S3.2 world scale, metres of MEDIUM per metre of
@@ -8606,7 +8630,12 @@ namespace {
     // its own copy is the two-copies problem in miniature.
     constexpr uint32_t kAtmosTransW  = 256;
     constexpr uint32_t kAtmosTransH  = 64;
-    constexpr uint32_t kAtmosMsRes   = 32;
+    constexpr uint32_t kAtmosMsRes   = 32;      // the altitude axis
+    // ...and the SUN-ANGLE axis, linear in muSun over [-1, 1]. At 32 a texel spanned 3.7 deg of sun
+    // elevation at the horizon, where multiple scattering falls ~2x per degree: bilinear between
+    // texels made the twilight sky ~2.7x the brute-force second order (scratchpad spec/ms2.py,
+    // 2026-11-19: zenith at sun -3.6 deg, MS 6.6 cd/m2 vs true ~2.4). 128 = 0.9 deg per texel.
+    constexpr uint32_t kAtmosMsResMu = 128;
     constexpr uint32_t kAtmosSkyW    = 192;
     constexpr uint32_t kAtmosSkyH    = 108;
     // S3.3: the aerial-perspective froxels (atmosaerial.srt.h). The atlas is kApFroxW*kApSlices wide
@@ -12259,7 +12288,7 @@ namespace {
                         addResource(&tl, nullptr);
                     };
                     addLut(kAtmosTransW, kAtmosTransH, "atmosTransmittance", &g_live.pAtmosTransmittance);
-                    addLut(kAtmosMsRes,  kAtmosMsRes,  "atmosMultiScatter",  &g_live.pAtmosMultiScatter);
+                    addLut(kAtmosMsResMu, kAtmosMsRes, "atmosMultiScatter",  &g_live.pAtmosMultiScatter);
                     addLut(kAtmosSkyW,   kAtmosSkyH,   "atmosSkyView",       &g_live.pAtmosSkyView);
                     addLut(kAtmosSkyW,   kAtmosSkyH,   "atmosSkyViewClear",  &g_live.pAtmosSkyViewClear);
                     // S3.3: the aerial-perspective atlas — here and not with its pipeline, for the
@@ -27599,6 +27628,28 @@ namespace {
             { "atmosCacheDeg",      &g_atmosCacheDeg      },
             { "atmosCacheAltM",     &g_atmosCacheAltM     },
             { "atmosMieMul",        &g_atmosMieMul        },
+            { "atmosMieW0",         &g_atmosMieW[0]       },   // per-weather aerosol: Clear
+            { "atmosMieW1",         &g_atmosMieW[1]       },   // Cloudy
+            { "atmosMieW2",         &g_atmosMieW[2]       },   // Foggy
+            { "atmosMieW3",         &g_atmosMieW[3]       },   // Overcast
+            { "atmosMieW4",         &g_atmosMieW[4]       },   // Rain
+            { "atmosMieW5",         &g_atmosMieW[5]       },   // Thunder
+            { "atmosMieW6",         &g_atmosMieW[6]       },   // Ash
+            { "atmosMieW7",         &g_atmosMieW[7]       },   // Blight
+            { "atmosMieW8",         &g_atmosMieW[8]       },   // Snow
+            { "atmosMieW9",         &g_atmosMieW[9]       },   // Blizzard
+            { "atmosSpikeG",        &g_atmosSpikeG        },
+            { "atmosMieAngstrom",   &g_atmosMieAngstrom   },
+            { "atmosSpikeW0",       &g_atmosSpikeW[0]     },
+            { "atmosSpikeW1",       &g_atmosSpikeW[1]     },
+            { "atmosSpikeW2",       &g_atmosSpikeW[2]     },
+            { "atmosSpikeW3",       &g_atmosSpikeW[3]     },
+            { "atmosSpikeW4",       &g_atmosSpikeW[4]     },
+            { "atmosSpikeW5",       &g_atmosSpikeW[5]     },
+            { "atmosSpikeW6",       &g_atmosSpikeW[6]     },
+            { "atmosSpikeW7",       &g_atmosSpikeW[7]     },
+            { "atmosSpikeW8",       &g_atmosSpikeW[8]     },
+            { "atmosSpikeW9",       &g_atmosSpikeW[9]     },
             { "apOn",               &g_apOn               },   // S3.3: aerial-perspective volume dispatch
             { "apScale",            &g_apScale            },   // S3.2: medium m per MW m, 0 = calibrated
             { "apAltScale",         &g_apAltScale         },   // S3.4: altitude scale, 1 = real, 0 = = apScale
@@ -28527,6 +28578,8 @@ namespace {
             { "aoHalfRes",          &g_aoHalfRes          },
             { "aoHalfAuto",         &g_aoHalfAuto         },
             { "aoUpNearDepth",      &g_aoUpNearDepth      },
+            { "atmosSpectralFit",   &g_atmosSpectralFit   },   // fitted primaries + G-173 sun; 0 = 680/550/440
+            { "atmosAirUssa",       &g_atmosAirUssa       },   // real Rayleigh + USSA76 density; 0 = 8 km exp
             { "skySunPhysical",     &g_skySunPhysical     },   // skyhw draws a physical sun disc; off = MW's sprite
             { "aoEnable",           &g_aoEnable           },
             // aoEnable=0 alone still runs the AO dispatch: the bent normal consumes it (~1 ms).
@@ -30302,6 +30355,11 @@ namespace {
           // or the calTarget row, not a bigger number here. The `rail=` field is what tells you.
           t.sliderF("E clamp MIN", &g_expMin, 1.0e-4f, 1.0f, 0.0005f, "%.4f");
           t.sliderF("E clamp MAX", &g_expMax, 1.0f, 4096.0f, 8.0f, "%.0f");
+          // The incident cap (exterior day): how far the shot may open past "a white card in this sun + sky
+          // is white", whatever the frame holds. Low = looking up into the sky stays near the sunlit
+          // exposure (deep sky, dark shade); 9 = off (the meter alone). 1.5 tested 2026-11-18.
+          t.sliderF("Open-sky cap: max stops past the sunlit white-card exposure (9 = off)",
+                    &g_expOpenStops, 0.0f, 9.0f, 0.1f, "%.1f");
           // ⚠ A SAFETY NOW, NOT THE DESIGN — and `rail=MAX` at night is a WARNING again. It was
           // load-bearing while the night setpoint was an invented row that the land could never
           // reach; with the setpoint referred to MW's own authored night the servo solves for E ~ 1
@@ -30985,6 +31043,40 @@ namespace {
                     &g_apDistPow, 0.25f, 4.0f, 0.05f, "%.2f");
           t.sliderF("Air: AEROSOL x (Mie; lower = Rayleigh-blue air + deeper sky, higher = white haze)",
                     &g_atmosMieMul, 0.0f, 3.0f, 0.01f, "%.2f");
+          // Each weather's own aerosol (the table's mieScale, absolute: 1 = clean sea-level air). The global x
+          // above multiplies all of them. Transitions lerp between the two weathers' values.
+          t.sliderF("  ...AEROSOL Clear (table 0.60)",    &g_atmosMieW[0], 0.0f, 3.0f,  0.01f, "%.2f");
+          t.sliderF("  ...AEROSOL Cloudy (table 1.00)",   &g_atmosMieW[1], 0.0f, 3.0f,  0.01f, "%.2f");
+          t.sliderF("  ...AEROSOL Foggy (table 6.00)",    &g_atmosMieW[2], 0.0f, 20.0f, 0.05f, "%.2f");
+          t.sliderF("  ...AEROSOL Overcast (table 1.20)", &g_atmosMieW[3], 0.0f, 6.0f,  0.01f, "%.2f");
+          t.sliderF("  ...AEROSOL Rain (table 2.00)",     &g_atmosMieW[4], 0.0f, 10.0f, 0.05f, "%.2f");
+          t.sliderF("  ...AEROSOL Thunder (table 3.00)",  &g_atmosMieW[5], 0.0f, 10.0f, 0.05f, "%.2f");
+          t.sliderF("  ...AEROSOL Ash (table 10.0)",      &g_atmosMieW[6], 0.0f, 30.0f, 0.1f,  "%.2f");
+          t.sliderF("  ...AEROSOL Blight (table 12.0)",   &g_atmosMieW[7], 0.0f, 30.0f, 0.1f,  "%.2f");
+          t.sliderF("  ...AEROSOL Snow (table 3.00)",     &g_atmosMieW[8], 0.0f, 10.0f, 0.05f, "%.2f");
+          t.sliderF("  ...AEROSOL Blizzard (table 12.0)", &g_atmosMieW[9], 0.0f, 30.0f, 0.1f,  "%.2f");
+          // The share of each weather's aerosol light in the forward spike (HG 0.97): the aureole that
+          // hugs the sun. 0 = all in the broad body (whitens the sky), higher = a brighter, tighter glow.
+          t.sliderF("  ...SPIKE g, its sharpness (0.97 = BHMIE fit; lower = a wider aureole)",
+                    &g_atmosSpikeG, 0.5f, 0.99f, 0.005f, "%.3f");
+          // How much bluer the haze scatters than red: tau ~ lambda^-alpha. 0 = grey (whitens the sky);
+          // Prague sky model's aerosol 1.36; continental 1.3, maritime 0.3-0.6, desert dust ~0.
+          t.checkbox("Air: SPECTRAL FIT primaries + real sun (off = 680/550/440 nm lines, 5772 K)",
+                     &g_atmosSpectralFit);
+          t.checkbox("Air: REAL AIR, Bodhaine Rayleigh + US Standard 1976 density (off = Bruneton, 8 km exp)",
+                     &g_atmosAirUssa);
+          t.sliderF("  ...COLOUR slope, Angstrom alpha (0 = grey; Prague 1.36)",
+                    &g_atmosMieAngstrom, 0.0f, 2.5f, 0.05f, "%.2f");
+          t.sliderF("  ...SPIKE Clear (table 0.00)", &g_atmosSpikeW[0], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Cloudy (table 0.00)", &g_atmosSpikeW[1], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Foggy (table 0.12)", &g_atmosSpikeW[2], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Overcast (table 0.00)", &g_atmosSpikeW[3], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Rain (table 0.12)", &g_atmosSpikeW[4], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Thunder (table 0.12)", &g_atmosSpikeW[5], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Ash (table 0.00)", &g_atmosSpikeW[6], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Blight (table 0.00)", &g_atmosSpikeW[7], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Snow (table 0.00)", &g_atmosSpikeW[8], 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("  ...SPIKE Blizzard (table 0.00)", &g_atmosSpikeW[9], 0.0f, 1.0f, 0.01f, "%.2f");
           t.sliderF("Sky DOME radius x land's end (everything melts into the sky there; 0 = off)",
                     &g_apDome, 0.0f, 4.0f, 0.05f, "%.2f");
           t.sliderF("  ...fade starts at (fraction of the radius)",
@@ -36468,7 +36560,10 @@ namespace {
                                          E, state);
             }
             if (pLdrRb && pLdrRb->pCpuMappedAddress) {
-                tgaOK = writeTga32(tgaPath, W, H,
+                // The TGA is the OUTPUT (pRT), sized by the output, not by the render rect: under an
+                // upscaler or the MSAA 2x upsample the render is half the output, and W x H cut the
+                // final picture to its top-left quarter (2026-11-17, sun dump).
+                tgaOK = writeTga32(tgaPath, g_live.pRT->mWidth, g_live.pRT->mHeight,
                                    (const uint8_t*)pLdrRb->pCpuMappedAddress, ldrPitch);
             }
 
@@ -36524,6 +36619,10 @@ namespace {
                     std::fprintf(jf, "  \"toSun\": [%.6f, %.6f, %.6f],\n  \"fog\": [%.1f, %.1f],\n",
                                  -(double)fdr[16], -(double)fdr[17], -(double)fdr[18],
                                  (double)fdr[32], (double)fdr[33]);
+                    // toSun above is the scene LIGHT (aimed at the disc only by day; below ~20 deg it
+                    // runs up to 12 deg off). toSunDisc is the sun the ATMOSPHERE uses (g_skyPhys).
+                    std::fprintf(jf, "  \"toSunDisc\": [%.6f, %.6f, %.6f],\n",
+                                 (double)g_skyPhys.toSun[0], (double)g_skyPhys.toSun[1], (double)g_skyPhys.toSun[2]);
                 }
                 std::fprintf(jf, "  \"weather\": \"%s\",\n  \"E\": %.6f\n}\n", wx, (double)E);
                 std::fclose(jf);
@@ -37832,6 +37931,9 @@ void destroyHostWindow(Renderer* R);
 
     void setWeather(const IPC::WeatherWire& w) {
         const Atmosphere::Live prev = Atmosphere::live();
+        Atmosphere::setMieOverrides(g_atmosMieW, g_atmosSpikeW, g_atmosSpikeG, g_atmosMieAngstrom);
+        Atmosphere::setSpectralFit(g_atmosSpectralFit);
+        Atmosphere::setAirUssa(g_atmosAirUssa);
         Atmosphere::setWeather(w);
         const Atmosphere::Live& now = Atmosphere::live();
         if (now.valid != prev.valid || now.cur != prev.cur || now.next != prev.next) {
@@ -38999,22 +39101,29 @@ void destroyHostWindow(Renderer* R);
         // whole family by m — so the ceiling is divided by m, or a clear night (m = 2^-3) sits on
         // the rail 3 stops under its setpoint. Same number in the knob, correct in either family.
         const double expMaxNightNow = (double)g_expMaxNight / (double)sunnyM();
-        double expMaxNow = (g_skyPhys.active)
-            ? (expMaxNightNow + ((double)g_expMax - expMaxNightNow)
-                                     * std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
-            : (double)g_expMax;
-        // The open-sky ceiling (g_expOpenStops). Never below the night ceiling, so dusk hands over to
-        // the night's own limit without a step.
+        // The open-sky ceiling (g_expOpenStops): an INCIDENT meter. 1/Eopen exposes a white card under
+        // the sun + sky to 1, and the frame may open at most g_expOpenStops past it, whatever the
+        // frame holds (a shaded wall filling a look-up view must not open the shot 3 stops and blow
+        // the sky: tower / council saves, 2026-11-18).
+        // ⚠ IT CAPS THE DAY CEILING, BEFORE the night blend. It used to clamp after it with the night
+        // ceiling as a floor, "so dusk hands over without a step", and since Sunny 16 divides that
+        // ceiling by m (2^-3) the floor was 64 at noon: max(64, 0.4) = 64, the cap never acted. The
+        // blend below is what hands dusk over, so the floor was never needed.
         g_expOpenNow = 0.0;
+        double expMaxDay = (double)g_expMax;
         if (g_skyPhys.active && g_expOpenStops > 0.0f) {
             const double sinEl = std::sin((double)g_skyPhys.elevLight * SceneCal::kPi / 180.0);
             const double Eopen = (double)SceneCal::luma709(g_skyPhys.sunScene) * std::max(0.0, sinEl)
                                + (double)SceneCal::luma709(g_skyPhys.ambScene);
             if (Eopen > 1.0e-9) {
                 g_expOpenNow = 1.0 / Eopen;
-                expMaxNow = std::min(expMaxNow, std::max(expMaxNightNow, g_expOpenNow * std::exp2((double)g_expOpenStops)));
+                expMaxDay = std::min(expMaxDay, g_expOpenNow * std::exp2((double)g_expOpenStops));
             }
         }
+        double expMaxNow = (g_skyPhys.active)
+            ? (expMaxNightNow + (expMaxDay - expMaxNightNow)
+                                     * std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
+            : (double)g_expMax;
         // THE NIGHT FLOOR (g_expNightFloor): at full night the BASE — the exposure the frame's own
         // night light needs — is the floor, which the moon, a lantern or a lit window must not stop
         // down (user: "adaptation bringing it down too much. max out should be the base"). It opens
@@ -71225,7 +71334,7 @@ namespace ForgeRender {
         const float lutDims[6] = {
             (float)kAtmosSkyW,   (float)kAtmosSkyH,
             (float)kAtmosTransW, (float)kAtmosTransH,
-            (float)kAtmosMsRes,  (float)kAtmosMsRes,
+            (float)kAtmosMsResMu, (float)kAtmosMsRes,
         };
         // ⚠ WRITE-ONLY, EVERY FIELD EVERY FRAME. This is a WRITE-COMBINED upload buffer
         // ([[project_forge_wc_read_trap]]): reading it back to "only update what changed" would cost
@@ -71313,7 +71422,7 @@ namespace ForgeRender {
         toUav(g_live.pAtmosMultiScatter);
         cmdBindPipeline(C, g_live.pAtmosMsPipeline);
         cmdBindDescriptorSet(C, 1, g_live.pAtmosSet);
-        cmdDispatch(C, (kAtmosMsRes + 7u) / 8u, (kAtmosMsRes + 7u) / 8u, 1);
+        cmdDispatch(C, (kAtmosMsResMu + 7u) / 8u, (kAtmosMsRes + 7u) / 8u, 1);
         toSrv(g_live.pAtmosMultiScatter);
 
         // 3. SKY-VIEW (192x108). Reads both. This is the one the pixels come from AND the one the
@@ -71383,7 +71492,7 @@ namespace ForgeRender {
             // Rows 0..2 of the packed block are all this reads (Rayleigh scattering, Mie extinction); the
             // sun, moon, deck and march arguments are inert for them, so they are passed at rest.
             const float lutDims[6] = { (float)kAtmosSkyW, (float)kAtmosSkyH, (float)kAtmosTransW,
-                                       (float)kAtmosTransH, (float)kAtmosMsRes, (float)kAtmosMsRes };
+                                       (float)kAtmosTransH, (float)kAtmosMsResMu, (float)kAtmosMsRes };
             const float up[3] = { 0.0f, 0.0f, 1.0f };
             float pk[kAtmosParamFloats] = {};
             Atmosphere::packParams(Atmosphere::referenceRow(), 0.1f, up, (float)Atmosphere::kGroundEpsM,

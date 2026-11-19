@@ -3298,12 +3298,27 @@ float atmosDeckDepth01(AtmosphereParams P, float h)
 {
     return saturate((P.profGeom.z + P.profGeom.w - h) / max(2.0f * P.profGeom.w, 1.0f));
 }
-#line 162 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 165 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+float atmosAirDensityUssa(float h)
+{
+    float k = max(h, 0.0f) * 0.001f;
+    float ln;
+    if (k < 5.0f) { ln = - k / 9.8172f; }
+    else if (k < 11.0f) { ln = -0.50931f - (k - 5.0f) / 8.5172f; }
+    else if (k < 20.0f) { ln = -1.21377f - (k - 11.0f) / 6.3416f; }
+    else if (k < 32.0f) { ln = -2.63296f - (k - 20.0f) / 6.3304f; }
+    else if (k < 47.0f) { ln = -4.52859f - (k - 32.0f) / 6.7381f; }
+    else if (k < 71.0f) { ln = -6.75475f - (k - 47.0f) / 7.7381f; }
+    else { ln = -9.85628f - (k - 71.0f) / 5.8110f; }
+    return exp(ln);
+}
+
 void atmosMediumAt(AtmosphereParams P, float h,
                    out(float3) scaR, out(float3) scaM, out(float3) scaC,
                    out(float3) extAir, out(float3) extCloud)
 {
-    float dR = exp(-max(h, 0.0f) / max(P.rayleigh.w, 1.0f));
+    float dR = (P.rayleigh.w < 0.0f) ? atmosAirDensityUssa(h)
+                                     : exp(-max(h, 0.0f) / max(P.rayleigh.w, 1.0f));
     float dM = exp(-max(h, 0.0f) / max(P.mieSca.w, 1.0f));
 
 
@@ -3343,7 +3358,7 @@ float atmosPhaseCornetteShanks(float cosT, float g)
     return (3.0f / (8.0f *  3.14159265358979323846f )) * (1.0f - g2) * (1.0f + cosT * cosT)
          / ((2.0f + g2) * den * sqrt(den));
 }
-#line 219 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 237 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 float atmosPhaseAerosol(AtmosphereParams P, float cosT)
 {
     if (P.nightP.w < 0.5f)
@@ -3375,7 +3390,7 @@ float atmosHorizonCos(float r, float Rg)
     float s = Rg / max(r, 1.0f);
     return -sqrt(max(0.0f, 1.0f - s * s));
 }
-#line 279 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 297 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 bool atmosDeckSpan(AtmosphereParams P, float3 ro, float3 rd, float tMax,
                    out(float) tIn, out(float) tOut)
 {
@@ -3558,11 +3573,11 @@ void atmosMultiScatterParams(AtmosphereParams P, float2 uv, out(float) r, out(fl
     float xS = atmosUnitFromUv(uv.x, P.lutDims2.x);
     float xR = atmosUnitFromUv(uv.y, P.lutDims2.y);
     muSun = clamp(saturate(xS) * 2.0f - 1.0f, -1.0f, 1.0f);
-#line 485 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 503 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
     float rGround = P.planet.x +  10.0f ;
     r = max(rGround, P.planet.x + saturate(xR) * (P.planet.y - P.planet.x));
 }
-#line 500 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 518 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 void atmosSkyViewParams(AtmosphereParams P, float2 uv, float r,
                         out(float) viewZenithCos, out(float) lightViewCos)
 {

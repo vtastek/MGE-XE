@@ -159,11 +159,29 @@ float atmosDeckDepth01(AtmosphereParams P, float h)
 // re-derived Rayleigh's and Mie's densities inline from the same scale heights. That was a second
 // copy of the profiles inside the chain whose premise is that there is exactly one. The cloud
 // species would have made it a third. Now each march sums what it needs and the phase split is free.
+// The US Standard Atmosphere 1976's density relative to sea level, as a continuous piecewise
+// exponential through its values at 0/5/11/20/32/47/71/100 km (ln rho at the nodes and the segment
+// scale heights in km). Selected by P.rayleigh.w < 0; see atmosphere.h kRayleighSeaLevelPhys for why.
+float atmosAirDensityUssa(float h)
+{
+    float k = max(h, 0.0f) * 0.001f;
+    float ln;
+    if      (k <  5.0f) { ln =            - k           / 9.8172f; }
+    else if (k < 11.0f) { ln = -0.50931f - (k -  5.0f) / 8.5172f; }
+    else if (k < 20.0f) { ln = -1.21377f - (k - 11.0f) / 6.3416f; }
+    else if (k < 32.0f) { ln = -2.63296f - (k - 20.0f) / 6.3304f; }
+    else if (k < 47.0f) { ln = -4.52859f - (k - 32.0f) / 6.7381f; }
+    else if (k < 71.0f) { ln = -6.75475f - (k - 47.0f) / 7.7381f; }
+    else                { ln = -9.85628f - (k - 71.0f) / 5.8110f; }
+    return exp(ln);
+}
+
 void atmosMediumAt(AtmosphereParams P, float h,
                    out(float3) scaR, out(float3) scaM, out(float3) scaC,
                    out(float3) extAir, out(float3) extCloud)
 {
-    float dR = exp(-max(h, 0.0f) / max(P.rayleigh.w, 1.0f));
+    float dR = (P.rayleigh.w < 0.0f) ? atmosAirDensityUssa(h)
+                                     : exp(-max(h, 0.0f) / max(P.rayleigh.w, 1.0f));
     float dM = exp(-max(h, 0.0f) / max(P.mieSca.w,  1.0f));
     // The stratospheric tent: 1 at the centre, 0 at centre +- width. Linear, exactly as Bruneton's
     // ozone profile is — it is a two-segment linear density and not a Gaussian.
