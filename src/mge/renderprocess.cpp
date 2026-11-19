@@ -972,6 +972,16 @@ namespace {
     float                                     g_playerBakeM[9] = {};   // root rotation x scale at build (pos*M)
     bool                                      g_playerBakeValid = false;
     std::uint64_t                             g_buildCacheFrame = 0;   // cache frame the build read
+    // The bake, taken on MAIN at the frame-start kick (kickProduceEarly), right after the cache walk
+    // that captured the body's transforms. The worker used to read the player node live at build
+    // start, while MW was already moving the player for the next frame: the body's transforms (main
+    // walk, frame N) and the bake (worker, part N+1) disagreed by a frame of motion, so the welded
+    // correction left the 1st-person body visibly OFF the camera in PARK/OVERLAP — lagging in a
+    // flyby, ahead when walking (user 2026-11-19; FENCED cured it). Also the live read that crashed
+    // (playerRootXform on the worker, 2026-11-19). `frame` = the cache frame it belongs to.
+    struct PlayerBakeSnap { bool taken = false; bool valid = false; std::uint64_t frame = 0;
+                            double t[3] = {}; float m[9] = {}; };
+    PlayerBakeSnap                            g_playerSnap;
     unsigned                                  g_seamSkipRun = 0;       // consecutive no-payload seam skips
 
     // markSubtreePlayer stamps the body subtree every 3rd-person frame, so a stale stamp from an
@@ -5195,7 +5205,14 @@ namespace {
         // transforms that ride it come from the same instant.
         g_playerPatch.clear();
         g_buildCacheFrame = MGE::GeometryCache::currentFrame();
-        g_playerBakeValid = MGE::GeometryCache::playerRootXform(g_playerBake, g_playerBakeM);
+        if (g_playerSnap.taken && g_playerSnap.frame == g_buildCacheFrame) {
+            g_playerBakeValid = g_playerSnap.valid;   // main's copy, same instant as the body walk
+            std::memcpy(g_playerBake,  g_playerSnap.t, sizeof(g_playerBake));
+            std::memcpy(g_playerBakeM, g_playerSnap.m, sizeof(g_playerBakeM));
+        } else {
+            // serial / fenced builds run on main, so the live read is the same instant there
+            g_playerBakeValid = MGE::GeometryCache::playerRootXform(g_playerBake, g_playerBakeM);
+        }
 
         g_drawScratch.clear();
         g_drawScratch.reserve((foldKeys ? foldKeys->size() : keys.size()) * sizeof(IPC::DrawItemWire));
@@ -5560,10 +5577,10 @@ namespace {
             // and nothing updates its world transform again — while this loop keeps feeding the host
             // the last pose it had, so the sword hangs in the air where your hand was and you walk out
             // from under it. Only the eviction sweep retired it, up to 30 frames later.
-            // So let the frustum answer its own question: a bound sphere FULLY inside the view that
-            // the engine still declined to draw is not an off-screen caster, and only those pay the
-            // parent climb below. Steady state costs 6 dot products — near movers that miss the
-            // visible set genuinely are behind you, and their sphere fails INSIDE immediately.
+            // So let the frustum answer its own question: a bound sphere in view (fully OR partly)
+            // that the engine still declined to draw is not an off-screen caster, and only those pay
+            // the parent climb below. Steady state costs 6 dot products — near movers that miss the
+            // visible set genuinely are behind you, and their sphere tests OUTSIDE immediately.
             D3DXMATRIX viewProjNow;
             D3DXMatrixMultiply(&viewProjNow, &DistantLand::mwView, &DistantLand::mwProj);
             const ViewFrustum viewNow(&viewProjNow);
@@ -5624,11 +5641,16 @@ namespace {
                 const float dy = c.y - DistantLand::eyePos.y;
                 const float dz = c.z - DistantLand::eyePos.z;
                 if (dx * dx + dy * dy + dz * dz > r2) continue;
-                // In full view and still not drawn ⇒ ask the graph whether it is there at all.
+                // In view (even partly) and still not drawn ⇒ ask the graph whether it is there at
+                // all. PARTLY matters (2026-11-19, "sheathing shows a weapon part, lingers a few
+                // frames"): the 1st-person player's hidden body sits AT the camera, so a weapon MW
+                // just unparented from it always straddles the near plane — INTERSECTS, never INSIDE
+                // — and the INSIDE-only test let it re-emit at its frozen pose until the sweep. Same
+                // in 3rd person whenever the left-behind sword crosses a screen edge.
                 BoundingSphere bs;
                 bs.center = c;
                 bs.radius = rad;
-                if (viewNow.ContainsSphere(bs) == ViewFrustum::INSIDE
+                if (viewNow.ContainsSphere(bs) != ViewFrustum::OUTSIDE
                     && !MGE::GeometryCache::attachedNow(mkey)) {
                     ++ghostSkips;
                     continue;
@@ -10055,6 +10077,10 @@ namespace RenderProcess {
         // Capture swap point is the same in both modes: in mode 3 the fire (frame start, before
         // this) already shipped + cleared the previous consume-side captures, so the swap hands
         // the worker exactly one frame of main-thread captures — invariants unchanged.
+        // PLAYER BAKE SNAPSHOT, same reason and same instant as the poses above (see g_playerSnap).
+        g_playerSnap.taken = true;
+        g_playerSnap.frame = MGE::GeometryCache::currentFrame();
+        g_playerSnap.valid = MGE::GeometryCache::playerRootXform(g_playerSnap.t, g_playerSnap.m);
         swapCaptureBuffers();   // hand main's captured alpha to the consume side; fresh incoming for this frame
         g_earlyKicked = true;   // tells the dispatcher this frame is already dispatched
         g_produceWorker.ensure();

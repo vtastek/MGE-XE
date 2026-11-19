@@ -4036,6 +4036,14 @@ namespace MGE::GeometryCache {
     // alpha-test / texture) so we can confirm what the real walk would capture before
     // any host draw. No g_cache writes, no side effects. Gated + throttled by the caller.
     static NI::Node* findSkyRoot(void* dataHandler) {
+        // The weather controller's OWN pointer first (sgSkyRoot, MWSE offset 0x4C; enginecull uses it
+        // too). The name search below assumed skyRoot is a direct child of the World Scene Graph Root,
+        // and a mod may re-parent it: tauer's animated-dialogue wraps it in "skyAnimator" at the first
+        // dialogue and keeps the wrapper, so the sky walk found nothing from then on — no clouds, no
+        // sun (user 2026-11-18, "I can't see the sun ... clouds are also missing").
+        if (NI::Node* sky = MGE::WorldControllerView::sgSkyRoot()) {
+            if (sky->isInstanceOfType(NI::RTTIStaticPtr::NiNode)) { return sky; }
+        }
         NI::AVObject* n = MGE::DataHandlerView::worldObjectRoot(dataHandler);
         if (!n) return nullptr;
         while (n->parentNode) n = n->parentNode;          // climb to World Scene Graph Root
@@ -5391,11 +5399,33 @@ namespace MGE::GeometryCache {
         // g_offViewBodyKeys) are what route these shapes to the casters and the reflections only.
         g_offViewBodyKeys.clear();
         if (g_offViewBodyLive && RenderProcess::forgeOwnsFrame()) {
-            if (NI::Node* body = MWBridge::get()->getPlayer3rdPersonNode()) {
+            NI::Node* body = MWBridge::get()->getPlayer3rdPersonNode();
+            // The body's shape keys from the last walk that found the node. getPlayer3rdPersonNode()
+            // comes back NULL for 1-3 frames at a time (IsLoadScreen / reference lookups around cell
+            // loads, worst in flybys; probe 2026-11-19: same node pointer before and after). With no
+            // walk nothing was stamped, so the body's parts carried LAST frame's offViewFrame, every
+            // main-view gate let them through, and the 1st-person body appeared in the main view off
+            // the camera (no park correction either). On such a frame, re-stamp the cached parts
+            // instead: they are still cached (g_geomRefs pins each shape) and still the body.
+            static std::vector<uint32_t> s_lastBodyKeys;
+            if (body) {
                 MGE_ZoneScopedN("GeomCache:walkOffViewBody");
                 g_walkingOffViewBody = true;
                 walk(body, /*inCharacter*/true, /*bypassCull*/true);
                 g_walkingOffViewBody = false;
+                if (!g_offViewBodyKeys.empty()) s_lastBodyKeys = g_offViewBodyKeys;
+            } else {
+                for (const uint32_t key : s_lastBodyKeys) {
+                    auto it = g_cache.find(key);
+                    if (it == g_cache.end()) continue;
+                    it->second.offViewFrame = g_frame;
+                    g_offViewBodyKeys.push_back(key);
+                }
+                static uint32_t s_held = 0;
+                if (++s_held <= 5 || (s_held % 200u) == 0u) {
+                    LOG::logline("[fp2] body node missing at frame %llu: held %zu cached body parts off-view (#%u)",
+                                 (unsigned long long)g_frame, g_offViewBodyKeys.size(), s_held);
+                }
             }
         }
 
@@ -6926,21 +6956,30 @@ namespace MGE::GeometryCache {
         return stampPlayer(static_cast<NI::AVObject*>(avObject));
     }
 
-    bool playerRootOrigin(double out[3]) {
-        auto* node = MWBridge::get()->getPlayer3rdPersonNode();
-        if (!node) return false;
+    static void playerNodeOrigin(NI::Node* node, double out[3]) {
         if (ExactPos::on(ExactPos::kRigid)) {
             ExactPos::worldT(node, out);
-            return true;
+            return;
         }
         const NI::Point3& t = node->worldTransform.translation;
         out[0] = t.x; out[1] = t.y; out[2] = t.z;
+    }
+
+    bool playerRootOrigin(double out[3]) {
+        auto* node = MWBridge::get()->getPlayer3rdPersonNode();
+        if (!node) return false;
+        playerNodeOrigin(node, out);
         return true;
     }
 
     bool playerRootXform(double t[3], float m[9]) {
-        if (!playerRootOrigin(t)) return false;
+        // ONE read of the node. This runs on the produce worker while the main thread owns the
+        // scene graph: it used to call playerRootOrigin() (read #1, non-null) and then re-read the
+        // node (read #2) — a load / cell change / body swap between the two returned null and the
+        // scale read below faulted at [0x70] (crash 2026-11-19, buildOnlyBody -> buildFPFrame).
         auto* node = MWBridge::get()->getPlayer3rdPersonNode();
+        if (!node) return false;
+        playerNodeOrigin(node, t);
         // Same layout as buildD3DFromTransform's upper 3x3 (pos*M rows = s * R^T).
         const float s = node->worldTransform.scale;
         const auto& R = node->worldTransform.rotation;
