@@ -2626,6 +2626,47 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 }
 #endif   // PGI_SPLAT / PGI_BLAME
 
+#elif defined(PGI_SIDERES)
+// ─── ONE PROBE PER SIDE: THE SELECTION, once per HALF-RES texel (tasks/forge-gi-side-perf.md step 1) ────────────────────────
+// Texel h stands for full pixel 2h: its surface from the camera depth + the prepass normal, the selection (pgisidesel.h.fsl),
+// the record the colour frags evaluate (skyamb.h.fsl pgiSideFetch). capPos.xyz = the absolute eye, capTile.xy = the record's size.
+#define PGIS_CELL(i)           gPgiSideCellIn[(i)]
+#define PGIS_MAP(i)            gPgiGridMapIn[(i)]
+#define PGIS_PROBE(p)          gPgiVisProbesIn[(p)]
+#define PGIS_SH(cx, cy, plane) gPgiSHIn.Load(int4((int)(cx), (int)(cy), (int)(plane), 0))
+#include "pgisidesel.h.fsl"
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int2 h = int2(DispatchThreadID.xy);
+    const int2 hDims = int2(gPgiParams.capTile.xy);   // the record's size (the host's half of the depth)
+    if (h.x >= hDims.x || h.y >= hDims.y) { return; }
+    const float2 dimsD = float2(GetDimensions(gPgiCamDepth, NO_SAMPLER));
+    const int2 px = min(h * 2, int2(dimsD) - int2(1, 1));
+    uint4 r0 = uint4(0u, 0u, 0u, 0u), r1 = uint4(0u, 0u, 0u, 0u);
+    float4 m = f4(0.0f);
+    const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, px, 0).r;
+    const float4 nT = LoadTex2D(gPgiSceneNormal, NO_SAMPLER, px, 0);
+    if (dz > 0.0f && nT.a > 0.5f) {
+        const float2 ndc = float2(((float)px.x + 0.5f) / dimsD.x * 2.0f - 1.0f, 1.0f - ((float)px.y + 0.5f) / dimsD.y * 2.0f);
+        const float4 wv = mul(gPgiShadow.invViewProj, float4(ndc, dz, 1.0f));
+        const float3 Prel = wv.xyz / wv.w;                        // camera-relative
+        const float3 N = normalize(nT.xyz * 2.0f - 1.0f);
+        const float3 eye = gPgiParams.capPos.xyz;
+        float a = 0.0f;
+        if (pgiSideSelect(N, Prel + eye, eye, r0, r1, a)) {
+            const float D = length(Prel);
+            m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
+        }
+    }
+    Write2D(gPgiSideRes0Out, h, r0);
+    Write2D(gPgiSideRes1Out, h, r1);
+    Write2D(gPgiSideResMOut, h, m);
+    RETURN();
+}
+
 #elif defined(PGI_WALLDIST)
 // ─── THE WALL MAP's DIRECTIONAL DISTANCES (knob pgiWallClamp; user 2026-11-11 "fix the leaks") ──────────────────────────────────
 // Per wall cell: how many cells to the next occupied one along -x +x -y +y -z +z, 4 bits each (15 = none within 15), bit 24 = the

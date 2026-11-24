@@ -7111,7 +7111,8 @@ namespace {
     constexpr uint32_t kPgiEyeVisInst = kPgiDdgiInst + 3u;   // EYEVIS (knob pgiEyeVis): the cells of the volume the camera sees
     constexpr uint32_t kPgiFloodInst = kPgiEyeVisInst + 1u;  // THE FLOOD (knob pgiWallFlood): the rule's K / S and the camera's cell
     constexpr uint32_t kPgiFlowInst = kPgiFloodInst + 1u;    // THE FLOW FIELD (knob pgiFlow): the slab, the walk rule, the window
-    constexpr uint32_t kPgiSetN = kPgiFlowInst + 1u;
+    constexpr uint32_t kPgiSideResInst = kPgiFlowInst + 1u;  // ONE PROBE PER SIDE's selection: the absolute eye (capPos)
+    constexpr uint32_t kPgiSetN = kPgiSideResInst + 1u;
     constexpr uint64_t kPgiVoxStatsLane = 128;  // pgiddgi.h.fsl PGI_VOXS_N uints, padded
     // pgiddgi.h.fsl PGI_DDGI_X / Y / Z / N / COLS: the probe window and its atlases (a tile per storage index).
     constexpr uint32_t kPgiDdgiX = 32, kPgiDdgiY = 32, kPgiDdgiZ = 16, kPgiDdgiN = kPgiDdgiX * kPgiDdgiY * kPgiDdgiZ;
@@ -7427,6 +7428,7 @@ namespace {
     // THREAD's probe reach (pgiThreadCut step 6), one per side of a wall at each GI voxel corner, and a point reads only the
     // probes on its side in walking reach (skyamb.h.fsl pgiGridLookup, gPgiSideCell). The grid spacing is the wall map's voxel.
     float g_pgiSide       = 0.0f;
+    float g_pgiSideRes    = 1.0f;   // knob pgiSideRes: 1 = per-side selection in its half-res compute pass (the only path since 2026-11-25)
     float g_pgiReachSeed  = 1.0f;   // knob pgiReachSeed: a side's reach measured from its probe (1) or the corner (0, old)
     float g_pgiReachK     = 1.2f;   // knob pgiReachK: ...its walk <= K x the straight line + pgiReachAdd cells (1.5 + 1 let the U-hall
     float g_pgiReachAdd   = 0.5f;   //   pillar's floor reach a probe round its corner; a flat wall's walk is ~straight)
@@ -7601,6 +7603,12 @@ namespace {
         DescriptorSet* set = nullptr;         // PgiSrtData PerBatch, kPgiSetN instances (one per cbv)
         Shader*        sPlace = nullptr; Shader* sGather = nullptr; Shader* sRelight = nullptr;
         Pipeline*      pPlace = nullptr; Pipeline* pGather = nullptr; Pipeline* pRelight = nullptr;
+        // ONE PROBE PER SIDE's SELECTION pass (pgisideres.comp, tasks/forge-gi-side-perf.md): its half-res record (two
+        // RGBA32_UINT + one RGBA16F, rest SHADER_RESOURCE), how many times it ran (the lane waits for the first) and whether it ran
+        // this frame. Optional: a failure leaves pgiSide on the volume.
+        Pipeline*      pSideRes = nullptr; Shader* sSideRes = nullptr;
+        Texture*       sideRes0 = nullptr; Texture* sideRes1 = nullptr; Texture* sideResM = nullptr;
+        uint32_t       sideResN = 0, sideResW = 0, sideResH = 0;
         bool           ready = false, failed = false, active = false, shInSR = false, cleared = false;
         bool           gbufInSR = false;      // the G-buffer is readable for "what the probe sees" (pgiDebug 4)
         // PEEK (pgiDebug 8, user 2026-10-12: "preview the probes in higher resolution, so I can see what
@@ -28235,6 +28243,7 @@ namespace {
             { "pgiVisFull",          &g_pgiVisFull          },
             { "pgiVisDebug",         &g_pgiVisDebug         },
             { "pgiReachSeed",        &g_pgiReachSeed        },
+            { "pgiSideRes",          &g_pgiSideRes          },
             { "pgiReachK",           &g_pgiReachK           },
             { "pgiReachAdd",         &g_pgiReachAdd         },
             { "pgiGrid",             &g_pgiGrid             },
@@ -69368,6 +69377,12 @@ void destroyHostWindow(Renderer* R);
         // terrain is drawable, so revoking it in one place covers the prepass, the colour pass, the sun
         // caster and the mirror at once, and the next pass to draw terrain can't forget its own gate.
         (T.terr ? *T.terr : T.primary ? g_terrainMain : g_terrainRefl).cells = 0;
+        // ...and the camera's heartbeat counters (`terrain=` in the gpu split): reset only inside the cull, so an interior
+        // kept printing the last exterior frame's cells and tris though nothing was drawn (2026-11-24, read as "terrain indoors").
+        if (T.primary && !T.terr) {
+            g_lastTerrainCells = 0; g_lastTerrainTris = 0; g_lastTerrainPatchCulled = 0;
+            std::memset(g_lastTerrainLodHist, 0, sizeof(g_lastTerrainLodHist));
+        }
         // ...and, for the same reason, the reflect cull's PUBLISHED rule (H0 reads it, and so does
         // the fidelity heartbeat line). This function has three early returns below; clearing here
         // means a frame that took one of them reports "no reflect cull ran" rather than last frame's.
@@ -74098,6 +74113,10 @@ namespace ForgeRender {
         g_pgi.voxFailed = false;
         g_pgi.ddgiFailed = false;
         if (g_pgi.set) { removeDescriptorSet(R, g_pgi.set); g_pgi.set = nullptr; }
+        if (g_pgi.pSideRes) { removePipeline(R, g_pgi.pSideRes); g_pgi.pSideRes = nullptr; }
+        if (g_pgi.sSideRes) { removeShader(R, g_pgi.sSideRes); g_pgi.sSideRes = nullptr; }
+        for (Texture** t : { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideResM }) { if (*t) { removeResource(*t); *t = nullptr; } }
+        g_pgi.sideResN = 0;
         Pipeline** pp[11] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList };
         Shader**   ss[11] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
@@ -74177,6 +74196,33 @@ namespace ForgeRender {
             pd.mComputeDesc.pShaderProgram = *ss[i];
             addPipeline(R, &pd, pp[i]);
             if (!*pp[i]) { return fail("addPipeline"); }
+        }
+        // ONE PROBE PER SIDE's selection pass + its half-res record (non-fatal: without it pgiSide stays on the volume).
+        if (g_live.pLinearDepth && g_live.pSceneNormal1x) {
+            ShaderLoadDesc sd = {}; sd.mComp.pFileName = "pgisideres.comp";
+            addShader(R, &sd, &g_pgi.sSideRes);
+            if (g_pgi.sSideRes) {
+                PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                pd.mComputeDesc.pShaderProgram = g_pgi.sSideRes;
+                addPipeline(R, &pd, &g_pgi.pSideRes);
+            }
+            g_pgi.sideResW = ((uint32_t)g_live.pLinearDepth->mWidth + 1u) / 2u;
+            g_pgi.sideResH = ((uint32_t)g_live.pLinearDepth->mHeight + 1u) / 2u;
+            TextureDesc td = {};
+            td.mWidth = g_pgi.sideResW; td.mHeight = g_pgi.sideResH; td.mDepth = 1; td.mArraySize = 1;
+            td.mMipLevels = 1; td.mSampleCount = SAMPLE_COUNT_1;
+            td.mFormat = TinyImageFormat_R32G32B32A32_UINT;
+            td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+            td.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+            td.pName = "pgiSideRes0";
+            TextureLoadDesc tl = {}; tl.ppTexture = &g_pgi.sideRes0; tl.pDesc = &td;
+            addResource(&tl, nullptr);
+            td.pName = "pgiSideRes1"; tl.ppTexture = &g_pgi.sideRes1;
+            addResource(&tl, nullptr);
+            td.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT; td.pName = "pgiSideResM"; tl.ppTexture = &g_pgi.sideResM;
+            addResource(&tl, nullptr);
+            LOG::logline(">> [pgi] side selection pass: %s, record %ux%u", (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM)
+                         ? "ready" : "FAILED (pgiSide stays on the volume)", g_pgi.sideResW, g_pgi.sideResH);
         }
         {
             TextureDesc td = {};
@@ -74534,6 +74580,33 @@ namespace ForgeRender {
             ld[3].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiLayDIn);  ld[3].ppTextures = &g_pgi.nearLayD; ld[3].mUAVMipSlice = in;
             for (DescriptorData& x : ld) { x.mCount = 1; }
             updateDescriptorSet(R, i, g_pgi.set, 4, ld);
+        }
+        // ONE PROBE PER SIDE's selection pass: its inputs (the frame's own side words, grid map, probes, SH; the prepass normal) and
+        // its record, in every instance (only kPgiSideResInst dispatches it); the record to the three receiver sets.
+        if (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM && g_pgi.sideCell && g_live.pSceneNormal1x) {
+            for (uint32_t i = 0; i < kPgiSetN; ++i) {
+                DescriptorData sd[8] = {};
+                sd[0].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideCellIn);  sd[0].ppBuffers  = &g_pgi.sideCell;
+                sd[1].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGridMapIn);   sd[1].ppBuffers  = &g_pgi.gridMap;
+                sd[2].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiVisProbesIn); sd[2].ppBuffers  = &g_pgi.probes;
+                sd[3].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSHIn);        sd[3].ppTextures = &g_pgi.sh;
+                sd[4].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSceneNormal); sd[4].ppTextures = &g_live.pSceneNormal1x;
+                sd[5].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes0Out); sd[5].ppTextures = &g_pgi.sideRes0;
+                sd[6].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes1Out); sd[6].ppTextures = &g_pgi.sideRes1;
+                sd[7].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideResMOut); sd[7].ppTextures = &g_pgi.sideResM;
+                for (DescriptorData& x : sd) { x.mCount = 1; }
+                updateDescriptorSet(R, i, g_pgi.set, 8, sd);
+            }
+            Texture** rec[3] = { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideResM };
+            const uint32_t idx[3] = { SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes0), SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes1),
+                                      SRT_RES_IDX(SrtData, PerFrame, gPgiSideResM) };
+            for (int k = 0; k < 3; ++k) {
+                DescriptorData rd = {};
+                rd.mIndex = idx[k]; rd.mCount = 1; rd.ppTextures = rec[k];
+                if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &rd); }
+                if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &rd); }
+                if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &rd); }
+            }
         }
         // The receivers: every set whose lit frags take skyAmbFactor (the GI field's three).
         DescriptorData pf = {};
@@ -77411,6 +77484,14 @@ namespace ForgeRender {
         }
     }
 
+    // ONE PROBE PER SIDE's selection pass can run: its pipeline + record exist at the depth's half size, the cut is live and this
+    // frame's grid map stands (pgiPublish's sideRecv), and the knob.
+    bool pgiSideResWanted() {
+        return g_pgiSideRes > 0.5f && g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM && g_live.pSceneNormal1x
+            && g_live.pLinearDepth && g_pgi.sideResW == ((uint32_t)g_live.pLinearDepth->mWidth + 1u) / 2u
+            && g_pgi.sideResH == ((uint32_t)g_live.pLinearDepth->mHeight + 1u) / 2u
+            && g_pgi.gridS > 0.0f && pgiSideOn() && g_pgi.sideLive;
+    }
     void pgiFrameRecord(const float* fcbvR) {
         if (!g_pgi.ready || !g_pgi.active) { return; }
         pgiSteadyLights(fcbvR);
@@ -78229,6 +78310,28 @@ namespace ForgeRender {
         pgiWallEyeFlood();
         pgiVoxFrameRecord(fcbvR);   // the voxel cache (knob pgiDdgi): clear, hole measure, stats, readable for its view
         if (!pgiVoxWanted()) { pgiEyeVisRecord(fcbvR); }   // the link gate's masks without the cache (pgiEyeVis off)
+        // ONE PROBE PER SIDE's SELECTION, once per half-res texel (tasks/forge-gi-side-perf.md step 1): after the grid map and this
+        // frame's relight, with the SH readable, before the colour pass reads the record (skyamb.h.fsl pgiSideFetch).
+        if (pgiSideResWanted() && g_pgi.shInSR) {
+            PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiSideResInst]);
+            std::memset(P, 0, sizeof(PgiParams));
+            P->capPos = float4(fcbvR[56], fcbvR[57], fcbvR[58], 0.0f);   // the frame's lodEye: the frags' camera-relative origin
+            P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, 0.0f, 0.0f);
+            TextureBarrier rb[3] = {};
+            Texture* rt[3] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideResM };
+            for (int k = 0; k < 3; ++k) {
+                rb[k].pTexture = rt[k]; rb[k].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb[k].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            }
+            cmdResourceBarrier(cmd, 0, nullptr, 3, rb, 0, nullptr);
+            cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI side selection");
+            cmdBindPipeline(cmd, g_pgi.pSideRes);
+            cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
+            cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
+            cmdEndDebugMarker(cmd);
+            for (int k = 0; k < 3; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
+            cmdResourceBarrier(cmd, 0, nullptr, 3, rb, 0, nullptr);
+            ++g_pgi.sideResN;
+        }
         gpuPhaseEndG(kGpuPhasePgi);
         pgiGbufState(((int)g_pgiDebug & (4 | 64)) != 0);
         pgiPeekState(((int)g_pgiDebug & 8) != 0);
@@ -78648,7 +78751,9 @@ namespace ForgeRender {
         // ONE PROBE PER SIDE (skyamb.h.fsl pgiGridLookup): the map was written over the cut's window this frame
         mp[kDdgiRecvFloat + 9] = sideRecv ? 1.0f : 0.0f;
         g_pgiSideLane[0] = mp[kPgiVisFloat + 12]; g_pgiSideLane[1] = mp[kDdgiRecvFloat + 9]; g_pgiSideLane[2] = visOn ? 1.0f : 0.0f;
-        mp[kDdgiRecvFloat + 10] = mp[kDdgiRecvFloat + 11] = 0.0f;
+        // ...from the selection pass's record (ddgiR2.z): once it has run (a record never written is not read).
+        mp[kDdgiRecvFloat + 10] = (sideRecv && pgiSideResWanted() && g_pgi.sideResN > 0u) ? 1.0f : 0.0f;
+        mp[kDdgiRecvFloat + 11] = 0.0f;
         // pgiCapEye (shadowparams.h.fsl): this frame's capture probe, camera-relative, and whether its PBR
         // surfaces reflect the world cube (knob pgiCapRefl). Its own lane: eyePos stays the camera's,
         // because terrain picks its morph / displacement LOD from it and a capture must keep the camera's.

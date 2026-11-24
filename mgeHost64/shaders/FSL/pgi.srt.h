@@ -192,5 +192,17 @@ BEGIN_SRT(PgiSrtData)
         // THE FLOW FIELD (knob pgiFlow; pgi.comp.fsl PGI_FLOW writes it, opaque.srt.h gPgiFlowV reads it): the volume's 9 planes
         // at the wall map's cells, plane k of cell z at layer 64 k + z, each cell the blend of the voxel centres it can WALK to.
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiFlowOut)
+        // ONE PROBE PER SIDE's SELECTION pass (pgi.comp.fsl PGI_SIDERES, tasks/forge-gi-side-perf.md): its inputs, the frame's
+        // own buffers (opaque.srt.h gPgiSideCell / gPgiGridMap / gPgiVisProbes, gPgiSH) and the prepass normal, and its half-res
+        // record: two RGBA32_UINT of 4 (slot + 1 | f16 weight) pairs and one RGBA16F (alpha, distance to the eye, normal xy;
+        // the distance's sign = the normal's z sign). opaque.srt.h gPgiSideRes0 / 1 / M read it.
+        DECL_BUFFER   (PerBatch, Buffer(uint),         gPgiSideCellIn)
+        DECL_BUFFER   (PerBatch, Buffer(uint),         gPgiGridMapIn)
+        DECL_BUFFER   (PerBatch, Buffer(float4),       gPgiVisProbesIn)
+        DECL_TEXTURE  (PerBatch, Tex2DArray(float4),   gPgiSHIn)
+        DECL_TEXTURE  (PerBatch, Tex2D(float4),        gPgiSceneNormal)   // pSceneNormal1x: rgb = n x 0.5 + 0.5, a = 1 where written
+        DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes0Out)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes1Out)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiSideResMOut)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

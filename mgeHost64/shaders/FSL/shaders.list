@@ -1321,6 +1321,12 @@
 #include "pgi.comp.fsl"
 #end
 
+// ONE PROBE PER SIDE's selection, half res (tasks/forge-gi-side-perf.md step 1): the record the colour frags evaluate.
+#comp pgisideres.comp
+#define PGI_SIDERES 1
+#include "pgi.comp.fsl"
+#end
+
 // ...and BALLS (tasks/forge-gi.md "probes placed by shooting balls"): sun + camera first hits.
 #comp pgiballs.comp
 #define PGI_BALLS 1

@@ -1,0 +1,159 @@
+// mgeHost64 — ONE PROBE PER SIDE: the SELECTION (tasks/forge-gi-side-perf.md step 1, 2026-11-25).
+//
+// Which probes light a surface point and with what weight: the soft reach gate from the 8 wall cells round the point, the
+// HOME cell stepped toward the eye with its compatibility filter, the per-corner side vote, validity. It was the whole cost
+// of skyamb.h.fsl's in-colour pgiSideLookup (~6 ms at 2560x1600, run once per DIRECTION: diffuse + the specular lookups),
+// while the SH fetch + evaluation was 0.2 ms. It now runs once per half-res texel in a compute pass (pgi.comp.fsl
+// PGI_SIDERES); the colour frags read the record and do only the evaluation (skyamb.h.fsl pgiSideFetch).
+//
+// The includer defines the resource access:
+//   PGIS_CELL(i)            uint   gPgiSideCell[i]            (the cut's side words)
+//   PGIS_MAP(i)             uint   gPgiGridMap[i]             (node + side -> probe slot + 1)
+//   PGIS_PROBE(p)           float4 gPgiVisProbes[p]           (abs position, w = state)
+//   PGIS_SH(cx, cy, plane)  float4 the probe SH atlas texel   (plane layer*7+6 .w = rejected, 14+layer .y = validity)
+// and gShadowParams (pgiGrid0, pgiVis0, pgiParams0).
+//
+// Output: up to 8 (slot + 1, weight) pairs, the weights already divided by the validity-weighted sum (so E = sum w x SH),
+// packed slot (16 bits) | f16 weight (16 bits); alpha = the validity-weighted share the probes take (the rest is the volume).
+// Returns false where no probe answers (alpha 0).
+#pragma once
+
+bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uint4) r1, out(float) alpha)
+{
+    r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); alpha = 0.0f;
+    const float3 n = normalize(N);
+    const float4 G0 = gShadowParams.pgiGrid0;
+    const float S = G0.x;
+    if (S <= 0.0f) { return false; }
+    // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).
+    const float3 Q = worldAbs + n * max(gShadowParams.pgiVis0.y, 0.125f * S);
+    const float3 g = Q / S - G0.yzw;
+    const float3 base = floor(g);
+    const float3 dims = float3((float)PGI_GRID_X, (float)PGI_GRID_Y, (float)PGI_GRID_Z);
+    if (any(base < f3(0.0f)) || any(base >= dims - 1.0f)) { return false; }
+    // SOFT REACH: the 8 wall cells round the point (cell-centre trilinear); a surface sits in its own solid cell (the voxeliser
+    // is conservative), so when none of the 8 is open, step out along N a cell at a time, up to 3. Solid cells (word 0) do not
+    // vote; 0x80000000 = open but outside the building (votes for nothing).
+    uint W[8]; float wc[8];
+    int3 cb = int3(0, 0, 0);
+    float wOpen = 0.0f;
+    for (uint k = 0u; k < 4u && wOpen <= 0.0f; ++k) {
+        const float3 h = (g + n * (0.25f * (float)k)) * (float)PGI_SIDE_RATIO - 0.5f;
+        cb = int3(floor(h));
+        const float3 f = h - floor(h);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+            const int3 sc = cb + oj;
+            uint w = 0u;
+            if (all(sc >= int3(0, 0, 0)) && sc.x < (int)PGI_SIDE_X && sc.y < (int)PGI_SIDE_X && sc.z < (int)PGI_SIDE_Z) {
+                w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            }
+            const float3 t3 = lerp(f3(1.0f) - f, f, float3(oj));
+            W[j] = w;
+            wc[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
+            wOpen += wc[j];
+        }
+    }
+    if (wOpen <= 0.0f) { return false; }   // solid all the way, outside, or no probe in reach: the volume's
+    // HOME: the open cell this surface is seen from (2026-11-23, the fort's wall-base strip): step from the surface toward the
+    // eye, half a cell at a time, to the first open inside cell. See skyamb.h.fsl's history of pgiSideLookup.
+    uint homeW = 0u;
+    int3 hc = int3(0, 0, 0);
+    {
+        const float3 toEye = normalize(eye - worldAbs);
+        const float3 g0 = worldAbs / S - G0.yzw;
+        for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
+            const int3 sc = int3(floor((g0 + toEye * (0.125f * (float)k)) * (float)PGI_SIDE_RATIO));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { homeW = w; hc = sc; }
+        }
+    }
+    // Which of the 8 cells may vote: those that AGREE with home (same side, both in reach) on a corner they share.
+    if (homeW != 0u) {
+        const int3 vh = hc >> 2;
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            if (wc[j] <= 0.0f) { continue; }
+            const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) >> 2;
+            bool hasShared = false, agreeH = false;
+            UNROLL for (uint o = 0u; o < 8u; ++o) {
+                const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
+                if (any(dh < int3(0, 0, 0)) || any(dh > int3(1, 1, 1))) { continue; }
+                hasShared = true;
+                const uint bj = (W[j] >> (3u * o)) & 7u;
+                const uint bh = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
+                agreeH = agreeH || ((bj & 4u) != 0u && (bh & 4u) != 0u && (bj & 3u) == (bh & 3u));
+            }
+            if (hasShared && !agreeH) { wc[j] = 0.0f; }
+        }
+    }
+    const float3 al = g - base;
+    const int3 b = int3(base);
+    const uint uG = (uint)gShadowParams.pgiParams0.w;
+    float wgtK[8]; uint slotK[8];
+    float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
+    UNROLL for (uint i = 0u; i < 8u; ++i) {
+        wgtK[i] = 0.0f; slotK[i] = 0u;
+        const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        const int3 c = b + o;
+        // This corner's gate: of the cells round the point that know this node, the share that reach it, on the side most of
+        // them reach; home adds a quarter cell's vote (and its side, when it reaches the node).
+        float known = 0.0f;
+        float4 agree = f4(0.0f);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            if (wc[j] <= 0.0f) { continue; }
+            const int3 sc = cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+            const int3 d = c - (sc >> 2);
+            if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
+            const uint bits = (W[j] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
+            known += wc[j];
+            if ((bits & 4u) != 0u) {
+                const uint s = bits & 3u;
+                agree += float4(s == 0u ? wc[j] : 0.0f, s == 1u ? wc[j] : 0.0f, s == 2u ? wc[j] : 0.0f, s == 3u ? wc[j] : 0.0f);
+            }
+        }
+        float aMax = max(max(agree.x, agree.y), max(agree.z, agree.w));
+        uint side = (aMax == agree.x) ? 0u : (aMax == agree.y) ? 1u : (aMax == agree.z) ? 2u : 3u;
+        const int3 dh = c - (hc >> 2);
+        if (homeW != 0u && all(dh >= int3(0, 0, 0)) && all(dh <= int3(1, 1, 1))) {
+            const uint hb = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
+            if ((hb & 4u) != 0u) {
+                side = hb & 3u;
+                aMax = dot(agree, float4(side == 0u ? 1.0f : 0.0f, side == 1u ? 1.0f : 0.0f, side == 2u ? 1.0f : 0.0f,
+                                         side == 3u ? 1.0f : 0.0f)) + 0.25f;
+            }
+            known += 0.25f;
+        }
+        const float gate = (known > 0.0f) ? aMax / known : 0.0f;
+        if (gate <= 0.0f) { continue; }                              // round a wall, or no probe at that corner
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
+        const float tri = t3.x * t3.y * t3.z * gate;
+        triIn += tri;
+        // No slot (yet, or the pool is full and it is far): its share goes to the volume, as a capturing probe's does.
+        const uint e = PGIS_MAP((uint)c.x + PGI_GRID_X * ((uint)c.y + PGI_GRID_Y * (uint)c.z) + side * (PGI_GRID_X * PGI_GRID_Y * PGI_GRID_Z));
+        if (e == 0u) { continue; }
+        const uint p = e - 1u;
+        const float4 pr = PGIS_PROBE(p);
+        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }               // still capturing
+        const uint layer = p / (uG * uG), slot = p % (uG * uG), cx = slot % uG, cy = slot / uG;
+        if (PGIS_SH(cx, cy, layer * 7u + 6u).w > 0.5f) { continue; } // inside geometry (classified off)
+        const float vy = PGIS_SH(cx, cy, 14u + layer).y;
+        const float bf = 0.5f + 0.5f * dot(normalize(pr.xyz - worldAbs), n);
+        const float wgt = (bf * bf + 0.2f) * tri;
+        wgtK[i] = wgt; slotK[i] = e;
+        sumW += wgt * vy;
+        triValid += tri * saturate(vy);
+    }
+    if (sumW < 1.0e-9f || triIn < 1.0e-6f) { return false; }
+    const float inv = 1.0f / sumW;
+    uint pk[8];
+    UNROLL for (uint i = 0u; i < 8u; ++i) {
+        pk[i] = (slotK[i] != 0u) ? ((slotK[i] & 0xFFFFu) | (f32tof16(wgtK[i] * inv) << 16u)) : 0u;
+    }
+    r0 = uint4(pk[0], pk[1], pk[2], pk[3]);
+    r1 = uint4(pk[4], pk[5], pk[6], pk[7]);
+    // The share the probes take: their VALIDITY-weighted share (2026-11-24, Vivec's view-dependent wall rectangles).
+    alpha = saturate(triValid / triIn);
+    return alpha > 0.0f;
+}
