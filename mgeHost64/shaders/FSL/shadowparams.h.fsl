@@ -1172,7 +1172,8 @@ STRUCT(ShadowMaskParams)
     // layers). Appended last.
     DATA(float4,   ddgiR0,           None);
     DATA(float4,   ddgiR1,           None);
-    // ...ddgiR2 x = 1: the SPECULAR lookups take the probes too (knob pgiDdgiSpec; 0 = diffuse only), yzw reserved.
+    // ...ddgiR2 x = 1: the SPECULAR lookups take the probes too (knob pgiDdgiSpec; 0 = diffuse only); y = 1: ONE PROBE PER
+    // SIDE (knob pgiSide; skyamb.h.fsl pgiGridLookup reads gPgiSideCell, the grid window = the cut's); zw reserved.
     DATA(float4,   ddgiR2,           None);
     // SHADOW ORIGIN GAP (knob shadowOriginGap; shadowmask.comp.fsl SHADOW_ORIGIN): x = the slots whose nearest static caster
     // is wanted this frame (bits, as a float of a 24-bit-safe count: slots 0-23 in x, 24-31 in y). zw reserved. Appended last.

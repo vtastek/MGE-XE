@@ -5,6 +5,11 @@
 //
 // Scaled by 1 / E (axis.y): the same on screen at any exposure. A whole screen of plain colour would only be metered
 // down to the room's dim target.
+//
+// MODE 1, THE THREAD (axis.z, knob pgiThreadView; gPgiThread): a surface takes the colour of the REGION of the open cell in front
+// of it (one colour per room / hall / corridor), banded every 8 cells of walk distance from the eye's cell (grey where no walk
+// reaches); the thread is drawn where the ray crosses it in the air: yellow = the line, white = a region's centre, magenta = a
+// neck between two regions.
 #include "pgiwall.srt.h"
 
 STRUCT(VSOutput)
@@ -43,21 +48,59 @@ float4 PS_MAIN( VSOutput In )
     float3 tm = (float3(c) + max(float3(s), f3(0.0f)) - ro) * inv;
     uint axis = 2u;
     float tHit = tEnter;
+    const bool thread = gPgiWallParams.axis.z > 0.5f;
+    uint prevT = 0xFFFFu | (8191u << 19u);   // the last open cell's thread word
+    float3 acc = f3(0.0f);                   // the thread crossed in the air, front to back
+    float  aAcc = 0.0f;
+    bool   seenOpen = !thread;   // the thread view starts at the first open cell: an eye in a stair's or a ceiling's cell saw only that
     LOOP for (uint i = 0u; i < 512u; ++i)
     {
         if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= PGI_WALL_X || c.y >= PGI_WALL_X || c.z >= PGI_WALL_Z) { break; }
-        const uint v = LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
-        if (v != 0u)
+        // The thread view marches the CUT (solid = region 0xFFFF), at the window it was cut from: the live map may have moved since.
+        const uint ci = (uint)c.x + (uint)PGI_WALL_X * ((uint)c.y + (uint)PGI_WALL_X * (uint)c.z);
+        const uint tw = thread ? gPgiThread[ci] : 0u;
+        const uint v = thread ? (((tw & 0xFFFFu) == 0xFFFFu) ? 1u : 0u) : LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
+        seenOpen = seenOpen || v == 0u;
+        if (v != 0u && seenOpen)
         {
-            const float3 base = ((v & 3u) == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
             const float  face = (axis == 2u) ? 1.0f : (axis == 1u) ? 0.72f : 0.5f;
             const float  chk  = (((c.x + c.y + c.z) & 1) != 0) ? 1.0f : 0.8f;
             const float  dist = tHit * cell;
-            RETURN(float4(base * face * chk * (0.25f + 0.75f / (1.0f + dist / 1500.0f)) * lg, 1.0f));
+            const float  fog  = 0.25f + 0.75f / (1.0f + dist / 1500.0f);
+            if (thread)
+            {
+                const uint reg = prevT & 0xFFFFu;
+                const uint wd  = prevT >> 19u;
+                float3 col = (reg == 0xFFFEu) ? float3(0.12f, 0.1f, 0.1f) : f3(0.3f);   // 0xFFFE = outside the building
+                if (reg < 0xFFFEu)
+                {
+                    const uint h = (reg + 1u) * 2654435761u;
+                    col = 0.25f + 0.75f * float3((float)((h >> 8u) & 255u), (float)((h >> 16u) & 255u), (float)((h >> 24u) & 255u)) / 255.0f;
+                }
+                if (wd >= 8191u) { col = lerp(col, f3(dot(col, f3(0.333f))), 0.8f) * 0.5f; }
+                else if (frac((float)wd / 8.0f) < 0.13f) { col *= 0.45f; }   // a band every 8 cells walked
+                const float3 surf = col * face * (0.85f + 0.15f * chk) * fog;
+                RETURN(float4((acc + (1.0f - aAcc) * surf) * lg, 1.0f));
+            }
+            const float3 base = ((v & 3u) == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
+            RETURN(float4(base * face * chk * fog * lg, 1.0f));
+        }
+        if (thread && v == 0u)
+        {
+            const uint t = tw;
+            prevT = t;
+            if ((t & (7u << 16u)) != 0u && aAcc < 0.95f)
+            {
+                const float3 tc = ((t & (1u << 17u)) != 0u) ? float3(1.0f, 1.0f, 1.0f)
+                                : ((t & (1u << 18u)) != 0u) ? float3(1.0f, 0.2f, 0.9f) : float3(1.0f, 0.85f, 0.2f);
+                const float a = 0.55f;
+                acc += (1.0f - aAcc) * a * tc;
+                aAcc += (1.0f - aAcc) * a;
+            }
         }
         if (tm.x < tm.y && tm.x < tm.z)   { tHit = tm.x; c.x += s.x; tm.x += dt.x; axis = 0u; }
         else if (tm.y < tm.z)             { tHit = tm.y; c.y += s.y; tm.y += dt.y; axis = 1u; }
         else                              { tHit = tm.z; c.z += s.z; tm.z += dt.z; axis = 2u; }
     }
-    RETURN(float4(miss * lg, 1.0f));
+    RETURN(float4((acc + (1.0f - aAcc) * miss) * lg, 1.0f));
 }

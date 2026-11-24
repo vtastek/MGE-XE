@@ -793,6 +793,10 @@ BEGIN_SRT_NO_AB(SrtData)
         // THE PROBE GRID's node -> slot + 1 map (knob pgiGrid; pgivis.h.fsl). Read only when gShadowParams.pgiGrid0.x > 0.
         // Appended last.
         DECL_BUFFER(PerFrame, Buffer(uint), gPgiGridMap)
+        // ONE PROBE PER SIDE (knob pgiSide; pgivis.h.fsl PGI_SIDE_*): per wall-map cell of the cut's window, 3 bits per corner of
+        // its GI voxel (o = ox + 2 oy + 4 oz at bits 3o): bits 0-1 the side of that corner whose probe the cell takes, bit 2 = the
+        // walk to it is in reach (<= 1.5 x straight + 1 cell). Read only when gShadowParams.ddgiR2.y > 0.
+        DECL_BUFFER(PerFrame, Buffer(uint), gPgiSideCell)
         // THE INTERIOR DDGI PROBES (knob pgiDdgiRecv; pgiddgilook.h.fsl, skyamb.h.fsl pgiDdgiReceive): the probe buffer and
         // the irradiance / distance atlases, the trace's own. Read only when gShadowParams.ddgiR0.w > 0. Bound by
         // pgiDdgiEnsure (main, mirror geo, FP). Appended last.

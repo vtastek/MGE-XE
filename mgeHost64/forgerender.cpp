@@ -7244,6 +7244,14 @@ namespace {
     float g_pgiFlowView   = 0.0f;     // knob pgiFlowView: 1 = paint the field's weight at the lookup
     float g_pgiFlowEsc    = 3.0f;     // knob pgiFlowEsc: 1 = the lookup steps further out only through SOLID cells; an open cell answers; 2 = and those steps go out + up; 3 = and through EMPTY open cells too (priority < 0.05: the void under a floor, darkblotch's chest bottom) (0 = as before)
     float g_pgiFlowScale  = 0.0f;     // knob pgiFlowScale: the field's light planes are stored x this (0 or 1 = as before). fp16 flushed a dim room's premultiplied light to subnormals
+    // THE THREAD (user 2026-11-23: "a tunnel shape represented by a single thread line, like a path finding node thread ... every
+    // probe belongs the volume"): the wall map's open space cut into regions (rooms, halls, corridors) by a watershed of the distance
+    // to the walls, regions merged where the neck between them is not much narrower than the smaller one; the thread = the ridge
+    // lines from each neck up to the region centres. Debug view only so far (pgiwallview.frag mode 1). pgiThreadStep.
+    float g_pgiThreadDump = 0.0f;     // knob pgiThreadDump: 1 = write hdrdump\thread_<build>.bin without the view (harness walk routes)
+    float g_pgiThreadView = 0.0f;     // knob pgiThreadView: 1 = draw the regions + thread over the screen (the wall map's view, mode 1)
+    float g_pgiThreadTau  = 1.5f;     // knob pgiThreadTau: two regions merge when the smaller's centre stands less than this (cells) above the neck
+    float g_pgiThreadRho  = 0.75f;    // knob pgiThreadRho: ...or when the neck is at least this fraction of the smaller centre's distance to the walls
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
     float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
     float g_pgiWallMinR   = 64.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
@@ -7415,6 +7423,14 @@ namespace {
     float g_pgiGridS      = 128.0f; // knob pgiGridS: node spacing (u)
     float g_pgiGridMove   = 0.45f;  // knob pgiGridMove: relocation (nudge, clearance) stays within this share of S of its node, per axis (DDGI)
     float g_pgiGridBack   = 0.25f;  // knob pgiGridBack: a ball asks for a node behind its own surface down to this share of S
+    // ONE PROBE PER SIDE (knob pgiSide; needs pgiGrid + pgiVis; user 2026-11-23 "option 1"): the grid's probes come from THE
+    // THREAD's probe reach (pgiThreadCut step 6), one per side of a wall at each GI voxel corner, and a point reads only the
+    // probes on its side in walking reach (skyamb.h.fsl pgiGridLookup, gPgiSideCell). The grid spacing is the wall map's voxel.
+    float g_pgiSide       = 0.0f;
+    float g_pgiReachSeed  = 1.0f;   // knob pgiReachSeed: a side's reach measured from its probe (1) or the corner (0, old)
+    float g_pgiReachK     = 1.2f;   // knob pgiReachK: ...its walk <= K x the straight line + pgiReachAdd cells (1.5 + 1 let the U-hall
+    float g_pgiReachAdd   = 0.5f;   //   pillar's floor reach a probe round its corner; a flat wall's walk is ~straight)
+    float g_pgiSideLane[3] = {};    // the receivers' last lanes (pgiGrid0.x, ddgiR2.y, the vis lookup on), for the heartbeat
     float g_pgiVisLobe    = 0.0f;   // knob pgiVisLobe: the moments prefiltered under a cos^lobe lobe (DDGI 50); 0 = a 2-texel box (pgi.comp.fsl PGI_VISGATHER)
     // INTERIOR DDGI (tasks/forge-gi.md "DDGI over a capture-fed voxel cache"). PHASE 0: the voxel surface cache alone — every
     // capture face splats into a camera window of voxels (pgiddgi.h.fsl); nothing shades from it yet. Allocated at load when
@@ -7533,6 +7549,8 @@ namespace {
         bool fine = false;                      // FINE CASCADE (pgiFine): born near the camera at the fine merge radius
         bool grid = false;                      // PROBE GRID (pgiGrid): stands for grid node `node` (p0 = node x S)
         int32_t node[3] = {};
+        uint8_t side = 0;                       // ONE PROBE PER SIDE (pgiSide): which side of that node (p0 = the side's seed cell)
+        int32_t sideIdx = -1;                   // ...its entry in g_pgi.sideProbes (the slot stream's bookkeeping)
         uint32_t bornF = 0;                     // CONVERGENCE LOG (pgiConvLog): g_renderFrame it joined the pool
         uint16_t caps = 0;                      // ...captures that landed on it before it was first done
         bool everDone = false;                  // ...its first done is counted once
@@ -7651,7 +7669,17 @@ namespace {
         Texture*       visR = nullptr;        // R16F VX x VX x VZ, the kernel radius per voxel (opaque.srt.h gPgiVisR); moves with visList
         bool           visListInSR = false;
         bool           visLive = false;       // the list has been written for this frame's window
-        Buffer*        gridMap = nullptr;     // FrameBuf (pgiGrid): uint per node of the window, slot + 1 (opaque.srt.h gPgiGridMap)
+        Buffer*        gridMap = nullptr;     // FrameBuf (pgiGrid): uint per node of the window x 4 sides, slot + 1 (opaque.srt.h gPgiGridMap)
+        // ONE PROBE PER SIDE (pgiSide): the cut's per-cell side words (opaque.srt.h gPgiSideCell; CPU-written once per cut, 4 MB),
+        // that cut's window, and its probes (absolute node, side, seed position), versioned for the pool's sync.
+        Buffer*        sideCell = nullptr;
+        bool           sideLive = false;
+        int32_t        sideO[3] = {};
+        float          sideVox = 0.0f;
+        uint32_t       sideVer = 0, sideVerPool = 0;
+        uint32_t       sideStreamF = 0, sideSwaps = 0;   // SLOTS FOLLOW THE EYE: last re-rank frame, swaps made (cumulative)
+        struct SideProbe { int32_t node[3]; uint8_t side; float p[3]; };
+        std::vector<SideProbe> sideProbes;
         int32_t        gridOrg[3] = {};       // ...the window's first node, as written this frame
         float          gridS = 0.0f;          // ...its spacing (0 = no map this frame)
         uint32_t       gridAsked = 0, gridFull = 0;   // heartbeat (cumulative): nodes added, nodes turned away by a full pool
@@ -7725,6 +7753,11 @@ namespace {
         Pipeline*      pWallMM = nullptr;     // multi-map vertex stride
         Pipeline*      pWallClear = nullptr;
         Pipeline*      pWallView = nullptr;
+        Buffer*        thread = nullptr;      // THE THREAD's per-cell words (pgiwall.srt.h gPgiThread), CPU-written, 4 MB
+        uint32_t       threadBuild = 0xFFFFFFFFu;   // the wall build it was cut from
+        int            threadO[3] = { 0, 0, 0 };    // ...and that build's window (the thread view marches the cut there)
+        float          threadVox = 0.0f;
+        bool           threadLive = false;
         DescriptorSet* wallSet = nullptr;
         Buffer*        wallCbv[4] = {};       // the three axes, the view
         Buffer*        wallWorlds = nullptr;  // 4 float4 per draw
@@ -20224,6 +20257,7 @@ namespace {
         // and is reset on every re-upload.
         float    lastWorld[16];      // ABSOLUTE world (rel world + client shift eye)
         uint32_t lastTexAlpha;       // packTexAlpha(texIndex, alphaRef, vColSource) at last sight
+        uint32_t lastTexChangeFrame = 0;   // g_renderFrame lastTexAlpha last changed (a flip-book changes every frame)
         uint32_t lastWorldFrame;     // g_renderFrame at last sight; 0 = no valid record
         uint8_t  lastMirror;         // worldMirrored at last sight
         // MB-1 OBJECT VELOCITY: the transform this slot was drawn with on the PREVIOUS frame, and
@@ -20596,6 +20630,24 @@ namespace {
                     markSlotsDirtyNear(ocx, ocy, ocz, wr);   // and clears from the vacated one
                 }
                 if (emissiveHot != shm.emissiveHot) { markSlotsDirtyNear(ncx, ncy, ncz, wr); }
+                // THE TEXTURE ARRIVED (user 2026-11-23: a carved lantern "traps most light, not all ... feel like it mips
+                // related", fixed by touching the carve threshold): a streamed texture first draws with its LOD placeholder
+                // and switches to the full file in a fresh slot. The carve reads the texture at bake time, so a lantern baked
+                // on the placeholder carved its coarse average (most texels under the threshold) and held that tile. Rebake
+                // when an emissive caster's texture changes; not for a flip-book (changing every few frames).
+                if (texAlphaPacked != shm.lastTexAlpha) {
+                    const bool churn = g_renderFrame < shm.lastTexChangeFrame + 30u;
+                    shm.lastTexChangeFrame = g_renderFrame;
+                    if (emissiveHot && !churn) {
+                        markSlotsDirtyNear(ncx, ncy, ncz, wr);
+                        static uint32_t s_texLogged = 0;
+                        if (s_texLogged < 32u) {
+                            ++s_texLogged;
+                            LOG::logline(">> [shadow] emissive caster %u texture changed (tex %u -> %u) at frame %u: rebaking slots in reach",
+                                         slot, shm.lastTexAlpha & 0xFFFFu, texAlphaPacked & 0xFFFFu, g_renderFrame);
+                        }
+                    }
+                }
             }
         }
         // MB-1: carry the outgoing pose forward BEFORE it is overwritten. This one line is the whole
@@ -27279,9 +27331,11 @@ namespace {
         const float wr = hm.localRadius * std::sqrt(smax);
         const float reach = wr + g_shadowFixtureEmissiveBox;
         uint32_t best = 0; float bestD2 = reach * reach;
+        // Every VALID slot, active or not (2026-11-23): ownership is geometry. Keyed on activeThisFrame it followed the active
+        // cap (4b), so a lantern baked while its own light sat capped resolved to nobody (or its neighbour) and kept the cage.
         for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
             const ShadowSlot& sl = g_shadowSlots[s];
-            if (!sl.valid || !sl.activeThisFrame) { continue; }
+            if (!sl.valid) { continue; }
             const float dx = sl.absPos[0] - cx, dy = sl.absPos[1] - cy, dz = sl.absPos[2] - cz;
             const float d2 = dx*dx + dy*dy + dz*dz;
             if (d2 <= bestD2) { bestD2 = d2; best = s + 1; }
@@ -27304,9 +27358,11 @@ namespace {
         // wins: two candles a hand's width apart must each own their own flame, not the other's.
         const float reach = wr + g_shadowFixtureEmissiveBox;
         uint32_t best = 0; float bestD2 = reach * reach;
+        // Every VALID slot, active or not (2026-11-23): ownership is geometry. Keyed on activeThisFrame it followed the active
+        // cap (4b), so a lantern baked while its own light sat capped resolved to nobody (or its neighbour) and kept the cage.
         for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
             const ShadowSlot& sl = g_shadowSlots[s];
-            if (!sl.valid || !sl.activeThisFrame) { continue; }
+            if (!sl.valid) { continue; }
             const float dx = sl.absPos[0] - cx, dy = sl.absPos[1] - cy, dz = sl.absPos[2] - cz;
             const float d2 = dx*dx + dy*dy + dz*dz;
             if (d2 <= bestD2) { bestD2 = d2; best = s + 1; }
@@ -28058,6 +28114,11 @@ namespace {
             { "pgiWallClutter",      &g_pgiWallClutter      },
             { "pgiConvLog",          &g_pgiConvLog          },
             { "pgiWallSpread",       &g_pgiWallSpread       },
+            { "pgiThreadView",       &g_pgiThreadView       },
+            { "pgiThreadDump",       &g_pgiThreadDump       },
+            { "pgiThreadTau",        &g_pgiThreadTau        },
+            { "pgiThreadRho",        &g_pgiThreadRho        },
+            { "pgiSide",             &g_pgiSide             },
             { "pgiWallFlood",        &g_pgiWallFlood        },
             { "pgiFloodK",           &g_pgiFloodK           },
             { "pgiFloodS",           &g_pgiFloodS           },
@@ -28173,6 +28234,9 @@ namespace {
             { "pgiVisRVox",          &g_pgiVisRVox          },
             { "pgiVisFull",          &g_pgiVisFull          },
             { "pgiVisDebug",         &g_pgiVisDebug         },
+            { "pgiReachSeed",        &g_pgiReachSeed        },
+            { "pgiReachK",           &g_pgiReachK           },
+            { "pgiReachAdd",         &g_pgiReachAdd         },
             { "pgiGrid",             &g_pgiGrid             },
             { "pgiGridS",            &g_pgiGridS            },
             { "pgiGridMove",         &g_pgiGridMove         },
@@ -31905,6 +31969,10 @@ namespace {
           t.sliderF("Probe GI indoors: merge only by SIGHT (0 = by distance)", &g_pgiSight, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: sight = farthest of 3x3 texels (0 = one texel's mean)", &g_pgiSightNbr, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: volume fits the pool (0 = camera-centred)", &g_pgiVolFit, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Thread view: regions + thread line + walk bands (1 = flood walk from the eye, 2 = walk along the thread)", &g_pgiThreadView, 0.0f, 2.0f, 1.0f, "%.0f");
+          t.sliderF("Thread: merge when the centre stands less than this above the neck (cells)", &g_pgiThreadTau, 0.0f, 8.0f, 0.25f, "%.2f");
+          t.sliderF("Thread: merge when the neck is at least this fraction of the centre", &g_pgiThreadRho, 0.3f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("One probe per side of a wall, read only in walking reach (needs Probe grid + per-point visibility; 1 = on)", &g_pgiSide, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("DDGI view: 0 off, 1 albedo, 2 probe light, 3 probe states, 4 normals, 5 hits, 6 albedo x probe light", &g_pgiDdgiDebug, 0.0f, 6.0f, 1.0f, "%.0f");
           t.sliderF("DDGI: surfaces read the probes (1 = on, 0 = traced only; needs pgiDdgi)", &g_pgiDdgiRecv, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: fit may grow to voxel (u; 0 = the outdoor voxel)", &g_pgiVoxelIn, 0.0f, 1024.0f, 32.0f, "%.0f");
@@ -38084,11 +38152,776 @@ void destroyHostWindow(Renderer* R);
     // The pool's merge radius R0 + Rk x distance to the camera: the indoor pair inside (I1).
     inline float pgiPoolR0() { return g_dlExterior ? g_pgiPoolR0 : std::max(g_pgiPoolR0In, g_pgi.densR); }
     inline float pgiPoolRk() { return g_dlExterior ? g_pgiPoolRk : g_pgiPoolRkIn; }
+
+    // ─── THE THREAD (knob pgiThreadView; user 2026-11-23: "a tunnel shape represented by a single thread line, like a path finding
+    // node thread. it starts from the hall, does a right branch, left, right, right and right into the pocket room. And its volume
+    // shape fits the halls. And then every probe belongs the volume") ─────────────────────────────────────────────────────────────
+    // The wall map's open space, cut on the CPU once per wall build (read back at the frame's safe point, cut on a worker):
+    //  1. D = Euclidean distance to the nearest occupied cell (exact, separable: Felzenszwalb & Huttenlocher per axis). Outside the
+    //     window counts as open, so its edge does not pose as a wall.
+    //  2. WATERSHED: every open cell climbs to its highest 26-neighbour (D, then index); the cell it ends on is its seed. A room's or
+    //     a corridor's ridge collects its cells.
+    //  3. MERGE by the NECK between two seeds' basins (their highest shared face, min D of its two cells), highest neck first: the
+    //     two join when the smaller centre stands less than pgiThreadTau above it, or the neck is at least pgiThreadRho of it. A
+    //     corridor's ridge is level and joins up; a door is narrow against the rooms it joins and stays a cut (a PORTAL).
+    //  4. THE THREAD: from every neck the merges used (inside a region) and every portal, the ascent on both sides up to the seeds:
+    //     the ridge lines through the region centres (NODES, the highest seed) and the portals.
+    //  5. Walk distance (6-neighbour steps) from the eye's cell, for the view's bands; cut again when the eye changes cell.
+    // Output word per cell: pgiwall.srt.h gPgiThread.
+    struct PgiThreadJob {
+        std::thread       worker;
+        std::atomic<bool> running{ false };
+        std::atomic<bool> done{ false };
+        bool              needCut = false;
+        int               eye[3] = { -1000, -1000, -1000 };
+        std::vector<uint8_t>  occ;      // read back from the wall map
+        std::vector<uint32_t> word;     // region | flags (no walk bits), kept between eye-only runs
+        std::vector<uint32_t> out;      // what the view gets
+        std::vector<uint8_t>  outside;  // 1 = open but outside the building (a region touching the window's boundary)
+        uint32_t nSeeds = 0, nRegions = 0, nPortals = 0, nOpen = 0, nThread = 0, nInside = 0, nOutsideR = 0;
+        uint32_t walkReached = 0; int walkStart[3] = { -1, -1, -1 }; uint32_t walkStartWord = 0xFFFFu;
+        int      cutO[3] = { 0, 0, 0 }; float cutVox = 0.0f;   // the window the map was read back from (the view marches the cut at it)
+        // THE THREAD AS A GRAPH (user 2026-11-23: "look at the simplicity of the map"): its cells are the nodes, 26-neighbours the
+        // edges (6-neighbour step counts, the walk's own metric). Every open inside cell hangs off its nearest thread cell (FOOT,
+        // 6-neighbour steps through open cells, so a wall is never crossed). Walk between two cells ~ dFoot + G(foot, foot) + dFoot.
+        std::vector<uint32_t> tCell;    // node -> cell
+        std::vector<int32_t>  foot;     // cell -> node (-1: none)
+        std::vector<uint16_t> dFoot;    // cell -> steps to its foot
+        std::vector<uint16_t> G;        // node x node walk along the thread (0xFFFF: not connected); empty past kThrMaxNodes
+        uint32_t nComp = 0; double msCut = 0.0, msGraph = 0.0;
+        int      mode = 1;              // view: 1 = flood walk from the eye, 2 = walk along the thread from the eye
+        uint32_t cmpN = 0; double cmpMeanRatio = 0.0, cmpP90Ratio = 0.0, cmpShortFrac = 0.0;   // thread walk vs flood walk, reached cells
+        std::vector<uint16_t> wdLast, gdLast;   // both walks (tenths of a cell), for the dump
+        // PROBE REACH (user 2026-11-23 "1 meter would be enough to walk this place"): from every corner of the GI voxel grid (every
+        // PGI_WALL_RATIO cells: the probe cage) the exact walk to each cell of the 8 voxels around it. Per cell 8 bytes, one per
+        // corner of its own voxel (o = ox + 2 oy + 4 oz), quarter cells, 254 = 63.5+ cells, 255 = no probe (corner in solid with no
+        // open cell within 2.5 cells); not reached inside the probe's box (round a wall) = 254. Start: the corner's nearest open inside cell (+ the straight step to it).
+        std::vector<uint8_t> reach;
+        std::vector<uint8_t> reachSide;     // per slot: which side of that corner (0..3) the cell takes; 255 = none
+        std::vector<uint8_t> reachOk;       // per slot: that side's walk is in reach, measured from its PROBE (the seed)
+        float reachK = 1.2f, reachAdd = 0.5f;  // ...walk <= K x straight + add (cells): knobs pgiReachK / pgiReachAdd, latched per cut
+        std::vector<uint8_t> cornerSides;   // per corner (VX+1 x VY+1 x VZ+1): its probe count (sides)
+        uint32_t nProbes = 0, nCornersMulti = 0; double msReach = 0.0;
+        // ...for the lighting (knob pgiSide): per cell the side word (opaque.srt.h gPgiSideCell), and the probes: window corner,
+        // side, seed cell.
+        std::vector<uint32_t> sideWord;
+        struct SideP { int c[3]; uint8_t side; int seed[3]; };
+        std::vector<SideP> sideList;
+        uint32_t nSideCells = 0, nSideNone = 0;
+        std::string summary;
+        ~PgiThreadJob() { if (worker.joinable()) { worker.join(); } }   // exit mid-cut: wait, never std::terminate
+    };
+    static PgiThreadJob g_thr;
+
+    static void pgiThreadJoin() {
+        if (g_thr.worker.joinable()) { g_thr.worker.join(); }
+        g_thr.running = false;
+    }
+
+    // WALK FLOOD with true lengths: 26 neighbours at 10 / 14 / 17 (tenths of a cell: 1, sqrt 2, sqrt 3), a diagonal only when every
+    // cell of its 2x2(x2) box is open (no squeezing between two wall cells that touch at an edge or a corner). Open = not occupied and
+    // not outside. Dial's buckets. Box-local output d (0xFFFF = not reached), optionally carrying the source's label. Sources: global
+    // cells with a start length each.
+    static void pgiThrFlood(const PgiThreadJob& J, const int lo[3], const int hi[3], const std::vector<uint32_t>& srcCell,
+                            const std::vector<uint16_t>& srcD, const std::vector<int32_t>* srcLab, std::vector<uint16_t>& d,
+                            std::vector<int32_t>* lab, uint32_t cap) {
+        const int NX = PGI_WALL_X, NY = PGI_WALL_X;
+        const int bx = hi[0] - lo[0] + 1, by = hi[1] - lo[1] + 1, bz = hi[2] - lo[2] + 1;
+        d.assign((size_t)bx * by * bz, 0xFFFFu);
+        if (lab) { lab->assign(d.size(), -1); }
+        auto gidx = [&](int x, int y, int z) { return (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z); };
+        auto lidx = [&](int x, int y, int z) { return (uint32_t)((x - lo[0]) + bx * ((y - lo[1]) + by * (z - lo[2]))); };
+        auto openAt = [&](int x, int y, int z) {
+            if (x < lo[0] || y < lo[1] || z < lo[2] || x > hi[0] || y > hi[1] || z > hi[2]) { return false; }
+            const size_t g = gidx(x, y, z);
+            return !J.occ[g] && !J.outside[g];
+        };
+        static const uint16_t kW[3] = { 10, 14, 17 };
+        constexpr uint32_t kRing = 64;
+        std::vector<uint32_t> ring[kRing];
+        size_t pending = 0;
+        for (size_t k = 0; k < srcCell.size(); ++k) {
+            const uint32_t c = srcCell[k];
+            const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+            if (!openAt(x, y, z)) { continue; }
+            const uint32_t li = lidx(x, y, z);
+            if (srcD[k] < d[li]) {
+                d[li] = srcD[k];
+                if (lab) { (*lab)[li] = (*srcLab)[k]; }
+                ring[srcD[k] % kRing].push_back(li); ++pending;
+            }
+        }
+        for (uint32_t cur = 0; pending > 0 && cur <= cap; ++cur) {
+            std::vector<uint32_t>& bk = ring[cur % kRing];
+            std::vector<uint32_t> later;
+            for (size_t h = 0; h < bk.size(); ++h) {
+                const uint32_t li = bk[h];
+                if (d[li] < cur) { --pending; continue; }             // stale
+                if (d[li] > cur) { later.push_back(li); continue; }   // a lap ahead (a far start length)
+                --pending;
+                const int x = lo[0] + (int)(li % bx), y = lo[1] + (int)((li / bx) % by), z = lo[2] + (int)(li / ((uint32_t)bx * by));
+                for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                    if ((dx | dy | dz) == 0) { continue; }
+                    bool ok = true;
+                    for (int az = 0; az <= 1 && ok; ++az) for (int ay = 0; ay <= 1 && ok; ++ay) for (int ax = 0; ax <= 1 && ok; ++ax) {
+                        if ((ax && !dx) || (ay && !dy) || (az && !dz) || (ax | ay | az) == 0) { continue; }
+                        ok = openAt(x + ax * dx, y + ay * dy, z + az * dz);
+                    }
+                    if (!ok) { continue; }
+                    const uint32_t q = lidx(x + dx, y + dy, z + dz);
+                    const uint32_t nd = cur + kW[std::abs(dx) + std::abs(dy) + std::abs(dz) - 1];
+                    if (nd < d[q] && nd <= cap) {
+                        d[q] = (uint16_t)nd;
+                        if (lab) { (*lab)[q] = (*lab)[li]; }
+                        ring[nd % kRing].push_back(q); ++pending;
+                    }
+                }
+            }
+            bk.swap(later);
+        }
+    }
+
+    static void pgiThreadCut(PgiThreadJob& J, float tau, float rho) {
+        const int NX = PGI_WALL_X, NY = PGI_WALL_X, NZ = PGI_WALL_Z;
+        const size_t N = (size_t)NX * NY * NZ;
+        auto idx = [&](int x, int y, int z) { return (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z); };
+        const auto tCut0 = std::chrono::steady_clock::now();
+        // 1. squared EDT, one axis at a time
+        std::vector<float> d2(N);
+        const float kInf = 1.0e8f;
+        for (size_t i = 0; i < N; ++i) { d2[i] = J.occ[i] ? 0.0f : kInf; }
+        std::vector<float> f, dd, zz; std::vector<int> v;
+        auto edtLine = [&](int n) {   // f[0..n) in, dd out
+            const float kBig = std::numeric_limits<float>::infinity();
+            v.assign(n, 0); zz.assign(n + 1, 0.0f); dd.assign(n, 0.0f);
+            auto sect = [&](int q, int r) { return ((f[q] + (float)q * q) - (f[r] + (float)r * r)) / (2.0f * (float)(q - r)); };
+            int k = 0; v[0] = 0; zz[0] = -kBig; zz[1] = kBig;
+            for (int q = 1; q < n; ++q) {
+                float s = sect(q, v[k]);
+                while (s <= zz[k]) { --k; s = sect(q, v[k]); }   // zz[0] = -inf ends it
+                ++k; v[k] = q; zz[k] = s; zz[k + 1] = kBig;
+            }
+            k = 0;
+            for (int q = 0; q < n; ++q) {
+                while (zz[k + 1] < (float)q) { ++k; }
+                const float dq = (float)(q - v[k]);
+                dd[q] = dq * dq + f[v[k]];
+            }
+        };
+        f.resize(std::max(NX, NZ));
+        for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) {
+            f.resize(NX); for (int x = 0; x < NX; ++x) { f[x] = d2[idx(x, y, z)]; }
+            edtLine(NX); for (int x = 0; x < NX; ++x) { d2[idx(x, y, z)] = std::min(dd[x], kInf); }
+        }
+        for (int z = 0; z < NZ; ++z) for (int x = 0; x < NX; ++x) {
+            f.resize(NY); for (int y = 0; y < NY; ++y) { f[y] = d2[idx(x, y, z)]; }
+            edtLine(NY); for (int y = 0; y < NY; ++y) { d2[idx(x, y, z)] = std::min(dd[y], kInf); }
+        }
+        for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+            f.resize(NZ); for (int z = 0; z < NZ; ++z) { f[z] = d2[idx(x, y, z)]; }
+            edtLine(NZ); for (int z = 0; z < NZ; ++z) { d2[idx(x, y, z)] = std::min(dd[z], kInf); }
+        }
+        std::vector<float> D(N);
+        J.nOpen = 0;
+        for (size_t i = 0; i < N; ++i) { D[i] = J.occ[i] ? 0.0f : std::sqrt(std::min(d2[i], 4096.0f)); J.nOpen += J.occ[i] ? 0u : 1u; }
+        // 2. watershed by steepest ascent
+        const uint32_t kNone = 0xFFFFFFFFu;
+        std::vector<uint32_t> up(N, kNone);
+        for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+            const size_t i = idx(x, y, z);
+            if (J.occ[i]) { continue; }
+            size_t best = i; float bd = D[i];
+            for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                const int qx = x + dx, qy = y + dy, qz = z + dz;
+                if ((dx | dy | dz) == 0 || qx < 0 || qy < 0 || qz < 0 || qx >= NX || qy >= NY || qz >= NZ) { continue; }
+                const size_t q = idx(qx, qy, qz);
+                if (J.occ[q]) { continue; }
+                if (D[q] > bd || (D[q] == bd && q > best)) { best = q; bd = D[q]; }
+            }
+            up[i] = (uint32_t)best;
+        }
+        std::vector<uint32_t> seed(N, kNone);
+        std::vector<uint32_t> path;
+        for (size_t i = 0; i < N; ++i) {
+            if (J.occ[i] || seed[i] != kNone) { continue; }
+            path.clear();
+            size_t c = i;
+            while (seed[c] == kNone && up[c] != c) { path.push_back((uint32_t)c); c = up[c]; }
+            const uint32_t r = (seed[c] != kNone) ? seed[c] : (uint32_t)c;
+            seed[c] = r;
+            for (uint32_t p : path) { seed[p] = r; }
+        }
+        // seeds -> dense ids
+        std::unordered_map<uint32_t, uint32_t> sid;
+        std::vector<uint32_t> seedCell;
+        for (size_t i = 0; i < N; ++i) {
+            if (J.occ[i]) { continue; }
+            auto it = sid.find(seed[i]);
+            if (it == sid.end()) { sid.emplace(seed[i], (uint32_t)seedCell.size()); seedCell.push_back(seed[i]); }
+        }
+        const uint32_t S = (uint32_t)seedCell.size();
+        J.nSeeds = S;
+        std::vector<uint32_t> bas(N, kNone);
+        for (size_t i = 0; i < N; ++i) { if (!J.occ[i]) { bas[i] = sid[seed[i]]; } }
+        // 3. necks: per basin pair, the highest shared face
+        struct Neck { float s; uint32_t a, b, p, q; };
+        std::unordered_map<uint64_t, Neck> necks;
+        for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+            const size_t i = idx(x, y, z);
+            if (J.occ[i]) { continue; }
+            for (int a = 0; a < 3; ++a) {
+                const int qx = x + (a == 0), qy = y + (a == 1), qz = z + (a == 2);
+                if (qx >= NX || qy >= NY || qz >= NZ) { continue; }
+                const size_t q = idx(qx, qy, qz);
+                if (J.occ[q] || bas[q] == bas[i]) { continue; }
+                const uint32_t ba = std::min(bas[i], bas[q]), bb = std::max(bas[i], bas[q]);
+                const uint64_t key = ((uint64_t)ba << 32) | bb;
+                const float s = std::min(D[i], D[q]);
+                auto it = necks.find(key);
+                if (it == necks.end() || s > it->second.s) { necks[key] = Neck{ s, ba, bb, (uint32_t)i, (uint32_t)q }; }
+            }
+        }
+        std::vector<Neck> nl; nl.reserve(necks.size());
+        for (auto& kv : necks) { nl.push_back(kv.second); }
+        std::sort(nl.begin(), nl.end(), [](const Neck& l, const Neck& r) { return l.s > r.s; });
+        std::vector<uint32_t> uf(S); std::vector<float> peak(S); std::vector<uint32_t> peakCell(S);
+        for (uint32_t k = 0; k < S; ++k) { uf[k] = k; peak[k] = D[seedCell[k]]; peakCell[k] = seedCell[k]; }
+        auto find = [&](uint32_t k) { while (uf[k] != k) { uf[k] = uf[uf[k]]; k = uf[k]; } return k; };
+        std::vector<uint8_t> used(nl.size(), 0);   // 1 = merged here (thread inside a region), 2 = a portal
+        for (size_t n = 0; n < nl.size(); ++n) {
+            const uint32_t A = find(nl[n].a), B = find(nl[n].b);
+            if (A == B) { continue; }
+            // Against the LARGER side (v1 used the smaller: a corridor's level ridge never stood above its junction with the hall, and the
+            // whole interior chained into one region): corridor pieces still join (neck = their width), a corridor stays cut from a hall.
+            const float maxP = std::max(peak[A], peak[B]);
+            if (maxP - nl[n].s < tau || nl[n].s >= rho * maxP) {
+                const uint32_t hi = (peak[A] >= peak[B]) ? A : B, lo = (hi == A) ? B : A;
+                uf[lo] = hi;
+                used[n] = 1;
+            }
+        }
+        // portals: the highest neck per final pair
+        std::unordered_map<uint64_t, size_t> portal;
+        for (size_t n = 0; n < nl.size(); ++n) {
+            const uint32_t A = find(nl[n].a), B = find(nl[n].b);
+            if (A == B) { continue; }
+            const uint64_t key = ((uint64_t)std::min(A, B) << 32) | std::max(A, B);
+            if (portal.find(key) == portal.end()) { portal.emplace(key, n); used[n] = 2; }
+        }
+        J.nPortals = (uint32_t)portal.size();
+        // final regions -> dense ids
+        std::unordered_map<uint32_t, uint32_t> rid;
+        for (uint32_t k = 0; k < S; ++k) {
+            const uint32_t R0 = find(k);
+            if (rid.find(R0) == rid.end()) { const uint32_t id = (uint32_t)rid.size(); rid.emplace(R0, id); }
+        }
+        J.nRegions = (uint32_t)rid.size();
+        // OUTSIDE: a region touching the window's boundary is the void around the building's shell (v1: two regions of ~500K cells,
+        // joined to the halls through 1-cell gaps). Dropped from the view and from the walk.
+        std::vector<uint8_t> outR(J.nRegions, 0);
+        for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+            if (x != 0 && y != 0 && z != 0 && x != NX - 1 && y != NY - 1 && z != NZ - 1) { continue; }
+            const size_t i = idx(x, y, z);
+            if (!J.occ[i]) { outR[rid[find(bas[i])]] = 1; }
+        }
+        J.outside.assign(N, 0);
+        J.word.assign(N, 0xFFFFu);
+        std::vector<uint32_t> cnt(J.nRegions, 0); std::vector<double> cx(J.nRegions, 0.0), cy(J.nRegions, 0.0), cz(J.nRegions, 0.0);
+        for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+            const size_t i = idx(x, y, z);
+            if (J.occ[i]) { continue; }
+            const uint32_t r = rid[find(bas[i])];
+            if (outR[r]) { J.outside[i] = 1; J.word[i] = 0xFFFEu; continue; }
+            J.word[i] = std::min(r, 0xFFFDu);
+            ++cnt[r]; cx[r] += x; cy[r] += y; cz[r] += z;
+        }
+        // 4. the thread: ascent from both cells of every used neck
+        auto climb = [&](uint32_t c, uint32_t flag) {
+            for (int g = 0; g < 4096; ++g) {
+                if (J.outside[c]) { break; }
+                J.word[c] |= flag;
+                if (up[c] == c || up[c] == kNone) { break; }
+                c = up[c];
+            }
+        };
+        auto blob = [&](uint32_t c, uint32_t flag) {
+            const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+            for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                const int qx = x + dx, qy = y + dy, qz = z + dz;
+                if (qx < 0 || qy < 0 || qz < 0 || qx >= NX || qy >= NY || qz >= NZ) { continue; }
+                const size_t q = idx(qx, qy, qz);
+                if (!J.occ[q] && !J.outside[q]) { J.word[q] |= flag; }
+            }
+        };
+        for (size_t n = 0; n < nl.size(); ++n) {
+            if (!used[n]) { continue; }
+            climb(nl[n].p, 1u << 16); climb(nl[n].q, 1u << 16);
+            if (used[n] == 2) { blob(nl[n].p, 1u << 18); }
+        }
+        for (auto& kv : rid) { if (!outR[kv.second]) { blob(peakCell[kv.first], 1u << 17); } }
+        J.nThread = 0; J.nInside = 0; J.nOutsideR = 0;
+        for (size_t i = 0; i < N; ++i) { J.nThread += (J.word[i] >> 16) & 1u; J.nInside += (!J.occ[i] && !J.outside[i]) ? 1u : 0u; }
+        for (uint32_t r = 0; r < J.nRegions; ++r) { J.nOutsideR += outR[r]; }
+        const auto tGraph0 = std::chrono::steady_clock::now();
+        J.msCut = std::chrono::duration<double, std::milli>(tGraph0 - tCut0).count();
+        // 5. THE THREAD AS A GRAPH: nodes, feet, walk along it between every pair
+        {
+            constexpr uint32_t kThrMaxNodes = 2048u;   // 8 MB of table; this canton is 663
+            J.tCell.clear();
+            std::vector<int32_t> node(N, -1);
+            for (size_t i = 0; i < N; ++i) {
+                if ((J.word[i] >> 16) & 1u) { node[i] = (int32_t)J.tCell.size(); J.tCell.push_back((uint32_t)i); }
+            }
+            const uint32_t T = (uint32_t)J.tCell.size();
+            std::vector<std::vector<std::pair<uint32_t, uint8_t>>> adj(T);
+            for (uint32_t a = 0; a < T; ++a) {
+                const uint32_t c = J.tCell[a];
+                const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+                for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                    const int qx = x + dx, qy = y + dy, qz = z + dz;
+                    if ((dx | dy | dz) == 0 || qx < 0 || qy < 0 || qz < 0 || qx >= NX || qy >= NY || qz >= NZ) { continue; }
+                    const int32_t b = node[idx(qx, qy, qz)];
+                    static const uint8_t kW[3] = { 10, 14, 17 };   // tenths of a cell, the flood's lengths
+                    if (b >= 0) { adj[a].push_back({ (uint32_t)b, kW[std::abs(dx) + std::abs(dy) + std::abs(dz) - 1] }); }
+                }
+            }
+            // components
+            J.nComp = 0;
+            {
+                std::vector<uint8_t> seen(T, 0); std::vector<uint32_t> st;
+                for (uint32_t s = 0; s < T; ++s) {
+                    if (seen[s]) { continue; }
+                    ++J.nComp; seen[s] = 1; st.assign(1, s);
+                    while (!st.empty()) { const uint32_t a = st.back(); st.pop_back(); for (auto& e : adj[a]) { if (!seen[e.first]) { seen[e.first] = 1; st.push_back(e.first); } } }
+                }
+            }
+            // feet: the flood from every thread cell at once, carrying the node (tenths of a cell)
+            {
+                const int lo[3] = { 0, 0, 0 }, hi[3] = { NX - 1, NY - 1, NZ - 1 };
+                std::vector<uint16_t> d0(T, 0); std::vector<int32_t> lab0(T);
+                for (uint32_t a = 0; a < T; ++a) { lab0[a] = (int32_t)a; }
+                pgiThrFlood(J, lo, hi, J.tCell, d0, &lab0, J.dFoot, &J.foot, 65000u);
+            }
+            // all pairs: Dijkstra per node (weights 1..3)
+            J.G.clear();
+            if (T > 0u && T <= kThrMaxNodes) {
+                J.G.assign((size_t)T * T, 0xFFFFu);
+                std::vector<std::pair<uint32_t, uint32_t>> heap;
+                auto cmp = [](const std::pair<uint32_t, uint32_t>& l, const std::pair<uint32_t, uint32_t>& r) { return l.first > r.first; };
+                for (uint32_t s = 0; s < T; ++s) {
+                    uint16_t* row = &J.G[(size_t)s * T];
+                    row[s] = 0; heap.assign(1, { 0u, s });
+                    while (!heap.empty()) {
+                        std::pop_heap(heap.begin(), heap.end(), cmp);
+                        const auto [d, a] = heap.back(); heap.pop_back();
+                        if (d > row[a]) { continue; }
+                        for (auto& e : adj[a]) {
+                            const uint32_t nd = d + e.second;
+                            if (nd < row[e.first] && nd < 0xFFFFu) { row[e.first] = (uint16_t)nd; heap.push_back({ nd, e.first }); std::push_heap(heap.begin(), heap.end(), cmp); }
+                        }
+                    }
+                }
+            }
+        }
+        J.msGraph = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tGraph0).count();
+        // 6. probe reach
+        {
+            const auto tR0 = std::chrono::steady_clock::now();
+            const int Rt = PGI_WALL_RATIO, M = 6;
+            J.reach.assign(N * 8u, 255u);
+            J.reachSide.assign(N * 8u, 255u);
+            J.reachOk.assign(N * 8u, 0u);
+            J.reachK = std::max(1.0f, g_pgiReachK); J.reachAdd = std::max(0.0f, g_pgiReachAdd);
+            J.nProbes = 0; J.nCornersMulti = 0;
+            J.sideList.clear();
+            const int VX = NX / Rt, VY = NY / Rt, VZ = NZ / Rt;
+            J.cornerSides.assign((size_t)(VX + 1) * (VY + 1) * (VZ + 1), 0);
+            std::vector<uint8_t> vIn((size_t)VX * VY * VZ, 0);   // voxel holds an open inside cell
+            for (size_t i = 0; i < N; ++i) {
+                if (J.occ[i] || J.outside[i]) { continue; }
+                const int x = (int)(i % NX), y = (int)((i / NX) % NY), z = (int)(i / ((size_t)NX * NY));
+                vIn[(size_t)(x / Rt) + (size_t)VX * ((size_t)(y / Rt) + (size_t)VY * (size_t)(z / Rt))] = 1;
+            }
+            auto openIn = [&](int x, int y, int z) {
+                if (x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ) { return false; }
+                const size_t g = idx(x, y, z); return !J.occ[g] && !J.outside[g];
+            };
+            std::vector<uint16_t> dl; std::vector<uint32_t> src(1); std::vector<uint16_t> sd(1);
+            for (int k = 0; k <= VZ; ++k) for (int j = 0; j <= VY; ++j) for (int i = 0; i <= VX; ++i) {
+                bool any = false;   // a voxel touching the corner holds open inside cells
+                for (int oz = -1; oz <= 0 && !any; ++oz) for (int oy = -1; oy <= 0 && !any; ++oy) for (int ox = -1; ox <= 0 && !any; ++ox) {
+                    const int a = i + ox, b = j + oy, c = k + oz;
+                    if (a >= 0 && b >= 0 && c >= 0 && a < VX && b < VY && c < VZ) { any = vIn[(size_t)a + (size_t)VX * ((size_t)b + (size_t)VY * (size_t)c)] != 0; }
+                }
+                if (!any) { continue; }
+                // ONE PROBE PER SIDE (user 2026-11-23 "every probe belongs the volume"): the open inside cells within 2.5 cells of
+                // the corner (cell edge i Rt, j Rt, k Rt), nearest first. The nearest seeds a side and floods; every candidate it
+                // reaches within 1.5 x straight + 1 cell joins that side; the nearest one left over seeds the next side (the far
+                // face of a wall), up to 4. A cell takes the side whose walk to it is shortest: its own.
+                struct Cand { int x, y, z; float e; };
+                std::vector<Cand> cand;
+                const float px = (float)(i * Rt), py = (float)(j * Rt), pz = (float)(k * Rt);
+                for (int z = k * Rt - 3; z < k * Rt + 3; ++z) for (int y = j * Rt - 3; y < j * Rt + 3; ++y) for (int x = i * Rt - 3; x < i * Rt + 3; ++x) {
+                    if (!openIn(x, y, z)) { continue; }
+                    const float ex = x + 0.5f - px, ey = y + 0.5f - py, ez = z + 0.5f - pz;
+                    const float e = std::sqrt(ex * ex + ey * ey + ez * ez);
+                    if (e <= 2.5f) { cand.push_back({ x, y, z, e }); }
+                }
+                if (cand.empty()) { continue; }
+                // Ties broken by position: many cells sit at exactly the same distance from a corner, and an unbroken tie lets
+                // any change elsewhere in the list reorder them, so a rebuild moved seeds (and dropped probes) for nothing.
+                std::sort(cand.begin(), cand.end(), [](const Cand& l, const Cand& r) {
+                    if (l.e != r.e) { return l.e < r.e; }
+                    if (l.z != r.z) { return l.z < r.z; }
+                    if (l.y != r.y) { return l.y < r.y; }
+                    return l.x < r.x;
+                });
+                const int lo[3] = { std::max(0, i * Rt - Rt - M), std::max(0, j * Rt - Rt - M), std::max(0, k * Rt - Rt - M) };
+                const int hi[3] = { std::min(NX - 1, i * Rt + Rt - 1 + M), std::min(NY - 1, j * Rt + Rt - 1 + M), std::min(NZ - 1, k * Rt + Rt - 1 + M) };
+                const int bxN = hi[0] - lo[0] + 1, byN = hi[1] - lo[1] + 1;
+                auto lix = [&](int x, int y, int z) { return (size_t)(x - lo[0]) + (size_t)bxN * ((size_t)(y - lo[1]) + (size_t)byN * (size_t)(z - lo[2])); };
+                // the corner's own slots: probe exists, nothing reached yet (254)
+                for (int z = std::max(0, k * Rt - Rt); z < std::min(NZ, k * Rt + Rt); ++z)
+                for (int y = std::max(0, j * Rt - Rt); y < std::min(NY, j * Rt + Rt); ++y)
+                for (int x = std::max(0, i * Rt - Rt); x < std::min(NX, i * Rt + Rt); ++x) {
+                    if (!openIn(x, y, z)) { continue; }
+                    const int o = (i - x / Rt) + 2 * (j - y / Rt) + 4 * (k - z / Rt);
+                    J.reach[idx(x, y, z) * 8u + (size_t)o] = 254u;
+                }
+                std::vector<uint8_t> taken(cand.size(), 0);
+                uint32_t sides = 0;
+                for (size_t c0 = 0; c0 < cand.size() && sides < 4u; ++c0) {
+                    if (taken[c0]) { continue; }
+                    const Cand& sdC = cand[c0];
+                    J.sideList.push_back({ { i, j, k }, (uint8_t)sides, { sdC.x, sdC.y, sdC.z } });
+                    src[0] = (uint32_t)idx(sdC.x, sdC.y, sdC.z); sd[0] = (uint16_t)std::lround(sdC.e * 10.0f);
+                    pgiThrFlood(J, lo, hi, src, sd, nullptr, dl, nullptr, 640u);
+                    for (size_t c = c0; c < cand.size(); ++c) {
+                        if (taken[c]) { continue; }
+                        const float dx = (float)(cand[c].x - sdC.x), dy = (float)(cand[c].y - sdC.y), dz = (float)(cand[c].z - sdC.z);
+                        const uint16_t v = dl[lix(cand[c].x, cand[c].y, cand[c].z)];
+                        if (v != 0xFFFFu && (float)v - sd[0] <= 15.0f * std::sqrt(dx * dx + dy * dy + dz * dz) + 10.0f) { taken[c] = 1; }
+                    }
+                    for (int z = std::max(0, k * Rt - Rt); z < std::min(NZ, k * Rt + Rt); ++z)
+                    for (int y = std::max(0, j * Rt - Rt); y < std::min(NY, j * Rt + Rt); ++y)
+                    for (int x = std::max(0, i * Rt - Rt); x < std::min(NX, i * Rt + Rt); ++x) {
+                        const uint16_t v = dl[lix(x, y, z)];
+                        if (v == 0xFFFFu) { continue; }
+                        const int o = (i - x / Rt) + 2 * (j - y / Rt) + 4 * (k - z / Rt);
+                        const size_t slot = idx(x, y, z) * 8u + (size_t)o;
+                        const uint8_t q = (uint8_t)std::min<uint32_t>((v * 4u + 5u) / 10u, 253u);
+                        if (q < J.reach[slot]) {
+                            J.reach[slot] = q; J.reachSide[slot] = (uint8_t)sides;
+                            // IN REACH, from the probe (2026-11-24, Vivec's wall rectangles): the walk from the seed against the
+                            // straight line to the seed. Measured to the corner (often buried in the wall, the seed's own offset
+                            // added to the walk) it dropped most wall-hugging cells' corners: 80 of 2382 such cells by the eye
+                            // reached one valid probe, and the lookup handed whole cells to the volume.
+                            const float sx = (float)(x - sdC.x), sy = (float)(y - sdC.y), sz = (float)(z - sdC.z);
+                            J.reachOk[slot] = ((float)v - (float)sd[0]) * 0.1f <= J.reachK * std::sqrt(sx * sx + sy * sy + sz * sz) + J.reachAdd ? 1u : 0u;
+                        }
+                    }
+                    ++sides;
+                }
+                J.nProbes += sides;
+                J.nCornersMulti += (sides > 1u) ? 1u : 0u;
+                J.cornerSides[(size_t)i + (size_t)(VX + 1) * ((size_t)j + (size_t)(VY + 1) * (size_t)k)] = (uint8_t)sides;
+            }
+            // the side words: per open inside cell, per corner of its voxel, the side it takes and whether that walk is in reach
+            J.sideWord.assign(N, 0u);
+            J.nSideCells = 0; J.nSideNone = 0;
+            for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+                const size_t c = idx(x, y, z);
+                if (J.occ[c]) { continue; }
+                if (J.outside[c]) { J.sideWord[c] = 0x80000000u; continue; }   // open but outside the building (the debug view's blue)
+                uint32_t wv = 0u; bool anyIn = false;
+                for (int o = 0; o < 8; ++o) {
+                    const uint8_t v = J.reach[c * 8u + (size_t)o];
+                    if (v >= 254u) { continue; }
+                    if (g_pgiReachSeed > 0.5f) {
+                        if (!J.reachOk[c * 8u + (size_t)o]) { continue; }
+                    } else {   // the old rule (A/B): to the corner
+                        const float cx = (float)((x / Rt + (o & 1)) * Rt), cy = (float)((y / Rt + ((o >> 1) & 1)) * Rt), cz = (float)((z / Rt + (o >> 2)) * Rt);
+                        const float ex = x + 0.5f - cx, ey = y + 0.5f - cy, ez = z + 0.5f - cz;
+                        const float st = std::sqrt(ex * ex + ey * ey + ez * ez);
+                        if ((float)v * 0.25f > 1.5f * st + 1.0f) { continue; }
+                    }
+                    wv |= ((uint32_t)(J.reachSide[c * 8u + (size_t)o] & 3u) | 4u) << (3 * o);
+                    anyIn = true;
+                }
+                J.sideWord[c] = wv;
+                ++J.nSideCells; J.nSideNone += anyIn ? 0u : 1u;
+            }
+            J.msReach = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tR0).count();
+        }
+        // summary: the biggest regions and the portals
+        char line[256];
+        std::vector<uint32_t> order(J.nRegions);
+        for (uint32_t r = 0; r < J.nRegions; ++r) { order[r] = r; }
+        std::sort(order.begin(), order.end(), [&](uint32_t l, uint32_t r) { return cnt[l] > cnt[r]; });
+        std::vector<uint32_t> back(J.nRegions);
+        for (auto& kv : rid) { back[kv.second] = kv.first; }
+        J.summary.clear();
+        for (uint32_t k = 0, shownR = 0; k < J.nRegions && shownR < 16u; ++k) {
+            const uint32_t r = order[k];
+            if (outR[r]) { continue; }
+            ++shownR;
+            std::snprintf(line, sizeof(line), "\n>> [thread]   region %u: %u cells, centre D %.1f cells, mean (%.0f, %.0f, %.0f)", r, cnt[r],
+                          (double)peak[back[r]], cx[r] / std::max(1u, cnt[r]), cy[r] / std::max(1u, cnt[r]), cz[r] / std::max(1u, cnt[r]));
+            J.summary += line;
+        }
+        uint32_t shown = 0;
+        for (auto& kv : portal) {
+            const Neck& nk = nl[kv.second];
+            const uint32_t ra = rid[find(nk.a)], rb = rid[find(nk.b)];
+            if (outR[ra] || outR[rb]) { continue; }
+            if (shown++ >= 24u) { break; }
+            std::snprintf(line, sizeof(line), "\n>> [thread]   portal %u-%u: neck D %.1f at cell (%u, %u, %u)", ra, rb, (double)nk.s,
+                          nk.p % NX, (nk.p / NX) % NY, nk.p / (NX * NY));
+            J.summary += line;
+        }
+    }
+
+    static void pgiThreadWalk(PgiThreadJob& J) {
+        const int NX = PGI_WALL_X, NY = PGI_WALL_X, NZ = PGI_WALL_Z;
+        const size_t N = (size_t)NX * NY * NZ;
+        J.out.resize(N);
+        auto idx = [&](int x, int y, int z) { return (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z); };
+        // the eye's cell, or the nearest open one within 3 cells
+        int sx = -1, sy = -1, sz = -1;
+        for (int r = 0; r <= 3 && sx < 0; ++r) {
+            for (int dz = -r; dz <= r && sx < 0; ++dz) for (int dy = -r; dy <= r && sx < 0; ++dy) for (int dx = -r; dx <= r && sx < 0; ++dx) {
+                const int x = J.eye[0] + dx, y = J.eye[1] + dy, z = J.eye[2] + dz;
+                if (x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ) { continue; }
+                const size_t c0 = idx(x, y, z);
+                if (!J.occ[c0] && (J.outside.empty() || !J.outside[c0])) { sx = x; sy = y; sz = z; }
+            }
+        }
+        // both walks in tenths of a cell (0xFFFF = not reached): the flood (the truth) and along the thread
+        std::vector<uint16_t> wd(N, 0xFFFFu), gd(N, 0xFFFFu);
+        J.walkReached = 0;
+        if (sx >= 0 && !J.outside.empty()) {
+            const int lo[3] = { 0, 0, 0 }, hi[3] = { NX - 1, NY - 1, NZ - 1 };
+            const std::vector<uint32_t> src(1, (uint32_t)idx(sx, sy, sz)); const std::vector<uint16_t> d0(1, 0);
+            pgiThrFlood(J, lo, hi, src, d0, nullptr, wd, nullptr, 65000u);
+            for (size_t i = 0; i < N; ++i) { J.walkReached += (wd[i] != 0xFFFFu) ? 1u : 0u; }
+        }
+        J.walkStart[0] = sx; J.walkStart[1] = sy; J.walkStart[2] = sz;
+        J.walkStartWord = (sx >= 0) ? J.word[idx(sx, sy, sz)] : 0xFFFFu;
+        // The walk along the thread from the same start: dFoot(start) + G(foot start, foot c) + dFoot(c). Compared with the flood
+        // walk over the cells both reach: ratio thread/flood (>= 1 when the thread is a detour; < 1 = it cut a corner).
+        J.cmpN = 0; J.cmpMeanRatio = 0.0; J.cmpP90Ratio = 0.0; J.cmpShortFrac = 0.0;
+        const uint32_t T = (uint32_t)J.tCell.size();
+        if (sx >= 0 && !J.G.empty() && !J.foot.empty() && J.foot[idx(sx, sy, sz)] >= 0) {
+            const size_t s0 = idx(sx, sy, sz);
+            const uint16_t* row = &J.G[(size_t)J.foot[s0] * T];
+            const uint32_t f0 = J.dFoot[s0];
+            std::vector<float> ratio; ratio.reserve(J.walkReached);
+            uint32_t shortN = 0;
+            for (size_t i = 0; i < N; ++i) {
+                if (J.foot[i] < 0 || row[J.foot[i]] == 0xFFFFu) { continue; }
+                gd[i] = (uint16_t)std::min<uint32_t>(f0 + row[J.foot[i]] + J.dFoot[i], 0xFFFEu);
+                if (wd[i] != 0xFFFFu && wd[i] > 0) {
+                    ratio.push_back((float)gd[i] / (float)wd[i]); shortN += (gd[i] < wd[i]) ? 1u : 0u;
+                }
+            }
+            J.cmpN = (uint32_t)ratio.size();
+            if (!ratio.empty()) {
+                double sum = 0.0; for (float r : ratio) { sum += r; }
+                J.cmpMeanRatio = sum / ratio.size();
+                std::nth_element(ratio.begin(), ratio.begin() + ratio.size() * 9 / 10, ratio.end());
+                J.cmpP90Ratio = ratio[ratio.size() * 9 / 10];
+                J.cmpShortFrac = (double)shortN / ratio.size();
+            }
+        }
+        const std::vector<uint16_t>& shown = (J.mode == 2) ? gd : wd;
+        for (size_t i = 0; i < N; ++i) {
+            const uint32_t cells = (shown[i] == 0xFFFFu) ? 8191u : std::min<uint32_t>((shown[i] + 5u) / 10u, 8190u);
+            J.out[i] = (J.word[i] & 0x7FFFFu) | (cells << 19);
+        }
+        J.wdLast.swap(wd); J.gdLast.swap(gd);
+    }
+
+    // Called at the frame's safe point (after queueSubmit, beside giCaptureStep): uploads a finished cut, starts the next one when
+    // the wall map was rebuilt or the eye changed cell. The readback stalls one frame per build; debug only.
+    static bool giReadLayersMem(Texture* t, bool inSR, uint32_t W, uint32_t H, uint32_t bpp, uint32_t l0, uint32_t n, uint8_t* dst) {
+        Renderer* R = g_live.pRenderer;
+        if (!dst || !R || !t || n == 0u) { return false; }
+        const uint32_t rowAlign = (R->pGpu->mUploadBufferTextureRowAlignment > 1u) ? R->pGpu->mUploadBufferTextureRowAlignment : 1u;
+        const uint32_t texAlign = (R->pGpu->mUploadBufferTextureAlignment > 1u) ? R->pGpu->mUploadBufferTextureAlignment : 1u;
+        const uint32_t pitch = roundUp(W * bpp, rowAlign);
+        const uint64_t slice = roundUp64((uint64_t)pitch * H, texAlign);
+        BufferLoadDesc bd = {};
+        bd.mDesc.mSize = slice * n;
+        bd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+        bd.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+        bd.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+        bd.mDesc.mQueueType = QUEUE_TYPE_TRANSFER;
+        Buffer* rb = nullptr; bd.ppBuffer = &rb;
+        addResource(&bd, nullptr);
+        waitForAllResourceLoads();
+        if (!rb || !rb->pCpuMappedAddress) { if (rb) { removeResource(rb); } return false; }
+        SyncToken tk = {};
+        for (uint32_t s = 0; s < n; ++s) {
+            TextureCopyDesc c = {};
+            c.pTexture = t; c.pBuffer = rb;
+            c.mTextureMipLevel = 0; c.mTextureArrayLayer = l0 + s;
+            c.mTextureState = inSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+            c.mQueueType = QUEUE_TYPE_GRAPHICS;
+            c.mBufferOffset = slice * s;
+            copyResource(&c, &tk);
+        }
+        waitForToken(&tk);
+        const uint8_t* base = (const uint8_t*)rb->pCpuMappedAddress;
+        for (uint32_t s = 0; s < n; ++s) {
+            for (uint32_t y = 0; y < H; ++y) { std::memcpy(dst + ((size_t)s * H + y) * W * bpp, base + slice * s + (size_t)y * pitch, (size_t)W * bpp); }
+        }
+        removeResource(rb);
+        return true;
+    }
+
+    void pgiThreadStep() {
+        if (g_thr.done.load()) {
+            pgiThreadJoin();
+            g_thr.done = false;
+            if (g_pgi.thread && g_pgi.thread->pCpuMappedAddress && g_thr.out.size() == (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z) {
+                std::memcpy(g_pgi.thread->pCpuMappedAddress, g_thr.out.data(), g_thr.out.size() * 4u);
+                g_pgi.threadLive = true;
+                g_pgi.threadO[0] = g_thr.cutO[0]; g_pgi.threadO[1] = g_thr.cutO[1]; g_pgi.threadO[2] = g_thr.cutO[2];
+                g_pgi.threadVox = g_thr.cutVox;
+            }
+            static uint32_t s_walkLogs = 0;
+            if (s_walkLogs < 24u) {
+                ++s_walkLogs;
+                LOG::logline(">> [thread] walk from eye cell (%d, %d, %d): start (%d, %d, %d) region %u flags %u, %u cells reached; "
+                             "along the thread / flood walk over %u cells: mean %.2f, p90 %.2f, shorter %.1f%% (view %d)",
+                             g_thr.eye[0], g_thr.eye[1], g_thr.eye[2], g_thr.walkStart[0], g_thr.walkStart[1], g_thr.walkStart[2],
+                             g_thr.walkStartWord & 0xFFFFu, (g_thr.walkStartWord >> 16) & 7u, g_thr.walkReached,
+                             g_thr.cmpN, g_thr.cmpMeanRatio, g_thr.cmpP90Ratio, 100.0 * g_thr.cmpShortFrac, g_thr.mode);
+            }
+            if (g_thr.needCut) {
+                // ONE PROBE PER SIDE (pgiSide): the cut's side words to the GPU and its probes to the pool (sync in the ball pass)
+                if (g_pgiSide > 0.5f && g_pgi.sideCell && g_pgi.sideCell->pCpuMappedAddress
+                    && g_thr.sideWord.size() == (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z) {
+                    std::memcpy(g_pgi.sideCell->pCpuMappedAddress, g_thr.sideWord.data(), g_thr.sideWord.size() * 4u);
+                    const float cell = g_thr.cutVox / (float)PGI_WALL_RATIO;
+                    g_pgi.sideProbes.clear();
+                    for (const auto& sp : g_thr.sideList) {
+                        Pgi::SideProbe q = {};
+                        for (int a = 0; a < 3; ++a) {
+                            q.node[a] = g_thr.cutO[a] + sp.c[a];
+                            q.p[a] = (float)g_thr.cutO[a] * g_thr.cutVox + ((float)sp.seed[a] + 0.5f) * cell;
+                        }
+                        q.side = sp.side;
+                        g_pgi.sideProbes.push_back(q);
+                    }
+                    g_pgi.sideO[0] = g_thr.cutO[0]; g_pgi.sideO[1] = g_thr.cutO[1]; g_pgi.sideO[2] = g_thr.cutO[2];
+                    g_pgi.sideVox = g_thr.cutVox;
+                    g_pgi.sideLive = !g_pgi.sideProbes.empty();
+                    ++g_pgi.sideVer;
+                    LOG::logline(">> [pgi] side cut %u: %u probes over window (%d, %d, %d) x %.0f u; %u open cells, %u with no probe in reach",
+                                 g_pgi.sideVer, (uint32_t)g_pgi.sideProbes.size(), g_pgi.sideO[0], g_pgi.sideO[1], g_pgi.sideO[2],
+                                 (double)g_pgi.sideVox, g_thr.nSideCells, g_thr.nSideNone);
+                }
+                // dev: the cut to hdrdump\thread_<build>.bin (header: 'THR1', cutO xyz, cutVox, eye xyz, then 128x128x64 words) for
+                // gi-tools/threadmap.py's floor plans (and walkroute.py's routes; knob pgiThreadDump writes it alone).
+                if (g_pgiThreadView > 0.5f || g_pgiThreadDump > 0.5f) {
+                    char path[MAX_PATH] = {};
+                    std::snprintf(path, sizeof(path), "hdrdump\\thread_%04u.bin", g_pgi.threadBuild);
+                    if (FILE* f = std::fopen(path, "wb")) {
+                        const int32_t hdr[8] = { 0x31524854, g_thr.cutO[0], g_thr.cutO[1], g_thr.cutO[2], 0, g_thr.eye[0], g_thr.eye[1], g_thr.eye[2] };
+                        int32_t h2[8]; std::memcpy(h2, hdr, sizeof(hdr)); std::memcpy(&h2[4], &g_thr.cutVox, 4);
+                        std::fwrite(h2, sizeof(h2), 1, f);
+                        std::fwrite(g_thr.out.data(), 4, g_thr.out.size(), f);
+                        std::fclose(f);
+                    }
+                    // ...and both walks from the eye: hdrdump\threadg_<build>.bin ('THG1', then the flood walk and the walk along the
+                    // thread, 128x128x64 uint16 each, 8191 = not reached)
+                    std::snprintf(path, sizeof(path), "hdrdump\\threadg_%04u.bin", g_pgi.threadBuild);
+                    if (FILE* f = std::fopen(path, "wb")) {
+                        const int32_t magic = 0x32474854;   // 'THG2': tenths of a cell, 0xFFFF = not reached
+                        std::fwrite(&magic, 4, 1, f);
+                        std::fwrite(g_thr.wdLast.data(), 2, g_thr.wdLast.size(), f);
+                        std::fwrite(g_thr.gdLast.data(), 2, g_thr.gdLast.size(), f);
+                        std::fclose(f);
+                    }
+                    // ...and the probe reach: hdrdump\\threadr_<build>.bin ('THR9', then reach 8 B/cell, reachSide 8 B/cell,
+                    // cornerSides (33 x 33 x 17): PgiThreadJob)
+                    std::snprintf(path, sizeof(path), "hdrdump\\threadr_%04u.bin", g_pgi.threadBuild);
+                    if (FILE* f = std::fopen(path, "wb")) {
+                        const int32_t magic = 0x39524854;
+                        std::fwrite(&magic, 4, 1, f);
+                        std::fwrite(g_thr.reach.data(), 1, g_thr.reach.size(), f);
+                        std::fwrite(g_thr.reachSide.data(), 1, g_thr.reachSide.size(), f);
+                        std::fwrite(g_thr.cornerSides.data(), 1, g_thr.cornerSides.size(), f);
+                        std::fwrite(g_thr.reachOk.data(), 1, g_thr.reachOk.size(), f);   // ...then reachOk 8 B/cell
+                        std::fclose(f);
+                    }
+                }
+                g_thr.needCut = false;
+                LOG::logline(">> [thread] wall build %u: %u open cells (%u inside), %u seeds -> %u regions (%u outside), %u portals, "
+                             "%u thread cells in %u pieces (tau %.2f rho %.2f); cut %.0f ms, graph (feet + all pairs, %.1f MB) %.0f ms, probe reach (%u probes, %u corners with 2+ sides) %.0f ms%s",
+                             g_pgi.threadBuild, g_thr.nOpen, g_thr.nInside, g_thr.nSeeds, g_thr.nRegions, g_thr.nOutsideR, g_thr.nPortals,
+                             g_thr.nThread, g_thr.nComp, (double)g_pgiThreadTau, (double)g_pgiThreadRho, g_thr.msCut,
+                             g_thr.G.size() * 2.0 / 1048576.0, g_thr.msGraph, g_thr.nProbes, g_thr.nCornersMulti, g_thr.msReach, g_thr.summary.c_str());
+            }
+        }
+        const bool view = g_pgiThreadView > 0.5f;
+        const bool side = g_pgiSide > 0.5f && g_pgiGrid > 0.5f && g_pgiVis > 0.5f && g_pgi.ballMode && pgiIndoor();
+        if (!side) { g_pgi.sideLive = false; }
+        if ((!view && !side) || g_dlExterior || !g_pgi.wallLive || !g_pgi.wallInSR || !g_pgi.wall || !g_pgi.thread
+            || g_thr.running.load()) { return; }
+        int ec[3];
+        for (int k = 0; k < 3; ++k) {
+            ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_pgi.wallVox, 1.0f) - (float)g_pgi.wallO[k]) * (float)PGI_WALL_RATIO);
+        }
+        if (g_pgi.threadBuild == g_pgi.wallBuilds) {   // an eye-only run walks the cut's own window
+            for (int k = 0; k < 3; ++k) {
+                ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_thr.cutVox, 1.0f) - (float)g_thr.cutO[k]) * (float)PGI_WALL_RATIO);
+            }
+        }
+        static float s_tau = -1.0f, s_rho = -1.0f;
+        const int mode = (g_pgiThreadView > 1.5f) ? 2 : 1;
+        static bool s_side = false;   // side switched on: publish a cut even if one stands
+        const bool newMap = g_pgi.threadBuild != g_pgi.wallBuilds || s_tau != g_pgiThreadTau || s_rho != g_pgiThreadRho || (side && !s_side);
+        s_side = side;
+        const bool newEye = view && (ec[0] != g_thr.eye[0] || ec[1] != g_thr.eye[1] || ec[2] != g_thr.eye[2] || mode != g_thr.mode);
+        g_thr.mode = mode;
+        if (!newMap && !newEye) { return; }
+        if (g_pgi.threadBuild != g_pgi.wallBuilds) {
+            // THE BUILD MUST HAVE RUN (2026-11-23): the readback copies on the loader's queue, unordered with the frame's list.
+            // Read the frame the build was recorded in and the copy took the PREVIOUS build's texels under this build's window:
+            // cut 1 read an empty map, cut 2 the window-(-14) map labelled (-13), every probe one voxel off in x. Wait until
+            // the build's frame was submitted, then for the queue, once per build.
+            if (g_renderFrame < g_pgi.wallFrame + 2u) { return; }
+            waitQueueIdle(g_live.pQueue);
+            g_thr.occ.resize((size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z);
+            if (!giReadLayersMem(g_pgi.wall, g_pgi.wallInSR, PGI_WALL_X, PGI_WALL_X, 1u, 0u, PGI_WALL_Z, g_thr.occ.data())) {
+                LOG::logline("!! [thread] wall map readback failed");
+                return;
+            }
+            g_pgi.threadBuild = g_pgi.wallBuilds;
+            g_thr.cutO[0] = g_pgi.wallO[0]; g_thr.cutO[1] = g_pgi.wallO[1]; g_thr.cutO[2] = g_pgi.wallO[2];
+            g_thr.cutVox = g_pgi.wallVox;
+        }
+        if (newMap || g_thr.word.empty()) { g_thr.needCut = true; }
+        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho;
+        g_thr.eye[0] = ec[0]; g_thr.eye[1] = ec[1]; g_thr.eye[2] = ec[2];
+        const float tau = std::max(0.0f, g_pgiThreadTau), rho = std::clamp(g_pgiThreadRho, 0.05f, 1.0f);
+        const bool cut = g_thr.needCut;
+        g_thr.running = true;
+        g_thr.worker = std::thread([cut, tau, rho]() {
+            if (cut) { pgiThreadCut(g_thr, tau, rho); }
+            pgiThreadWalk(g_thr);
+            g_thr.done = true;
+        });
+    }
     inline float pgiKernelR0() { return (!g_dlExterior && g_pgiDensKernel > 0.5f) ? g_pgiPoolR0In : pgiPoolR0(); }   // the splat's, apart from the merge's
     inline bool pgiCtxOn()  { return g_dlExterior || pgiIndoor(); }
     // THE PROBE GRID (knob pgiGrid): indoors, ball mode, and the per-point lookup on (it is the only reader of the nodes).
     inline bool  pgiGridOn() { return g_pgiGrid > 0.5f && g_pgiVis > 0.5f && g_pgi.ballMode && pgiIndoor(); }
-    inline float pgiGridS()  { return std::clamp(g_pgiGridS, 16.0f, 4096.0f); }
+    inline bool  pgiSideOn() { return g_pgiSide > 0.5f && pgiGridOn(); }
+    // The node spacing: the cut's wall voxel once ONE PROBE PER SIDE has a cut (its corners are the nodes).
+    inline float pgiGridS()  { return (pgiSideOn() && g_pgi.sideLive) ? g_pgi.sideVox : std::clamp(g_pgiGridS, 16.0f, 4096.0f); }
     // DDGI's relocation bound: a grid probe stays within pgiGridMove x S of its node per axis, so the trilinear cage still
     // describes it. A move the bound eats is left to the nudge budget, which then gives up and classifies it off.
     inline void pgiGridClamp(PgiBall& b) {
@@ -48016,6 +48849,41 @@ void destroyHostWindow(Renderer* R);
                 }
             }
 
+            // (4c) STALE CARVE (user 2026-11-23: "some [lanterns] trap light too much even though identical next one works
+            // fine. playing with the threshold ... fixes it instantly"): the carve is decided at BAKE time (owner + hot), and
+            // the tile is held until something dirties it. If the decision a baked emissive caster got no longer matches what
+            // it would get now (its light was slotted after the bake, it turned hot, its owner moved), rebake that slot.
+            {
+                static uint32_t s_staleLogged = 0;
+                for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
+                    ShadowSlot& sl = g_shadowSlots[s];
+                    if (!sl.valid || sl.dirty || sl.bakedCarved.size() != sl.bakedCasters.size()) { continue; }
+                    for (size_t c = 0; c < sl.bakedCasters.size(); ++c) {
+                        const uint32_t ms = sl.bakedCasters[c].slot;
+                        if (ms >= g_meshHigh || !g_meshes[ms].valid) { continue; }
+                        const HostMesh& hm = g_meshes[ms];
+                        if (!hm.emissiveHot && !sl.bakedCarved[c]) { continue; }   // a plain caster: nothing to carve
+                        const float owner = g_shadowEmissiveOwnerOnly ? (float)emissiveOwnerSlot(hm) : -1.0f;
+                        const uint8_t now = (uint8_t)(hm.emissiveHot && g_shadowEmissiveTexel > 0.0f
+                                                      && (owner < 0.0f || owner == (float)(s + 1)));
+                        // The texture the carve read: a slot can take new content without the caster's index changing
+                        // (an install over the default white), so the decision alone does not cover it.
+                        const uint32_t tex = hm.lastTexAlpha & 0xFFFFu;
+                        const bool texNewer = now && !IPC::isFlipSlot(tex) && tex < kMaxTextures
+                                              && g_texInstallFrame[tex] > sl.lastRenderFrame;
+                        if (now == sl.bakedCarved[c] && !texNewer) { continue; }
+                        sl.dirty = true;
+                        if (s_staleLogged < 64u) {
+                            ++s_staleLogged;
+                            LOG::logline(">> [shadow] stale carve: slot %u mesh %u baked carved=%u, now %u (hot %d owner %.0f), tex %u installed %u vs bake %u - rebaking",
+                                         s, ms, (unsigned)sl.bakedCarved[c], (unsigned)now, hm.emissiveHot ? 1 : 0, (double)owner,
+                                         tex, g_texInstallFrame[tex < kMaxTextures ? tex : 0u], sl.lastRenderFrame);
+                        }
+                        break;
+                    }
+                }
+            }
+
             // C4d prewalk: this frame's LIVE rigid casters (hands, held weapons/shields,
             // activators, doors — the client-shipped category). The pre-manager record refresh
             // already stamped this frame's pose, so a hand shadow matches its skinned arm
@@ -51825,7 +52693,7 @@ void destroyHostWindow(Renderer* R);
                 }
             }
         }
-        if ((int)g_pgiDebug & 512) { pgiWallView(rzViewProj); }
+        if (((int)g_pgiDebug & 512) || g_pgiThreadView > 0.5f) { pgiWallView(rzViewProj); }
         if (g_pgiDdgiDebug > 0.5f) { pgiVoxView(rzViewProj); }
 
         gpuPhaseEnd(kGpuPhaseColor);
@@ -56414,6 +57282,7 @@ void destroyHostWindow(Renderer* R);
         pgiNearDumpStep();        // dev: the near cubes' mip 0 once (pgiNearDumpAt)
         pgiPeekDumpStep();        // dev: the peek atlas once (pgiPeekDumpAt)
         giCaptureStep(g_dlExterior);   // dev: the GI capture (numpad 2): fields + state, then the frame under each flow view
+        pgiThreadStep();               // dev: THE THREAD (pgiThreadView): wall map read back after a build, cut on a worker
         if (g_dumpAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_dumpAtFrame) {
             g_dumpAtFrame = 0.0f;
             armHdrDump();
@@ -72709,6 +73578,9 @@ namespace ForgeRender {
         for (Buffer*& b : g_pgi.wallCbv) { if (b) { removeFrameBuf(b); b = nullptr; } }
         if (g_pgi.wallWorlds) { removeFrameBuf(g_pgi.wallWorlds); g_pgi.wallWorlds = nullptr; }
         if (g_pgi.wallInst)   { removeFrameBuf(g_pgi.wallInst);   g_pgi.wallInst = nullptr; }
+        pgiThreadJoin();
+        if (g_pgi.thread)     { removeResource(g_pgi.thread);     g_pgi.thread = nullptr; }
+        g_pgi.threadLive = false; g_pgi.threadBuild = 0xFFFFFFFFu;
         if (g_pgi.wall)       { removeResource(g_pgi.wall);       g_pgi.wall = nullptr; }
         if (g_pgi.wallDist)   { removeResource(g_pgi.wallDist);   g_pgi.wallDist = nullptr; }
         if (g_pgi.flow)       { removeResource(g_pgi.flow);       g_pgi.flow = nullptr; }
@@ -72886,11 +73758,31 @@ namespace ForgeRender {
             d.ppBuffer           = &g_pgi.wallInst;
             addFrameBuf(&d);
         }
+        {   // THE THREAD (knob pgiThreadView): one word per cell, persistently mapped, the CPU writes it after a cut (debug only:
+            // a write can land while a frame reads it; the view tears for a frame).
+            const uint64_t nCells = (uint64_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z;
+            BufferLoadDesc d = {};
+            d.mDesc.mDescriptors  = DESCRIPTOR_TYPE_BUFFER;
+            d.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+            d.mDesc.mFlags        = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            d.mDesc.mStructStride = 4;
+            d.mDesc.mElementCount = nCells;
+            d.mDesc.mSize         = nCells * 4ull;
+            d.mDesc.pName         = "pgiThread";
+            d.ppBuffer            = &g_pgi.thread;
+            addResource(&d, nullptr);
+        }
         waitForAllResourceLoads();
+        if (g_pgi.thread && g_pgi.thread->pCpuMappedAddress) {
+            uint32_t* tw = (uint32_t*)g_pgi.thread->pCpuMappedAddress;
+            for (uint32_t i = 0; i < (uint32_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z; ++i) { tw[i] = 0xFFFFu | (8191u << 19u); }
+        }
+        g_pgi.threadBuild = 0xFFFFFFFFu;
+        g_pgi.threadLive = false;
         DescriptorSetDesc dsd = SRT_SET_DESC(PgiWallSrtData, PerDraw, 4, 0);
         addDescriptorSet(R, &dsd, &g_pgi.wallSet);
         bool ok = g_pgi.pWall && g_pgi.pWallMM && g_pgi.pWallClear && g_pgi.pWallView && g_pgi.wall && g_pgi.wallWorlds
-                  && g_pgi.wallInst && g_pgi.wallSet;
+                  && g_pgi.wallInst && g_pgi.wallSet && g_pgi.thread;
         for (Buffer* b : g_pgi.wallCbv) { ok = ok && b; }
         if (!ok) {
             LOG::logline("!! [pgi] wall map unavailable (shaders %d, set %d)", haveShaders ? 1 : 0, g_pgi.wallSet ? 1 : 0);
@@ -72898,13 +73790,14 @@ namespace ForgeRender {
             return;
         }
         for (uint32_t i = 0; i < 4u; ++i) {
-            DescriptorData d[4] = {};
+            DescriptorData d[5] = {};
             d[0].mIndex = SRT_RES_IDX(PgiWallSrtData, PerDraw, gPgiWallParams); d[0].ppBuffers  = &g_pgi.wallCbv[i];
             d[1].mIndex = SRT_RES_IDX(PgiWallSrtData, PerDraw, gPgiWallWorlds); d[1].ppBuffers  = &g_pgi.wallWorlds;
             d[2].mIndex = SRT_RES_IDX(PgiWallSrtData, PerDraw, gPgiWallOut);    d[2].ppTextures = &g_pgi.wall;
             d[3].mIndex = SRT_RES_IDX(PgiWallSrtData, PerDraw, gPgiWall);       d[3].ppTextures = &g_pgi.wall;
+            d[4].mIndex = SRT_RES_IDX(PgiWallSrtData, PerDraw, gPgiThread);     d[4].ppBuffers  = &g_pgi.thread;
             for (DescriptorData& x : d) { x.mCount = 1; }
-            updateDescriptorSet(R, i, g_pgi.wallSet, 4, d);
+            updateDescriptorSet(R, i, g_pgi.wallSet, 5, d);
         }
         // The splat (knob pgiWallSplat, pgi.comp.fsl pgiSplatWeight): every pgi set instance, read only under capPos.y.
         {
@@ -73236,6 +74129,8 @@ namespace ForgeRender {
         g_pgiLightMean.clear();
         if (g_pgi.probes)  { removeFrameBuf(g_pgi.probes); g_pgi.probes = nullptr; }
         if (g_pgi.gridMap) { removeFrameBuf(g_pgi.gridMap); g_pgi.gridMap = nullptr; }
+        if (g_pgi.sideCell) { removeResource(g_pgi.sideCell); g_pgi.sideCell = nullptr; }
+        g_pgi.sideLive = false;
         if (g_pgi.placeBuf) { removeResource(g_pgi.placeBuf); g_pgi.placeBuf = nullptr; }
         if (g_pgi.placeRb)  { removeResource(g_pgi.placeRb);  g_pgi.placeRb = nullptr; }
         if (g_pgi.ballBuf)  { removeResource(g_pgi.ballBuf);  g_pgi.ballBuf = nullptr; }
@@ -73487,11 +74382,27 @@ namespace ForgeRender {
             b.ppBuffer            = &g_pgi.probes;
             addFrameBuf(&b);
             b.mDesc.mStructStride = 4;
-            b.mDesc.mElementCount = kPgiGridNodes;
-            b.mDesc.mSize         = 4ull * kPgiGridNodes;   // structured, as pgiProbes (FSL Buffer(uint))
+            b.mDesc.mElementCount = 4u * kPgiGridNodes;
+            b.mDesc.mSize         = 16ull * kPgiGridNodes;   // structured, as pgiProbes (FSL Buffer(uint)); 4 sides (pgiSide)
             b.mDesc.pName         = "pgiGridMap";
             b.ppBuffer            = &g_pgi.gridMap;
             addFrameBuf(&b);
+        }
+        {   // ONE PROBE PER SIDE's cell words (gPgiSideCell): written by pgiThreadStep after a cut; read only under ddgiR2.y
+            const uint64_t nCells = (uint64_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z;
+            BufferLoadDesc d = {};
+            d.mDesc.mDescriptors  = DESCRIPTOR_TYPE_BUFFER;
+            d.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+            d.mDesc.mFlags        = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            d.mDesc.mStructStride = 4;
+            d.mDesc.mElementCount = nCells;
+            d.mDesc.mSize         = nCells * 4ull;
+            d.mDesc.pName         = "pgiSideCell";
+            d.ppBuffer            = &g_pgi.sideCell;
+            addResource(&d, nullptr);
+            waitForAllResourceLoads();
+            if (g_pgi.sideCell && g_pgi.sideCell->pCpuMappedAddress) { std::memset(g_pgi.sideCell->pCpuMappedAddress, 0, nCells * 4ull); }
+            g_pgi.sideLive = false;
         }
         for (uint32_t i = 0; i < kPgiSetN; ++i) {
             char name[32];
@@ -73663,6 +74574,13 @@ namespace ForgeRender {
             if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pb); }
             if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pb); }
             if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pb); }
+            if (g_pgi.sideCell) {
+                pb.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiSideCell);   // read only once ddgiR2.y > 0
+                pb.ppBuffers = &g_pgi.sideCell;
+                if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &pb); }
+                if (g_live.pPerFrameSetReflectGeo) { updateMirrorGeoSets(R, 1, &pb); }
+                if (g_live.pPerFrameSetFP)         { updateDescriptorSet(R, 0, g_live.pPerFrameSetFP, 1, &pb); }
+            }
         }
         pf.mIndex = SRT_RES_IDX(SrtData, PerFrame, gPgiWorldCube);   // read only once pgiSpec.y > 0
         pf.ppTextures = &g_pgi.cube;
@@ -74941,7 +75859,8 @@ namespace ForgeRender {
                     if (b.grid) { nodes[nodeKey(b.node[0], b.node[1], b.node[2])] = k; }
                 }
             }
-            for (uint32_t i = 0; i < nb && gridOn; ++i) {
+            const bool sideMode = gridOn && pgiSideOn();   // the grid's probes come from the cut, not from balls
+            for (uint32_t i = 0; i < nb && gridOn && !sideMode; ++i) {
                 const float* e0 = r + i * 8u;
                 const uint32_t type = (uint32_t)(e0[3] + 0.5f);
                 if (type == 0u || !(e0[0] == e0[0])) { continue; }
@@ -75135,6 +76054,108 @@ namespace ForgeRender {
                     ++w;
                 }
                 g_pgi.pool.resize(w);
+            }
+        }
+        // ONE PROBE PER SIDE (pgiSide): a new cut's probe list replaces the pool. A ball inherits the new probe at its node whose
+        // seed is nearest its own, within 1.5 wall cells, whatever the side number (a rebuild may number the sides differently):
+        // it keeps its captures, takes the new side and moves to the new seed (the relight refreshes it there). Every other
+        // ball goes, slot cleared; the missing ones join, nearest the eye first.
+        if (g_pgi.ballMode && pgiSideOn() && g_pgi.sideLive && g_pgi.sideVerPool != g_pgi.sideVer) {
+            g_pgi.sideVerPool = g_pgi.sideVer;
+            auto nkey = [](const int32_t* nd) {
+                return ((uint64_t)(uint32_t)(nd[0] & 0xFFFFF) << 40) | ((uint64_t)(uint32_t)(nd[1] & 0xFFFFF) << 20) | (uint64_t)(uint32_t)(nd[2] & 0xFFFFF);
+            };
+            std::unordered_multimap<uint64_t, uint32_t> want;   // node -> indices in sideProbes
+            for (uint32_t k = 0; k < (uint32_t)g_pgi.sideProbes.size(); ++k) { want.emplace(nkey(g_pgi.sideProbes[k].node), k); }
+            std::vector<uint8_t> have(g_pgi.sideProbes.size(), 0);
+            const float cellU = g_pgi.sideVox / (float)PGI_WALL_RATIO, r2 = (1.5f * cellU) * (1.5f * cellU);
+            size_t w = 0; uint32_t kept = 0, moved = 0, dropped = 0;
+            for (size_t k = 0; k < g_pgi.pool.size(); ++k) {
+                PgiBall& b = g_pgi.pool[k];
+                int64_t best = -1; float bestD = r2;
+                if (b.grid) {
+                    auto rg = want.equal_range(nkey(b.node));
+                    for (auto it = rg.first; it != rg.second; ++it) {
+                        if (have[it->second]) { continue; }
+                        const float* sp = g_pgi.sideProbes[it->second].p;
+                        const float dx = b.p0[0] - sp[0], dy = b.p0[1] - sp[1], dz = b.p0[2] - sp[2];
+                        const float d = dx * dx + dy * dy + dz * dz;
+                        if (d <= bestD) { bestD = d; best = it->second; }
+                    }
+                }
+                if (best < 0) { if (b.slot >= 0) { g_pgi.slotClear[b.slot] = true; } ++dropped; continue; }
+                have[(size_t)best] = 1;
+                const auto& sp = g_pgi.sideProbes[(size_t)best];
+                b.side = sp.side; b.sideIdx = (int32_t)best;
+                if (bestD > 1.0f) { std::copy(sp.p, sp.p + 3, b.p); std::copy(sp.p, sp.p + 3, b.p0); ++moved; }
+                if (w != k) { g_pgi.pool[w] = g_pgi.pool[k]; }
+                ++w; ++kept;
+            }
+            g_pgi.pool.resize(w);
+            std::vector<uint32_t> add;
+            for (uint32_t k = 0; k < (uint32_t)g_pgi.sideProbes.size(); ++k) { if (!have[k]) { add.push_back(k); } }
+            const float ex2 = g_pgi.eye[0], ey2 = g_pgi.eye[1], ez2 = g_pgi.eyeZ;
+            auto d2 = [&](uint32_t k) {
+                const float* q = g_pgi.sideProbes[k].p;
+                return (q[0] - ex2) * (q[0] - ex2) + (q[1] - ey2) * (q[1] - ey2) + (q[2] - ez2) * (q[2] - ez2);
+            };
+            std::sort(add.begin(), add.end(), [&](uint32_t l, uint32_t r) { return d2(l) < d2(r); });
+            const double now = hostNowMs() * 1.0e-3;
+            uint32_t added = 0;
+            for (uint32_t k : add) {
+                if (g_pgi.pool.size() >= (size_t)kPgiPoolSlots) { break; }
+                const auto& sp = g_pgi.sideProbes[k];
+                PgiBall nbl = {};
+                std::copy(sp.p, sp.p + 3, nbl.p); std::copy(sp.p, sp.p + 3, nbl.p0);
+                nbl.n[2] = 1.0f; nbl.type = 1u; nbl.hits = 1; nbl.t = now; nbl.bornF = g_renderFrame;
+                nbl.grid = true; nbl.node[0] = sp.node[0]; nbl.node[1] = sp.node[1]; nbl.node[2] = sp.node[2]; nbl.side = sp.side;
+                nbl.sideIdx = (int32_t)k;
+                g_pgi.pool.push_back(nbl);
+                ++added;
+            }
+            LOG::logline(">> [pgi] side probes v%u: %u wanted, kept %u (%u moved within 1.5 cells), dropped %u, added %u (pool %u of %u slots)",
+                         g_pgi.sideVer, (uint32_t)g_pgi.sideProbes.size(), kept, moved, dropped, added, (uint32_t)g_pgi.pool.size(), kPgiPoolSlots);
+        }
+        // SLOTS FOLLOW THE EYE (2026-11-24, the fort: 2621 probes wanted, 1143 slots). The sync above slots the probes nearest
+        // the eye AT THE CUT, and nothing re-ranked them: walk away and the far part of the building kept no probe for good (the
+        // user's "dark area that receives no light even after a lot of time"), with cell-sized rectangles where a corner's probe
+        // had no slot. Every 30 frames, while the cut wants more probes than the pool holds: the farthest slotted probes give
+        // their slots to the nearest unslotted ones, when the newcomer is nearer by a fifth (hysteresis: no ping-pong at the
+        // frontier). Up to 64 a time; the capture pick takes the newcomers first (they are near the eye).
+        if (g_pgi.ballMode && pgiSideOn() && g_pgi.sideLive && g_pgi.sideProbes.size() > (size_t)kPgiPoolSlots
+            && g_renderFrame >= g_pgi.sideStreamF + 30u) {
+            g_pgi.sideStreamF = g_renderFrame;
+            const size_t nS = g_pgi.sideProbes.size();
+            const float sx = g_pgi.eye[0], sy = g_pgi.eye[1], sz = g_pgi.eyeZ;
+            auto dq = [&](const float* q) { return (q[0] - sx) * (q[0] - sx) + (q[1] - sy) * (q[1] - sy) + (q[2] - sz) * (q[2] - sz); };
+            std::vector<uint8_t> have(nS, 0);
+            std::vector<std::pair<float, uint32_t>> res, miss;   // (d2, pool index) / (d2, sideProbes index)
+            for (uint32_t k = 0; k < (uint32_t)g_pgi.pool.size(); ++k) {
+                const PgiBall& b = g_pgi.pool[k];
+                if (!b.grid || b.sideIdx < 0 || (size_t)b.sideIdx >= nS) { continue; }
+                have[(size_t)b.sideIdx] = 1;
+                res.emplace_back(dq(b.p0), k);
+            }
+            for (uint32_t k = 0; k < (uint32_t)nS; ++k) { if (!have[k]) { miss.emplace_back(dq(g_pgi.sideProbes[k].p), k); } }
+            const size_t K = std::min<size_t>(64u, std::min(miss.size(), res.size()));
+            if (K > 0) {
+                std::partial_sort(miss.begin(), miss.begin() + (ptrdiff_t)K, miss.end());
+                std::partial_sort(res.begin(), res.begin() + (ptrdiff_t)K, res.end(),
+                                  [](const std::pair<float, uint32_t>& l, const std::pair<float, uint32_t>& r) { return l.first > r.first; });
+                const double now = hostNowMs() * 1.0e-3;
+                for (size_t i = 0; i < K; ++i) {
+                    if (miss[i].first >= 0.64f * res[i].first) { break; }   // nearer by a fifth, else stay
+                    PgiBall& b = g_pgi.pool[res[i].second];
+                    if (b.slot >= 0) { g_pgi.slotClear[b.slot] = true; }
+                    const auto& sp = g_pgi.sideProbes[miss[i].second];
+                    PgiBall nbl = {};
+                    std::copy(sp.p, sp.p + 3, nbl.p); std::copy(sp.p, sp.p + 3, nbl.p0);
+                    nbl.n[2] = 1.0f; nbl.type = 1u; nbl.hits = 1; nbl.t = now; nbl.bornF = g_renderFrame;
+                    nbl.grid = true; nbl.node[0] = sp.node[0]; nbl.node[1] = sp.node[1]; nbl.node[2] = sp.node[2]; nbl.side = sp.side;
+                    nbl.sideIdx = (int32_t)miss[i].second;
+                    b = nbl;   // slot -1: the ownership pass below gives it the freed (cleared) slot
+                    ++g_pgi.sideSwaps;
+                }
             }
         }
         // Slot ownership (ball mode): rebuilt after the pool moved, then a free slot for every ball
@@ -76272,9 +77293,13 @@ namespace ForgeRender {
         PgiWallParams p;
         std::memset(&p, 0, sizeof(p));
         std::memcpy(&p.invVP, inv, 64);
-        p.rel = float4((float)g_pgi.wallO[0] * g_pgi.wallVox - g_eyeAbsShadow[0], (float)g_pgi.wallO[1] * g_pgi.wallVox - g_eyeAbsShadow[1],
-                       (float)g_pgi.wallO[2] * g_pgi.wallVox - g_eyeAbsShadow[2], g_pgi.wallVox / (float)PGI_WALL_RATIO);
-        p.axis = float4(0.0f, 1.0f / std::max(1.0e-4f, (g_live.sceneReferred && g_expEnable) ? (float)g_exposure : 1.0f), 0.0f, 0.0f);
+        const bool thr = g_pgiThreadView > 0.5f && g_pgi.threadLive && g_pgi.threadVox > 0.0f;
+        const int*  wo = thr ? g_pgi.threadO : g_pgi.wallO;
+        const float wv = thr ? g_pgi.threadVox : g_pgi.wallVox;
+        p.rel = float4((float)wo[0] * wv - g_eyeAbsShadow[0], (float)wo[1] * wv - g_eyeAbsShadow[1],
+                       (float)wo[2] * wv - g_eyeAbsShadow[2], wv / (float)PGI_WALL_RATIO);
+        p.axis = float4(0.0f, 1.0f / std::max(1.0e-4f, (g_live.sceneReferred && g_expEnable) ? (float)g_exposure : 1.0f),
+                        thr ? 1.0f : 0.0f, 0.0f);
         std::memcpy(fbw(g_pgi.wallCbv[3]), &p, sizeof(p));
         cmdBindPipeline(g_live.pCmd, g_pgi.pWallView);
         cmdBindDescriptorSet(g_live.pCmd, 3, g_pgi.wallSet);
@@ -76485,15 +77510,17 @@ namespace ForgeRender {
             if (pgiGridOn() && g_pgi.gridMap) {
                 const float gS = pgiGridS();
                 uint32_t* gm = (uint32_t*)fbw(g_pgi.gridMap);
-                std::memset(gm, 0, 4ull * kPgiGridNodes);
-                g_pgi.gridOrg[0] = (int32_t)std::floor(g_pgi.eye[0] / gS) - kPgiGridX / 2;
-                g_pgi.gridOrg[1] = (int32_t)std::floor(g_pgi.eye[1] / gS) - kPgiGridY / 2;
-                g_pgi.gridOrg[2] = (int32_t)std::floor(g_pgi.eyeZ / gS) - kPgiGridZ / 2;
+                std::memset(gm, 0, 16ull * kPgiGridNodes);
+                const bool side = pgiSideOn() && g_pgi.sideLive;
+                for (int a = 0; a < 3; ++a) {   // per side: the cut's window, which gPgiSideCell's cells are relative to
+                    g_pgi.gridOrg[a] = side ? g_pgi.sideO[a]
+                                            : (int32_t)std::floor((a < 2 ? g_pgi.eye[a] : g_pgi.eyeZ) / gS) - (a < 2 ? kPgiGridX / 2 : kPgiGridZ / 2);
+                }
                 for (const PgiBall& b : g_pgi.pool) {
                     if (!b.grid || b.slot < 0 || b.slot >= (int)kPgiPoolSlots) { continue; }
                     const int32_t x = b.node[0] - g_pgi.gridOrg[0], y = b.node[1] - g_pgi.gridOrg[1], z = b.node[2] - g_pgi.gridOrg[2];
                     if (x < 0 || y < 0 || z < 0 || x >= kPgiGridX || y >= kPgiGridY || z >= kPgiGridZ) { continue; }
-                    gm[x + kPgiGridX * (y + kPgiGridY * z)] = (uint32_t)b.slot + 1u;
+                    gm[x + kPgiGridX * (y + kPgiGridY * z) + (uint32_t)std::min<uint8_t>(b.side, 3u) * kPgiGridNodes] = (uint32_t)b.slot + 1u;
                 }
                 g_pgi.gridS = gS;
             }
@@ -76799,7 +77826,9 @@ namespace ForgeRender {
                         o[2] = cz - (int)kPgiVZ / 2;
                     }
                 };
-                if (!g_dlExterior && g_pgiVolFit > 0.5f && !g_pgi.pool.empty()) {
+                // ONE PROBE PER SIDE (pgiSide): the pool starts empty (its probes come from the cut, the cut from the wall map,
+                // the wall map from this fit), so the shell alone fits the window then.
+                if (!g_dlExterior && g_pgiVolFit > 0.5f && (!g_pgi.pool.empty() || pgiSideOn())) {
                     float lo[3] = { fcbvR[56], fcbvR[57], fcbvR[58] }, hi[3] = { lo[0], lo[1], lo[2] };
                     for (const PgiBall& b : g_pgi.pool) {
                         for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.p[k]); hi[k] = std::max(hi[k], b.p[k]); }
@@ -76859,13 +77888,19 @@ namespace ForgeRender {
                         fitted = true;
                         vox = fit;
                         const float iv = 1.0f / vox;
-                        bool inside = g_pgi.volInit && fit == g_pgi.volFitVox;
                         const bool pinZ = g_pgiVolPinZ != 0.0f;
-                        for (int k = 0; k < (pinZ ? 2 : 3) && inside; ++k) {
-                            const int n = (k < 2) ? (int)kPgiVX : (int)kPgiVZ;
-                            inside = (int)std::floor((lo[k] - m) * iv) >= g_pgi.volO[k] && (int)std::floor((hi[k] + m) * iv) < g_pgi.volO[k] + n;
-                        }
-                        if (!inside) {
+                        if (g_pgi.volInit && fit == g_pgi.volFitVox) {
+                            // Same voxel: an axis whose span pokes out moves only as far as it must. Recentring on every poke
+                            // flipped the window z -9 <-> -8 while the pool's height settled (clutterleak 2026-11-23: each flip
+                            // rebuilt the wall map, the flow field and the thread cut, ~every 30 frames).
+                            for (int k = 0; k < (pinZ ? 2 : 3); ++k) {
+                                const int n = (k < 2) ? (int)kPgiVX : (int)kPgiVZ;
+                                const int loV = (int)std::floor((lo[k] - m) * iv), hiV = (int)std::floor((hi[k] + m) * iv);
+                                if (loV >= g_pgi.volO[k] && hiV < g_pgi.volO[k] + n) { continue; }
+                                g_pgi.volO[k] = (hiV - loV + 1 <= n) ? std::clamp(g_pgi.volO[k], hiV - n + 1, loV)
+                                                                     : (int)std::floor(0.5f * (lo[k] + hi[k]) * iv) - n / 2;
+                            }
+                        } else {
                             if (fit != g_pgi.volFitVox) { g_pgi.volInit = false; ++g_pgi.volFits; }
                             g_pgi.volFitVox = fit;
                             for (int k = 0; k < 3; ++k) {
@@ -77317,6 +78352,72 @@ namespace ForgeRender {
                     LOG::logline(">> [pgi] grid: S %.0f, nodes %u (all faces %u, classified off %u) | asked %u, turned away (pool full) %u (cumulative) | window org (%d,%d,%d)",
                                  (double)pgiGridS(), nGrid, nDone, nGridRej, g_pgi.gridAsked, g_pgi.gridFull,
                                  g_pgi.gridOrg[0], g_pgi.gridOrg[1], g_pgi.gridOrg[2]);
+                    if (pgiSideOn()) {   // ONE PROBE PER SIDE: what the receivers get
+                        uint32_t eyeW = 0xFFFFFFFFu;
+                        int ec[3];
+                        for (int k = 0; k < 3; ++k) {
+                            ec[k] = (int)std::floor(((k < 2 ? g_pgi.eye[k] : g_pgi.eyeZ) / std::max(g_pgi.sideVox, 1.0f) - (float)g_pgi.sideO[k]) * (float)PGI_WALL_RATIO);
+                        }
+                        if (g_pgi.sideCell && g_pgi.sideCell->pCpuMappedAddress && ec[0] >= 0 && ec[1] >= 0 && ec[2] >= 0
+                            && ec[0] < PGI_WALL_X && ec[1] < PGI_WALL_X && ec[2] < PGI_WALL_Z) {
+                            eyeW = ((const uint32_t*)g_pgi.sideCell->pCpuMappedAddress)[ec[0] + PGI_WALL_X * (ec[1] + PGI_WALL_X * ec[2])];
+                        }
+                        uint32_t bySide[4] = {};
+                        for (const PgiBall& b : g_pgi.pool) { if (b.grid && b.slot >= 0) { ++bySide[std::min<uint8_t>(b.side, 3u)]; } }
+                        // ...and the eye cell's in-reach corners: node, side, slot, the slot's state, and (pgiTrace) the readback's validity
+                        std::string cs;
+                        if (eyeW != 0xFFFFFFFFu && !(eyeW & 0x80000000u)) {
+                            const uint8_t* rb = (const uint8_t*)rbLane(g_pgi.shRb);
+                            for (int o = 0; o < 8; ++o) {
+                                const uint32_t bits = (eyeW >> (3 * o)) & 7u;
+                                if (!(bits & 4u)) { continue; }
+                                const int32_t nd[3] = { g_pgi.sideO[0] + ec[0] / PGI_WALL_RATIO + (o & 1), g_pgi.sideO[1] + ec[1] / PGI_WALL_RATIO + ((o >> 1) & 1),
+                                                        g_pgi.sideO[2] + ec[2] / PGI_WALL_RATIO + (o >> 2) };
+                                int slot = -1; uint8_t faces = 0;
+                                for (const PgiBall& b : g_pgi.pool) {
+                                    if (b.grid && b.side == (bits & 3u) && b.node[0] == nd[0] && b.node[1] == nd[1] && b.node[2] == nd[2]) { slot = b.slot; faces = b.faces; break; }
+                                }
+                                float vy = -1.0f;
+                                if (rb && slot >= 0) {
+                                    const uint32_t G = kPgiG, layer = (uint32_t)slot / (G * G), sl = (uint32_t)slot % (G * G), cx = sl % G, cy = sl / G;
+                                    const uint16_t* h = (const uint16_t*)(rb + (14u + layer) * kPgiShSlice + cy * kPgiShRowPitch + cx * 8u);
+                                    vy = halfToFloatHost(h[1]);
+                                }
+                                char t[96];
+                                std::snprintf(t, sizeof(t), " [o%d s%u slot %d faces %02x valid %.2f]", o, bits & 3u, slot, faces, (double)vy);
+                                cs += t;
+                            }
+                        }
+                        LOG::logline(">> [pgi] side corners at the eye:%s", cs.c_str());
+                        // pgiTrace: every per-side probe to hdrdump\sideprobes.csv (overwritten each heartbeat) for gi-tools/sideprobes.py:
+                        // node, side, seed (absolute), slot, faces, validity, SH DC rgb (plane 0, premultiplied by validity).
+                        if (g_pgiTrace > 0.5f) {
+                            const uint8_t* rb = (const uint8_t*)rbLane(g_pgi.shRb);
+                            if (FILE* f = std::fopen("hdrdump\\sideprobes.csv", "w")) {
+                                std::fprintf(f, "nx,ny,nz,side,px,py,pz,slot,faces,valid,r,g,b,winx,winy,winz,vox\n");
+                                for (const PgiBall& b : g_pgi.pool) {
+                                    if (!b.grid) { continue; }
+                                    float vy = -1.0f, dc[3] = { -1.0f, -1.0f, -1.0f };
+                                    if (rb && b.slot >= 0) {
+                                        const uint32_t G = kPgiG, layer = (uint32_t)b.slot / (G * G), sl = (uint32_t)b.slot % (G * G), cx = sl % G, cy = sl / G;
+                                        const uint16_t* h = (const uint16_t*)(rb + (14u + layer) * kPgiShSlice + cy * kPgiShRowPitch + cx * 8u);
+                                        vy = halfToFloatHost(h[1]);
+                                        const uint16_t* q = (const uint16_t*)(rb + (layer * 7u) * kPgiShSlice + cy * kPgiShRowPitch + cx * 8u);
+                                        for (int k = 0; k < 3; ++k) { dc[k] = halfToFloatHost(q[k]); }
+                                    }
+                                    std::fprintf(f, "%d,%d,%d,%u,%.1f,%.1f,%.1f,%d,%02x,%.3f,%.6g,%.6g,%.6g,%d,%d,%d,%.1f\n", b.node[0], b.node[1], b.node[2],
+                                                 (unsigned)b.side, (double)b.p[0], (double)b.p[1], (double)b.p[2], b.slot, (unsigned)b.faces, (double)vy,
+                                                 (double)dc[0], (double)dc[1], (double)dc[2], g_pgi.sideO[0], g_pgi.sideO[1], g_pgi.sideO[2], (double)g_pgi.sideVox);
+                                }
+                                std::fclose(f);
+                            }
+                        }
+                        LOG::logline(">> [pgi] side: live %d, map S %.0f, vis list %d, vol %d, lanes S %.0f side %.0f vis %.0f, window (%d,%d,%d) | eye cell (%d,%d,%d) word %08x | slotted per side %u %u %u %u | wanted %u, swaps %u",
+                                     g_pgi.sideLive ? 1 : 0, (double)g_pgi.gridS, g_pgi.visLive ? 1 : 0, g_pgi.volLive ? 1 : 0,
+                                     (double)g_pgiSideLane[0], (double)g_pgiSideLane[1], (double)g_pgiSideLane[2],
+                                     g_pgi.sideO[0], g_pgi.sideO[1], g_pgi.sideO[2], ec[0], ec[1], ec[2], eyeW, bySide[0], bySide[1], bySide[2], bySide[3],
+                                     (uint32_t)g_pgi.sideProbes.size(), g_pgi.sideSwaps);
+                    }
                 }
                 if (g_pgiHiNear > 0.0f) {   // H2
                     // Per hold: slot, faces, pending, cube c (L = live, - = not built), builds, and its distance from the
@@ -77525,7 +78626,9 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 9] = pgiStepPose() * g_pgiStepY;
         mp[kPgiVisFloat + 10] = mp[kPgiVisFloat + 11] = 0.0f;
         // THE PROBE GRID (skyamb.h.fsl pgiGridLookup): the window this frame's map was written for; S = 0 = no map.
-        mp[kPgiVisFloat + 12] = visOn ? g_pgi.gridS : 0.0f;
+        // ONE PROBE PER SIDE reads the map without the vis list (skyamb.h.fsl pgiSideLookup), so it keeps S whenever its map stands.
+        const bool sideRecv = on && g_pgi.gridS > 0.0f && pgiSideOn() && g_pgi.sideLive;
+        mp[kPgiVisFloat + 12] = (visOn || sideRecv) ? g_pgi.gridS : 0.0f;
         mp[kPgiVisFloat + 13] = (float)g_pgi.gridOrg[0];
         mp[kPgiVisFloat + 14] = (float)g_pgi.gridOrg[1];
         mp[kPgiVisFloat + 15] = (float)g_pgi.gridOrg[2];
@@ -77542,7 +78645,10 @@ namespace ForgeRender {
         mp[kDdgiRecvFloat + 6] = (float)kPgiDdgiZ;
         mp[kDdgiRecvFloat + 7] = std::clamp(g_pgiDdgiFade, 0.0f, 8.0f);
         mp[kDdgiRecvFloat + 8] = (g_pgiDdgiSpec > 0.5f) ? 1.0f : 0.0f;
-        mp[kDdgiRecvFloat + 9] = mp[kDdgiRecvFloat + 10] = mp[kDdgiRecvFloat + 11] = 0.0f;
+        // ONE PROBE PER SIDE (skyamb.h.fsl pgiGridLookup): the map was written over the cut's window this frame
+        mp[kDdgiRecvFloat + 9] = sideRecv ? 1.0f : 0.0f;
+        g_pgiSideLane[0] = mp[kPgiVisFloat + 12]; g_pgiSideLane[1] = mp[kDdgiRecvFloat + 9]; g_pgiSideLane[2] = visOn ? 1.0f : 0.0f;
+        mp[kDdgiRecvFloat + 10] = mp[kDdgiRecvFloat + 11] = 0.0f;
         // pgiCapEye (shadowparams.h.fsl): this frame's capture probe, camera-relative, and whether its PBR
         // surfaces reflect the world cube (knob pgiCapRefl). Its own lane: eyePos stays the camera's,
         // because terrain picks its morph / displacement LOD from it and a capture must keep the camera's.

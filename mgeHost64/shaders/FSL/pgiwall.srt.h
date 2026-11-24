@@ -19,7 +19,8 @@ STRUCT(PgiWallParams)
     DATA(float4x4, invVP, None);
     // xyz = the grid's first corner in that relative space, w = the cell size (u).
     DATA(float4, rel, None);
-    // x = the axis looked along (0 x, 1 y, 2 z); y = the view's 1 / E.
+    // x = the axis looked along (0 x, 1 y, 2 z); y = the view's 1 / E; z = the debug view's mode (0 = the map, 1 = THE THREAD,
+    // knob pgiThreadView: regions + the thread line + walk distance from the eye; gPgiThread below).
     DATA(float4, axis, None);
 };
 
@@ -29,5 +30,10 @@ BEGIN_SRT(PgiWallSrtData)
         DECL_BUFFER   (PerDraw, Buffer(float4),         gPgiWallWorlds)   // 4 per draw: the D3DX matrix's rows, relative
         DECL_RWTEXTURE(PerDraw, RWTex2DArray(uint),     gPgiWallOut)
         DECL_TEXTURE  (PerDraw, Tex2DArray(uint),       gPgiWall)
+        // THE THREAD (knob pgiThreadView, forgerender pgiThreadStep; user 2026-11-23: "a tunnel shape represented by a single thread
+        // line ... every probe belongs the volume"): per wall cell, x + 128 (y + 128 z). Bits 0-15 = the cell's REGION (0xFFFF = solid
+        // or none), 16 = on the thread, 17 = a region's centre (node), 18 = a neck between regions (portal), 19-31 = walk distance
+        // from the eye's cell in cells (8191 = not reached). Written by the CPU after a wall-map build; the debug view only reads it.
+        DECL_BUFFER   (PerDraw, Buffer(uint),           gPgiThread)
     END_SRT_SET(PerDraw)
 END_SRT(PgiWallSrtData)

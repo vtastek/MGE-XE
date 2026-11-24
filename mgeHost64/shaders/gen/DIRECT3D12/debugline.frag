@@ -1371,6 +1371,7 @@ STRUCT(ShadowMaskParams)
     float4 ddgiR0;
     float4 ddgiR1;
 
+
     float4 ddgiR2;
 
 
@@ -1387,7 +1388,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1192
+#line 1193
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1895,17 +1896,21 @@ STRUCT(LightData)
 
 
 
-        Buffer(float4) gPgiDdgiProbeV :  register(t181,space1);
-        Tex2D(float4) gPgiDdgiIrrV :  register(t182,space1);
-        Tex2D(float2) gPgiDdgiDistV :  register(t183,space1);
+        Buffer(uint) gPgiSideCell :  register(t181,space1);
 
 
 
-        Tex2DArray(uint) gPgiWallV :  register(t184,space1);
+        Buffer(float4) gPgiDdgiProbeV :  register(t182,space1);
+        Tex2D(float4) gPgiDdgiIrrV :  register(t183,space1);
+        Tex2D(float2) gPgiDdgiDistV :  register(t184,space1);
 
-        Tex2DArray(uint) gPgiWallDistV :  register(t185,space1);
 
-        Tex2DArray(float4) gPgiFlowV :  register(t186,space1);
+
+        Tex2DArray(uint) gPgiWallV :  register(t185,space1);
+
+        Tex2DArray(uint) gPgiWallDistV :  register(t186,space1);
+
+        Tex2DArray(float4) gPgiFlowV :  register(t187,space1);
 
 
 
@@ -1922,7 +1927,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 840 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 844 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1933,7 +1938,7 @@ STRUCT(LightData)
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 864 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 868 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 7 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/debugline.frag.fsl"
 

@@ -984,14 +984,20 @@ STRUCT(PgiWallParams)
 
     float4 rel;
 
+
     float4 axis;
-#line 24
+#line 25
 };
 
         CBUFFER(PgiWallParams) gPgiWallParams :  register(b0,space3);
         Buffer(float4) gPgiWallWorlds :  register(t1,space3);
         RWTex2DArray(uint) gPgiWallOut :  register(u2,space3);
         Tex2DArray(uint) gPgiWall :  register(t3,space3);
+
+
+
+
+        Buffer(uint) gPgiThread :  register(t4,space3);
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallfs.vert.fsl"
 
 STRUCT(VSOutput)

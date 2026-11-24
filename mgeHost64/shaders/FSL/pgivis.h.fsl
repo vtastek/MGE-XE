@@ -23,6 +23,11 @@
 #define PGI_GRID_X    32u
 #define PGI_GRID_Y    32u
 #define PGI_GRID_Z    16u
+// ONE PROBE PER SIDE (knob pgiSide): a node holds up to 4 probes, side s at map entry node + s x PGI_GRID_X x PGI_GRID_Y x
+// PGI_GRID_Z; gPgiSideCell is the wall map's window (forgerender PGI_WALL_X / Z, PGI_WALL_RATIO cells per node step).
+#define PGI_SIDE_RATIO 4u
+#define PGI_SIDE_X    128u
+#define PGI_SIDE_Z    64u
 
 // A unit direction -> octahedral coordinates in [-1, 1]^2.
 float2 pgiOctEncode(float3 d)

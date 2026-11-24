@@ -1420,7 +1420,10 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     // there looked up through it at the lit world: a bright blob in the tunnel ("smaller bright
     // spots now", user 2026-10-11). Up-face centre farther than the underside (or sky) -> no probe;
     // the receivers there keep the old model. A real underside (a mushroom cap) passes.
-    if (valid) {
+    // ONE PROBE PER SIDE (ddgiR2.y, interiors only): skipped. The low map is the last EXTERIOR's, and an interior's
+    // coordinates overlap the world's: clutterleak's side probes by the camera all failed it (validity 0, all six faces in,
+    // 2026-11-23); the cut already put each one in open space on its own side. (HEAD's interior pool runs the same test.)
+    if (valid && gPgiShadow.ddgiR2.y < 0.5f) {
         const float4 m = gPgiShadow.skyAOMap;
         const float2 uv = (pr.xy - m.xy) * m.z;
         if (all(uv >= float2(0.0f, 0.0f)) && all(uv < float2(1.0f, 1.0f))) {

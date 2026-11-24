@@ -44,6 +44,7 @@
 -- bare position write does not hold.
 --   interior   true = run this timeline. Refuses an exterior (no floor rule there).
 --   levelView  true = pitch 0 from `loaded`, held every frame. For a save that looks at the floor.
+--   levelPitch degrees held by levelView instead of 0 (harness level=N for N other than 0 / 1).
 --   turnTime   seconds for the 360; 0 = no turn.
 --   back       false = stay at the far end: parks the eye at a truth site `distance` along the walk.
 --   activate   seconds; > 0 = every that many seconds after `delay`, activate the door the player faces, else the nearest
@@ -294,7 +295,10 @@ end
 local function ivLevel()
     local c = tes3.mobilePlayer and tes3.mobilePlayer.animationController
     if c and c.verticalRotation then
-        c.verticalRotation = tes3matrix33.new(1, 0, 0, 0, 1, 0, 0, 0, 1)
+        -- levelPitch: degrees held instead of 0 (harness level=N, N != 1), a rotation about the camera's X axis
+        local p = math.rad(cfg.levelPitch or 0)
+        local cs, sn = math.cos(p), math.sin(p)
+        c.verticalRotation = tes3matrix33.new(1, 0, 0, 0, cs, -sn, 0, sn, cs)
     end
 end
 

@@ -974,7 +974,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 11 "FSL/shaders.list"
 #line 641 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallview.frag.fsl"
-#line 8 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallview.frag.fsl"
+#line 13 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallview.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwall.srt.h"
 #line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwall.srt.h"
 STRUCT(PgiWallParams)
@@ -984,21 +984,27 @@ STRUCT(PgiWallParams)
 
     float4 rel;
 
+
     float4 axis;
-#line 24
+#line 25
 };
 
         CBUFFER(PgiWallParams) gPgiWallParams :  register(b0,space3);
         Buffer(float4) gPgiWallWorlds :  register(t1,space3);
         RWTex2DArray(uint) gPgiWallOut :  register(u2,space3);
         Tex2DArray(uint) gPgiWall :  register(t3,space3);
-#line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallview.frag.fsl"
+
+
+
+
+        Buffer(uint) gPgiThread :  register(t4,space3);
+#line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiwallview.frag.fsl"
 
 STRUCT(VSOutput)
 {
     DATA(float4, Position, SV_Position);
     DATA(float2, Ndc, TEXCOORD0);
-#line 14
+#line 19
 };
 
 [RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
@@ -1031,22 +1037,60 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     float3 tm = (float3(c) + max(float3(s), f3(0.0f)) - ro) * inv;
     uint axis = 2u;
     float tHit = tEnter;
+    const bool thread = gPgiWallParams.axis.z > 0.5f;
+    uint prevT = 0xFFFFu | (8191u << 19u);
+    float3 acc = f3(0.0f);
+    float aAcc = 0.0f;
+    bool seenOpen = !thread;
     LOOP for (uint i = 0u; i < 512u; ++i)
     {
         if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >=  128  || c.y >=  128  || c.z >=  64 ) { break; }
-        const uint v = LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
-        if (v != 0u)
+
+        const uint ci = (uint)c.x + (uint) 128  * ((uint)c.y + (uint) 128  * (uint)c.z);
+        const uint tw = thread ? gPgiThread[ci] : 0u;
+        const uint v = thread ? (((tw & 0xFFFFu) == 0xFFFFu) ? 1u : 0u) : LoadTex3D(gPgiWall, NO_SAMPLER, c, 0).x;
+        seenOpen = seenOpen || v == 0u;
+        if (v != 0u && seenOpen)
         {
-            const float3 base = ((v & 3u) == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
             const float face = (axis == 2u) ? 1.0f : (axis == 1u) ? 0.72f : 0.5f;
             const float chk = (((c.x + c.y + c.z) & 1) != 0) ? 1.0f : 0.8f;
             const float dist = tHit * cell;
-            return (float4(base * face * chk * (0.25f + 0.75f / (1.0f + dist / 1500.0f)) * lg, 1.0f));
+            const float fog = 0.25f + 0.75f / (1.0f + dist / 1500.0f);
+            if (thread)
+            {
+                const uint reg = prevT & 0xFFFFu;
+                const uint wd = prevT >> 19u;
+                float3 col = (reg == 0xFFFEu) ? float3(0.12f, 0.1f, 0.1f) : f3(0.3f);
+                if (reg < 0xFFFEu)
+                {
+                    const uint h = (reg + 1u) * 2654435761u;
+                    col = 0.25f + 0.75f * float3((float)((h >> 8u) & 255u), (float)((h >> 16u) & 255u), (float)((h >> 24u) & 255u)) / 255.0f;
+                }
+                if (wd >= 8191u) { col = lerp(col, f3(dot(col, f3(0.333f))), 0.8f) * 0.5f; }
+                else if (frac((float)wd / 8.0f) < 0.13f) { col *= 0.45f; }
+                const float3 surf = col * face * (0.85f + 0.15f * chk) * fog;
+                return (float4((acc + (1.0f - aAcc) * surf) * lg, 1.0f));
+            }
+            const float3 base = ((v & 3u) == 2u) ? float3(1.0f, 0.45f, 0.1f) : float3(0.55f, 0.65f, 0.8f);
+            return (float4(base * face * chk * fog * lg, 1.0f));
+        }
+        if (thread && v == 0u)
+        {
+            const uint t = tw;
+            prevT = t;
+            if ((t & (7u << 16u)) != 0u && aAcc < 0.95f)
+            {
+                const float3 tc = ((t & (1u << 17u)) != 0u) ? float3(1.0f, 1.0f, 1.0f)
+                                : ((t & (1u << 18u)) != 0u) ? float3(1.0f, 0.2f, 0.9f) : float3(1.0f, 0.85f, 0.2f);
+                const float a = 0.55f;
+                acc += (1.0f - aAcc) * a * tc;
+                aAcc += (1.0f - aAcc) * a;
+            }
         }
         if (tm.x < tm.y && tm.x < tm.z) { tHit = tm.x; c.x += s.x; tm.x += dt.x; axis = 0u; }
         else if (tm.y < tm.z) { tHit = tm.y; c.y += s.y; tm.y += dt.y; axis = 1u; }
         else { tHit = tm.z; c.z += s.z; tm.z += dt.z; axis = 2u; }
     }
-    return (float4(miss * lg, 1.0f));
+    return (float4((acc + (1.0f - aAcc) * miss) * lg, 1.0f));
 }
 #line 642 "FSL/shaders.list"

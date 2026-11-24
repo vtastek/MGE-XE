@@ -1371,6 +1371,7 @@ STRUCT(ShadowMaskParams)
     float4 ddgiR0;
     float4 ddgiR1;
 
+
     float4 ddgiR2;
 
 
@@ -1387,7 +1388,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1192
+#line 1193
 };
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 
