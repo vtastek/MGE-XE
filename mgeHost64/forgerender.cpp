@@ -40379,6 +40379,7 @@ void destroyHostWindow(Renderer* R);
     void publishGrassCrushParams(float* mp);                     // G7: the crush field's own lanes
     void publishSkyVis();        // the maps' receiver lane (armed or not, and the distance match)
     bool skyVisArmed();          // all K maps drawn, screen pass ready, exterior
+    bool pgiSideResWanted();     // the per-side selection pass (reads pLinearDepth + pSceneNormal1x before colour)
     void dispatchSkyVisScreen(const float* rzViewProj);   // the maps averaged per half-res pixel
     void renderSkyVisMaps();     // Twister-style sky visibility: one direction's depth map per frame
     void rebuildSkyHeightMap();  // SH2: clear + statics raster + terrain compute, when the eye leaves its snap cell
@@ -42182,15 +42183,20 @@ void destroyHostWindow(Renderer* R);
             // SPECVIS reads pLinearDepth before colour too, and was missing from this list: with AO,
             // the shadow mask and sky-vis all off it marched a stale depth.
             const bool specVisRuns = g_specVis && g_live.specVisReady;
+            // The PGI per-side selection pass (pgiFrameRecord, before colour) reads this frame's depth AND
+            // prepass normal. It was missing here: on frames neither SPECVIS nor the mask's vertex normals
+            // asked for the normal, it paired today's depth with an OLD view's normals, and that view's
+            // edges stayed on screen as faint ghost outlines in the ambient (user 2026-11-25, after a menu).
+            const bool sideSelRuns = pgiSideOn() && g_pgi.ready && pgiSideResWanted();
             const bool preLinNeeded = !g_preLinSkip || g_live.firstFrame || aoDispatchRuns
                                    || (g_live.shadowReady && maskNeeded) || skyVisArmed()
-                                   || g_debugMode != 0u || specVisRuns;
+                                   || g_debugMode != 0u || specVisRuns || sideSelRuns;
             // prepassNormal: the same dispatch resolves sample 0 of the prepass's normal into
             // pSceneNormal1x (linnormal_sc*.comp) for its readers: SPECVIS and the point shadow mask
             // (shadowVtxN). pSceneNormal rests RENDER_TARGET and pSceneNormal1x SHADER_RESOURCE; both walk
             // out and back here.
             const bool maskVtxN = g_shadowVtxN > 0.5f && g_live.shadowReady && maskNeeded;
-            const bool svNormal = preLinNeeded && (specVisRuns || maskVtxN) && g_live.prepassNormal
+            const bool svNormal = preLinNeeded && (specVisRuns || maskVtxN || sideSelRuns) && g_live.prepassNormal
                                && g_live.pLinNormalPipeline;
             if (g_live.pShadowMaskParamsCbv && fbr(g_live.pShadowMaskParamsCbv)) {
                 ((float*)fbw(g_live.pShadowMaskParamsCbv))[kSunPcf1Float + 3] = (svNormal && maskVtxN) ? 1.0f : 0.0f;
