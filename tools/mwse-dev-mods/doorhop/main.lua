@@ -95,14 +95,18 @@ local function onLoaded(e)
     loads = loads + 1
     -- A `SETUP` marker (one-off, a clean install without the test save): coc into the vanilla small interior pair and
     -- save it as smalltosmall_clean.ess; no hops.
+    -- The file may hold two lines: the cell to coc into and the save name (default the Telvanni pair).
     local su = io.open("Data Files/MWSE/mods/mgexe/doorhop/SETUP", "r")
     if su then
+        local cellName = su:read("*l"); local saveName = su:read("*l")
         su:close()
+        if not cellName or cellName == "" then cellName = "Vivec, Telvanni Sorcerer" end
+        if not saveName or saveName == "" then saveName = "smalltosmall_clean" end
         if loads == 1 then
-            tes3.runLegacyScript({ command = 'coc "Vivec, Telvanni Sorcerer"' })
+            tes3.runLegacyScript({ command = 'coc "' .. cellName .. '"' })
             timer.start({ duration = 4.0, type = timer.real, callback = function()
-                local ok = tes3.saveGame({ file = "smalltosmall_clean", name = "smalltosmall_clean" })
-                mwse.log("[doorhop] SETUP: in %s, saved smalltosmall_clean (%s)", tes3.getPlayerCell().editorName, tostring(ok))
+                local ok = tes3.saveGame({ file = saveName, name = saveName })
+                mwse.log("[doorhop] SETUP: in %s, saved %s (%s)", tes3.getPlayerCell().editorName, saveName, tostring(ok))
             end })
         end
         return
