@@ -194,8 +194,9 @@ BEGIN_SRT(PgiSrtData)
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4), gPgiFlowOut)
         // ONE PROBE PER SIDE's SELECTION pass (pgi.comp.fsl PGI_SIDERES, tasks/forge-gi-side-perf.md): its inputs, the frame's
         // own buffers (opaque.srt.h gPgiSideCell / gPgiGridMap / gPgiVisProbes, gPgiSH) and the prepass normal, and its half-res
-        // record: two RGBA32_UINT of 4 (slot + 1 | f16 weight) pairs and one RGBA16F (alpha, distance to the eye, normal xy;
-        // the distance's sign = the normal's z sign). opaque.srt.h gPgiSideRes0 / 1 / M read it.
+        // record: four RGBA32_UINT holding the weighted SH sum of the texel's probes (27 coefficients as f16 pairs, Res0.x low
+        // half first, Res3.zw unused) and one RGBA16F (alpha, distance to the eye, normal xy; the distance's sign = the normal's
+        // z sign). opaque.srt.h gPgiSideRes0..3 / M read it.
         DECL_BUFFER   (PerBatch, Buffer(uint),         gPgiSideCellIn)
         DECL_BUFFER   (PerBatch, Buffer(uint),         gPgiGridMapIn)
         DECL_BUFFER   (PerBatch, Buffer(float4),       gPgiVisProbesIn)
@@ -204,5 +205,7 @@ BEGIN_SRT(PgiSrtData)
         DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes0Out)
         DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes1Out)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiSideResMOut)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes2Out)
+        DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes3Out)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

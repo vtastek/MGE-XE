@@ -2646,6 +2646,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const float2 dimsD = float2(GetDimensions(gPgiCamDepth, NO_SAMPLER));
     const int2 px = min(h * 2, int2(dimsD) - int2(1, 1));
     uint4 r0 = uint4(0u, 0u, 0u, 0u), r1 = uint4(0u, 0u, 0u, 0u);
+    uint4 s0 = uint4(0u, 0u, 0u, 0u), s1 = s0, s2 = s0, s3 = s0;
     float4 m = f4(0.0f);
     const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, px, 0).r;
     const float4 nT = LoadTex2D(gPgiSceneNormal, NO_SAMPLER, px, 0);
@@ -2659,10 +2660,33 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         if (pgiSideSelect(N, Prel + eye, eye, r0, r1, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
+            // The weighted SH sum, once here instead of once per direction per pixel in the colour frags (step 1b): those
+            // then read 4 texels and evaluate. The selection's f16 weights, as the colour side used them.
+            const uint pk[8] = { r0.x, r0.y, r0.z, r0.w, r1.x, r1.y, r1.z, r1.w };
+            const uint uG = (uint)gShadowParams.pgiParams0.w;
+            float4 acc[7];
+            UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
+            for (uint i = 0u; i < 8u; ++i) {
+                const uint e = pk[i] & 0xFFFFu;
+                if (e == 0u) { continue; }
+                const float w = f16tof32(pk[i] >> 16u);
+                const uint p = e - 1u;
+                const uint layer = p / (uG * uG), slot = p % (uG * uG), cx = slot % uG, cy = slot / uG;
+                UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] += w * PGIS_SH(cx, cy, layer * 7u + k); }
+            }
+            s0 = uint4(f32tof16(acc[0].x) | (f32tof16(acc[0].y) << 16u), f32tof16(acc[0].z) | (f32tof16(acc[0].w) << 16u),
+                       f32tof16(acc[1].x) | (f32tof16(acc[1].y) << 16u), f32tof16(acc[1].z) | (f32tof16(acc[1].w) << 16u));
+            s1 = uint4(f32tof16(acc[2].x) | (f32tof16(acc[2].y) << 16u), f32tof16(acc[2].z) | (f32tof16(acc[2].w) << 16u),
+                       f32tof16(acc[3].x) | (f32tof16(acc[3].y) << 16u), f32tof16(acc[3].z) | (f32tof16(acc[3].w) << 16u));
+            s2 = uint4(f32tof16(acc[4].x) | (f32tof16(acc[4].y) << 16u), f32tof16(acc[4].z) | (f32tof16(acc[4].w) << 16u),
+                       f32tof16(acc[5].x) | (f32tof16(acc[5].y) << 16u), f32tof16(acc[5].z) | (f32tof16(acc[5].w) << 16u));
+            s3 = uint4(f32tof16(acc[6].x) | (f32tof16(acc[6].y) << 16u), f32tof16(acc[6].z), 0u, 0u);
         }
     }
-    Write2D(gPgiSideRes0Out, h, r0);
-    Write2D(gPgiSideRes1Out, h, r1);
+    Write2D(gPgiSideRes0Out, h, s0);
+    Write2D(gPgiSideRes1Out, h, s1);
+    Write2D(gPgiSideRes2Out, h, s2);
+    Write2D(gPgiSideRes3Out, h, s3);
     Write2D(gPgiSideResMOut, h, m);
     RETURN();
 }

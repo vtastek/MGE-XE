@@ -1917,6 +1917,8 @@ STRUCT(LightData)
         Tex2D(uint4) gPgiSideRes0 :  register(t188,space1);
         Tex2D(uint4) gPgiSideRes1 :  register(t189,space1);
         Tex2D(float4) gPgiSideResM :  register(t190,space1);
+        Tex2D(uint4) gPgiSideRes2 :  register(t191,space1);
+        Tex2D(uint4) gPgiSideRes3 :  register(t192,space1);
 
 
 
@@ -1933,7 +1935,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 850 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1944,7 +1946,7 @@ STRUCT(LightData)
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 874 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 876 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 7 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadow_mm.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/texsample.h.fsl"

@@ -7235,9 +7235,9 @@ namespace {
     float g_pgiFloodS     = 2.0f;     // knob pgiFloodS
     // THE FLOW FIELD (tasks/forge-gi-flood.md Part F; pgi.comp.fsl PGI_FLOW, skyamb.h.fsl pgiFlowWindow). 0 = off = the lookup as it was.
     float g_pgiFlow       = 1.0f;     // knob pgiFlow: indoors the receivers sample the volume re-blended per wall cell by WALK distance; the wall clamp / mask / back snap are not run
-    float g_pgiFlowOff    = 0.45f;    // knob pgiFlowOff: the lookup's distance off the surface, wall cells
-    float g_pgiFlowS      = 1.0f;     // knob pgiFlowS: a centre keeps its full weight while its walk is at most this many cells longer than the straight count...
-    float g_pgiFlowR      = 5.0f;     // knob pgiFlowR: ...and loses it over this many more
+    float g_pgiFlowOff    = 0.7f;     // knob pgiFlowOff: the lookup's distance off the surface, wall cells
+    float g_pgiFlowS      = 0.0f;     // knob pgiFlowS: a centre keeps its full weight while its walk is at most this many cells longer than the straight count...
+    float g_pgiFlowR      = 1.0f;     // knob pgiFlowR: ...and loses it over this many more
     float g_pgiFlowThr    = 0.25f;    // knob pgiFlowThr: a cell reaching less than this share of its 8 centres (by blend weight) is a pocket and also takes its open neighbours' light
     float g_pgiFlowFill   = 0.9f;     // knob pgiFlowFill: ...at this share of their weight per step (0 = no pocket fill; under 1 so a pocket cannot feed itself)
     float g_pgiFlowReach  = 0.05f;    // knob pgiFlowReach: the pocket fill's light is whole while its reach (0.9 x the open neighbours' over all six) is at least this, and fades to none under it
@@ -7287,7 +7287,7 @@ namespace {
     const IPC::MultiMapDrawWire* g_pgiEmitMMItems = nullptr;
     unsigned                     g_pgiEmitMMCount = 0;
     inline bool pgiEmisOn() { return g_pgiEmis > 0.5f; }
-    float g_pgiVoidBack   = 1.0f;     // knob pgiVoidBack: indoors a probe's empty texels count as back faces, so one wedged behind a wall is judged inside geometry
+    float g_pgiVoidBack   = 0.0f;     // knob pgiVoidBack: indoors a probe's empty texels count as back faces, so one wedged behind a wall is judged inside geometry
     inline float4 pgiEmisLane() { return float4(pgiEmisOn() ? 1.0f : 0.0f, std::max(0.0f, g_pgiEmisGain), 0.0f, g_pgiVoidBack > 0.5f ? 1.0f : 0.0f); }
     float g_pgiSunTap     = 2.0f;     // knob pgiSunTap: the relight's sun-map test (0 renderer offsets + 3x3, 1 one exact tap, 2 = 1 x the long-range map)
     float g_pgiRepel      = 4.0f;     // knob pgiRepel: DARK REPELS LIT exponent in the splat (pgi.comp.fsl pgiRepel; 0 = off). OFF: the leak saves read zero without it once the sun test and view bias were fixed, and it costs +0.14 ms (castle 0.37 -> 0.52 ms gpu pgi); 4 = the tested strength
@@ -7409,25 +7409,25 @@ namespace {
     float g_pgiEyeVisBack = 0.0f;   // knob pgiEyeVisBack (test): a lookup whose 8 corners the eye sees none of (a push through a thin wall) restarts half a voxel toward the camera
     float g_pgiEyeCap     = 0.0f;   // knob pgiEyeCap: indoors the receiver push is at most 0.75 x the distance to the eye (skyamb.h.fsl). OFF: fixes the pointleak oval but a thin wall beside the camera reads behind it (forge-gi.md LEAK HUNT)
     float g_pgiEyeBox     = 0.0f;   // knob pgiEyeBox: indoors the lookup stays in the box between the surface and the eye, per axis
-    float g_pgiVis        = 0.0f;   // knob pgiVis: indoors each shaded point tests its nearest probes itself (skyamb.h.fsl pgiVisLookup)
+    float g_pgiVis        = 1.0f;   // knob pgiVis: indoors each shaded point tests its nearest probes itself (skyamb.h.fsl pgiVisLookup)
     float g_pgiVisOffset  = 8.0f;   // knob pgiVisOffset: the query point's offset along N (u). Never along V: no view term
     float g_pgiVisVar     = 0.02f;  // knob pgiVisVar: Chebyshev's variance floor, as a share of the distance
     float g_pgiVisPow     = 3.0f;   // knob pgiVisPow: Chebyshev's power (DDGI's crush)
-    float g_pgiVisRank    = 4.0f;   // knob pgiVisRank: the nearest probe (1-8) that sets a voxel's kernel radius
+    float g_pgiVisRank    = 3.0f;   // knob pgiVisRank: the nearest probe (1-8) that sets a voxel's kernel radius
     float g_pgiVisRK      = 1.25f;  // knob pgiVisRK: ...its multiple
     float g_pgiVisRVox    = 0.5f;   // knob pgiVisRVox: ...plus this share of a voxel, so a big voxel's corners are reached
-    float g_pgiVisFull    = 0.02f;  // knob pgiVisFull: the summed weight that counts as fully covered; less hands over to the volume
+    float g_pgiVisFull    = 0.3f;   // knob pgiVisFull: the summed weight that counts as fully covered; less hands over to the volume
     float g_pgiVisDebug   = 0.0f;   // knob pgiVisDebug: the ambient shows 1 list length + seen share, 2 the nearest probe's verdict
     // THE PROBE GRID (DDGI's placement, tasks/forge-gi.md "Probe grid"): indoors, with pgiVis on, a ball asks for its cage's grid
     // nodes on its open side instead of becoming a probe itself, and a point blends its 8 nodes (skyamb.h.fsl pgiGridLookup).
-    float g_pgiGrid       = 0.0f;   // knob pgiGrid: 1 = on (needs pgiVis 1; set at launch, a space mixing both modes is not handled)
+    float g_pgiGrid       = 1.0f;   // knob pgiGrid: 1 = on (needs pgiVis 1; set at launch, a space mixing both modes is not handled)
     float g_pgiGridS      = 128.0f; // knob pgiGridS: node spacing (u)
     float g_pgiGridMove   = 0.45f;  // knob pgiGridMove: relocation (nudge, clearance) stays within this share of S of its node, per axis (DDGI)
     float g_pgiGridBack   = 0.25f;  // knob pgiGridBack: a ball asks for a node behind its own surface down to this share of S
     // ONE PROBE PER SIDE (knob pgiSide; needs pgiGrid + pgiVis; user 2026-11-23 "option 1"): the grid's probes come from THE
     // THREAD's probe reach (pgiThreadCut step 6), one per side of a wall at each GI voxel corner, and a point reads only the
     // probes on its side in walking reach (skyamb.h.fsl pgiGridLookup, gPgiSideCell). The grid spacing is the wall map's voxel.
-    float g_pgiSide       = 0.0f;
+    float g_pgiSide       = 1.0f;   // defaults = play_side.bat since 2026-11-25 (user: "make the defaults")
     float g_pgiSideRes    = 1.0f;   // knob pgiSideRes: 1 = per-side selection in its half-res compute pass (the only path since 2026-11-25)
     float g_pgiReachSeed  = 1.0f;   // knob pgiReachSeed: a side's reach measured from its probe (1) or the corner (0, old)
     float g_pgiReachK     = 1.2f;   // knob pgiReachK: ...its walk <= K x the straight line + pgiReachAdd cells (1.5 + 1 let the U-hall
@@ -7607,7 +7607,8 @@ namespace {
         // RGBA32_UINT + one RGBA16F, rest SHADER_RESOURCE), how many times it ran (the lane waits for the first) and whether it ran
         // this frame. Optional: a failure leaves pgiSide on the volume.
         Pipeline*      pSideRes = nullptr; Shader* sSideRes = nullptr;
-        Texture*       sideRes0 = nullptr; Texture* sideRes1 = nullptr; Texture* sideResM = nullptr;
+        Texture*       sideRes0 = nullptr; Texture* sideRes1 = nullptr; Texture* sideRes2 = nullptr; Texture* sideRes3 = nullptr;
+        Texture*       sideResM = nullptr;
         uint32_t       sideResN = 0, sideResW = 0, sideResH = 0;
         bool           ready = false, failed = false, active = false, shInSR = false, cleared = false;
         bool           gbufInSR = false;      // the G-buffer is readable for "what the probe sees" (pgiDebug 4)
@@ -26869,7 +26870,7 @@ namespace {
     float g_contactSteps     = 8.0f;    // user 2026-11-07 (18 cost +1 ms, 8 ~+0.45)
     float g_contactThick     = 8.0f;    // user panel 2026-11-07
     float g_flickParallax    = 0.0f;   // back to pre-door 2026-11-06: plain rotation (2 = own 2x2, 1 = landing TEST, 5 = map TEST)
-    float g_shadowRangeK     = 1.1f;   // SHADOW TEST RANGE in light radii (live via maskParams.x). The mask
+    float g_shadowRangeK     = 0.952f;  // SHADOW TEST RANGE in light radii (live via maskParams.x). The mask
                                         // tests, the caster gather, dynHit and the bake far plane all reach
                                         // exactly rangeK*r. Mask cost scales with the covered area (~rangeK²),
                                         // so this is the perf dial.
@@ -74115,7 +74116,9 @@ namespace ForgeRender {
         if (g_pgi.set) { removeDescriptorSet(R, g_pgi.set); g_pgi.set = nullptr; }
         if (g_pgi.pSideRes) { removePipeline(R, g_pgi.pSideRes); g_pgi.pSideRes = nullptr; }
         if (g_pgi.sSideRes) { removeShader(R, g_pgi.sSideRes); g_pgi.sSideRes = nullptr; }
-        for (Texture** t : { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideResM }) { if (*t) { removeResource(*t); *t = nullptr; } }
+        for (Texture** t : { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideRes2, &g_pgi.sideRes3, &g_pgi.sideResM }) {
+            if (*t) { removeResource(*t); *t = nullptr; }
+        }
         g_pgi.sideResN = 0;
         Pipeline** pp[11] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
                              &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList };
@@ -74219,9 +74222,14 @@ namespace ForgeRender {
             addResource(&tl, nullptr);
             td.pName = "pgiSideRes1"; tl.ppTexture = &g_pgi.sideRes1;
             addResource(&tl, nullptr);
+            td.pName = "pgiSideRes2"; tl.ppTexture = &g_pgi.sideRes2;
+            addResource(&tl, nullptr);
+            td.pName = "pgiSideRes3"; tl.ppTexture = &g_pgi.sideRes3;
+            addResource(&tl, nullptr);
             td.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT; td.pName = "pgiSideResM"; tl.ppTexture = &g_pgi.sideResM;
             addResource(&tl, nullptr);
-            LOG::logline(">> [pgi] side selection pass: %s, record %ux%u", (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM)
+            LOG::logline(">> [pgi] side selection pass: %s, record %ux%u", (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1
+                                                                            && g_pgi.sideRes2 && g_pgi.sideRes3 && g_pgi.sideResM)
                          ? "ready" : "FAILED (pgiSide stays on the volume)", g_pgi.sideResW, g_pgi.sideResH);
         }
         {
@@ -74583,9 +74591,10 @@ namespace ForgeRender {
         }
         // ONE PROBE PER SIDE's selection pass: its inputs (the frame's own side words, grid map, probes, SH; the prepass normal) and
         // its record, in every instance (only kPgiSideResInst dispatches it); the record to the three receiver sets.
-        if (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM && g_pgi.sideCell && g_live.pSceneNormal1x) {
+        if (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideRes2 && g_pgi.sideRes3 && g_pgi.sideResM && g_pgi.sideCell
+            && g_live.pSceneNormal1x) {
             for (uint32_t i = 0; i < kPgiSetN; ++i) {
-                DescriptorData sd[8] = {};
+                DescriptorData sd[10] = {};
                 sd[0].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideCellIn);  sd[0].ppBuffers  = &g_pgi.sideCell;
                 sd[1].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGridMapIn);   sd[1].ppBuffers  = &g_pgi.gridMap;
                 sd[2].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiVisProbesIn); sd[2].ppBuffers  = &g_pgi.probes;
@@ -74594,13 +74603,16 @@ namespace ForgeRender {
                 sd[5].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes0Out); sd[5].ppTextures = &g_pgi.sideRes0;
                 sd[6].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes1Out); sd[6].ppTextures = &g_pgi.sideRes1;
                 sd[7].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideResMOut); sd[7].ppTextures = &g_pgi.sideResM;
+                sd[8].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes2Out); sd[8].ppTextures = &g_pgi.sideRes2;
+                sd[9].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes3Out); sd[9].ppTextures = &g_pgi.sideRes3;
                 for (DescriptorData& x : sd) { x.mCount = 1; }
-                updateDescriptorSet(R, i, g_pgi.set, 8, sd);
+                updateDescriptorSet(R, i, g_pgi.set, 10, sd);
             }
-            Texture** rec[3] = { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideResM };
-            const uint32_t idx[3] = { SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes0), SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes1),
+            Texture** rec[5] = { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideRes2, &g_pgi.sideRes3, &g_pgi.sideResM };
+            const uint32_t idx[5] = { SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes0), SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes1),
+                                      SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes2), SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes3),
                                       SRT_RES_IDX(SrtData, PerFrame, gPgiSideResM) };
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < 5; ++k) {
                 DescriptorData rd = {};
                 rd.mIndex = idx[k]; rd.mCount = 1; rd.ppTextures = rec[k];
                 if (g_live.pPerFrameSet)           { updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &rd); }
@@ -77487,7 +77499,8 @@ namespace ForgeRender {
     // ONE PROBE PER SIDE's selection pass can run: its pipeline + record exist at the depth's half size, the cut is live and this
     // frame's grid map stands (pgiPublish's sideRecv), and the knob.
     bool pgiSideResWanted() {
-        return g_pgiSideRes > 0.5f && g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideResM && g_live.pSceneNormal1x
+        return g_pgiSideRes > 0.5f && g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideRes2 && g_pgi.sideRes3
+            && g_pgi.sideResM && g_live.pSceneNormal1x
             && g_live.pLinearDepth && g_pgi.sideResW == ((uint32_t)g_live.pLinearDepth->mWidth + 1u) / 2u
             && g_pgi.sideResH == ((uint32_t)g_live.pLinearDepth->mHeight + 1u) / 2u
             && g_pgi.gridS > 0.0f && pgiSideOn() && g_pgi.sideLive;
@@ -78317,19 +78330,19 @@ namespace ForgeRender {
             std::memset(P, 0, sizeof(PgiParams));
             P->capPos = float4(fcbvR[56], fcbvR[57], fcbvR[58], 0.0f);   // the frame's lodEye: the frags' camera-relative origin
             P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, 0.0f, 0.0f);
-            TextureBarrier rb[3] = {};
-            Texture* rt[3] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideResM };
-            for (int k = 0; k < 3; ++k) {
+            TextureBarrier rb[5] = {};
+            Texture* rt[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
+            for (int k = 0; k < 5; ++k) {
                 rb[k].pTexture = rt[k]; rb[k].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb[k].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
             }
-            cmdResourceBarrier(cmd, 0, nullptr, 3, rb, 0, nullptr);
+            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
             cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI side selection");
             cmdBindPipeline(cmd, g_pgi.pSideRes);
             cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
             cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
             cmdEndDebugMarker(cmd);
-            for (int k = 0; k < 3; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
-            cmdResourceBarrier(cmd, 0, nullptr, 3, rb, 0, nullptr);
+            for (int k = 0; k < 5; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
+            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
             ++g_pgi.sideResN;
         }
         gpuPhaseEndG(kGpuPhasePgi);

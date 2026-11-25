@@ -811,12 +811,14 @@ BEGIN_SRT_NO_AB(SrtData)
         DECL_TEXTURE(PerFrame, Tex2DArray(uint), gPgiWallDistV)
         // THE FLOW FIELD (knob pgiFlow; pgi.srt.h gPgiFlowOut), read only when gShadowParams.pgiFine1.z > 0. Appended last.
         DECL_TEXTURE(PerFrame, Tex2DArray(float4), gPgiFlowV)
-        // ONE PROBE PER SIDE's half-res RECORD (pgi.comp.fsl PGI_SIDERES; skyamb.h.fsl pgiSideFetch): 8 (slot + 1 | f16 weight)
-        // pairs in two RGBA32_UINT, and (alpha, signed distance to the eye, normal xy). Read only when gShadowParams.ddgiR2.z > 0.
-        // Bound at pgi creation (main, mirror geo, FP). Appended last.
+        // ONE PROBE PER SIDE's half-res RECORD (pgi.comp.fsl PGI_SIDERES; skyamb.h.fsl pgiSideFetch): the weighted SH sum of the
+        // texel's probes (27 f16 coefficients in four RGBA32_UINT), and (alpha, signed distance to the eye, normal xy). Read only
+        // when gShadowParams.ddgiR2.z > 0. Bound at pgi creation (main, mirror geo, FP). Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes0)
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes1)
         DECL_TEXTURE(PerFrame, Tex2D(float4), gPgiSideResM)
+        DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes2)
+        DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes3)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has
