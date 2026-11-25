@@ -93,6 +93,20 @@ if relMarker then relMarker:close() end
 local loads = 0
 local function onLoaded(e)
     loads = loads + 1
+    -- A `SETUP` marker (one-off, a clean install without the test save): coc into the vanilla small interior pair and
+    -- save it as smalltosmall_clean.ess; no hops.
+    local su = io.open("Data Files/MWSE/mods/mgexe/doorhop/SETUP", "r")
+    if su then
+        su:close()
+        if loads == 1 then
+            tes3.runLegacyScript({ command = 'coc "Vivec, Telvanni Sorcerer"' })
+            timer.start({ duration = 4.0, type = timer.real, callback = function()
+                local ok = tes3.saveGame({ file = "smalltosmall_clean", name = "smalltosmall_clean" })
+                mwse.log("[doorhop] SETUP: in %s, saved smalltosmall_clean (%s)", tes3.getPlayerCell().editorName, tostring(ok))
+            end })
+        end
+        return
+    end
     if reloadFirst and loads == 1 and e and e.filename then
         local name = e and e.filename or nil
         mwse.log("[doorhop] RELOAD: loading %s a second time in 3 s", tostring(name))
