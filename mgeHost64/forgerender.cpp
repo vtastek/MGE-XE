@@ -75382,8 +75382,15 @@ namespace ForgeRender {
         bool newSpace = false;
         {
             const float dx = fcbvR[56] - g_pgi.spaceEye[0], dy = fcbvR[57] - g_pgi.spaceEye[1], dz = fcbvR[58] - g_pgi.spaceEye[2];
+            // ...or the client's CELL EPOCH moved (lighting[19], kept in g_shadowCellEpoch): a door between two interiors
+            // that sit close together in MW's shared interior space is no camera jump at all, and the hall then inherited
+            // the small room's pool, finished density ramp and fitted volume (user 2026-11-25: hall -> small room -> hall,
+            // 513 probes on the first visits, 240 then 81 after; "things look dark, gi is not working correctly").
+            static uint32_t s_epoch = 0xFFFFFFFFu;
+            const bool epochMoved = s_epoch != 0xFFFFFFFFu && g_shadowCellEpoch != s_epoch;
+            s_epoch = g_shadowCellEpoch;
             newSpace = g_pgi.spaceSeen && (g_dlExterior != g_pgi.spaceExt
-                                           || (!g_dlExterior && dx * dx + dy * dy + dz * dz > 2048.0f * 2048.0f));
+                                           || (!g_dlExterior && (epochMoved || dx * dx + dy * dy + dz * dz > 2048.0f * 2048.0f)));
             if (g_pgiResetPend) { newSpace = g_pgi.spaceSeen; g_pgiResetPend = false; }   // the panel's RESET button
             g_pgi.spaceSeen = true;
             g_pgi.spaceExt  = g_dlExterior;
