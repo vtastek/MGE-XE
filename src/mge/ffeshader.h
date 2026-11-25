@@ -23,6 +23,7 @@ struct RenderedState {
     DWORD ibBase;
     DWORD fvf;
     DWORD zWrite, cullMode;
+    DWORD zEnable, zFunc;      // D3DRS_ZENABLE / D3DRS_ZFUNC (NiZBufferProperty's test half)
     DWORD vertexBlendState;
     D3DXMATRIX worldTransforms[4];
     D3DXMATRIX viewTransform;

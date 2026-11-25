@@ -112,7 +112,9 @@ VSOutput VS_MAIN( VSInput In )
     // opaque.frag, depthonly.frag, shadowcaster.frag, sunshadow.frag, alpha.frag, alphadepth.frag
     // and alphashadowdepth.frag, and a field added here has to be added to EVERY one of them or the
     // GPU hangs ([[project_forge_shared_frag_vsoutput]]).
-    Out.ClampMode  = (In.TexAlpha >> 26u) & 0xFu;
+    // Bit 31 (host kFfpLightCeilBit, captured lit additive VFX only) rides along as ClampMode bit4:
+    // alpha.frag clamps the lit term at one MW unit there, as MW's fixed function does.
+    Out.ClampMode  = ((In.TexAlpha >> 26u) & 0xFu) | ((In.TexAlpha >> 27u) & 0x10u);
     // STEP 5 — THE AUTHORED COLOURS ENTER THE SCENE'S DOMAIN, AND THEY DO IT IN THE VERTEX STAGE.
     //
     // Every one of these is MW's display-referred data: In.Color is the D3DCOLOR a

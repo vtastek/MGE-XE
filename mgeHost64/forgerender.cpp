@@ -4110,6 +4110,8 @@ namespace {
         Pipeline*      pAlphaPipelineBack = nullptr;       // as above, cull BACK (single-sided, MW default)
         Pipeline*      pAlphaPipelineBackMirror = nullptr; // as Back, FRONT_FACE_CW (mirrored winding)
         Pipeline*      pAlphaPipelineAdd = nullptr;        // SRCALPHA/ONE additive, cull NONE
+        Pipeline*      pAlphaPipelineAddBack = nullptr;    // additive, cull BACK (single-sided: the Shield capsule)
+        Pipeline*      pAlphaPipelineAddBackMirror = nullptr; // as AddBack, FRONT_FACE_CW
         Pipeline*      pAlphaPipelineDebug = nullptr;      // bring-up: alpha-over, depth OFF, cull NONE (panel toggle)
         // AT1 near-opaque depth PREPASS (opaque.vert + alphadepth.frag, 0 RTs, GEQUAL + WRITE): runs
         // before the alpha colour draws and writes depth ONLY where the pixel is near-opaque
@@ -4871,6 +4873,16 @@ namespace {
     // asuint(matAlpha) as a decal slot, and drew WHITE. Bits 30-31 are the private half of this
     // word: packTexAlpha owns 0-29 and path-private overlays take from the top down.
     constexpr uint32_t kSkinBlendBit = 1u << 30;
+    // Bit 31, static/alpha path (opaque.vert -> ClampMode bit4): MW VFX LIGHTING, already folded.
+    // MW draws spell effects (the Shield capsule, its sparks, cast glows) under a white device
+    // ambient, so its fixed function lights them to saturate(emissive + matAmbient); the client
+    // folds that into matEmissive and flags the record IPC::kAlphaFfpFolded. alpha.frag then shades
+    // from the emissive alone — the room's light and ambient (incl. the vertex-colour x light term
+    // a vColSource-2 particle otherwise takes) must not be added on top.
+    constexpr uint32_t kFfpLightCeilBit = 1u << 31;
+    inline bool capturedFfpCeil(const IPC::AlphaDrawWire& it, bool /*additive*/) {
+        return (it.cullFlags & IPC::kAlphaFfpFolded) != 0u;
+    }
 
     // Assign one part's palette slot within the bone windows. EVERY pass that walks the skinned
     // blob — shadow-caster collection, depth prepass, colour, FP — must call this with its own
@@ -15739,11 +15751,22 @@ namespace {
             alphaRasterBackMirror.mFrontFace = FRONT_FACE_CW;
             ag.pRasterizerState = &alphaRasterBackMirror;
             addPipeline(R, &apd, &g_live.pAlphaPipelineBackMirror);
+            // Additive single-sided. Additive was pinned CULL_NONE on the theory that winding is
+            // irrelevant to a glow, but a closed additive SHELL drawn two-sided adds its inner wall
+            // too: the Shield capsule (e\magic_hit_S.nif, MW cull CCW) doubled its haze and showed
+            // its far half cutting into the floor. Draws now take the cull mode MW used.
+            ag.pBlendState = &alphaBlendAdd;
+            ag.pRasterizerState = &alphaRasterBack;
+            addPipeline(R, &apd, &g_live.pAlphaPipelineAddBack);
+            ag.pRasterizerState = &alphaRasterBackMirror;
+            addPipeline(R, &apd, &g_live.pAlphaPipelineAddBackMirror);
+            ag.pBlendState = &alphaBlend;
             ag.pRasterizerState = &alphaRaster;         // restore CULL_NONE
 
             if (!g_live.pAlphaPipeline || !g_live.pAlphaPipelineAdd
-                || !g_live.pAlphaPipelineBack || !g_live.pAlphaPipelineBackMirror) {
-                std::printf("[forge] addPipeline(alpha x4) FAILED\n");
+                || !g_live.pAlphaPipelineBack || !g_live.pAlphaPipelineBackMirror
+                || !g_live.pAlphaPipelineAddBack || !g_live.pAlphaPipelineAddBackMirror) {
+                std::printf("[forge] addPipeline(alpha x6) FAILED\n");
                 return false;
             }
 
@@ -24170,6 +24193,10 @@ namespace {
     float g_calSunGain   = 1.0f;   // sunCol   — host-side, at the one decode site
     float g_calAmbGain   = 1.0f;   // ambCol   — host-side, at the one decode site
     float g_calEmisGain  = 1.0f;   // material emissive — gShadowParams lane, applied in the frags
+    // MW-lit spell VFX strength (calParams.w; alpha.frag display-referred branch). 0.25 = fitted to
+    // MW's own frame: median and p90 added light of the Shield capsule, F11 A/B (mge_seam_toggle,
+    // tools: mgeHost64/shieldprobe), Telvanni interior 2026-11-25 (1.0: 2.5x MW, 0.4: 1.6x MW).
+    float g_vfxGain      = 0.25f;
     // PHYSICAL ALBEDO (user 2026-10-20, "we go physical"): MW's decoded textures are 0.05-0.2 linear, so a
     // bounce returned almost nothing (3% of the census office's light) and shadows went black under an
     // exposure metering the lamp pools. Texture luminance L -> L^g (chroma kept, capped 0.9), frame and
@@ -28214,6 +28241,7 @@ namespace {
             { "pgiEmitNear",         &g_pgiEmitNear         },
             { "gitdForce",           &g_gitdForce           },
             { "calEmisGain",         &g_calEmisGain         },   // material emissive (0 = no self-illumination: truth split)
+            { "vfxGain",             &g_vfxGain             },   // MW-lit spell VFX strength (calParams.w)
             { "albedoPhys",          &g_albedoPhys          },   // physical albedo exponent (0 = off)
             { "wbAuto",              &g_wbAuto              },   // auto white balance strength (0 = off)
             { "wbMaxStops",          &g_wbMaxStops          },   // auto white balance: max correction per channel (stops)
@@ -30939,6 +30967,7 @@ namespace {
           // (they accumulate into d) — a lamp's SPILL is unchanged, the lamp's own glow doubles.
           t.sliderF("CAL emissive gain (self-illumination; NOT point-light spill)",
                     &g_calEmisGain, 0.0f, 8.0f, 0.05f);
+          t.sliderF("MW VFX strength (spell effects: Shield capsule, sparks)", &g_vfxGain, 0.0f, 2.0f, 0.01f);
           // SUNNY 16 (tasks/forge-sunny16.md). Off, or both at 0 stops, is the pre-feature image.
           t.checkbox("SUNNY16: two unit families (physical x R, MW-authored x m)", &g_sunny16);
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
@@ -47797,7 +47826,10 @@ void destroyHostWindow(Renderer* R);
             // ...now PHYSICAL ALBEDO's exponent (skyamb.h.fsl physAlbedo; 0 = off, the old image): a
             // texture albedo's luminance L -> L^g, in every albedo frag and so in the probe captures.
             cp[kCalFloat + 2] = (g_albedoPhys > 0.0f && g_albedoPhys < 1.0f) ? g_albedoPhys : 0.0f;
-            cp[kCalFloat + 3] = 0.0f;
+            // MW VFX strength (alpha.frag, ClampMode bit4 draws: spell effects MW lit under its white
+            // ambient). MW adds them in GAMMA space; the host adds linear light that the encode then
+            // expands over a dark background, so 1.0 read ~2.5x MW's (F11 A/B of the Shield capsule).
+            cp[kCalFloat + 3] = std::max(0.0f, g_vfxGain);
             // SUNNY 16 — the two family scales for the terms that enter IN a shader (shadowparams.h.fsl
             // sunny16). Same unconditional block as the emissive gain and for its reason: 1.0 whenever
             // the feature is off, and never a 0 a receiver could black a lamp with.
@@ -54407,7 +54439,8 @@ void destroyHostWindow(Renderer* R);
                 const bool mirrored = (it.cullFlags & IPC::kAlphaCullMirrored) != 0u;
                 Pipeline* want;
                 if (additive) {
-                    want = g_live.pAlphaPipelineAdd;
+                    want = twoSided ? g_live.pAlphaPipelineAdd
+                         : mirrored ? g_live.pAlphaPipelineAddBackMirror : g_live.pAlphaPipelineAddBack;
                 } else if (!twoSided) {
                     want = mirrored ? g_live.pAlphaPipelineBackMirror : g_live.pAlphaPipelineBack;
                 } else {
@@ -54457,7 +54490,8 @@ void destroyHostWindow(Renderer* R);
                                       && (it.matDiffuse[0] > 0.0f || it.matDiffuse[1] > 0.0f
                                           || it.matDiffuse[2] > 0.0f))
                                    ? 3u : it.vColSource;
-                inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, vcs, it.clampMode, twoSided);
+                inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, vcs, it.clampMode, twoSided)
+                                               | ((isCaptured && capturedFfpCeil(it, additive)) ? kFfpLightCeilBit : 0u);
                 float* finst = (float*)inst;
                 // C3 debug: with the classify toggle on, matDiffuse carries the classification
                 // color instead (alpha.frag's bit3 branch returns In.MatDiffuse flat).
@@ -54968,7 +55002,8 @@ void destroyHostWindow(Renderer* R);
                     const bool mirrored = (it.cullFlags & IPC::kAlphaCullMirrored) != 0u;
                     Pipeline* want;
                     if (additive) {
-                        want = g_live.pAlphaPipelineAdd;
+                        want = twoSided ? g_live.pAlphaPipelineAdd
+                             : mirrored ? g_live.pAlphaPipelineAddBackMirror : g_live.pAlphaPipelineAddBack;
                     } else if (!twoSided) {
                         want = mirrored ? g_live.pAlphaPipelineBackMirror : g_live.pAlphaPipelineBack;
                     } else {
@@ -54979,7 +55014,8 @@ void destroyHostWindow(Renderer* R);
                     std::memcpy(wdst + (size_t)idx * 64, it.world, 64);
                     uint32_t* inst = (uint32_t*)fbwRange(g_live.pAlphaInstanceBuf, (uint64_t)idx * kStaticInstU32 * 4, kStaticInstU32 * 4);
                     inst[idx * kStaticInstU32 + 0] = idx;   // DrawIndex → gBatch.worlds[idx]
-                    inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, it.vColSource, it.clampMode);
+                    inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, it.vColSource, it.clampMode)
+                                                   | ((slot == IPC::kAlphaSlotCaptured && capturedFfpCeil(it, additive)) ? kFfpLightCeilBit : 0u);
                     float* finst = (float*)inst;
                     finst[idx * kStaticInstU32 + 2]  = it.matDiffuse[0];
                     finst[idx * kStaticInstU32 + 3]  = it.matDiffuse[1];
@@ -80978,6 +81014,8 @@ namespace ForgeRender {
         if (g_live.pAlphaPipelineBack)      { removePipeline(R, g_live.pAlphaPipelineBack); }
         if (g_live.pAlphaPipelineBackMirror){ removePipeline(R, g_live.pAlphaPipelineBackMirror); }
         if (g_live.pAlphaPipelineAdd)       { removePipeline(R, g_live.pAlphaPipelineAdd); }
+        if (g_live.pAlphaPipelineAddBack)   { removePipeline(R, g_live.pAlphaPipelineAddBack); }
+        if (g_live.pAlphaPipelineAddBackMirror) { removePipeline(R, g_live.pAlphaPipelineAddBackMirror); }
         if (g_live.pAlphaPipelineDebug)     { removePipeline(R, g_live.pAlphaPipelineDebug); }
         if (g_live.pAlphaShader)            { removeShader(R, g_live.pAlphaShader); }
         if (g_live.pAlphaPrepassPipeline)   { removePipeline(R, g_live.pAlphaPrepassPipeline); }

@@ -7134,7 +7134,27 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-    c += transStrength * (1.0f - outA) * transLit * albedo.rgb;
+
+
+
+
+
+    if ((In.ClampMode & 16u) != 0u)
+    {
+
+
+
+
+        const float E = max(gShadowParams.calParams.y, 1.0e-4f);
+        const float3 dsp = saturate(albedo.rgb * In.MatEmissive);
+
+
+        c = dsp * gShadowParams.calParams.w / E;
+    }
+
+
+
+    if ((In.ClampMode & 16u) == 0u) { c += transStrength * (1.0f - outA) * transLit * albedo.rgb; }
 
 
 

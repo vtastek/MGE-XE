@@ -110,6 +110,10 @@ NI::AVObject* g_skyRoot       = nullptr;
 NI::AVObject* g_rainRoot      = nullptr;
 NI::AVObject* g_snowRoot      = nullptr;
 NI::AVObject* g_stormRoot     = nullptr;
+// The roots the geometry cache walks (worldObjectRoot, worldPickObjectRoot). A blended
+// leaf is AlphaCovered only under one of these; see classifyUncached.
+NI::AVObject* g_objectRoot    = nullptr;
+NI::AVObject* g_pickRoot      = nullptr;
 
 Stats g_stats{};
 
@@ -242,6 +246,15 @@ void computeLead(NI::Camera* cam) {
 //   under sky root   -> MW's scene-0 sky/cloud DIPs feed the sky capture -> keep.
 //   under landscape  -> host draws landscape via the static path; splat DIP
 //                       rejection is the proxy's job -> keep.
+//   NOT under the object / pick root -> the cache never walks it, so nothing
+//                       host-side redraws it -> keep. WorldVFXRoot is the case
+//                       that bit: a lingering spell effect (the Shield capsule,
+//                       e\magic_hit_S.nif, a blended NiTriShape) was skipped and
+//                       drawn by nobody — invisible in play, visible in menus
+//                       (no classify there, so MW drew it and AT3 captured it).
+//                       Same for WorldProjectileRoot, WorldSpellRoot and anything
+//                       a mod hangs off worldRoot. A positive rule, so a new root
+//                       cannot reopen this; it subsumes the weather test.
 // The blended walk cannot early-out: sky/landscape membership needs the full
 // parent chain, because those roots sit ABOVE the property-carrying nodes.
 
@@ -251,8 +264,10 @@ Coverage classifyUncached(NI::AVObject* obj) {
     bool hasBaseTexture = false, hasDecal = false, hasMultiMap = false;
     bool waterMaterial = false;
     bool underSky = false, underLandscape = false, underWeather = false;
+    bool underWalked = false;   // under a root the cache walks (null roots never match)
 
     for (NI::AVObject* cur = obj; cur; cur = cur->parentNode) {
+        if (cur == g_objectRoot || cur == g_pickRoot) underWalked = true;
         if (g_skyRoot && cur == g_skyRoot) underSky = true;
         if (g_landscapeRoot && cur == reinterpret_cast<NI::AVObject*>(g_landscapeRoot)) underLandscape = true;
         if ((g_rainRoot  && cur == g_rainRoot)
@@ -296,7 +311,7 @@ Coverage classifyUncached(NI::AVObject* obj) {
     }
 
     if (blended) {
-        if (underSky || underLandscape || underWeather || waterMaterial
+        if (!underWalked || underSky || underLandscape || underWeather || waterMaterial
             || hasMultiMap || hasDecal || !hasBaseTexture) {
             return Coverage::EngineDraws;
         }
@@ -592,6 +607,8 @@ void beginFrame(int ownedFlags) {
     }
 
     g_landscapeRoot = dh ? MGE::DataHandlerView::worldLandscapeRoot(dh) : nullptr;
+    g_objectRoot    = dh ? reinterpret_cast<NI::AVObject*>(MGE::DataHandlerView::worldObjectRoot(dh)) : nullptr;
+    g_pickRoot      = dh ? reinterpret_cast<NI::AVObject*>(MGE::DataHandlerView::worldPickObjectRoot(dh)) : nullptr;
 
     g_skyRoot   = reinterpret_cast<NI::AVObject*>(MGE::WorldControllerView::sgSkyRoot());
     g_rainRoot  = reinterpret_cast<NI::AVObject*>(MGE::WorldControllerView::sgRainRoot());

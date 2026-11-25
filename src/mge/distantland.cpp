@@ -1441,7 +1441,7 @@ bool DistantLand::inspectIndexedPrimitive(int sceneCount, const RenderedState* r
         // flames + multimap/decal/untextured blends the host cache pass doesn't own) so the Forge
         // host can draw it in the post-water sorted-alpha pass. Silent no-op when disabled/unsuited;
         // the reject below is unchanged whether or not the capture takes.
-        RenderProcess::captureAlphaDraw(rs, frs);
+        RenderProcess::captureAlphaDraw(rs, frs, lightrs);
         return false;
     }
 

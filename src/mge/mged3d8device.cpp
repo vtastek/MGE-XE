@@ -413,6 +413,8 @@ MGEProxyDevice::MGEProxyDevice(IDirect3DDevice9* real, ProxyD3D* d3d) : ProxyDev
     // Initialize state recorder to D3D defaults
     memset(&rs, 0, sizeof(rs));
     rs.zWrite = true;
+    rs.zEnable = D3DZB_TRUE;      // D3D default with an auto depth-stencil
+    rs.zFunc = D3DCMP_LESSEQUAL;
     rs.diffuseMaterial.r = 1.0f;
     rs.diffuseMaterial.g = 1.0f;
     rs.diffuseMaterial.b = 1.0f;
@@ -1386,6 +1388,12 @@ void captureRenderState(D3DRENDERSTATETYPE a, DWORD b) {
         break;
     case D3DRS_ZWRITEENABLE:
         rs.zWrite = b;
+        break;
+    case D3DRS_ZENABLE:
+        rs.zEnable = b;
+        break;
+    case D3DRS_ZFUNC:
+        rs.zFunc = b;
         break;
     case D3DRS_CULLMODE:
         rs.cullMode = b;

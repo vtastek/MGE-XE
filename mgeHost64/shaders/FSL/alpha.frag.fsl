@@ -338,10 +338,30 @@ float4 PS_MAIN( VSOutput In )
     // flame textures keep their whole shape in alpha (rgb is a flat bright field), so without
     // it the transparent corners of the quad get the full gain and the flame renders SQUARE.
     float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
+    // MW VFX — DISPLAY-PINNED (ClampMode bit4, host kFfpLightCeilBit / wire kAlphaFfpFolded). MW
+    // lit this spell effect under a white ambient (the client folded that fixed-function result
+    // into the emissive) and drew texture x emissive straight onto the 8-bit frame: a DISPLAY
+    // value, the same in a dark hall and at noon. Anchored at the MW-lamp unit instead it was right
+    // indoors and nearly invisible outdoors, where exposure is set for the sun. So pin it like the
+    // moons (sky.frag): the scene value that the resolve's x E and display curve hand back as the
+    // authored colour, for any E. Exact on black (an additive shell's own body); over a bright
+    // background the additive sum is compressed by the curve, which is real compositing.
+    if ((In.ClampMode & 16u) != 0u)
+    {
+        // NO inverse curve. The moons' agxInverseNeutral is exact for an OPAQUE body, but this is an
+        // ADDITIVE layer: the inverse is steep near 1, so it handed the blend far too much linear
+        // energy and, per channel, inflated the saturation. Measured against MW's own frame (F11 A/B,
+        // Shield capsule, added light): with the inverse Forge added 2.5x MW's and far bluer.
+        const float  E   = max(gShadowParams.calParams.y, 1.0e-4f);
+        const float3 dsp = saturate(albedo.rgb * In.MatEmissive);
+        // x calParams.w (host vfxGain): MW adds in gamma space, we add linear light that the encode
+        // expands over a dark background — fitted to MW's frame, not derived (no dst read here).
+        c = dsp * gShadowParams.calParams.w / E;
+    }
     // Change 3: add transmitted (wrap) light, tinted by the sheet's own albedo and scaled by its
     // thinness (1 - final opacity: thinner/more-transparent -> more bleed-through). transStrength
     // (alphaParams.z) drives it live; at 0 the far side is flat MW-dark (parity).
-    c += transStrength * (1.0f - outA) * transLit * albedo.rgb;
+    if ((In.ClampMode & 16u) == 0u) { c += transStrength * (1.0f - outA) * transLit * albedo.rgb; }   // not on MW-lit VFX
     // MW's enchanted-item glow (ClampMode bit3; bit2 is the two-sided flag this frag already reads).
     // Multiplicative on the shaded colour — see opaque.frag for the two-pass derivation. No extra
     // scaling by outA: the pipeline blends SRCALPHA, so a translucent item's glow is already

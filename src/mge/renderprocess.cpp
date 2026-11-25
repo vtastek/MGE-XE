@@ -1176,6 +1176,7 @@ namespace {
         // IPC::AlphaDrawWire::stages. packMMStage-encoded, uvSet always 0.
         std::uint32_t stageCount;
         std::uint32_t stages[3];
+        std::uint32_t cullFlags;   // IPC::kAlphaCull* from MW's own D3DRS_CULLMODE for this DIP
     };
     // CONSUME/SHIP side (produce WORKER only): buildGeometryDrawLists reads g_capRecs, appends FP
     // particles to g_capVertScratch/g_capIdxScratch, and the kickoff ships them. Filled by the swap
@@ -5125,9 +5126,9 @@ namespace {
             item.vertexBase = rec.vertexBase;
             item.indexBase  = rec.indexBase;
             item.indexCount = rec.indexCount;
-            // Captured DIPs are billboarded particles (smoke/flames) — keep CULL_NONE (two-sided)
-            // so they render exactly as today; culling a camera-facing quad by winding is fragile.
-            item.cullFlags  = IPC::kAlphaCullTwoSided;
+            // MW's own cull mode for this DIP (see captureAlphaDraw). Was pinned two-sided, which
+            // doubled closed shells (the Shield capsule's inner wall showed through and cut the floor).
+            item.cullFlags  = rec.cullFlags;
             // SCOPE GAP (disclosed, not a silent default): captured DIPs are reconstructed from D3D8
             // render state, not from the scene graph, and RenderedState does not carry the sampler
             // address mode (the proxy translates D3DTSS_ADDRESSU->D3DSAMP_ADDRESSU but never records
@@ -11098,7 +11099,7 @@ namespace RenderProcess {
                      (int)rs->zWrite);
     }
 
-    void captureAlphaDraw(const RenderedState* rs, const FragmentState* frs) {
+    void captureAlphaDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lightrs) {
         if (!g_initOk || !g_enabled || !g_capturedVec) return;
         if (!rs || !frs) return;
         // [cap-reject] flame/particle triage: one line per (texture, reason) the guards below
@@ -11262,7 +11263,7 @@ namespace RenderProcess {
                 const int st1 = (int)frs->stage[1].colorOp, st2 = (int)frs->stage[2].colorOp, st3 = (int)frs->stage[3].colorOp;
                 LOG::logline(">> [cap-diag] %s fvf=0x%X stride=%u norm=%d@%u col=%d@%u uv=%d@%u "
                              "vcs=%u lit=%u matD=(%.2f,%.2f,%.2f) matA=%.2f matE=(%.2f,%.2f,%.2f) "
-                             "srcD=%u srcE=%u blend=%u/%u slot=%u stageOps=[%d,%d,%d,%d]",
+                             "srcD=%u srcE=%u blend=%u/%u slot=%u stageOps=[%d,%d,%d,%d] z=%u/%u/%u cull=%u",
                              dname ? dname : "(null)", (unsigned)rs->fvf, (unsigned)stride,
                              (int)hasNorm, (unsigned)normOff, (int)hasCol, (unsigned)colOff, (int)hasUV, (unsigned)uvOff,
                              vColSource, (unsigned)rs->useLighting,
@@ -11271,7 +11272,8 @@ namespace RenderProcess {
                              frs->material.emissive.r, frs->material.emissive.g, frs->material.emissive.b,
                              (unsigned)rs->matSrcDiffuse, (unsigned)rs->matSrcEmissive,
                              (unsigned)rs->srcBlend, (unsigned)rs->destBlend, texIndex,
-                             (int)frs->stage[0].colorOp, st1, st2, st3);
+                             (int)frs->stage[0].colorOp, st1, st2, st3,
+                             (unsigned)rs->zEnable, (unsigned)rs->zFunc, (unsigned)rs->zWrite, (unsigned)rs->cullMode);
             }
         }
 
@@ -11351,10 +11353,30 @@ namespace RenderProcess {
         rec.vColSource = vColSource;
         // FFP-unlit approximation (verify in-game): unlit draws (particles) get zero diffuse/ambient
         // + white emissive so the frag emits texture * vcol; lit draws pass the material through.
+        const bool vfxLit = rs->useLighting != 0 && lightrs && lightrs->deviceAmbient.r >= 1.0f
+                         && lightrs->deviceAmbient.g >= 1.0f && lightrs->deviceAmbient.b >= 1.0f;
         if (rs->useLighting == 0) {
             rec.matDiffuse[0] = rec.matDiffuse[1] = rec.matDiffuse[2] = 0.0f;
             rec.matAmbient[0] = rec.matAmbient[1] = rec.matAmbient[2] = 0.0f;
             rec.matEmissive[0] = rec.matEmissive[1] = rec.matEmissive[2] = 1.0f;
+        } else if (vfxLit) {
+            // MW's VFX LIGHTING. Spell effects (WorldVFXRoot: the Shield capsule, its sparks, cast
+            // glows) are drawn under a pure-WHITE device ambient with only the dim sun light active
+            // (measured, Telvanni interior), so MW's fixed function gives saturate(emissive +
+            // matAmbient) — the sparks (emissive 0, ambient 1) at full texture brightness, the capsule
+            // (emissive ~1 + purple ambient) saturated white. The host's real, dark room ambient made
+            // them dim and the lights over-bright. Fold MW's own result into the emissive and draw
+            // them as the unlit flames are drawn. The sun's diffuse term is dropped: it is dim and
+            // saturate() swallows it in every case measured. Scene draws (smoke: ambient 0, real
+            // point lights) never see a white device ambient and keep the lit path. The record is
+            // flagged kAlphaFfpFolded so the host also drops its vertex-colour x light term.
+            const D3DCOLORVALUE& da = lightrs->deviceAmbient;
+            auto sat = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+            rec.matDiffuse[0] = rec.matDiffuse[1] = rec.matDiffuse[2] = 0.0f;
+            rec.matAmbient[0] = rec.matAmbient[1] = rec.matAmbient[2] = 0.0f;
+            rec.matEmissive[0] = sat(frs->material.emissive.r + frs->material.ambient.r * da.r);
+            rec.matEmissive[1] = sat(frs->material.emissive.g + frs->material.ambient.g * da.g);
+            rec.matEmissive[2] = sat(frs->material.emissive.b + frs->material.ambient.b * da.b);
         } else {
             rec.matDiffuse[0]  = frs->material.diffuse.r;  rec.matDiffuse[1]  = frs->material.diffuse.g;  rec.matDiffuse[2]  = frs->material.diffuse.b;
             rec.matAmbient[0]  = frs->material.ambient.r;  rec.matAmbient[1]  = frs->material.ambient.g;  rec.matAmbient[2]  = frs->material.ambient.b;
@@ -11363,6 +11385,14 @@ namespace RenderProcess {
         rec.matAlpha = frs->material.diffuse.a;
         rec.stageCount = capStageCount;
         rec.stages[0] = capStages[0]; rec.stages[1] = capStages[1]; rec.stages[2] = capStages[2];
+        // The cull mode MW rasterized this DIP with: NONE = two-sided; CW = MW's ORDINARY
+        // single-sided state (measured: the Shield capsule, flames and spell glows all draw CW;
+        // smoke draws NONE) = the host's unmirrored back-cull; CCW = MW's flip for a mirrored
+        // transform. Copying it (rather than pinning two-sided) is what keeps a closed additive
+        // shell — the Shield capsule — to one layer. A quad MW showed stays shown.
+        rec.cullFlags = (rs->cullMode == D3DCULL_NONE) ? IPC::kAlphaCullTwoSided
+                      : (rs->cullMode == D3DCULL_CCW)  ? IPC::kAlphaCullMirrored : 0u;
+        if (vfxLit) rec.cullFlags |= IPC::kAlphaFfpFolded;
         g_capInRecs.push_back(rec);
     }
 

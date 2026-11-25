@@ -315,7 +315,8 @@ namespace RenderProcess {
     // pass — restoring NiParticles (smoke/flames) + multimap/decal/untextured blends the host
     // cache pass doesn't own. Silent no-op on any guard miss (flag off, HW-skinned, non-tri-list,
     // caps, dedup); reject at the gate is unchanged whether or not this captures.
-    void captureAlphaDraw(const RenderedState* rs, const FragmentState* frs);
+    // `lightrs` = the device's light state for this DIP (its ambient decides MW's VFX lighting).
+    void captureAlphaDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lightrs);
     // [scene0-blend] triage: a blended DIP MW issued in scene 0 (outside the sorter), which
     // nothing captures and the composite covers. Logs once per texture.
     void noteScene0Blend(const RenderedState* rs);

@@ -785,6 +785,10 @@ namespace IPC {
     };
     constexpr std::uint32_t kAlphaCullTwoSided = 1u;   // bit0
     constexpr std::uint32_t kAlphaCullMirrored = 2u;   // bit1
+    // bit2 (captured DIPs only, not a cull bit — it rides the same flags word): MW drew this under
+    // its VFX lighting (white device ambient), and the client already folded MW's fixed-function
+    // result into matEmissive. The host shades it from that emissive alone, no scene light/ambient.
+    constexpr std::uint32_t kAlphaFfpFolded    = 4u;
 
     // AT3 sentinel slot: an AlphaDrawWire whose geometry is CAPTURED (shared VB/IB), not a
     // cached mesh slot. Chosen 0xFFFFFFFF so it can never collide with a real dense slot.
