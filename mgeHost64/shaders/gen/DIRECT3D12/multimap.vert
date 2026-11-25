@@ -1238,7 +1238,7 @@ STRUCT(ShadowMaskParams)
     float4 pbrShade;
 #line 1032 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade2;
-#line 1044 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1046 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunny16;
 
 
@@ -1388,7 +1388,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1193
+#line 1195
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3058,7 +3058,14 @@ VSOutput VS_MAIN( VSInput In )
     Out.MatDiffuse = decodeAuthored(In.MatDiffuse);
     Out.MatAmbient = decodeAuthored(In.MatAmbient);
     Out.MatEmissive = decodeAuthored(In.MatEmissive);
-#line 148 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.vert.fsl"
+
+
+    if (vColSource == 0u) {
+        const float glow = max(max(Out.MatEmissive.r, Out.MatEmissive.g), Out.MatEmissive.b);
+        const float kA = saturate(gShadowParams.sunny16.w) * saturate(1.0f - 20.0f * glow);
+        Out.MatAmbient = lerp(Out.MatAmbient, max(Out.MatAmbient, Out.MatDiffuse), kA);
+    }
+#line 155 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.vert.fsl"
     float3 emisGain = max(In.MatAlphaGain.yzw, float3(0.0f, 0.0f, 0.0f));
     if (vColSource == 1u) { Out.Color.rgb *= emisGain; }
     else { Out.MatEmissive *= emisGain; }

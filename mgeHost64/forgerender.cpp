@@ -24197,6 +24197,11 @@ namespace {
     // MW's own frame: median and p90 added light of the Shield capsule, F11 A/B (mge_seam_toggle,
     // tools: mgeHost64/shieldprobe), Telvanni interior 2026-11-25 (1.0: 2.5x MW, 0.4: 1.6x MW).
     float g_vfxGain      = 0.25f;
+    // AMBIENT FROM DIFFUSE (sunny16.w; opaque/multimap.vert): non-glowing materials authored with ambient far below
+    // diffuse (ambient 0: 120 materials / 79 meshes; < half: 2.9k / 1.1k meshes of 44k scanned, 2026-11-25) took
+    // that fraction of the ambient and the probe GI — black cleats under a beam. 1 = ambient lifted to
+    // max(ambient, diffuse); 0 = MW's authored ambient.
+    float g_ambFromDiffuse = 1.0f;
     // PHYSICAL ALBEDO (user 2026-10-20, "we go physical"): MW's decoded textures are 0.05-0.2 linear, so a
     // bounce returned almost nothing (3% of the census office's light) and shadows went black under an
     // exposure metering the lamp pools. Texture luminance L -> L^g (chroma kept, capped 0.9), frame and
@@ -28242,6 +28247,7 @@ namespace {
             { "gitdForce",           &g_gitdForce           },
             { "calEmisGain",         &g_calEmisGain         },   // material emissive (0 = no self-illumination: truth split)
             { "vfxGain",             &g_vfxGain             },   // MW-lit spell VFX strength (calParams.w)
+            { "ambFromDiffuse",      &g_ambFromDiffuse      },   // material ambient lifted to diffuse (sunny16.w)
             { "albedoPhys",          &g_albedoPhys          },   // physical albedo exponent (0 = off)
             { "wbAuto",              &g_wbAuto              },   // auto white balance strength (0 = off)
             { "wbMaxStops",          &g_wbMaxStops          },   // auto white balance: max correction per channel (stops)
@@ -30968,6 +30974,7 @@ namespace {
           t.sliderF("CAL emissive gain (self-illumination; NOT point-light spill)",
                     &g_calEmisGain, 0.0f, 8.0f, 0.05f);
           t.sliderF("MW VFX strength (spell effects: Shield capsule, sparks)", &g_vfxGain, 0.0f, 2.0f, 0.01f);
+          t.sliderF("Ambient from diffuse (lift dark-ambient materials; 0 = MW authored)", &g_ambFromDiffuse, 0.0f, 1.0f, 0.05f);
           // SUNNY 16 (tasks/forge-sunny16.md). Off, or both at 0 stops, is the pre-feature image.
           t.checkbox("SUNNY16: two unit families (physical x R, MW-authored x m)", &g_sunny16);
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
@@ -47842,7 +47849,7 @@ void destroyHostWindow(Renderer* R);
             cp[kSunny16Float + 0] = sunnyR();
             cp[kSunny16Float + 1] = sunnyM();
             cp[kSunny16Float + 2] = 0.0f;
-            cp[kSunny16Float + 3] = 0.0f;
+            cp[kSunny16Float + 3] = std::clamp(g_ambFromDiffuse, 0.0f, 1.0f);   // AMBIENT FROM DIFFUSE (opaque/multimap.vert)
             // P2b — THE ARMED CURVE, for the one consumer that has to run it BACKWARDS (the moon
             // pin, sky.frag). Same three expressions gResolveParams.curve/curveScale/look are
             // written from, in the same frame, from this one block; .w of the first mirrors

@@ -135,6 +135,17 @@ VSOutput VS_MAIN( VSInput In )
     Out.MatDiffuse  = decodeAuthored(In.MatDiffuse);
     Out.MatAmbient  = decodeAuthored(In.MatAmbient);
     Out.MatEmissive = decodeAuthored(In.MatEmissive);
+    // AMBIENT FROM DIFFUSE (knob ambFromDiffuse, gShadowParams.sunny16.w, 0 = MW's authored ambient): an opaque
+    // material authored with ambient 0 or 0.1 against diffuse 1 (1.2k meshes, e.g. PC's cleats, vanilla Imperial
+    // walls) took none or a tenth of the ambient AND the probe GI, and read black wherever no lamp reached it —
+    // while its distant static takes the diffuse. Bounce light lands by diffuse reflectance, so the ambient is
+    // lifted to max(ambient, diffuse). NOT on glowing materials (emissive, or the vertex colour as emissive):
+    // their dark ambient is deliberate. Vertex colours as diffuse+ambient (source 2) never read this lane's light.
+    if (Out.VColSource == 0u) {
+        const float glow = max(max(Out.MatEmissive.r, Out.MatEmissive.g), Out.MatEmissive.b);
+        const float kA = saturate(gShadowParams.sunny16.w) * saturate(1.0f - 20.0f * glow);
+        Out.MatAmbient = lerp(Out.MatAmbient, max(Out.MatAmbient, Out.MatDiffuse), kA);
+    }
     // ── THE GAIN IS A RATIO, AND A RATIO MUST NOT MEET A TRANSFER FUNCTION ──
     //
     // In.EmisGain is the client's flux/area emissive boost (kEmissiveFlux * ownLight.diffuse /

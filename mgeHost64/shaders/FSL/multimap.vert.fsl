@@ -114,6 +114,13 @@ VSOutput VS_MAIN( VSInput In )
     Out.MatDiffuse  = decodeAuthored(In.MatDiffuse);
     Out.MatAmbient  = decodeAuthored(In.MatAmbient);
     Out.MatEmissive = decodeAuthored(In.MatEmissive);
+    // AMBIENT FROM DIFFUSE (knob ambFromDiffuse) — opaque.vert.fsl's rule, word for word: ambient lifted to
+    // max(ambient, diffuse) except on glowing materials and vertex-colour-sourced shapes.
+    if (vColSource == 0u) {
+        const float glow = max(max(Out.MatEmissive.r, Out.MatEmissive.g), Out.MatEmissive.b);
+        const float kA = saturate(gShadowParams.sunny16.w) * saturate(1.0f - 20.0f * glow);
+        Out.MatAmbient = lerp(Out.MatAmbient, max(Out.MatAmbient, Out.MatDiffuse), kA);
+    }
     // ── THE GAIN IS A RATIO, AND A RATIO MUST NOT MEET A TRANSFER FUNCTION ──
     //
     // In.EmisGain is the client's flux/area emissive boost (kEmissiveFlux * ownLight.diffuse /
