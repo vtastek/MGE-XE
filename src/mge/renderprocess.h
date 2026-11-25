@@ -23,6 +23,11 @@ namespace RenderProcess {
     // bar instead of stalling the first menu frame. Needs the live device for the bring-up.
     void init(IPC::Client* client, IDirect3DDevice9* device);
 
+    // THE WARM HOLD (bridge.h giHold, host knob pgiWarm): the host is still building a new interior's probe GI, so
+    // MGEProxyDevice::Present keeps MW's last image on screen (its loading screen or fade) instead of showing the frame.
+    // The host ends it at pgiWarmMaxMs; this side lets go after 5 s of one unbroken hold whatever the host says.
+    bool giHold();
+
     // Drive the host + composite the Forge layer into MW's frame. Called from EndScene at the
     // end of scene 0 (after renderStageBlend, before scene 1) so Forge's opaque world lands
     // BEHIND s1's sorted-alpha + first-person and post-process works on the whole composite.

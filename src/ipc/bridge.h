@@ -740,6 +740,11 @@ namespace IPC {
         // after the encode and before the 8-bit write. Appended at the very end (replay copies
         // min(size) — older recordings replay with w = 0, i.e. off).
         IN float         displayGamma[4];
+
+        // THE WARM HOLD (tasks/forge-gi-warm.md step 2, knob pgiWarm): nonzero while the host is still building a new interior's
+        // probe GI. The client then skips the Present, so the screen keeps MW's last loading image and the room appears finished.
+        // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        OUT std::uint32_t giHold;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

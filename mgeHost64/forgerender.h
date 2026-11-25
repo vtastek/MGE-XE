@@ -109,6 +109,10 @@ namespace ForgeRender {
     // RenderFrame reply (bridge.h rtSlot).
     unsigned lastRtSlot();
 
+    // THE WARM HOLD (knob pgiWarm): true while a new interior's probe GI is still being built (the RenderFrame reply's giHold;
+    // the client keeps MW's last loading image on screen meanwhile).
+    bool giHold();
+
     // Tier 1: the value signalled on that shared fence for the frame renderScene just submitted.
     // Monotonic, one increment per submitted frame. The server puts it in the RenderFrame reply so
     // the client knows WHICH value to wait on before copying the shared RT. 0 until the first

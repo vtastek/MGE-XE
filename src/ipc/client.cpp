@@ -798,6 +798,7 @@ namespace IPC {
 		if (outRtSlot) {
 			*outRtSlot = params.rtSlot & 1u;   // masked: it indexes a 2-entry array on this side
 		}
+		m_giHold = params.giHold != 0u;
 		return params.bytesWritten > 0;
 	}
 

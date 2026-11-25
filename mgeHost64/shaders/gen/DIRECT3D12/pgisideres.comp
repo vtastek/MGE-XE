@@ -1939,10 +1939,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 2324 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2325 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 2344 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2345 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1990,7 +1990,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 2406 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2407 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -2010,7 +2010,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 2439 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2440 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -2025,14 +2025,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 2560 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2561 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 2571 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2572 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -2056,7 +2056,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 2597 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2598 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -3024,6 +3024,10 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     const float S = G0.x;
     if (S <= 0.0f) { return false; }
 
+
+    const int Ri = (int) 4u  * max(1, (int)( gPgiShadow .pgiVis1.z + 0.5f));
+    const float Rf = (float)Ri;
+
     const float3 Q = worldAbs + n * max( gPgiShadow .pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;
     const float3 base = floor(g);
@@ -3036,7 +3040,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     int3 cb = int3(0, 0, 0);
     float wOpen = 0.0f;
     for (uint k = 0u; k < 4u && wOpen <= 0.0f; ++k) {
-        const float3 h = (g + n * (0.25f * (float)k)) * (float) 4u  - 0.5f;
+        const float3 h = (g + n * (0.25f * (float)k)) * Rf - 0.5f;
         cb = int3(floor(h));
         const float3 f = h - floor(h);
         UNROLL for (uint j = 0u; j < 8u; ++j) {
@@ -3061,7 +3065,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
         const float3 toEye = normalize(eye - worldAbs);
         const float3 g0 = worldAbs / S - G0.yzw;
         for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
-            const int3 sc = int3(floor((g0 + toEye * (0.125f * (float)k)) * (float) 4u ));
+            const int3 sc = int3(floor((g0 + toEye * (0.125f * (float)k)) * Rf));
             if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
             const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
             if (w == 0x80000000u) { break; }
@@ -3070,10 +3074,10 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     }
 
     if (homeW != 0u) {
-        const int3 vh = hc >> 2;
+        const int3 vh = hc / Ri;
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) >> 2;
+            const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
             bool hasShared = false, agreeH = false;
             UNROLL for (uint o = 0u; o < 8u; ++o) {
                 const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
@@ -3102,7 +3106,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
             const int3 sc = cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
-            const int3 d = c - (sc >> 2);
+            const int3 d = c - sc / Ri;
             if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
             const uint bits = (W[j] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
             known += wc[j];
@@ -3113,7 +3117,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
         }
         float aMax = max(max(agree.x, agree.y), max(agree.z, agree.w));
         uint side = (aMax == agree.x) ? 0u : (aMax == agree.y) ? 1u : (aMax == agree.z) ? 2u : 3u;
-        const int3 dh = c - (hc >> 2);
+        const int3 dh = c - hc / Ri;
         if (homeW != 0u && all(dh >= int3(0, 0, 0)) && all(dh <= int3(1, 1, 1))) {
             const uint hb = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
             if ((hb & 4u) != 0u) {

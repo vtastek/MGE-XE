@@ -673,6 +673,7 @@ namespace IPC {
 		params.renderMs = 0.0;
 		params.frameFenceValue = 0;
 		params.rtSlot = 0;
+		params.giHold = 0;
 		// Clear the timing block too: renderScene can bail early (the !ok return below) without
 		// ever reaching fillFrameTimings, and a stale block would plot the last GOOD frame's
 		// numbers on a frame that never rendered — a lie that reads as a healthy flat line.
@@ -821,6 +822,8 @@ namespace IPC {
 		params.frameFenceValue = ForgeRender::lastFrameFenceValue();
 		// P3: which RT of the pair (and which frame event) this frame used — the client copies THAT.
 		params.rtSlot = ForgeRender::lastRtSlot();
+		// The warm hold (pgiWarm): this frame was rendered while a new interior's probe GI was still building.
+		params.giHold = ForgeRender::giHold() ? 1u : 0u;
 		s_lastExit = t1;
 	}
 

@@ -4,6 +4,7 @@
 #include "ipc/bridge.h"
 #include "ipc/view.h"
 
+#include <atomic>
 #include <cassert>
 #include <optional>
 #include <string>
@@ -57,6 +58,9 @@ namespace IPC {
 		// either steal the RenderFrame completion (main) or serialize behind the whole
 		// host frame on the single host service thread (geom). See client.cpp.
 		bool m_frameWindowOpen;
+		// THE WARM HOLD (bridge.h giHold): the last completed RenderFrame's flag — the host is still building a new
+		// interior's probe GI, so the frame is not shown.
+		std::atomic<bool> m_giHold{ false };   // written by the finish (a worker under off-main produce), read at Present
 		// Cumulative count of RPCs refused because the window was open (either channel).
 		// Must stay 0 — nonzero means an unaudited call site fired mid-window (surfaced
 		// as refuse= in the client's [hb] heartbeat, critical under frame-ahead where
@@ -429,6 +433,9 @@ namespace IPC {
 		// outRtSlot (P3): which of the host's two shared RTs (and frame events) this frame used.
 		bool renderSceneFinish(double* outRenderMs = nullptr, HostFrameTimings* outTimings = nullptr,
 			std::uint64_t* outFrameFenceValue = nullptr, std::uint32_t* outRtSlot = nullptr);
+
+		// The warm hold (bridge.h giHold) of the last RenderFrame that completed.
+		bool giHold() const { return m_giHold.load(std::memory_order_relaxed); }
 
 		/**
 		* @brief M1b: upload a batch of static opaque meshes to the Forge host.

@@ -1444,10 +1444,11 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
     const float4 G0 = gShadowParams.pgiGrid0;
     const float S = G0.x;
     const float3 Q = worldAbs + n * V0.y;
-    const float3 g = Q / S;
-    const float3 base = floor(g);
-    const float3 al = g - base;
-    const float3 rel = base - G0.yzw;
+    // Relative to the window first (pgiSideFit: a coarse cut's origin is fractional in its own nodes); with a whole origin this is
+    // the floor of the absolute node and the same fraction.
+    const float3 g = Q / S - G0.yzw;
+    const float3 rel = floor(g);
+    const float3 al = g - rel;
     const float3 dims = float3((float)PGI_GRID_X, (float)PGI_GRID_Y, (float)PGI_GRID_Z);
     if (any(rel < f3(0.0f)) || any(rel >= dims - 1.0f)) { return f4(0.0f); }
     const int3 b = int3(rel);
@@ -1461,7 +1462,7 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
     const bool sideOn = gShadowParams.ddgiR2.y > 0.5f;
     uint sideW = 0u;
     if (sideOn) {
-        const int3 sc = int3(floor((g - G0.yzw) * (float)PGI_SIDE_RATIO));
+        const int3 sc = int3(floor(g * ((float)PGI_SIDE_RATIO * max(1.0f, floor(gShadowParams.pgiVis1.z + 0.5f)))));
         if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { return f4(0.0f); }
         sideW = gPgiSideCell[(uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z)];
         if (sideW == 0u) { return f4(0.0f); }

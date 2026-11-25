@@ -697,8 +697,11 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     QueryPerformanceCounter(&qPres0);
     {
         MGE_ZoneScopedN("engPresent");
-        hr = ((RenderProcess::seamProbe() & 4u) && RenderProcess::forgeOwnsFrame())
-           ? D3D_OK : ProxyDevice::Present(a, b, c, d);   // MGE_SEAM_PROBE bit 2: measurement only
+        // MGE_SEAM_PROBE bit 2: measurement only. THE WARM HOLD (host knob pgiWarm): a new interior whose probe GI is still
+        // building is not shown, so the screen keeps MW's last image (its loading screen or fade); MW's frame, input and
+        // simulation run on, only the picture waits.
+        const bool skip = RenderProcess::forgeOwnsFrame() && ((RenderProcess::seamProbe() & 4u) || RenderProcess::giHold());
+        hr = skip ? D3D_OK : ProxyDevice::Present(a, b, c, d);
     }
     QueryPerformanceCounter(&qPres1);
     {

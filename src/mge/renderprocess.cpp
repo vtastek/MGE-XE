@@ -7207,6 +7207,28 @@ namespace {
 }
 
 namespace RenderProcess {
+    bool giHold() {
+        // Only while the Forge frame is what would be shown (seam up, F11 on): otherwise there is nothing to wait for.
+        const bool host = g_client && g_initOk && g_enabled && g_client->giHold();
+        static DWORD s_since = 0;
+        static bool  s_logged = false;
+        if (!host) {
+            if (s_since && s_logged) {
+                LOG::logline(">> [pgi-warm] client: hold released after %lu ms", (unsigned long)(GetTickCount() - s_since));
+            }
+            s_since = 0; s_logged = false;
+            return false;
+        }
+        const DWORD now = GetTickCount();
+        if (!s_since) { s_since = now ? now : 1u; s_logged = true; LOG::logline(">> [pgi-warm] client: holding the picture (host building the GI)"); }
+        if (now - s_since > 5000u) {   // safety: one unbroken hold never outlasts 5 s, whatever the host says
+            static DWORD s_warned = 0;
+            if (s_warned != s_since) { s_warned = s_since; LOG::logline("!! [pgi-warm] client: hold past 5000 ms, showing the frame"); }
+            return false;
+        }
+        return true;
+    }
+
     void init(IPC::Client* client, IDirect3DDevice9* device) {
         if (!Configuration.UseRenderProcess) {
             return;
