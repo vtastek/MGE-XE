@@ -144,7 +144,14 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
         if (PGIS_SH(cx, cy, layer * 7u + 6u).w > 0.5f) { continue; } // inside geometry (classified off)
         const float vy = PGIS_SH(cx, cy, 14u + layer).y;
         const float bf = 0.5f + 0.5f * dot(normalize(pr.xyz - worldAbs), n);
-        const float wgt = (bf * bf + 0.2f) * tri;
+        float wgt = (bf * bf + 0.2f) * tri;
+        // OPENNESS (knob pgiSelOpen = ddgiR2.w, u; 0 = off): a probe that sees only what is a few units round it (wedged between a pot
+        // and a wall) hands its share to its neighbours. pgi.comp.fsl's gather stores the mean distance it sees in plane 16 + layer .w.
+        if (gShadowParams.ddgiR2.w > 0.0f) {
+            const float4 sv = PGIS_SH(cx, cy, 16u + layer);
+            const float o = saturate((sv.w / max(sv.y, 1.0e-3f)) / gShadowParams.ddgiR2.w);
+            wgt *= max(o * o, 1.0e-3f);
+        }
         wgtK[i] = wgt; slotK[i] = e;
         sumW += wgt * vy;
         triValid += tri * saturate(vy);

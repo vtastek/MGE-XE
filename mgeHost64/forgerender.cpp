@@ -7182,6 +7182,15 @@ namespace {
     // rejected after that stops vouching for its surroundings (new balls past pgiNudgeKeep join beside it).
     float g_pgiNudge      = 1.0f;     // knob pgiNudge (0 = off, the A/B)
     float g_pgiNudgeMargin = 24.0f;   // knob pgiNudgeMargin (u past the back face)
+    // NUDGE TO OPEN SPACE (knob pgiNudgeOpen; user 2026-11-26, the Telvanni pocket's giant pot): a rejected probe goes to the most open
+    // wall-map cell 1-3 cells away in any of 26 directions (largest clearance; the nearer step on a tie) instead of through the nearest
+    // back face. Through the back face, the pocket's centre probe left the pot on its thin side and wedged between it and the back
+    // wall, seeing only the pot's back and the wall, and lit the whole wall from there (veins). The pot is not in the wall map (not a
+    // static), so it costs nothing to the search; the GPU still judges the new spot and nudges again if that is inside something.
+    float g_pgiNudgeOpen  = 0.0f;
+    // SELECTION BY OPENNESS (knob pgiSelOpen, u; 0 = off; the same pocket, the soft alternative): the side selection weights each probe
+    // by (the mean distance it sees / pgiSelOpen)^2, at most 1, so a wedged probe hands its share to its neighbours (ddgiR2.w).
+    float g_pgiSelOpen    = 0.0f;
     float g_pgiNudgeClear  = 16.0f;   // knob pgiNudgeClear: a probe nearer a FRONT surface than this moves off it (u; 0 = off)
     float g_pgiClearKeep   = 1.0f;    // knob pgiClearKeep: 1 = that move keeps the faces not looking at the surface, and the probe stays in the field
     // STEADY LIGHTS (user 2026-10-21, "steady mean"): the relight lights its hits with each light's running MEAN
@@ -7754,6 +7763,7 @@ namespace {
         bool           sideLive = false;
         int32_t        sideO[3] = {};
         float          sideVox = 0.0f;
+        std::vector<uint8_t> openClr;         // pgiNudgeOpen: the cut's clearance per wall cell (window sideO x sideVox, tenths of a cell)
         int32_t        sideStep = 1;          // THE CUT FITS (pgiSideFit): its probes stand every sideStep voxels (nodes sideO + k x step)
         uint32_t       sideBuild = 0xFFFFFFFFu;   // ...the wall build (wallBuilds) the published cut was made from (the warm hold waits for the latest)
         bool           wallStale = false;     // pgiWallRecord: a wall-map rebuild is due (the list or the window changed; it may still be waiting its 30 frames)
@@ -28318,6 +28328,8 @@ namespace {
             { "pgiEventAlways",      &g_pgiEventAlways      },
             { "pgiNudge",            &g_pgiNudge            },
             { "pgiNudgeMargin",      &g_pgiNudgeMargin      },
+            { "pgiNudgeOpen",        &g_pgiNudgeOpen        },
+            { "pgiSelOpen",          &g_pgiSelOpen          },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
             { "pgiLightTau",         &g_pgiLightTau         },
@@ -38333,6 +38345,7 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint32_t> word;     // region | flags (no walk bits), kept between eye-only runs
         std::vector<uint32_t> out;      // what the view gets
         std::vector<uint8_t>  outside;  // 1 = open but outside the building (a region touching the window's boundary)
+        std::vector<uint8_t>  clr;      // open inside cells' clearance (EDT, tenths of a cell; 0 = solid / outside): pgiNudgeOpen
         uint32_t nSeeds = 0, nRegions = 0, nPortals = 0, nOpen = 0, nThread = 0, nInside = 0, nOutsideR = 0;
         uint32_t walkReached = 0; int walkStart[3] = { -1, -1, -1 }; uint32_t walkStartWord = 0xFFFFu;
         int      cutO[3] = { 0, 0, 0 }; float cutVox = 0.0f;   // the window the map was read back from (the view marches the cut at it)
@@ -38623,6 +38636,12 @@ void destroyHostWindow(Renderer* R);
             if (outR[r]) { J.outside[i] = 1; J.word[i] = 0xFFFEu; continue; }
             J.word[i] = std::min(r, 0xFFFDu);
             ++cnt[r]; cx[r] += x; cy[r] += y; cz[r] += z;
+        }
+        // NUDGE TO OPEN SPACE (knob pgiNudgeOpen): each open inside cell's clearance (the EDT, tenths of a cell, 0 = solid or outside),
+        // published with the cut for the nudge's destination search.
+        J.clr.assign(N, 0);
+        for (size_t i = 0; i < N; ++i) {
+            if (!J.occ[i] && !J.outside[i]) { J.clr[i] = (uint8_t)std::min(255.0f, std::round(D[i] * 10.0f)); }
         }
         // 4. the thread: ascent from both cells of every used neck
         auto climb = [&](uint32_t c, uint32_t flag) {
@@ -39089,6 +39108,7 @@ void destroyHostWindow(Renderer* R);
                     }
                     g_pgi.sideO[0] = g_thr.cutO[0]; g_pgi.sideO[1] = g_thr.cutO[1]; g_pgi.sideO[2] = g_thr.cutO[2];
                     g_pgi.sideVox = g_thr.cutVox;
+                    g_pgi.openClr = g_thr.clr;   // pgiNudgeOpen's clearance, on the same window as the side words
                     g_pgi.sideStep = std::max(1, g_thr.cornerStep);
                     g_pgi.sideBuild = g_pgi.threadBuild;   // the wall build this cut read (pgiThreadStep latched it at the readback)
                     g_pgi.sideLive = !g_pgi.sideProbes.empty();
@@ -39221,6 +39241,44 @@ void destroyHostWindow(Renderer* R);
         if (!b.grid) { return; }
         const float m = std::clamp(g_pgiGridMove, 0.0f, 0.49f) * pgiGridS();
         for (int a = 0; a < 3; ++a) { b.p[a] = std::clamp(b.p[a], b.p0[a] - m, b.p0[a] + m); }
+    }
+    // NUDGE TO OPEN SPACE (knob pgiNudgeOpen): the most open wall-map cell 1-3 cells from p along one of 26 directions, every cell on
+    // the way open and inside (so a probe never steps through a wall into the next room), the destination inside the grid move box
+    // (pgiGridClamp would pull it back otherwise), and at least minD from p: the nearest back face (+ margin) is the nearest way out of
+    // what the probe is inside, so nothing nearer can be out of it. Score = the cut's clearance there; a tie keeps the nearer step.
+    // NOT "better than where it stands": the thing it is inside is not in the wall map (the pot stood in the pocket's most open
+    // cell). false = no cut, p off the window, or no open cell far enough.
+    inline bool pgiNudgeOpenDest(const PgiBall& b, float minD, float out[3]) {
+        const std::vector<uint8_t>& C = g_pgi.openClr;
+        if (C.size() != (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z || g_pgi.sideVox <= 0.0f) { return false; }
+        const float cell = g_pgi.sideVox / (float)PGI_WALL_RATIO;
+        int c[3];
+        for (int a = 0; a < 3; ++a) { c[a] = (int)std::floor((b.p[a] - (float)g_pgi.sideO[a] * g_pgi.sideVox) / cell); }
+        auto in = [](int x, int y, int z) { return x >= 0 && y >= 0 && z >= 0 && x < PGI_WALL_X && y < PGI_WALL_X && z < PGI_WALL_Z; };
+        auto at = [&](int x, int y, int z) { return C[(size_t)x + (size_t)PGI_WALL_X * ((size_t)y + (size_t)PGI_WALL_X * (size_t)z)]; };
+        if (!in(c[0], c[1], c[2])) { return false; }
+        const float m = b.grid ? std::clamp(g_pgiGridMove, 0.0f, 0.49f) * pgiGridS() : 1.0e9f;
+        int best = -1, bs = 0;
+        float bp[3] = {};
+        for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+            if (!dx && !dy && !dz) { continue; }
+            for (int s = 1; s <= 3; ++s) {
+                const int x = c[0] + dx * s, y = c[1] + dy * s, z = c[2] + dz * s;
+                if (!in(x, y, z) || at(x, y, z) == 0) { break; }   // a wall, the outside or the window's edge: no further this way
+                const float q[3] = { (float)g_pgi.sideO[0] * g_pgi.sideVox + ((float)x + 0.5f) * cell,
+                                     (float)g_pgi.sideO[1] * g_pgi.sideVox + ((float)y + 0.5f) * cell,
+                                     (float)g_pgi.sideO[2] * g_pgi.sideVox + ((float)z + 0.5f) * cell };
+                bool box = true;
+                for (int a = 0; a < 3 && box; ++a) { box = std::fabs(q[a] - b.p0[a]) <= m || !b.grid; }
+                const float ex = q[0] - b.p[0], ey = q[1] - b.p[1], ez = q[2] - b.p[2];
+                if (!box || ex * ex + ey * ey + ez * ez < minD * minD) { continue; }
+                const int v = (int)at(x, y, z);
+                if (v > best || (v == best && bs > 0 && s < bs)) { best = v; bs = s; bp[0] = q[0]; bp[1] = q[1]; bp[2] = q[2]; }
+            }
+        }
+        if (bs == 0) { return false; }
+        out[0] = bp[0]; out[1] = bp[1]; out[2] = bp[2];
+        return true;
     }
     // THE WARM HOLD's pick (tasks/forge-gi-warm.md step 4): 0 = NEAR, within pgiWarmNearR of the eye; 1 = COARSE, a cut node whose
     // coordinates are all even in the cut's step units, an eighth of the lattice spread over the room, so the volume splat has
@@ -76012,7 +76070,20 @@ namespace ForgeRender {
                 const bool rej = e1[3] > 0.5f;
                 if (!rej) { b.rej = false; continue; }
                 const float mv = e0[3] + std::max(0.0f, g_pgiNudgeMargin);
-                if (g_pgiNudge > 0.5f && e0[3] > 0.0f && b.nudges < (uint8_t)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f)
+                float openDst[3];
+                const bool open = g_pgiNudge > 0.5f && g_pgiNudgeOpen > 0.5f && b.nudges < (uint8_t)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f)
+                                  && e0[3] > 0.0f && pgiNudgeOpenDest(b, mv, openDst);
+                if (open) {
+                    LOG::logline(">> [pgi-nudge] open: slot %u from (%.0f,%.0f,%.0f) to (%.0f,%.0f,%.0f), out of it past %.0f u (try %u)",
+                                 k, (double)b.p[0], (double)b.p[1], (double)b.p[2], (double)openDst[0], (double)openDst[1], (double)openDst[2],
+                                 (double)mv, (unsigned)b.nudges + 1u);
+                    b.p[0] = openDst[0]; b.p[1] = openDst[1]; b.p[2] = openDst[2];
+                    pgiGridClamp(b);
+                    ++b.nudges;
+                    b.rej = false; b.faces = 0; b.done = false; b.trans = 0.0f; b.clearHeld = false;
+                    g_pgi.slotClear[k] = true;
+                    ++g_pgi.nudged;
+                } else if (g_pgiNudge > 0.5f && e0[3] > 0.0f && b.nudges < (uint8_t)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f)
                     && mv <= std::max(8.0f, g_pgiNudgeMax)) {
                     b.p[0] += e0[0] * mv; b.p[1] += e0[1] * mv; b.p[2] += e0[2] * mv;
                     pgiGridClamp(b);
@@ -79364,7 +79435,7 @@ namespace ForgeRender {
         g_pgiSideLane[0] = mp[kPgiVisFloat + 12]; g_pgiSideLane[1] = mp[kDdgiRecvFloat + 9]; g_pgiSideLane[2] = visOn ? 1.0f : 0.0f;
         // ...from the selection pass's record (ddgiR2.z): once it has run (a record never written is not read).
         mp[kDdgiRecvFloat + 10] = (sideRecv && pgiSideResWanted() && g_pgi.sideResN > 0u) ? 1.0f : 0.0f;
-        mp[kDdgiRecvFloat + 11] = 0.0f;
+        mp[kDdgiRecvFloat + 11] = std::max(0.0f, g_pgiSelOpen);   // ddgiR2.w: pgiSelOpen (pgi.comp.fsl openness, pgisidesel.h.fsl weight)
         // pgiCapEye (shadowparams.h.fsl): this frame's capture probe, camera-relative, and whether its PBR
         // surfaces reflect the world cube (knob pgiCapRefl). Its own lane: eyePos stays the camera's,
         // because terrain picks its morph / displacement LOD from it and a capture must keep the camera's.

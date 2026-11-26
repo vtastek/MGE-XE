@@ -1601,16 +1601,25 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     const float myD = length(rel);
     const float tol = myD * 0.02f + 16.0f;
     int2 best = int2(-1, -1); float bestW = -1.0f; float4 bestM = f4(0.0f);
+    int2 bestD = int2(-1, -1); float bestDW = -1.0f; float4 bestDM = f4(0.0f);   // the same surface by depth alone
     UNROLL for (int k = 0; k < 4; ++k) {
         const int2 o = int2(k & 1, k >> 1);
         const int2 t = clamp(i0 + o, int2(0, 0), mx);
         const float4 m = LoadTex2D(gPgiSideResM, NO_SAMPLER, t, 0);
         if (m.x <= 0.0f) { continue; }
         const float3 rn = float3(m.z, m.w, ((m.y < 0.0f) ? -1.0f : 1.0f) * sqrt(saturate(1.0f - m.z * m.z - m.w * m.w)));
-        if (abs(abs(m.y) - myD) > tol || (!spec && dot(rn, n) < 0.7f)) { continue; }
+        if (abs(abs(m.y) - myD) > tol) { continue; }
         const float wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        if (wb > bestDW) { bestDW = wb; bestD = t; bestDM = m; }
+        if (!spec && dot(rn, n) < 0.7f) { continue; }
         if (wb > bestW) { bestW = wb; best = t; bestM = m; }
     }
+    // RELIEF IS THE SAME SURFACE (2026-11-26, the Telvanni "veins", ibovivectelvanniwaistworksvein): n is the BUMPED normal and the
+    // record's the prepass's, so a relief ridge tilted past 45 degrees failed the match and fell to the volume, which here is brighter
+    // and leaks the next room's light: 64% of the ambient's bright flecks were those pixels (11% of the wall). The normal test is
+    // there for a different surface at a corner or a silhouette; the depth test above already holds those apart, so a texel that
+    // matches by depth alone answers before the volume does.
+    if (best.x < 0) { best = bestD; bestM = bestDM; }
     if (best.x < 0) { return f4(0.0f); }
     if (gShadowParams.pgiVis1.y > 2.5f && gShadowParams.pgiVis1.y < 3.5f) {   // debug 3: red = the volume's share, green = the probes'
         eIrr = float3(1.0f - bestM.x, bestM.x, 0.0f); return float4(eIrr, 1.0f);
@@ -1634,6 +1643,21 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
         const float3 cf = float3(fl[3u * k + 0u], fl[3u * k + 1u], fl[3u * k + 2u]);
         E  += cf * Y[k];
         Ei += cf * Yi[k];
+    }
+    // DEBUG 5 (pgiVisDebug): THE SELECTION (pgi.comp.fsl PGI_SIDERES wrote the three heaviest picks over fl[0..5] as
+    // (slot + 1, weight) pairs). A 2x2 checkerboard of full pixels: (0,0) and (1,1) white references, (1,0) = (e0/32, w0, e1/32),
+    // (0,1) = (w1, e2/32, w2). Every multiplier after this cancels in the neighbour ratio.
+    if (!spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
+        const int2 q = int2(floor(pix)) & int2(1, 1);
+        eIrr = (q.x == q.y) ? f3(1.0f) : (q.x == 1) ? float3(fl[0] / 32.0f, fl[1], fl[2] / 32.0f) : float3(fl[3], fl[4] / 32.0f, fl[5]);
+        return float4(eIrr, 1.0f);
+    }
+    // DEBUG 4 (pgiVisDebug): L2 RINGING. red = the unclamped irradiance's luminance is negative here (the clamp below zeroes
+    // it), green = positive; blue = the band-0 (mean) term alone, so a wall that reads red over a green-blue mean is ringing.
+    if (!spec && gShadowParams.pgiVis1.y > 3.5f && gShadowParams.pgiVis1.y < 4.5f) {
+        const float l = dot(Ei, float3(0.2126f, 0.7152f, 0.0722f));
+        const float l0 = dot(float3(fl[0], fl[1], fl[2]), float3(0.2126f, 0.7152f, 0.0722f)) * 0.282095f;
+        eIrr = float3(l < 0.0f ? 1.0f : 0.0f, l > 0.0f ? 1.0f : 0.0f, l0 > 0.0f ? 1.0f : 0.0f); return float4(eIrr, 1.0f);
     }
     eIrr = max(Ei, f3(0.0f));
     return float4(max(E, f3(0.0f)), bestM.x);

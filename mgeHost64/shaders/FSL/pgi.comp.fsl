@@ -1775,7 +1775,25 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
         const float vp = (g_pgiA[10].z > 1.0e-6f) ? saturate(g_pgiA[10].y / g_pgiA[10].z) : 1.0f;
         const float va = (g_pgiA[10].x > 1.0e-6f) ? saturate(g_pgiA[10].w / g_pgiA[10].x) : 0.0f;   // z: sky share, all directions
         // w (TRACE, pgiTrace): the captured faces' mean albedo luma over geometry — the G-buffer's own witness.
-        const float ma = (g_pgiA[10].x > 1.0e-6f) ? g_pgiA[11].w / g_pgiA[10].x : 0.0f;
+        float ma = (g_pgiA[10].x > 1.0e-6f) ? g_pgiA[11].w / g_pgiA[10].x : 0.0f;
+        // OPENNESS (knob pgiSelOpen > 0, gShadowParams.ddgiR2.w; replaces the trace's albedo): the mean distance the probe sees,
+        // capped at 256 u, over 16 texels of each captured face. A probe wedged behind a pot reads ~30 u, one in a room's open
+        // space 100+; the selection (pgisidesel.h.fsl) weights a probe by (openness / pgiSelOpen)^2, at most 1.
+        if (gShadowParams.ddgiR2.w > 0.0f) {
+            float sD = 0.0f, nD = 0.0f;
+            for (uint f = 0u; f < 6u; ++f) {
+                if ((fmask & (1u << f)) == 0u) { continue; }
+                UNROLL for (uint k = 0u; k < 16u; ++k) {
+                    const uint tx = 1u + 2u * (k & 3u), ty = 1u + 2u * (k >> 2u);
+                    const uint4 g = LoadRWTex2D(gPgiGBuf, int2(cx * 6u * PGI_FACE_TEX + f * PGI_FACE_TEX + tx,
+                                                               (layer * G + cy) * PGI_FACE_TEX + ty));
+                    const float hd = pgiGbDist(g);
+                    sD += (hd > 0.0f) ? min(hd, 256.0f) : 256.0f;
+                    nD += 1.0f;
+                }
+            }
+            ma = (nD > 0.0f) ? sD / nD : 256.0f;
+        }
         float4 vz = valid ? float4(vp, 1.0f, va, ma) : f4(0.0f);
         const int3 at = int3((int)cx, (int)cy, (int)(16u + layer));
         if (trans) { vz = lerp(LoadRWTex3D(gPgiSHOut, at), vz, gPgiParams.capMisc.y); }
@@ -2681,6 +2699,23 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             s2 = uint4(f32tof16(acc[4].x) | (f32tof16(acc[4].y) << 16u), f32tof16(acc[4].z) | (f32tof16(acc[4].w) << 16u),
                        f32tof16(acc[5].x) | (f32tof16(acc[5].y) << 16u), f32tof16(acc[5].z) | (f32tof16(acc[5].w) << 16u));
             s3 = uint4(f32tof16(acc[6].x) | (f32tof16(acc[6].y) << 16u), f32tof16(acc[6].z), 0u, 0u);
+            // DEBUG 5 (pgiVisDebug): THE SELECTION ITSELF. The record's first six coefficients carry the three heaviest picks
+            // (slot + 1, weight) instead of SH; skyamb.h.fsl pgiSideFetch shows them as a checkerboard against white references.
+            if (gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
+                uint e3[3] = { 0u, 0u, 0u }; float w3[3] = { -1.0f, -1.0f, -1.0f };
+                for (uint i = 0u; i < 8u; ++i) {
+                    const uint e = pk[i] & 0xFFFFu;
+                    if (e == 0u) { continue; }
+                    const float w = f16tof32(pk[i] >> 16u);
+                    if (w > w3[0])      { e3[2] = e3[1]; w3[2] = w3[1]; e3[1] = e3[0]; w3[1] = w3[0]; e3[0] = e; w3[0] = w; }
+                    else if (w > w3[1]) { e3[2] = e3[1]; w3[2] = w3[1]; e3[1] = e; w3[1] = w; }
+                    else if (w > w3[2]) { e3[2] = e; w3[2] = w; }
+                }
+                s0 = uint4(f32tof16((float)e3[0]) | (f32tof16(max(w3[0], 0.0f)) << 16u),
+                           f32tof16((float)e3[1]) | (f32tof16(max(w3[1], 0.0f)) << 16u),
+                           f32tof16((float)e3[2]) | (f32tof16(max(w3[2], 0.0f)) << 16u), 0u);
+                s1 = uint4(0u, 0u, 0u, 0u); s2 = s1; s3 = s1;
+            }
         }
     }
     Write2D(gPgiSideRes0Out, h, s0);
