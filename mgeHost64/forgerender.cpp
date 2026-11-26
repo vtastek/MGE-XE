@@ -74032,6 +74032,12 @@ namespace ForgeRender {
         return n;
     }
 
+    // Parts that are never a wall, for the wall map, its rebuild hash and the moved-parts scan: actors walk, and an ANIMATED
+    // part (a transform controller: steam turbines, mill wheels) turns every frame. Its rotation changed both hashes every
+    // frame, so indoors the wall map rebuilt every 30 frames (~80-140 ms each on the 1660S, user 2026-11-26) and the scan
+    // fired an event at it every frame. A door is not ANIMATED (scripts swing it, no controller), so it still counts.
+    constexpr uint32_t kPgiNotWall = IPC::kDrawActorPart | IPC::kDrawCasterAnimated;
+
     // MOVED PARTS (knob pgiVoxEventR; the voxel cache on). The cell list (the emitters' lists: the whole interior cell, actors
     // out) hashed per 256 u grid cell — pgiWallRecord's per-part hash (rotation in quarters, place in 4 u steps, parts under
     // 48 u out: their sway is noise) — against last frame's. A cell whose sum changed is an EVENT at its centre: a door
@@ -74079,7 +74085,7 @@ namespace ForgeRender {
         const uint32_t nRigid = g_pgiEmitItems ? std::min<uint32_t>(g_pgiEmitCount, kPgiEmitMax) : 0u;
         const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
         for (uint32_t k = 0; k < nRigid; ++k) {
-            if (!(g_pgiEmitItems[k].casterFlags & IPC::kDrawActorPart)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
+            if (!(g_pgiEmitItems[k].casterFlags & kPgiNotWall)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
         }
         for (uint32_t k = 0; k < nMM; ++k) {
             if (!(g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagActorPart)) { mix(g_pgiEmitMMItems[k].slot, g_pgiEmitMMItems[k].world); }
@@ -75789,7 +75795,7 @@ namespace ForgeRender {
         const bool noClutter = g_pgiWallClutter > 0.5f;
         for (uint32_t k = 0; k < nRigid; ++k) {
             if (noClutter && (g_pgiEmitItems[k].casterFlags & IPC::kDrawClutter)) { continue; }
-            if (!(g_pgiEmitItems[k].casterFlags & IPC::kDrawActorPart)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
+            if (!(g_pgiEmitItems[k].casterFlags & kPgiNotWall)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
         }
         for (uint32_t k = 0; k < nMM; ++k) {
             if (noClutter && (g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagClutter)) { continue; }
@@ -75814,7 +75820,7 @@ namespace ForgeRender {
         float     minRMaxDrop = 0.0f, minRMinKeep = 1.0e30f;
         for (uint32_t k = 0; k < nRigid; ++k) {
             const IPC::DrawItemWire& it = g_pgiEmitItems[k];
-            if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.casterFlags & IPC::kDrawActorPart)) { continue; }
+            if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.casterFlags & kPgiNotWall)) { continue; }
             if (noClutter && (it.casterFlags & IPC::kDrawClutter)) { ++clutterOut; continue; }
             const HostMesh& m = g_meshes[it.slot];
             if (m.skinned || m.multimap || (!m.inArena && (!m.vb || !m.ib || m.dynamic))) { continue; }
