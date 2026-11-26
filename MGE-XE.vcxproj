@@ -346,5 +346,9 @@
     <ClCompile Update="..\..\MWSE\SharedSE\CodePatchUtil.cpp">
       <ExcludedFromBuild>true</ExcludedFromBuild>
     </ClCompile>
+    <!-- MWSE/CSSE's crash logger (SharedSE since 2026-11): it needs their fmt and psapi setup, and MGE has its own. -->
+    <ClCompile Update="..\..\MWSE\SharedSE\CrashLog*.cpp">
+      <ExcludedFromBuild>true</ExcludedFromBuild>
+    </ClCompile>
   </ItemGroup>
 </Project>

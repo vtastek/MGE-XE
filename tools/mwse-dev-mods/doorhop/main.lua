@@ -30,6 +30,45 @@ local function doorTo(filter)
     return nil
 end
 
+-- READ-ONLY loader probe (2026-11-26): the vanilla "every door ~1 s, never cached after an in-game reload" bug. Logs what
+-- MWSE exposes: the loader thread flag, the cell buffer sizes, and per cell whether its scene graph is still built
+-- (staticObjectsRoot/pickObjectsRoot, refs holding a sceneNode) -- fresh session vs after a reload, to see what goes stale.
+local function cellInfo(c)
+    if not c then return "nil" end
+    local refs, nodes = 0, 0
+    for r in c:iterateReferences() do
+        refs = refs + 1
+        if r.sceneNode then nodes = nodes + 1 end
+    end
+    local pg = c.pathGrid
+    return string.format("%s{flags 0x%X statRoot %s pickRoot %s refs %d withNode %d pathGrid %s}", c.editorName,
+        c.cellFlags or -1, tostring(c.staticObjectsRoot ~= nil), tostring(c.pickObjectsRoot ~= nil), refs, nodes,
+        pg and tostring(pg.isLoaded) or "none")
+end
+local function probeRaw(tag, a, b)
+    local dh = tes3.dataHandler
+    local ib, eb = dh:getCellBufferSizes()
+    local ext = {}
+    local ec = dh.exteriorCells
+    if ec then
+        for i = 1, 9 do
+            local d = ec[i]
+            ext[#ext + 1] = d and (tostring(d.state) .. (d.cell and "" or "-")) or "x"
+        end
+    end
+    mwse.log("[doorhop] PROBE %s: bgThread %s sleep %s fader %s buffers int %s ext %s curInt %s extGrid [%s] dontThread %s suppress %s",
+        tag, tostring(dh.backgroundThreadRunning), tostring(dh.threadSleepTime), tostring(dh.useCellTransitionFader),
+        tostring(ib), tostring(eb), dh.currentInteriorCell and dh.currentInteriorCell.editorName or "nil",
+        table.concat(ext, " "), tostring(tes3.dataHandler.dontThreadLoad), tostring(tes3.dataHandler.suppressThreadLoad))
+    if a then mwse.log("[doorhop]   %s", cellInfo(a)) end
+    if b then mwse.log("[doorhop]   %s", cellInfo(b)) end
+end
+
+local function probe(...)
+    local ok, err = pcall(probeRaw, ...)
+    if not ok then mwse.log("[doorhop] PROBE failed: %s", tostring(err)) end
+end
+
 local function hop()
     if tes3.menuMode() then return end
     if hops >= maxHops then return end
@@ -46,6 +85,7 @@ local function hop()
         return
     end
     local d = door.destination
+    probe("before hop " .. (hops + 1), here, d.cell)
     hops = hops + 1
     if usePosition then
         -- The load runs INSIDE positionCell (MW's loading bar presents from within it): time the call itself.
@@ -64,6 +104,7 @@ local function hop()
         mwse.log("[doorhop] hop %d: %s -> %s, activated the door (%s), %.0f ms inside the activation", hops, here.editorName,
                  d.cell.editorName, ok and "ok" or "FAILED", (os.clock() - t0) * 1000)
     end
+    probe("after hop " .. hops, here, d.cell)
     frameLog, lastClock, hopClock = 40, os.clock(), os.clock()
 end
 
@@ -93,6 +134,7 @@ if relMarker then relMarker:close() end
 local loads = 0
 local function onLoaded(e)
     loads = loads + 1
+    probe("loaded #" .. loads, tes3.getPlayerCell())
     -- A `SETUP` marker (one-off, a clean install without the test save): coc into the vanilla small interior pair and
     -- save it as smalltosmall_clean.ess; no hops.
     -- The file may hold two lines: the cell to coc into and the save name (default the Telvanni pair).
@@ -125,6 +167,14 @@ local function onLoaded(e)
         local f = io.open("mge_seam_toggle", "w")
         if f then f:write("1"); f:close() end
         mwse.log("[doorhop] SEAMOFF: asked MGE to toggle the composite (expect '[seam] composite OFF' in mgeXE.log)")
+    end
+    -- A `FADER` marker holding 0 or 1: force tes3.dataHandler.useCellTransitionFader before hopping (2026-11-26 A/B: the
+    -- flag reads false in a fresh session and true after an in-game reload, the ~1 s door-load state).
+    local fm = io.open("Data Files/MWSE/mods/mgexe/doorhop/FADER", "r")
+    if fm then
+        local v = fm:read("*l"); fm:close()
+        tes3.dataHandler.useCellTransitionFader = (v == "1")
+        mwse.log("[doorhop] FADER: forced useCellTransitionFader = %s", tostring(tes3.dataHandler.useCellTransitionFader))
     end
     homeCell = tes3.getPlayerCell()
     mwse.log("[doorhop] loaded in %s — hopping every %.0f s, %d hops", homeCell and homeCell.editorName or "?",
