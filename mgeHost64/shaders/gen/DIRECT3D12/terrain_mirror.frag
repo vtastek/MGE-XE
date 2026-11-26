@@ -5426,7 +5426,7 @@ float aoSpecOcc(float4 aoSample, float3 N, float3 R, float rough)
 }
 #line 43 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
-#line 45 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
+#line 51 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
 uint specVisView(uint aoFlags) { return (aoFlags >>  9u ) & 3u; }
 
 float specVisGlossy(float rough)
@@ -5458,7 +5458,7 @@ float3 specVisClampSum(float4 lv, float3 lp)
     const float f = max(lv.a, 1e-3f);
     return f * specVisClampHit(lv.rgb / f, lp);
 }
-#line 92 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
+#line 98 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
 float4 specVisHitCone(int2 px, float rough, float3 P, float3 R, float pixW)
 {
     const float4 h = LoadTex2D(gSpecVis, NO_SAMPLER, px, 0);
@@ -5483,7 +5483,7 @@ float3 specVisApply(float3 envProbe, float4 hit, float rough, float3 envScale)
     const float w = saturate(hit.a) * specVisGlossy(rough);
     return lerp(envProbe, specVisClampHit(hit.rgb * envScale, envProbe), w);
 }
-#line 131 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
+#line 137 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/specvis.h.fsl"
 float3 specVisRough(float3 env, float4 lv, float3 lp, float3 dir, float3 N, float3 R, float rough, float3 envScale)
 {
     const float f = clamp(lv.a, 1e-3f, 0.999f);
@@ -8267,7 +8267,7 @@ rgb * w11;
             svLvHit = true;
             svLp = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(svDir, svRough, In.WorldPos, In.Position.xy);
             svLv.rgb = specVisClampSum(svLv, svLp);
-            amb = max(amb + svLv.rgb - svLv.a * svLp, f3(0.0f));
+            amb = max(amb + svLv.rgb - svLv.a * (((aoFlags &  262144u ) != 0u) ? min(svLp, amb) : svLp), f3(0.0f));
         }
     }
     if ((aoFlags & 1u) != 0u && !svNear) { amb *= aoAmbientTerm(aoSample.a, albedo, aoFlags); }

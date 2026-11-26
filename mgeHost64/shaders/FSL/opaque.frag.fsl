@@ -733,7 +733,12 @@ float4 PS_MAIN( VSOutput In )
             svLvHit = true;
             svLp = skyAmbientSpecPx(svDir, svRough, In.WorldPos, In.Position.xy);
             svLv.rgb = specVisClampSum(svLv, svLp);   // a flame hit is capped, not swapped in whole
-            a = max(a + (svLv.rgb - svLv.a * svLp) * (pbrTAmb * gFrameData.dbgScales.x), f3(0.0f));
+            if ((aoFlags & AO_FLAG_SV_SHARE) != 0u) {   // the hits take out at most their own share (specvis.h.fsl)
+                const float3 svK = pbrTAmb * gFrameData.dbgScales.x;
+                a = max(a + svLv.rgb * svK - svLv.a * min(svLp * svK, a), f3(0.0f));
+            } else {
+                a = max(a + (svLv.rgb - svLv.a * svLp) * (pbrTAmb * gFrameData.dbgScales.x), f3(0.0f));
+            }
         }
     }
 #endif

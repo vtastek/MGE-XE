@@ -23925,6 +23925,9 @@ namespace {
     // specVisFirst even with GTAO on, and the frags skip the GTAO / GTSO multiply wherever SPECVIS runs —
     // replace instead of darken all the way in. Path-traced truth: GTAO/GTSO over-darken creases.
     bool     g_specVisNear    = false;
+    // THE HITS' OWN SHARE (aoFlags bit18, specvis.h.fsl AO_FLAG_SV_SHARE): the diffuse swap takes out at most
+    // f x min(L_probe(d), ambient), so a dark pocket's ambient is no longer zeroed (overlitnormals veins, 2026-11-26).
+    bool     g_specVisShare   = true;
     // The PATH-TRACED COMPARISON views (specvis.h.fsl AO_FLAG_SV_VIEW, aoFlags bits 512/1024): the
     // pieces of the shading Cycles splits its light into, raw and before any albedo, so a Forge dump
     // and a Cycles pass divide pixel by pixel. 1 = the ambient `a` incident (probe + SPECVIS + GTAO)
@@ -24730,6 +24733,13 @@ namespace {
     // authority and there is no step at the handover; and gated on g_skyPhys.active, so interiors
     // (which have their own 40-50 row and genuinely need the authority) are untouched.
     float  g_expMaxNight = 8.0f;
+    // THE INTERIOR CEILING (user, 2026-11-26: "all lights are one of a kind in intensity ... these dark areas can be seen as
+    // overexposed ... should be capped to 2 stops above norm"). Indoors the servo drove a dark pocket to house brightness, up to
+    // the 1000 rail: E 348-1000, 5.3-6.8 stops over a lit room, and the bump detail of a faint light read as glowing veins
+    // (overlitnormals). The norm is the E of an ordinary candle-lit room (the user's captures 4.6 / 7.2 / 11.2 / 16.8,
+    // geometric mean ~9); a dark place may open at most expIntStops past it. 0 stops or norm 0 = off (the 1000 rail).
+    float  g_expIntNorm  = 9.0f;     // knob expIntNorm: the E of a normally lit interior
+    float  g_expIntStops = 2.0f;     // knob expIntStops: how far past it a dark interior view may open
     // THE OPEN-SKY CEILING (user, 2026-10-15): a dark place in daylight may adapt at most this many
     // stops above what OPEN SKY needs right now — E_open, the exposure that puts an upward 18% card in
     // open air at mid-grey: 1 / (sun x sin(elevation) + ambient), the physical sky's own light in
@@ -28540,6 +28550,8 @@ namespace {
             { "expTauFall",          &g_expTauFall          },
             { "expOpenStops",        &g_expOpenStops        },
             { "expMaxNight",         &g_expMaxNight         },
+            { "expIntNorm",          &g_expIntNorm          },
+            { "expIntStops",         &g_expIntStops         },
             { "expFixed",            &g_expFixed            },
             { "expNightBaseStops",   &g_expNightBaseStops   },
     };
@@ -28821,6 +28833,7 @@ namespace {
             { "specVisDumpAB",       &g_specVisDumpAB       },   // flip specVis at each series dump (in-run A/B)
             { "specVisUnits",        &g_specVisUnits        },   // the units probe view (from debugForceAt)
             { "specVisNear",         &g_specVisNear         },   // SPECVIS from specVisFirst; no GTAO/GTSO under it
+            { "specVisShare",        &g_specVisShare        },   // the diffuse swap takes out at most the hits' share
             { "specVisCone",         &g_specVisCone         },   // the mirror hit through the lobe's footprint (mips)
             { "specVisVtxN",         &g_specVisVtxN         },   // rays off the prepass's smooth normal (0 = the depth normal)
             { "prepassNormal",       &g_prepassNormal       },   // STARTUP: the prepass writes pSceneNormal (0 = depth-only PSOs)
@@ -30560,6 +30573,8 @@ namespace {
           // Ramps up to the MAX above as the sun rises; exterior + physical sky only.
           t.sliderF("E clamp MAX at NIGHT (pins what the star/cloud lanes are tuned against)",
                     &g_expMaxNight, 1.0f, 64.0f, 0.5f, "%.1f");
+          t.sliderF("INTERIOR norm E (a candle-lit room)", &g_expIntNorm, 0.0f, 64.0f, 0.5f, "%.1f");
+          t.sliderF("  ...a dark interior opens at most this many stops past it (0 = off)", &g_expIntStops, 0.0f, 8.0f, 0.25f, "%.2f");
           t.checkbox("  ...and it is the night's FLOOR too (wide open; adaptation cannot stop down)",
                      &g_expNightFloor);
           // ⚠ THE SETPOINT RULE ITSELF, and the top-level A/B for this change. ON = the exterior
@@ -40257,6 +40272,10 @@ void destroyHostWindow(Renderer* R);
             ? (expMaxNightNow + (expMaxDay - expMaxNightNow)
                                      * std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
             : (double)g_expMax;
+        // THE INTERIOR CEILING (g_expIntNorm x 2^g_expIntStops): a dark pocket opens at most that far past a lit room.
+        if (!g_dlExterior && g_expIntNorm > 0.0f && g_expIntStops > 0.0f) {
+            expMaxNow = std::min(expMaxNow, (double)g_expIntNorm * std::exp2((double)g_expIntStops));
+        }
         // THE NIGHT FLOOR (g_expNightFloor): at full night the BASE — the exposure the frame's own
         // night light needs — is the floor, which the moon, a lantern or a lit window must not stop
         // down (user: "adaptation bringing it down too much. max out should be the base"). It opens
@@ -47262,6 +47281,7 @@ void destroyHostWindow(Renderer* R);
                            | (g_specVis && g_live.specVisReady && g_live.specVisInSR ? 256u : 0u)    // bit8: SPECVIS
                            | (svUnitsView() ? 2048u : 0u)              // bit11: SPECVIS units probe view
                            | (g_specVisNear ? 4096u : 0u)              // bit12: SPECVIS owns the near range
+                           | (g_specVisShare ? 262144u : 0u)           // bit18: the swap takes out at most the hits' share
                            | (g_bentDirect ? 8192u : 0u)               // bit13: bend direct light (solids)
                            | ((g_bentEdgeRatio <= 1.0f ? 0u                                   // bits 14-17: its depth-edge ratio
                                : (uint32_t)std::clamp((g_bentEdgeRatio - 1.0f) * 4.0f + 0.5f, 1.0f, 15.0f)) << 14u)

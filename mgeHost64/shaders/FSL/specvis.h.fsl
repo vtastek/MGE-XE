@@ -38,6 +38,12 @@
 // Knob specVisNear (bit 4096): SPECVIS owns the NEAR range too — the rays start at specVisFirst, and
 // where SPECVIS runs the GTAO / GTSO multiplies are skipped (replace, not darken, all the way in).
 #define AO_FLAG_SV_NEAR       4096u
+// Knob specVisShare (bit 18, default on): the diffuse swap takes out at most the hits' OWN share of the ambient,
+// f x min(L_probe(d), ambient). The probe's low-frequency SH smears a room's light into every direction, so in a dark
+// pocket f x L_probe(d) outgrew the whole ambient and the clamp zeroed it: only bump facets whose rays escaped kept any,
+// and the wall read as glowing veins over black (overlitnormals, user 2026-11-26; ambient view p99/p50 304, 10 with
+// SPECVIS off). The hits still darken / tint where the probe's estimate along d is below the average.
+#define AO_FLAG_SV_SHARE      262144u
 #define AO_FLAG_SV_VIEW_SHIFT 9u
 #define SV_VIEW_AMBIENT       1u
 #define SV_VIEW_ENV           2u

@@ -1082,7 +1082,7 @@ float4 PS_MAIN( VSOutput In )
             svLvHit = true;
             svLp = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(svDir, svRough, In.WorldPos, In.Position.xy);
             svLv.rgb = specVisClampSum(svLv, svLp);   // a flame hit is capped, not swapped in whole
-            amb = max(amb + svLv.rgb - svLv.a * svLp, f3(0.0f));
+            amb = max(amb + svLv.rgb - svLv.a * (((aoFlags & AO_FLAG_SV_SHARE) != 0u) ? min(svLp, amb) : svLp), f3(0.0f));
         }
     }
     if ((aoFlags & 1u) != 0u && !svNear) { amb *= aoAmbientTerm(aoSample.a, albedo, aoFlags); }
