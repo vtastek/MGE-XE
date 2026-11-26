@@ -143,7 +143,6 @@ namespace MGEgui {
             { "DLWtrWave", new string [] { "udDLWtrWave", "lDLWtrWave" } },
             { "DLSunShadows", new string[] { "cbDLSunShadows" } },
             { "PerPixelLighting", new string[] { "cbPerPixelLighting" } },
-            { "UseMSOC", new string[] { "cbUseMSOC" } },
             { "LightSettings", new string[] { "bMWLightSettings" } },
 
             /* In-game */
@@ -443,7 +442,6 @@ namespace MGEgui {
         // [Misc] (matches the C++ side at inidata.h) but the UI control is
         // grouped under the XE feature box on the Distant Land tab for
         // discoverability.
-        private static INIFile.INIVariableDef iniUseMSOC = new INIFile.INIVariableDef("UseMSOC", siniMisc, "Use Occlusion Culling", INIFile.INIBoolType.Text, "False");
 #endregion
 
         private static INIFile.INIVariableDef[] iniSettings = {
@@ -470,8 +468,7 @@ namespace MGEgui {
             iniInterBeg, iniInterEnd, iniSkyRefl, iniDynRipples,
             iniReflBlur, iniExpFog, iniDLExpMul,
             iniScattering, iniWaveHght, iniCaustics,
-            iniShadows, iniShadowDetail, iniPixelLighting, iniPixelLightingFlags,
-            iniUseMSOC
+            iniShadows, iniShadowDetail, iniPixelLighting, iniPixelLightingFlags
         };
 
         private void LoadGraphicsSettings() {
@@ -592,7 +589,6 @@ namespace MGEgui {
             cmbDLShadowDetail.SelectedIndex = (iniFile.getKeyValue("SunShadowDetail") == 2048) ? 1 : 0;
             cbPerPixelLighting.Checked = (iniFile.getKeyValue("PPLighting") == 1);
             cmbPerPixelLightFlags.SelectedIndex = (int)iniFile.getKeyValue("PPLightingFlags");
-            cbUseMSOC.Checked = (iniFile.getKeyValue("UseMSOC") == 1);
             loading = false;
         }
 
@@ -681,7 +677,6 @@ namespace MGEgui {
             iniFile.setKey("SunShadowDetail", cmbDLShadowDetail.SelectedIndex == 1 ? 2048 : 1024);
             iniFile.setKey("PPLighting", cbPerPixelLighting.Checked);
             iniFile.setKey("PPLightingFlags", cmbPerPixelLightFlags.SelectedIndex);
-            iniFile.setKey("UseMSOC", cbUseMSOC.Checked);
             iniFile.save();
             try {
                 RegistryKey key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw, true);

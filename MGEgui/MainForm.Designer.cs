@@ -170,7 +170,6 @@ namespace MGEgui {
             this.cmbDLShadowDetail = new System.Windows.Forms.ComboBox();
             this.cmbPerPixelLightFlags = new System.Windows.Forms.ComboBox();
             this.cbPerPixelLighting = new System.Windows.Forms.CheckBox();
-            this.cbUseMSOC = new System.Windows.Forms.CheckBox();
             this.bMWLightSettings = new System.Windows.Forms.Button();
             this.tableLayoutDLRight = new System.Windows.Forms.TableLayoutPanel();
             this.pDLAutoDist = new System.Windows.Forms.Panel();
@@ -2246,7 +2245,6 @@ namespace MGEgui {
             this.gbXEFeatures.Controls.Add(this.cmbDLShadowDetail);
             this.gbXEFeatures.Controls.Add(this.cmbPerPixelLightFlags);
             this.gbXEFeatures.Controls.Add(this.cbPerPixelLighting);
-            this.gbXEFeatures.Controls.Add(this.cbUseMSOC);
             this.gbXEFeatures.Controls.Add(this.bMWLightSettings);
             this.gbXEFeatures.Dock = System.Windows.Forms.DockStyle.Fill;
             this.gbXEFeatures.Location = new System.Drawing.Point(4, 501);
@@ -2311,17 +2309,6 @@ namespace MGEgui {
             this.cbPerPixelLighting.Text = "Per-pixel lighting shader";
             this.cbPerPixelLighting.UseVisualStyleBackColor = true;
             this.cbPerPixelLighting.CheckedChanged += new System.EventHandler(this.cbPerPixelLighting_CheckedChanged);
-            // 
-            // cbUseMSOC
-            // 
-            this.cbUseMSOC.AutoSize = true;
-            this.cbUseMSOC.Location = new System.Drawing.Point(27, 127);
-            this.cbUseMSOC.Margin = new System.Windows.Forms.Padding(4);
-            this.cbUseMSOC.Name = "cbUseMSOC";
-            this.cbUseMSOC.Size = new System.Drawing.Size(258, 29);
-            this.cbUseMSOC.TabIndex = 2;
-            this.cbUseMSOC.Text = "Use MSOC occlusion culling";
-            this.cbUseMSOC.UseVisualStyleBackColor = true;
             // 
             // bMWLightSettings
             // 
@@ -3528,7 +3515,6 @@ namespace MGEgui {
         private System.Windows.Forms.Button bReportingShowDLWizardLog;
         private System.Windows.Forms.GroupBox gbErrorReporting;
         private System.Windows.Forms.CheckBox cbPerPixelLighting;
-        private System.Windows.Forms.CheckBox cbUseMSOC;
         private System.Windows.Forms.CheckBox cbDLSunShadows;
         private System.Windows.Forms.GroupBox gbXEFeatures;
         private System.Windows.Forms.Button bMWLightSettings;

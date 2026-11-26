@@ -5,7 +5,7 @@ name: Release
 #   - MGEXEgui.exe (.NET 4.8, large address aware) + SlimDX.dll
 #   - mgeHost64.exe (Release-Fast|x64, no D3D12 validation) + Forge runtime
 #     (Agility SDK / DXC DLLs, gpu.cfg/gpu.data, fonts, compiled FSL shaders)
-#   - assets (Data Files incl. prebuilt msoc.dll, readme, customfunctions.dat)
+#   - assets (Data Files incl. the Cell Fader Fix MWSE mod, readme, customfunctions.dat)
 #
 # Triggers: push a v* tag (creates a DRAFT GitHub release), or run manually.
 # SharedSE is consumed from a sibling MWSE checkout pinned below.
@@ -153,9 +153,7 @@ jobs:
             "$pkg\gpu.cfg", "$pkg\gpu.data",
             "$pkg\DIRECT3D12\opaque.frag", "$pkg\DIRECT3D12\opaque.vert",
             "$pkg\fonts\ComicRelief.ttf",
-            "$pkg\Data Files\MWSE\lib\msoc.dll",
-            "$pkg\Data Files\MWSE\mods\msoc\main.lua",
-            "$pkg\Data Files\MWSE\mods\msoc\config.lua",
+            "$pkg\Data Files\MWSE\mods\cellfaderfix\main.lua",
             "$pkg\MGE XE Readme.txt", "$pkg\customfunctions.dat",
             # MWSE is fetched on the player's machine, as upstream's installer did: the readme's
             # manual install is "extract, then run MWSE-Update". Newtonsoft is the updater's JSON dep.
