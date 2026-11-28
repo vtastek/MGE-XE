@@ -3016,8 +3016,8 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
 #line 2655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 #line 36 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uint4) r1, out(uint4) r2, out(uint4) r3,
-                   out(float) alpha)
+bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
+                   out(uint4) r3, out(float) alpha)
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
     const uint soft = (uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f);
@@ -3040,17 +3040,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
 
 
 
-    float3 nS = n;
-    if ((soft & 16u) != 0u) {
-        const float3 gb = ((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf;
-        UNROLL for (uint t = 0u; t < 2u; ++t) {
-            const int3 bc = int3(floor(gb + float3(0.0f, 0.0f, (float)t)));
-            if (all(bc >= int3(0, 0, 0)) && bc.x < (int) 128u  && bc.y < (int) 128u  && bc.z < (int) 64u ) {
-                const uint wb =  gPgiSideCellIn[((uint)bc.x + 128u * ((uint)bc.y + 128u * (uint)bc.z))] ;
-                if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
-            }
-        }
-    }
+    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : n;
 
     const float3 Q = worldAbs + nS * max( gPgiShadow .pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;
@@ -3309,7 +3299,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (dot(rt, rt) > 1.0e-6f) { eye += normalize(rt) *  gPgiShadow .pgiVisEye.w; }
         }
         float a = 0.0f;
-        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, r0, r1, r2, r3, a)) {
+
+        const bool clutter = nT.a < 0.83f;
+        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
 

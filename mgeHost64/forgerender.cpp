@@ -7195,8 +7195,9 @@ namespace {
     // 2026-11-26: the clutter leaks and the arch block): 1 = the colour frags BLEND the matching half-res records (skyamb.h.fsl
     // pgiSideFetch) instead of taking the nearest; 2 = HOME is the trilinear open neighbourhood one cell off the surface along N (no eye
     // walk, view-free); 4 = each corner takes its two best-voted SIDES weighted by their votes, not the argmax; 8 = a neighbour cell that
-    // disagrees with home is scaled by its share of agreement, not zeroed; 16 = CLUTTER AS FLOOR: a surface whose wall cell just behind it is
-    // open (an object in the room) selects with an up normal, as its floor would (the crate leak, 11-28) (pgisidesel.h.fsl). Lane pgiVis1.w.
+    // disagrees with home is scaled by its share of agreement, not zeroed; 16 = CLUTTER AS FLOOR: a surface of a draw left out of the wall map
+    // (pgiNotWallRigid, marked in the prepass normal's alpha) selects with an up normal, as its floor would (the crate leak, 11-28)
+    // (pgisidesel.h.fsl). Lane pgiVis1.w.
     float g_pgiSelSoft    = 0.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
@@ -20470,6 +20471,27 @@ namespace {
     HostMesh* g_meshes   = nullptr;
     uint32_t  g_meshCap  = 0;   // allocated slot count
     uint32_t  g_meshHigh = 0;   // highest slot+1 ever populated
+    // Parts that are never a wall, for the wall map, its rebuild hash and the moved-parts scan: actors walk, and an ANIMATED
+    // part (a transform controller: steam turbines, mill wheels) turns every frame. Its rotation changed both hashes every
+    // frame, so indoors the wall map rebuilt every 30 frames (~80-140 ms each on the 1660S, user 2026-11-26) and the scan
+    // fired an event at it every frame. A door is not ANIMATED (scripts swing it, no controller), so it still counts.
+    constexpr uint32_t kPgiNotWall = IPC::kDrawActorPart | IPC::kDrawCasterAnimated;
+    // A rigid draw the WALL MAP LEAVES OUT — the same three rules pgiWallBuild applies (keep them in step): a never-wall part,
+    // the client's CLUTTER (referenceIsClutter: items, containers, lights, furn* statics; knob pgiWallClutter), a piece under
+    // pgiWallMinR. The near pack marks such instances (TexAlpha bit 30 -> opaque.vert ClampMode bit 5 -> the prepass normal's
+    // alpha 2/3), so the side selection knows a CLUTTER pixel from a wall's (pgisidesel.h.fsl, pgiSelSoft bit 16; user
+    // 2026-11-28: "we should have info about clutter vs statics, so walls should be safe via that classification").
+    inline bool pgiNotWallRigid(const IPC::DrawItemWire& it) {
+        if (it.casterFlags & kPgiNotWall) { return true; }
+        if (g_pgiWallClutter > 0.5f && (it.casterFlags & IPC::kDrawClutter)) { return true; }
+        if (g_pgiWallMinR > 0.0f && it.slot < g_meshHigh && g_meshes[it.slot].valid) {
+            const float* w = it.world;
+            const float s2 = std::max({ w[0] * w[0] + w[1] * w[1] + w[2] * w[2], w[4] * w[4] + w[5] * w[5] + w[6] * w[6],
+                                        w[8] * w[8] + w[9] * w[9] + w[10] * w[10] });
+            if (g_meshes[it.slot].localRadius * std::sqrt(s2) < g_pgiWallMinR) { return true; }
+        }
+        return false;
+    }
     // CASTER INDEX: the slots that hold a caster record (valid && lastWorldFrame != 0). The shadow
     // manager's per-frame sweeps used to scan 0..g_meshHigh — but g_meshHigh is a monotonic
     // high-water mark inflated by SKINNED slot churn (~1.3 new slots/frame even with the camera
@@ -50159,7 +50181,11 @@ void destroyHostWindow(Renderer* R);
             // stays the identity DrawIndex set at creation. Tier 2b material rgb in slots [2..10]
             // (float). Unloaded/unknown slots fall back to 0 (white texture).
             uint32_t* inst = (uint32_t*)fbwPre(g_live.pInstanceBuf[batch]);
-            const uint32_t texAlphaPacked = packTexAlpha(items[i].texIndex, items[i].alphaRef, items[i].vColSource, items[i].clampMode);
+            // Bit 30 (this path's first private bit; bit 31 is the alpha path's FFP ceiling) = NOT IN THE WALL MAP: opaque.vert
+            // forwards it as ClampMode bit 5 and the Z-prepass writes the normal's alpha 2/3 there (prepassnormal.h.fsl), the side
+            // selection's CLUTTER mark (pgiNotWallRigid). Every sampler masks ClampMode to its address bits (TEX_ADDR_MASK).
+            const uint32_t texAlphaPacked = packTexAlpha(items[i].texIndex, items[i].alphaRef, items[i].vColSource, items[i].clampMode)
+                                          | (pgiNotWallRigid(items[i]) ? (1u << 30) : 0u);
             // NiUVController takeover: word [0] = local DrawIndex (low 16) | UV-anim table id
             // (bits 16+, 0 = none). Was the creation-time identity; id 0 writes the identical
             // value. The Z-prepass shares this instance buffer, so it scrolls in lockstep.
@@ -75660,11 +75686,7 @@ namespace ForgeRender {
         return n;
     }
 
-    // Parts that are never a wall, for the wall map, its rebuild hash and the moved-parts scan: actors walk, and an ANIMATED
-    // part (a transform controller: steam turbines, mill wheels) turns every frame. Its rotation changed both hashes every
-    // frame, so indoors the wall map rebuilt every 30 frames (~80-140 ms each on the 1660S, user 2026-11-26) and the scan
-    // fired an event at it every frame. A door is not ANIMATED (scripts swing it, no controller), so it still counts.
-    constexpr uint32_t kPgiNotWall = IPC::kDrawActorPart | IPC::kDrawCasterAnimated;
+    // kPgiNotWall (parts that are never a wall) and pgiNotWallRigid (the wall map's whole leave-out rule) stand by g_meshes.
 
     // MOVED PARTS (knob pgiVoxEventR; the voxel cache on). The cell list (the emitters' lists: the whole interior cell, actors
     // out) hashed per 256 u grid cell — pgiWallRecord's per-part hash (rotation in quarters, place in 4 u steps, parts under
@@ -77766,6 +77788,8 @@ namespace ForgeRender {
         uint32_t  n = 0;
         uint32_t  minRDropped = 0, clutterOut = 0;
         float     minRMaxDrop = 0.0f, minRMinKeep = 1.0e30f;
+        // The leave-out rules below (never-wall, clutter, pgiWallMinR) are pgiNotWallRigid's: keep the two in step (the selection
+        // reads that predicate's mark as "clutter", pgiSelSoft bit 16).
         for (uint32_t k = 0; k < nRigid; ++k) {
             const IPC::DrawItemWire& it = g_pgiEmitItems[k];
             if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.casterFlags & kPgiNotWall)) { continue; }

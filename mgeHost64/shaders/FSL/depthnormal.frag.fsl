@@ -39,6 +39,6 @@ PSOut PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     PSOut Out;
-    Out.Normal = prepassNormalOut(In.Normal);
+    Out.Normal = prepassNormalOutCM(In.Normal, In.ClampMode);   // a = 2/3 on clutter (ClampMode bit 5)
     RETURN(Out);
 }

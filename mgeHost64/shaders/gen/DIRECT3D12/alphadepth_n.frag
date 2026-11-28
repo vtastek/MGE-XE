@@ -2081,6 +2081,16 @@ float4 prepassNormalOut(float3 n)
     }
     return float4(n * rsqrt(l2) * 0.5f + 0.5f, 1.0f);
 }
+
+
+
+
+float4 prepassNormalOutCM(float3 n, uint clampMode)
+{
+    float4 o = prepassNormalOut(n);
+    if ((clampMode & 0x20u) != 0u && o.a > 0.0f) { o.a = 2.0f / 3.0f; }
+    return o;
+}
 #line 71 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphadepth.frag.fsl"
 STRUCT(PSOut)
 {
@@ -2111,7 +2121,7 @@ PSOut PS_MAIN( VSOutput In )
     clip(outA < gFrameData.alphaParams.x ? -1.0f : 1.0f);
 
     PSOut Out;
-    Out.Normal = prepassNormalOut(In.Normal);
+    Out.Normal = prepassNormalOutCM(In.Normal, In.ClampMode);
     return (Out);
 #line 106 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphadepth.frag.fsl"
 }

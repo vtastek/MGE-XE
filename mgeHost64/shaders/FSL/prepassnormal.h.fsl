@@ -20,3 +20,13 @@ float4 prepassNormalOut(float3 n)
     }
     return float4(n * rsqrt(l2) * 0.5f + 0.5f, 1.0f);
 }
+
+// CLUTTER MARK (2026-11-28, tasks/forge-gi.md SOFT SELECTION): a = 2/3 (the target's 2 alpha bits) where the draw is NOT IN THE
+// WALL MAP — ClampMode bit 5, from the near pack (forgerender pgiNotWallRigid) or skinned.vert (actors). Every reader tests
+// a > 0.5, so it still reads "a prepass normal is here"; pgi.comp.fsl PGI_SIDERES reads a < 0.83 as clutter (pgiSelSoft bit 16).
+float4 prepassNormalOutCM(float3 n, uint clampMode)
+{
+    float4 o = prepassNormalOut(n);
+    if ((clampMode & 0x20u) != 0u && o.a > 0.0f) { o.a = 2.0f / 3.0f; }
+    return o;
+}

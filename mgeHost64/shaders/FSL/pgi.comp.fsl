@@ -2681,7 +2681,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             if (dot(rt, rt) > 1.0e-6f) { eye += normalize(rt) * gShadowParams.pgiVisEye.w; }
         }
         float a = 0.0f;
-        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, r0, r1, r2, r3, a)) {
+        // The prepass normal's alpha 2/3 = a draw NOT IN THE WALL MAP (clutter, actors; prepassnormal.h.fsl), 1 = the shell.
+        const bool clutter = nT.a < 0.83f;
+        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
             // The weighted SH sum, once here instead of once per direction per pixel in the colour frags (step 1b): those

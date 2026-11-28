@@ -98,7 +98,7 @@ void PS_MAIN( VSOutput In )
     clip(outA < gFrameData.alphaParams.x ? -1.0f : 1.0f);
 #ifdef PREPASS_NORMAL
     PSOut Out;
-    Out.Normal = prepassNormalOut(In.Normal);
+    Out.Normal = prepassNormalOutCM(In.Normal, In.ClampMode);   // a = 2/3 on clutter (ClampMode bit 5)
     RETURN(Out);
 #else
     RETURN();

@@ -114,7 +114,9 @@ VSOutput VS_MAIN( VSInput In )
     // GPU hangs ([[project_forge_shared_frag_vsoutput]]).
     // Bit 31 (host kFfpLightCeilBit, captured lit additive VFX only) rides along as ClampMode bit4:
     // alpha.frag clamps the lit term at one MW unit there, as MW's fixed function does.
-    Out.ClampMode  = ((In.TexAlpha >> 26u) & 0xFu) | ((In.TexAlpha >> 27u) & 0x10u);
+    // Bit 30 (the near pack: NOT IN THE WALL MAP, forgerender pgiNotWallRigid) rides along as ClampMode bit5: the Z-prepass
+    // writes the prepass normal's alpha 2/3 there, the side selection's CLUTTER mark (prepassnormal.h.fsl).
+    Out.ClampMode  = ((In.TexAlpha >> 26u) & 0xFu) | ((In.TexAlpha >> 27u) & 0x10u) | ((In.TexAlpha >> 25u) & 0x20u);
     // STEP 5 — THE AUTHORED COLOURS ENTER THE SCENE'S DOMAIN, AND THEY DO IT IN THE VERTEX STAGE.
     //
     // Every one of these is MW's display-referred data: In.Color is the D3DCOLOR a

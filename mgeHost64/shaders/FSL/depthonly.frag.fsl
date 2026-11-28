@@ -67,7 +67,7 @@ PSOut PS_MAIN( VSOutput In )
     PSOut Out;
     Out.Coverage = cov;
 #ifdef PREPASS_NORMAL
-    Out.Normal = prepassNormalOut(In.Normal);
+    Out.Normal = prepassNormalOutCM(In.Normal, In.ClampMode);   // a = 2/3 on clutter (ClampMode bit 5)
 #endif
     RETURN(Out);
 }

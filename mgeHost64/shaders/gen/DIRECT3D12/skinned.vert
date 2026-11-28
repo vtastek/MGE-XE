@@ -2902,7 +2902,8 @@ VSOutput VS_MAIN( VSInput In )
 
 
 
-    Out.ClampMode = (In.TexAlpha >> 26u) & 0xFu;
+
+    Out.ClampMode = ((In.TexAlpha >> 26u) & 0xFu) | 0x20u;
 
 
 

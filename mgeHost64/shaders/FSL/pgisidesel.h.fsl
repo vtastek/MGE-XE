@@ -28,13 +28,13 @@
 //      argmax side alone. A side nobody votes for stays out: no light through the wall.
 //   8  a neighbour cell that disagrees with home keeps its share of agreement (home's weight that agrees / that shares a corner)
 //      instead of being zeroed.
-//  16  CLUTTER AS FLOOR: a surface whose wall cell just behind it is open (an object standing in the room, not in the wall map)
-//      selects with an up normal, as the floor it stands on would (2026-11-28, the crate leak; below).
+//  16  CLUTTER AS FLOOR: a surface of a draw that is not in the wall map (the caller's clutter flag, from the prepass normal's
+//      alpha) selects with an up normal, as the floor it stands on would (2026-11-28, the crate leak; below).
 // (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
 #pragma once
 
-bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uint4) r1, out(uint4) r2, out(uint4) r3,
-                   out(float) alpha)
+bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
+                   out(uint4) r3, out(float) alpha)
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
     const uint soft = (uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f);
@@ -48,26 +48,16 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     const int Ri = (int)PGI_SIDE_RATIO * max(1, (int)(gShadowParams.pgiVis1.z + 0.5f));
     const float Rf = (float)Ri;
     // CLUTTER AS FLOOR (pgiSelSoft bit 16, user 2026-11-28: "maybe any clutter can assume being on the floor as being like floor in
-    // probe selection"). Clutter is not in the wall map, so the cell half a wall cell BEHIND its surface (inside the object) is open
-    // room; behind a wall's, floor's or ceiling's surface it is that solid. Such a surface selects as the floor it stands on would:
-    // with an UP normal for the offset, the reach, home's walk and soft home (the shading and the back-face weight keep n). The leak
-    // it fixes (ibovivectelvanniwaistworksall3): the crate faces the room's wall 8-28 u away, so it lies in the wall's solid cell
-    // and the walk along its n came out BEYOND the wall (the next room's probe, slot 2); up stays in the wall's column, as a floor
-    // beside a wall does, and the eye walk inside the own cell finds the room.
-    // Also the cell one wall cell ABOVE that point: an object's lowest ~cell stands inside the floor's solid layer (the crate's lower
-    // half kept the wall reading and leaked at s31). Above a wall's or ceiling's inside it is still solid; a floor read as clutter
-    // selects with up, its own normal.
-    float3 nS = n;
-    if ((soft & 16u) != 0u) {
-        const float3 gb = ((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf;
-        UNROLL for (uint t = 0u; t < 2u; ++t) {
-            const int3 bc = int3(floor(gb + float3(0.0f, 0.0f, (float)t)));
-            if (all(bc >= int3(0, 0, 0)) && bc.x < (int)PGI_SIDE_X && bc.y < (int)PGI_SIDE_X && bc.z < (int)PGI_SIDE_Z) {
-                const uint wb = PGIS_CELL((uint)bc.x + PGI_SIDE_X * ((uint)bc.y + PGI_SIDE_X * (uint)bc.z));
-                if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
-            }
-        }
-    }
+    // probe selection"). A CLUTTER surface (the caller's flag: the draw is not in the wall map — the client's referenceIsClutter
+    // items, containers, lights, furn* statics; actors; pieces under pgiWallMinR — carried by the prepass normal's alpha) selects as
+    // the floor it stands on would: with an UP normal for the offset, the reach, home's walk and soft home (the shading and the
+    // back-face weight keep n). The leak it fixes (ibovivectelvanniwaistworksall3): the crate faces the room's wall 8-28 u away, so
+    // it lies in the wall's solid cell and the walk along its n came out BEYOND the wall (the next room's probe, slot 2); up stays
+    // in the wall's column, as a floor beside a wall does, and the eye walk inside the own cell finds the room.
+    // Not a guess from the wall cells (5fe4cdcb: "the cell behind is open" also fired on THIN walls standing mid-cell, which then
+    // took the next room's probe); user: "we should have info about clutter vs statics, so walls should be safe via that
+    // classification". Multimap draws carry no mark yet (Meta has no spare bit): they read as shell.
+    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : n;
     // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).
     const float3 Q = worldAbs + nS * max(gShadowParams.pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;
