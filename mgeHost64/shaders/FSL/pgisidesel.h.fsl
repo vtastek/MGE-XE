@@ -28,8 +28,8 @@
 //      argmax side alone. A side nobody votes for stays out: no light through the wall.
 //   8  a neighbour cell that disagrees with home keeps its share of agreement (home's weight that agrees / that shares a corner)
 //      instead of being zeroed.
-//  16  HOME's walk goes toward the EYE first, given up where it meets a solid cell other than the surface's own (an object in
-//      between); then along N. The walk along N first leaked through walls next to clutter (2026-11-28, below).
+//  16  CLUTTER AS FLOOR: a surface whose wall cell just behind it is open (an object standing in the room, not in the wall map)
+//      selects with an up normal, as the floor it stands on would (2026-11-28, the crate leak; below).
 // (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
 #pragma once
 
@@ -47,8 +47,23 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     // cells (step 1 = PGI_SIDE_RATIO, the cut as it was: x / 4 is x >> 2 on these non-negative cells).
     const int Ri = (int)PGI_SIDE_RATIO * max(1, (int)(gShadowParams.pgiVis1.z + 0.5f));
     const float Rf = (float)Ri;
+    // CLUTTER AS FLOOR (pgiSelSoft bit 16, user 2026-11-28: "maybe any clutter can assume being on the floor as being like floor in
+    // probe selection"). Clutter is not in the wall map, so the cell half a wall cell BEHIND its surface (inside the object) is open
+    // room; behind a wall's, floor's or ceiling's surface it is that solid. Such a surface selects as the floor it stands on would:
+    // with an UP normal for the offset, the reach, home's walk and soft home (the shading and the back-face weight keep n). The leak
+    // it fixes (ibovivectelvanniwaistworksall3): the crate faces the room's wall 8-28 u away, so it lies in the wall's solid cell
+    // and the walk along its n came out BEYOND the wall (the next room's probe, slot 2); up stays in the wall's column, as a floor
+    // beside a wall does, and the eye walk inside the own cell finds the room.
+    float3 nS = n;
+    if ((soft & 16u) != 0u) {
+        const int3 bc = int3(floor(((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf));
+        if (all(bc >= int3(0, 0, 0)) && bc.x < (int)PGI_SIDE_X && bc.y < (int)PGI_SIDE_X && bc.z < (int)PGI_SIDE_Z) {
+            const uint wb = PGIS_CELL((uint)bc.x + PGI_SIDE_X * ((uint)bc.y + PGI_SIDE_X * (uint)bc.z));
+            if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
+        }
+    }
     // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).
-    const float3 Q = worldAbs + n * max(gShadowParams.pgiVis0.y, 0.125f * S);
+    const float3 Q = worldAbs + nS * max(gShadowParams.pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;
     const float3 base = floor(g);
     const float3 dims = float3((float)PGI_GRID_X, (float)PGI_GRID_Y, (float)PGI_GRID_Z);
@@ -61,7 +76,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     float3 hF = f3(0.0f);   // the reach's point, in wall cells (centre-shifted), where it found open cells
     float wOpen = 0.0f;
     for (uint k = 0u; k < 4u && wOpen <= 0.0f; ++k) {
-        const float3 h = (g + n * (0.25f * (float)k)) * Rf - 0.5f;
+        const float3 h = (g + nS * (0.25f * (float)k)) * Rf - 0.5f;
         hF = h;
         cb = int3(floor(h));
         const float3 f = h - floor(h);
@@ -86,41 +101,29 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     // to other corners, and the weights stepped along the frame's outline PROJECTED ALONG THE VIEW: a sharp light shape on the wall that
     // slid as the camera turned. The record's N is the prepass's smooth vertex normal, so the walk along it is view-independent; the
     // eye walk stays the fallback for a surface whose normal runs inside its own solid (the floor beside a wall, the original case).
-    // THE EYE WALK, VALIDATED (pgiSelSoft bit 16, 2026-11-28, ibovivectelvanniwaistworksall3: the crate's leak). The walk along N
-    // LEAKS where a surface faces a wall closer than a wall cell (clutter against a wall: the crate 8-28 u from it): the face lies in
-    // the wall's own solid cell, N points into the wall, and the walk comes out in the open cell BEYOND it — the next room's probe
-    // lit the crate (slot 2, 90 u past the wall; the eye walk took slot 3, in the room). The eye walk failed only where it crossed a
-    // SECOND solid cell (the arch's frame) before open air. So with this bit: the eye walk first, given up when it reaches a solid cell
-    // other than the surface's own; then the walk along N. A visible surface has open space toward the eye, inside its own cell.
-    const bool homeVal = (soft & 16u) != 0u;
     uint homeW = 0u;
     int3 hc = int3(0, 0, 0);
-    float3 hLand = f3(0.0f);   // where the walk came out, in wall cells (centre-shifted), half a cell further along its direction
-    if (!softHome || homeVal) {
+    if (!softHome) {
         const float3 g0 = worldAbs / S - G0.yzw;
-        const int3 sc0 = int3(floor(g0 * Rf));
         UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
             if (homeW != 0u) { continue; }
-            const bool isEye = homeVal ? (pass == 0u) : (pass == 1u);
-            const float3 dir = isEye ? normalize(eye - worldAbs) : n;
+            const float3 dir = (pass == 0u) ? nS : normalize(eye - worldAbs);
             for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
                 const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
                 if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
                 const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
                 if (w == 0x80000000u) { break; }
-                if (homeVal && isEye && w == 0u && any(sc != sc0)) { break; }   // crossing an object toward the eye: not this walk
-                if (w != 0u) { homeW = w; hc = sc; hLand = (g0 + dir * (0.125f * (float)k)) * Rf - 0.5f + dir * 0.5f; }
+                if (w != 0u) { homeW = w; hc = sc; }
             }
         }
     }
-    // SOFT HOME (pgiSelSoft bit 2): the 8 cells round the reach's point moved half a cell more along N (with bit 16: round where the
-    // validated walk came out), trilinear, the open inside ones weighted to sum 1. Off: home is the one cell the walk found (weight 1).
+    // SOFT HOME (pgiSelSoft bit 2): the 8 cells round the reach's point moved half a cell more along N, trilinear, the open inside
+    // ones weighted to sum 1. Off: home is the one cell the walk found (weight 1), or none.
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
     if (softHome) {
-        const float3 hh = (homeVal && homeW != 0u) ? hLand : hF + n * 0.5f;
-        homeW = 0u;   // soft home has no hard override
+        const float3 hh = hF + nS * 0.5f;
 
         const int3 hb = int3(floor(hh));
         const float3 hf = hh - floor(hh);

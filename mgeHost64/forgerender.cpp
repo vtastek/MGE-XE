@@ -7195,8 +7195,8 @@ namespace {
     // 2026-11-26: the clutter leaks and the arch block): 1 = the colour frags BLEND the matching half-res records (skyamb.h.fsl
     // pgiSideFetch) instead of taking the nearest; 2 = HOME is the trilinear open neighbourhood one cell off the surface along N (no eye
     // walk, view-free); 4 = each corner takes its two best-voted SIDES weighted by their votes, not the argmax; 8 = a neighbour cell that
-    // disagrees with home is scaled by its share of agreement, not zeroed; 16 = home walks toward the eye first, given up where it crosses
-    // an object, then along N (the walk along N leaked through walls beside clutter, 11-28) (pgisidesel.h.fsl). Lane pgiVis1.w.
+    // disagrees with home is scaled by its share of agreement, not zeroed; 16 = CLUTTER AS FLOOR: a surface whose wall cell just behind it is
+    // open (an object in the room) selects with an up normal, as its floor would (the crate leak, 11-28) (pgisidesel.h.fsl). Lane pgiVis1.w.
     float g_pgiSelSoft    = 0.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
