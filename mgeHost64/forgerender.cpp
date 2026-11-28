@@ -7191,7 +7191,16 @@ namespace {
     // SELECTION BY OPENNESS (knob pgiSelOpen, u; 0 = off; the same pocket, the soft alternative): the side selection weights each probe
     // by (the mean distance it sees / pgiSelOpen)^2, at most 1, so a wedged probe hands its share to its neighbours (ddgiR2.w).
     float g_pgiSelOpen    = 0.0f;
-    float g_pgiNudgeClear  = 16.0f;   // knob pgiNudgeClear: a probe nearer a FRONT surface than this moves off it (u; 0 = off)
+    // SELECTION WITHOUT HARD EDGES (knob pgiSelSoft, bits; 0 = the selection as it was, bit for bit; tasks/forge-gi.md "SOFT SELECTION",
+    // 2026-11-26: the clutter leaks and the arch block): 1 = the colour frags BLEND the matching half-res records (skyamb.h.fsl
+    // pgiSideFetch) instead of taking the nearest; 2 = HOME is the trilinear open neighbourhood one cell off the surface along N (no eye
+    // walk, view-free); 4 = each corner takes its two best-voted SIDES weighted by their votes, not the argmax; 8 = a neighbour cell that
+    // disagrees with home is scaled by its share of agreement, not zeroed (pgisidesel.h.fsl). Lane pgiVis1.w.
+    float g_pgiSelSoft    = 0.0f;
+    // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
+    // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
+    float g_pgiSelEyeOff  = 0.0f;
+    float g_pgiNudgeClear  = 16.0f;  // knob pgiNudgeClear: a probe nearer a FRONT surface than this moves off it (u; 0 = off)
     float g_pgiClearKeep   = 1.0f;    // knob pgiClearKeep: 1 = that move keeps the faces not looking at the surface, and the probe stays in the field
     // STEADY LIGHTS (user 2026-10-21, "steady mean"): the relight lights its hits with each light's running MEAN
     // colour, not this frame's flicker. A probe is relit every few frames and holds the result, so a candle's
@@ -28330,6 +28339,8 @@ namespace {
             { "pgiNudgeMargin",      &g_pgiNudgeMargin      },
             { "pgiNudgeOpen",        &g_pgiNudgeOpen        },
             { "pgiSelOpen",          &g_pgiSelOpen          },
+            { "pgiSelSoft",          &g_pgiSelSoft          },
+            { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
             { "pgiLightTau",         &g_pgiLightTau         },
@@ -79411,7 +79422,8 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 6] = mp[kPgiVisFloat + 7] = 0.0f;
         mp[kPgiVisFloat + 8] = pgiStepPose() * g_pgiStepX;   // the step test's eye offset (pgiVisEye)
         mp[kPgiVisFloat + 9] = pgiStepPose() * g_pgiStepY;
-        mp[kPgiVisFloat + 10] = mp[kPgiVisFloat + 11] = 0.0f;
+        mp[kPgiVisFloat + 10] = 0.0f;
+        mp[kPgiVisFloat + 11] = g_pgiSelEyeOff;   // pgiVisEye.w: the selection pass's eye offset (view-dependence probe)
         // THE PROBE GRID (skyamb.h.fsl pgiGridLookup): the window this frame's map was written for; S = 0 = no map.
         // ONE PROBE PER SIDE reads the map without the vis list (skyamb.h.fsl pgiSideLookup), so it keeps S whenever its map stands.
         const bool sideRecv = on && g_pgi.gridS > 0.0f && pgiSideOn() && g_pgi.sideLive;
@@ -79423,6 +79435,7 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 14] = (float)g_pgi.gridOrg[1] / gStep;
         mp[kPgiVisFloat + 15] = (float)g_pgi.gridOrg[2] / gStep;
         mp[kPgiVisFloat + 6] = gStep;
+        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 15.0f);   // pgiVis1.w: pgiSelSoft bits
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

@@ -1582,7 +1582,8 @@ float4 pgiDdgiReceive(float3 N, float3 worldAbs)
 // texel in pgi.comp.fsl PGI_SIDERES (pgisidesel.h.fsl); here only the record is read and evaluated, for whichever direction
 // the caller asks (the diffuse N, a specular R with its own band weights). The record of the 2x2 half-res texels round this
 // pixel whose surface matches this one (distance to the eye within 2% + 16 u, normals within ~45 degrees), the nearest by the
-// bilinear weight; records are not blended (a neighbour across a wall holds that side's probes). No match (a silhouette, an
+// bilinear weight (pgiSelSoft bit 1: all of the matching ones, bilinear-blended; a neighbour across a wall fails the depth match,
+// so it holds that side's probes out either way). No match (a silhouette, an
 // alpha surface the prepass never drew, a mirror or capture view): 0, the volume answers.
 // spec = N is a specular lookup's direction, not the surface normal: the match is by distance alone.
 float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool spec)
@@ -1602,16 +1603,24 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     const float tol = myD * 0.02f + 16.0f;
     int2 best = int2(-1, -1); float bestW = -1.0f; float4 bestM = f4(0.0f);
     int2 bestD = int2(-1, -1); float bestDW = -1.0f; float4 bestDM = f4(0.0f);   // the same surface by depth alone
+    // RECORD BLEND (pgiSelSoft bit 1, tasks/forge-gi.md "SOFT SELECTION"): every matching texel's bilinear weight, by depth + normal
+    // (wN) and by depth alone (wD), so the records can be blended instead of the nearest taken (the 2 px stairs on every boundary).
+    float wN[4], wD[4]; int2 tK[4]; float aK[4];
     UNROLL for (int k = 0; k < 4; ++k) {
+        wN[k] = 0.0f; wD[k] = 0.0f; aK[k] = 0.0f;
         const int2 o = int2(k & 1, k >> 1);
         const int2 t = clamp(i0 + o, int2(0, 0), mx);
+        tK[k] = t;
         const float4 m = LoadTex2D(gPgiSideResM, NO_SAMPLER, t, 0);
         if (m.x <= 0.0f) { continue; }
         const float3 rn = float3(m.z, m.w, ((m.y < 0.0f) ? -1.0f : 1.0f) * sqrt(saturate(1.0f - m.z * m.z - m.w * m.w)));
         if (abs(abs(m.y) - myD) > tol) { continue; }
         const float wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        aK[k] = m.x;
+        wD[k] = max(wb, 1.0e-4f);
         if (wb > bestDW) { bestDW = wb; bestD = t; bestDM = m; }
         if (!spec && dot(rn, n) < 0.7f) { continue; }
+        wN[k] = wD[k];
         if (wb > bestW) { bestW = wb; best = t; bestM = m; }
     }
     // RELIEF IS THE SAME SURFACE (2026-11-26, the Telvanni "veins", ibovivectelvanniwaistworksvein): n is the BUMPED normal and the
@@ -1619,19 +1628,41 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     // and leaks the next room's light: 64% of the ambient's bright flecks were those pixels (11% of the wall). The normal test is
     // there for a different surface at a corner or a silhouette; the depth test above already holds those apart, so a texel that
     // matches by depth alone answers before the volume does.
+    const bool byN = (best.x >= 0);
     if (best.x < 0) { best = bestD; bestM = bestDM; }
     if (best.x < 0) { return f4(0.0f); }
+    // The blend's weights: the texels that match as the nearest did (by normal when any does, else by depth), renormalised. The
+    // selection debug (5) keeps the nearest: its picks do not blend.
+    const bool dbgSel = !spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f;
+    const bool blend = ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 1u) != 0u && !dbgSel;
+    float wB[4]; float wSum = 0.0f, aBl = 0.0f;
+    UNROLL for (int k = 0; k < 4; ++k) { wB[k] = byN ? wN[k] : wD[k]; wSum += wB[k]; aBl += wB[k] * aK[k]; }
+    aBl = blend ? aBl / max(wSum, 1.0e-6f) : bestM.x;
     if (gShadowParams.pgiVis1.y > 2.5f && gShadowParams.pgiVis1.y < 3.5f) {   // debug 3: red = the volume's share, green = the probes'
-        eIrr = float3(1.0f - bestM.x, bestM.x, 0.0f); return float4(eIrr, 1.0f);
+        eIrr = float3(1.0f - aBl, aBl, 0.0f); return float4(eIrr, 1.0f);
     }
-    // The texel's probes' weighted SH sum (the pass accumulated it, step 1b): 27 f16 coefficients in four RGBA32_UINT.
-    const uint4 ra = LoadTex2D(gPgiSideRes0, NO_SAMPLER, best, 0);
-    const uint4 rb = LoadTex2D(gPgiSideRes1, NO_SAMPLER, best, 0);
-    const uint4 rc = LoadTex2D(gPgiSideRes2, NO_SAMPLER, best, 0);
-    const uint2 rd = LoadTex2D(gPgiSideRes3, NO_SAMPLER, best, 0).xy;
-    const uint pk[14] = { ra.x, ra.y, ra.z, ra.w, rb.x, rb.y, rb.z, rb.w, rc.x, rc.y, rc.z, rc.w, rd.x, rd.y };
+    // The texel's probes' weighted SH sum (the pass accumulated it, step 1b): 27 f16 coefficients in four RGBA32_UINT. Blended:
+    // the SH is linear, so the coefficients blend and the evaluation runs once.
     float fl[28];
-    UNROLL for (uint k = 0u; k < 14u; ++k) { fl[2u * k] = f16tof32(pk[k] & 0xFFFFu); fl[2u * k + 1u] = f16tof32(pk[k] >> 16u); }
+    UNROLL for (uint k = 0u; k < 28u; ++k) { fl[k] = 0.0f; }
+    UNROLL for (int q = 0; q < 4; ++q) {
+        float wq = 1.0f;
+        int2 tq = best;
+        if (blend) { if (wB[q] <= 0.0f) { continue; } wq = wB[q] / wSum; tq = tK[q]; }
+        else if (q > 0) { continue; }
+        const uint4 ra = LoadTex2D(gPgiSideRes0, NO_SAMPLER, tq, 0);
+        const uint4 rb = LoadTex2D(gPgiSideRes1, NO_SAMPLER, tq, 0);
+        const uint4 rc = LoadTex2D(gPgiSideRes2, NO_SAMPLER, tq, 0);
+        const uint2 rd = LoadTex2D(gPgiSideRes3, NO_SAMPLER, tq, 0).xy;
+        const uint pk[14] = { ra.x, ra.y, ra.z, ra.w, rb.x, rb.y, rb.z, rb.w, rc.x, rc.y, rc.z, rc.w, rd.x, rd.y };
+        if (!blend) {
+            UNROLL for (uint k = 0u; k < 14u; ++k) { fl[2u * k] = f16tof32(pk[k] & 0xFFFFu); fl[2u * k + 1u] = f16tof32(pk[k] >> 16u); }
+        } else {
+            UNROLL for (uint k = 0u; k < 14u; ++k) {
+                fl[2u * k] += wq * f16tof32(pk[k] & 0xFFFFu); fl[2u * k + 1u] += wq * f16tof32(pk[k] >> 16u);
+            }
+        }
+    }
     const float Y[9] = { bw.x * 0.282095f, bw.y * 0.488603f * n.y, bw.y * 0.488603f * n.z, bw.y * 0.488603f * n.x,
                          bw.z * 1.092548f * n.x * n.y, bw.z * 1.092548f * n.y * n.z, bw.z * 0.315392f * (3.0f * n.z * n.z - 1.0f),
                          bw.z * 1.092548f * n.x * n.z, bw.z * 0.546274f * (n.x * n.x - n.y * n.y) };
@@ -1647,7 +1678,7 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     // DEBUG 5 (pgiVisDebug): THE SELECTION (pgi.comp.fsl PGI_SIDERES wrote the three heaviest picks over fl[0..5] as
     // (slot + 1, weight) pairs). A 2x2 checkerboard of full pixels: (0,0) and (1,1) white references, (1,0) = (e0/32, w0, e1/32),
     // (0,1) = (w1, e2/32, w2). Every multiplier after this cancels in the neighbour ratio.
-    if (!spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
+    if (dbgSel) {
         const int2 q = int2(floor(pix)) & int2(1, 1);
         eIrr = (q.x == q.y) ? f3(1.0f) : (q.x == 1) ? float3(fl[0] / 32.0f, fl[1], fl[2] / 32.0f) : float3(fl[3], fl[4] / 32.0f, fl[5]);
         return float4(eIrr, 1.0f);
@@ -1660,7 +1691,7 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
         eIrr = float3(l < 0.0f ? 1.0f : 0.0f, l > 0.0f ? 1.0f : 0.0f, l0 > 0.0f ? 1.0f : 0.0f); return float4(eIrr, 1.0f);
     }
     eIrr = max(Ei, f3(0.0f));
-    return float4(max(E, f3(0.0f)), bestM.x);
+    return float4(max(E, f3(0.0f)), aBl);
 }
 #endif
 // The field a receiver reads. vis and lan stay the volume's: only the irradiance moved to the per-point test so far.

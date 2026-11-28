@@ -2663,7 +2663,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     if (h.x >= hDims.x || h.y >= hDims.y) { return; }
     const float2 dimsD = float2(GetDimensions(gPgiCamDepth, NO_SAMPLER));
     const int2 px = min(h * 2, int2(dimsD) - int2(1, 1));
-    uint4 r0 = uint4(0u, 0u, 0u, 0u), r1 = uint4(0u, 0u, 0u, 0u);
+    uint4 r0 = uint4(0u, 0u, 0u, 0u), r1 = r0, r2 = r0, r3 = r0;
     uint4 s0 = uint4(0u, 0u, 0u, 0u), s1 = s0, s2 = s0, s3 = s0;
     float4 m = f4(0.0f);
     const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, px, 0).r;
@@ -2673,18 +2673,24 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const float4 wv = mul(gPgiShadow.invViewProj, float4(ndc, dz, 1.0f));
         const float3 Prel = wv.xyz / wv.w;                        // camera-relative
         const float3 N = normalize(nT.xyz * 2.0f - 1.0f);
-        const float3 eye = gPgiParams.capPos.xyz;
+        float3 eye = gPgiParams.capPos.xyz;
+        // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff = pgiVisEye.w, u): the selection is handed the eye moved this far to the right of
+        // the texel's line of sight (Z up). The surface is the same; a record that changes depends on the view.
+        if (gShadowParams.pgiVisEye.w != 0.0f) {
+            const float3 rt = cross(Prel, float3(0.0f, 0.0f, 1.0f));
+            if (dot(rt, rt) > 1.0e-6f) { eye += normalize(rt) * gShadowParams.pgiVisEye.w; }
+        }
         float a = 0.0f;
-        if (pgiSideSelect(N, Prel + eye, eye, r0, r1, a)) {
+        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, r0, r1, r2, r3, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
             // The weighted SH sum, once here instead of once per direction per pixel in the colour frags (step 1b): those
             // then read 4 texels and evaluate. The selection's f16 weights, as the colour side used them.
-            const uint pk[8] = { r0.x, r0.y, r0.z, r0.w, r1.x, r1.y, r1.z, r1.w };
+            const uint pk[16] = { r0.x, r0.y, r0.z, r0.w, r1.x, r1.y, r1.z, r1.w, r2.x, r2.y, r2.z, r2.w, r3.x, r3.y, r3.z, r3.w };
             const uint uG = (uint)gShadowParams.pgiParams0.w;
             float4 acc[7];
             UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
-            for (uint i = 0u; i < 8u; ++i) {
+            for (uint i = 0u; i < 16u; ++i) {
                 const uint e = pk[i] & 0xFFFFu;
                 if (e == 0u) { continue; }
                 const float w = f16tof32(pk[i] >> 16u);
@@ -2703,7 +2709,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // (slot + 1, weight) instead of SH; skyamb.h.fsl pgiSideFetch shows them as a checkerboard against white references.
             if (gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
                 uint e3[3] = { 0u, 0u, 0u }; float w3[3] = { -1.0f, -1.0f, -1.0f };
-                for (uint i = 0u; i < 8u; ++i) {
+                for (uint i = 0u; i < 16u; ++i) {
                     const uint e = pk[i] & 0xFFFFu;
                     if (e == 0u) { continue; }
                     const float w = f16tof32(pk[i] >> 16u);
