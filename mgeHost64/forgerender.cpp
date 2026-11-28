@@ -7488,6 +7488,12 @@ namespace {
     float g_pgiSide       = 1.0f;   // defaults = play_side.bat since 2026-11-25 (user: "make the defaults")
     float g_pgiSideRes    = 1.0f;   // knob pgiSideRes: 1 = per-side selection in its half-res compute pass (the only path since 2026-11-25)
     float g_pgiReachSeed  = 1.0f;   // knob pgiReachSeed: a side's reach measured from its probe (1) or the corner (0, old)
+    // THE SEED RADIUS GROWS WITH THE STEP (knob pgiSeedGrow; hardcuts save 2026-11-28, "hardcuts of light and an island of lit area" in
+    // tunnels): a corner seeds its probe from the open cells within 2.5 wall cells of it, which at step 1 (corners 4 cells apart) reaches
+    // everything, but at step 2+ a tunnel running between corners was out of every corner's reach: 1992 of 26522 cells, the eye's own,
+    // had no probe (black, with the cut's hard outline). 1 = the radius is max(2.5, 0.87 x step x ratio) (a voxel's half diagonal);
+    // 0 = 2.5 at every step (the old cut). Step 1 is the same either way.
+    float g_pgiSeedGrow   = 1.0f;
     float g_pgiSideFit    = 1.0f;   // default 1 = play_warm.bat since 2026-11-26. knob pgiSideFit (> 1: TEST, that many probes is the budget): 1 = a cut wanting more probes than the pool's slots stands its probes every 2nd (3rd, 4th) corner until it fits, so the slots never follow the eye (0 = every corner, slots swapped as the eye walks)
     float g_pgiReachK     = 1.2f;   // knob pgiReachK: ...its walk <= K x the straight line + pgiReachAdd cells (1.5 + 1 let the U-hall
     float g_pgiReachAdd   = 0.5f;   //   pillar's floor reach a probe round its corner; a flat wall's walk is ~straight)
@@ -28293,6 +28299,7 @@ namespace {
             { "pgiWarmNearR",        &g_pgiWarmNearR        },
             { "pgiReachThreads",     &g_pgiReachThreads     },
             { "pgiSideFit",         &g_pgiSideFit          },
+            { "pgiSeedGrow",        &g_pgiSeedGrow         },
             { "pgiWallSpread",       &g_pgiWallSpread       },
             { "pgiThreadView",       &g_pgiThreadView       },
             { "pgiThreadDump",       &g_pgiThreadDump       },
@@ -38506,6 +38513,10 @@ void destroyHostWindow(Renderer* R);
         for (std::thread& t : workers) { t.join(); }
     }
 
+    // A corner's seed radius in wall cells at corner step cs (pgiSeedGrow, see the knob).
+    static float pgiSeedR(int cs, int Rt) {
+        return (g_pgiSeedGrow > 0.5f && cs > 1) ? std::max(2.5f, 0.87f * (float)(cs * Rt)) : 2.5f;
+    }
     static void pgiThreadCut(PgiThreadJob& J, float tau, float rho) {
         const int NX = PGI_WALL_X, NY = PGI_WALL_X, NZ = PGI_WALL_Z;
         const size_t N = (size_t)NX * NY * NZ;
@@ -38779,6 +38790,7 @@ void destroyHostWindow(Renderer* R);
             // cs = THE CORNER STEP (pgiSideFit): probes at every cs-th corner, each owning the cs x cs x cs voxels round it; a cell's
             // 8 corner slots are its COARSE voxel's corners. cs 1 = every corner, the code as it was.
             auto runReach = [&](const int cs) {
+            const float seedR = pgiSeedR(cs, Rt); const int seedB = (int)std::ceil(seedR) + 1;
             J.reach.assign(N * 8u, 255u);
             J.reachSide.assign(N * 8u, 255u);
             J.reachOk.assign(N * 8u, 0u);
@@ -38828,11 +38840,11 @@ void destroyHostWindow(Renderer* R);
                 // face of a wall), up to 4. A cell takes the side whose walk to it is shortest: its own.
                 cand.clear();
                 const float px = (float)(i * Rt), py = (float)(j * Rt), pz = (float)(k * Rt);
-                for (int z = k * Rt - 3; z < k * Rt + 3; ++z) for (int y = j * Rt - 3; y < j * Rt + 3; ++y) for (int x = i * Rt - 3; x < i * Rt + 3; ++x) {
+                for (int z = k * Rt - seedB; z < k * Rt + seedB; ++z) for (int y = j * Rt - seedB; y < j * Rt + seedB; ++y) for (int x = i * Rt - seedB; x < i * Rt + seedB; ++x) {
                     if (!openIn(x, y, z)) { continue; }
                     const float ex = x + 0.5f - px, ey = y + 0.5f - py, ez = z + 0.5f - pz;
                     const float e = std::sqrt(ex * ex + ey * ey + ez * ez);
-                    if (e <= 2.5f) { cand.push_back({ x, y, z, e }); }
+                    if (e <= seedR) { cand.push_back({ x, y, z, e }); }
                 }
                 if (cand.empty()) { continue; }
                 // Ties broken by position: many cells sit at exactly the same distance from a corner, and an unbroken tie lets
@@ -38949,13 +38961,14 @@ void destroyHostWindow(Renderer* R);
                 };
                 for (; cs0 < 4; ++cs0) {
                     uint32_t corners = 0;
+                    const float seedR = pgiSeedR(cs0, Rt); const int seedB = (int)std::ceil(seedR) + 1;
                     for (int k = 0; k < VZ + cs0; k += cs0) for (int j = 0; j < VY + cs0; j += cs0) for (int i = 0; i < VX + cs0; i += cs0) {
                         bool seed = false;
-                        for (int z = k * Rt - 3; z < k * Rt + 3 && !seed; ++z) for (int y = j * Rt - 3; y < j * Rt + 3 && !seed; ++y)
-                        for (int x = i * Rt - 3; x < i * Rt + 3 && !seed; ++x) {
+                        for (int z = k * Rt - seedB; z < k * Rt + seedB && !seed; ++z) for (int y = j * Rt - seedB; y < j * Rt + seedB && !seed; ++y)
+                        for (int x = i * Rt - seedB; x < i * Rt + seedB && !seed; ++x) {
                             if (!openIn(x, y, z)) { continue; }
                             const float ex = x + 0.5f - (float)(i * Rt), ey = y + 0.5f - (float)(j * Rt), ez = z + 0.5f - (float)(k * Rt);
-                            seed = ex * ex + ey * ey + ez * ez <= 6.25f;
+                            seed = ex * ex + ey * ey + ez * ez <= seedR * seedR;
                         }
                         corners += seed ? 1u : 0u;
                         if (corners > fitMax) { break; }
