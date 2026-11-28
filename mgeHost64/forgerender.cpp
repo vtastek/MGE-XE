@@ -7195,7 +7195,8 @@ namespace {
     // 2026-11-26: the clutter leaks and the arch block): 1 = the colour frags BLEND the matching half-res records (skyamb.h.fsl
     // pgiSideFetch) instead of taking the nearest; 2 = HOME is the trilinear open neighbourhood one cell off the surface along N (no eye
     // walk, view-free); 4 = each corner takes its two best-voted SIDES weighted by their votes, not the argmax; 8 = a neighbour cell that
-    // disagrees with home is scaled by its share of agreement, not zeroed (pgisidesel.h.fsl). Lane pgiVis1.w.
+    // disagrees with home is scaled by its share of agreement, not zeroed; 16 = home walks toward the eye first, given up where it crosses
+    // an object, then along N (the walk along N leaked through walls beside clutter, 11-28) (pgisidesel.h.fsl). Lane pgiVis1.w.
     float g_pgiSelSoft    = 0.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
@@ -79435,7 +79436,7 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 14] = (float)g_pgi.gridOrg[1] / gStep;
         mp[kPgiVisFloat + 15] = (float)g_pgi.gridOrg[2] / gStep;
         mp[kPgiVisFloat + 6] = gStep;
-        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 15.0f);   // pgiVis1.w: pgiSelSoft bits
+        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 31.0f);   // pgiVis1.w: pgiSelSoft bits
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

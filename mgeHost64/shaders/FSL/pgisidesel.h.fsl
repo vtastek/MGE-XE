@@ -28,6 +28,8 @@
 //      argmax side alone. A side nobody votes for stays out: no light through the wall.
 //   8  a neighbour cell that disagrees with home keeps its share of agreement (home's weight that agrees / that shares a corner)
 //      instead of being zeroed.
+//  16  HOME's walk goes toward the EYE first, given up where it meets a solid cell other than the surface's own (an object in
+//      between); then along N. The walk along N first leaked through walls next to clutter (2026-11-28, below).
 // (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
 #pragma once
 
@@ -84,29 +86,42 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     // to other corners, and the weights stepped along the frame's outline PROJECTED ALONG THE VIEW: a sharp light shape on the wall that
     // slid as the camera turned. The record's N is the prepass's smooth vertex normal, so the walk along it is view-independent; the
     // eye walk stays the fallback for a surface whose normal runs inside its own solid (the floor beside a wall, the original case).
+    // THE EYE WALK, VALIDATED (pgiSelSoft bit 16, 2026-11-28, ibovivectelvanniwaistworksall3: the crate's leak). The walk along N
+    // LEAKS where a surface faces a wall closer than a wall cell (clutter against a wall: the crate 8-28 u from it): the face lies in
+    // the wall's own solid cell, N points into the wall, and the walk comes out in the open cell BEYOND it — the next room's probe
+    // lit the crate (slot 2, 90 u past the wall; the eye walk took slot 3, in the room). The eye walk failed only where it crossed a
+    // SECOND solid cell (the arch's frame) before open air. So with this bit: the eye walk first, given up when it reaches a solid cell
+    // other than the surface's own; then the walk along N. A visible surface has open space toward the eye, inside its own cell.
+    const bool homeVal = (soft & 16u) != 0u;
     uint homeW = 0u;
     int3 hc = int3(0, 0, 0);
-    if (!softHome) {
+    float3 hLand = f3(0.0f);   // where the walk came out, in wall cells (centre-shifted), half a cell further along its direction
+    if (!softHome || homeVal) {
         const float3 g0 = worldAbs / S - G0.yzw;
+        const int3 sc0 = int3(floor(g0 * Rf));
         UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
             if (homeW != 0u) { continue; }
-            const float3 dir = (pass == 0u) ? n : normalize(eye - worldAbs);
+            const bool isEye = homeVal ? (pass == 0u) : (pass == 1u);
+            const float3 dir = isEye ? normalize(eye - worldAbs) : n;
             for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
                 const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
                 if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
                 const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
                 if (w == 0x80000000u) { break; }
-                if (w != 0u) { homeW = w; hc = sc; }
+                if (homeVal && isEye && w == 0u && any(sc != sc0)) { break; }   // crossing an object toward the eye: not this walk
+                if (w != 0u) { homeW = w; hc = sc; hLand = (g0 + dir * (0.125f * (float)k)) * Rf - 0.5f + dir * 0.5f; }
             }
         }
     }
-    // SOFT HOME (pgiSelSoft bit 2): the 8 cells round the reach's point moved half a cell more along N, trilinear, the open inside
-    // ones weighted to sum 1. Off: home is the one cell the walk found (weight 1), or none.
+    // SOFT HOME (pgiSelSoft bit 2): the 8 cells round the reach's point moved half a cell more along N (with bit 16: round where the
+    // validated walk came out), trilinear, the open inside ones weighted to sum 1. Off: home is the one cell the walk found (weight 1).
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
     if (softHome) {
-        const float3 hh = hF + n * 0.5f;
+        const float3 hh = (homeVal && homeW != 0u) ? hLand : hF + n * 0.5f;
+        homeW = 0u;   // soft home has no hard override
+
         const int3 hb = int3(floor(hh));
         const float3 hf = hh - floor(hh);
         UNROLL for (uint j = 0u; j < 8u; ++j) {

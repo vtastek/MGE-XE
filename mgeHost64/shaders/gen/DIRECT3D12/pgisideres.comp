@@ -3015,7 +3015,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
 }
 #line 2655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-#line 34 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 36 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uint4) r1, out(uint4) r2, out(uint4) r3,
                    out(float) alpha)
 {
@@ -3062,26 +3062,25 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
         }
     }
     if (wOpen <= 0.0f) { return false; }
-
-
-
-
-
-
-
+#line 95 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+    const bool homeVal = (soft & 16u) != 0u;
     uint homeW = 0u;
     int3 hc = int3(0, 0, 0);
-    if (!softHome) {
+    float3 hLand = f3(0.0f);
+    if (!softHome || homeVal) {
         const float3 g0 = worldAbs / S - G0.yzw;
+        const int3 sc0 = int3(floor(g0 * Rf));
         UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
             if (homeW != 0u) { continue; }
-            const float3 dir = (pass == 0u) ? n : normalize(eye - worldAbs);
+            const bool isEye = homeVal ? (pass == 0u) : (pass == 1u);
+            const float3 dir = isEye ? normalize(eye - worldAbs) : n;
             for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
                 const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
                 if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
                 const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
                 if (w == 0x80000000u) { break; }
-                if (w != 0u) { homeW = w; hc = sc; }
+                if (homeVal && isEye && w == 0u && any(sc != sc0)) { break; }
+                if (w != 0u) { homeW = w; hc = sc; hLand = (g0 + dir * (0.125f * (float)k)) * Rf - 0.5f + dir * 0.5f; }
             }
         }
     }
@@ -3091,7 +3090,9 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
     if (softHome) {
-        const float3 hh = hF + n * 0.5f;
+        const float3 hh = (homeVal && homeW != 0u) ? hLand : hF + n * 0.5f;
+        homeW = 0u;
+
         const int3 hb = int3(floor(hh));
         const float3 hf = hh - floor(hh);
         UNROLL for (uint j = 0u; j < 8u; ++j) {
