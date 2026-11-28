@@ -7213,6 +7213,7 @@ namespace {
     // truth and the probes see one light.
     float g_pgiLightTau = 2.0f;
     float g_lightSteady = 0.0f;
+    float g_pgiLightHold = 1.0f;  // knob pgiLightHold: the relight takes each light's max-hold (its base colour), not the pgiLightTau mean (0 = the mean; pgiSteadyLights)
     float g_lightFreeze = 0.0f;   // knob lightFreeze (TEST, with lightSteady 1; convergence scoring): each light keeps the colour it was first seen with, so a parked run has a still reference (a 2 s mean still followed Vivec's slow pulses, 5-17% of the frame)
     float g_lightKeepLo = 0.0f, g_lightKeepHi = 0.0f;
     float g_lightKeepAt[3] = { 0.0f, 0.0f, 0.0f };   // knobs lightKeepX/Y/Z: rank lights from this absolute point (0 = the eye)   // knobs lightKeepLo / lightKeepHi: only lights ranked [Lo,Hi) by eye distance stay lit
@@ -7282,6 +7283,7 @@ namespace {
     uint32_t g_camLogN = 0, g_camLogWhy[5] = {}, g_camLogDist[6] = {}, g_camLogType[6] = {}, g_camLogNew = 0, g_camLogFull = 0;
     float g_pgiBlindLog   = 0.0f;     // knob pgiBlindLog (diag): log the first 40 indoor joins sight refused
     float g_pgiEventSnap  = 1.0f;     // knob pgiEventSnap (convergence step 1, manor): the moved-parts scan keys a part's cell from its centre rounded to 4 u (the part hash's own snap). Kit parts centred ON a 256 u line (x 512.0) flipped floor() with the eye's float noise and hopped cells every frame: events forever, 60% of the captures (ibobalmorahlaalucouncilmanor). 0 = the raw centre
+    float g_pgiVolFitPool = 0.0f;     // knob pgiVolFitPool: 1 = under pgiSide the pool's probes still widen the indoor fit (the 11-28 fit loop; see the fit)
     float g_pgiVolFitCell = 1.0f;     // knob pgiVolFitCell (convergence step 1): indoors the fit also spans the room's SHELL (the whole-cell list's parts, clutter and actors out), so the volume takes its final size from the first frame instead of refitting as the pool grows (each refit read the room up to 1000x bright for ~1500 frames, and forked parked runs). 0 = the pool alone
     float g_pgiVolFitMin  = 0.0f;     // knob pgiVolFitMin (test, convergence step 1): the fitted voxel starts at least this big (u), so a growing pool does not refit (0 = off)
     float g_pgiVolFit     = 1.0f;     // knob pgiVolFit: indoors the volume fits the pool (0 = camera-centred pgiVoxel)
@@ -28274,6 +28276,7 @@ namespace {
             { "pgiVolFit",           &g_pgiVolFit           },
             { "pgiVolFitMin",        &g_pgiVolFitMin        },
             { "pgiVolFitCell",       &g_pgiVolFitCell       },
+            { "pgiVolFitPool",       &g_pgiVolFitPool       },
             { "pgiEventSnap",        &g_pgiEventSnap        },
             { "pgiWall",             &g_pgiWall             },
             { "pgiWallVis",          &g_pgiWallVis          },
@@ -28368,6 +28371,7 @@ namespace {
             { "pgiClearKeep",        &g_pgiClearKeep        },
             { "pgiLightTau",         &g_pgiLightTau         },
             { "lightSteady",         &g_lightSteady         },
+            { "pgiLightHold",        &g_pgiLightHold        },
             { "lightFreeze",         &g_lightFreeze         },
             { "lightDebugColor",     &g_lightDebugColor     },
             { "lightKeepLo",         &g_lightKeepLo         },
@@ -78092,7 +78096,12 @@ namespace ForgeRender {
         const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_t0).count();
         const float dt = (s_prev < 0.0) ? 0.0f : (float)std::min(0.25, now - s_prev);
         s_prev = now;
-        if (g_pgiLightTau <= 0.0f) { return; }   // live
+        // ONE VALUE PER LIGHT (knob pgiLightHold; user 2026-11-28, "you can just use one value in probes ignoring the slight
+        // flicker, the direct light and shadows could carry the pulse/flicker visuals. GI doesn't need updating for this"): the
+        // relight takes each light's MAX-HOLD, its base colour (flicker and pulse only dim it), and keeps it for 10 s after the light
+        // leaves the list (a 1 s gap restarted it from a flicker instant: the stairs). The frame's own lights stay live.
+        const bool hold = g_pgiLightHold > 0.5f || g_lightFreeze > 1.5f;
+        if (g_pgiLightTau <= 0.0f && !hold) { return; }   // live
         float a = (g_lightFreeze > 0.5f) ? 0.0f : 1.0f - std::exp(-dt / g_pgiLightTau);
         // THE WARM HOLD: the running mean of every frame since the hold began (a flicker's mean in the hold's time, not 2 s's).
         if (pgiWarmOn() && g_lightFreeze <= 0.5f && dt > 0.0f) {
@@ -78108,11 +78117,11 @@ namespace ForgeRender {
             const int64_t kz = (int64_t)std::floor((L[2] + fcbvR[58]) * 0.25f);
             const uint64_t key = ((uint64_t)(kx & 0x1FFFFF) << 42) | ((uint64_t)(ky & 0x1FFFFF) << 21) | (uint64_t)(kz & 0x1FFFFF);
             auto it = g_pgiLightMean.find(key);
-            if (it == g_pgiLightMean.end() || now - it->second.seen > 1.0) {   // new (or back after a gap): starts live
+            if (it == g_pgiLightMean.end() || now - it->second.seen > (hold ? 10.0 : 1.0)) {   // new (or back after a gap): starts live
                 PgiLightMean m = {};
                 m.rgb[0] = L[4]; m.rgb[1] = L[5]; m.rgb[2] = L[6];
                 it = g_pgiLightMean.insert_or_assign(key, m).first;
-            } else if (g_lightFreeze > 1.5f) {   // lightFreeze 2: MAX-HOLD, the base colour every run reaches (flicker and pulse only dim)
+            } else if (hold) {   // pgiLightHold / lightFreeze 2: MAX-HOLD, the base colour every run reaches (flicker and pulse only dim)
                 for (int c = 0; c < 3; ++c) { it->second.rgb[c] = std::max(it->second.rgb[c], L[4 + c]); }
             } else {
                 for (int c = 0; c < 3; ++c) { it->second.rgb[c] += (L[4 + c] - it->second.rgb[c]) * a; }
@@ -78625,7 +78634,14 @@ namespace ForgeRender {
                 // the wall map from this fit), so the shell alone fits the window then.
                 if (!g_dlExterior && g_pgiVolFit > 0.5f && (!g_pgi.pool.empty() || pgiSideOn())) {
                     float lo[3] = { fcbvR[56], fcbvR[57], fcbvR[58] }, hi[3] = { lo[0], lo[1], lo[2] };
+                    // THE FIT LOOP (gallery 2026-11-28, "lighting jumps periodically"): under pgiSide the pool IS the cut, and the cut
+                    // is gridded off this window, so the pool fed the window its own output: window x -11 -> cut 339 probes reaching
+                    // 5328 u -> settle to -12 -> cut 343 probes, shifted -> back to -11, every few seconds, each cut keeping 0 probes
+                    // (the whole field relit from nothing). With the shell in the fit (pgiVolFitCell) the pool is left out there
+                    // (knob pgiVolFitPool 1 = the old way).
+                    const bool poolFit = !(pgiSideOn() && g_pgiVolFitCell > 0.5f) || g_pgiVolFitPool > 0.5f;
                     for (const PgiBall& b : g_pgi.pool) {
+                        if (!poolFit) { break; }
                         for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.p[k]); hi[k] = std::max(hi[k], b.p[k]); }
                     }
                     // THE ROOM'S SHELL (pgiVolFitCell): the parts' centres (the wall map's own filter: no actors, no clutter under
