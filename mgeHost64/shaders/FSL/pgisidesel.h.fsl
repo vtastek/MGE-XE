@@ -54,12 +54,18 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     // it fixes (ibovivectelvanniwaistworksall3): the crate faces the room's wall 8-28 u away, so it lies in the wall's solid cell
     // and the walk along its n came out BEYOND the wall (the next room's probe, slot 2); up stays in the wall's column, as a floor
     // beside a wall does, and the eye walk inside the own cell finds the room.
+    // Also the cell one wall cell ABOVE that point: an object's lowest ~cell stands inside the floor's solid layer (the crate's lower
+    // half kept the wall reading and leaked at s31). Above a wall's or ceiling's inside it is still solid; a floor read as clutter
+    // selects with up, its own normal.
     float3 nS = n;
     if ((soft & 16u) != 0u) {
-        const int3 bc = int3(floor(((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf));
-        if (all(bc >= int3(0, 0, 0)) && bc.x < (int)PGI_SIDE_X && bc.y < (int)PGI_SIDE_X && bc.z < (int)PGI_SIDE_Z) {
-            const uint wb = PGIS_CELL((uint)bc.x + PGI_SIDE_X * ((uint)bc.y + PGI_SIDE_X * (uint)bc.z));
-            if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
+        const float3 gb = ((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf;
+        UNROLL for (uint t = 0u; t < 2u; ++t) {
+            const int3 bc = int3(floor(gb + float3(0.0f, 0.0f, (float)t)));
+            if (all(bc >= int3(0, 0, 0)) && bc.x < (int)PGI_SIDE_X && bc.y < (int)PGI_SIDE_X && bc.z < (int)PGI_SIDE_Z) {
+                const uint wb = PGIS_CELL((uint)bc.x + PGI_SIDE_X * ((uint)bc.y + PGI_SIDE_X * (uint)bc.z));
+                if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
+            }
         }
     }
     // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).

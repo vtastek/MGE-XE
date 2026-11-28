@@ -3037,12 +3037,18 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
 
 
 
+
+
+
     float3 nS = n;
     if ((soft & 16u) != 0u) {
-        const int3 bc = int3(floor(((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf));
-        if (all(bc >= int3(0, 0, 0)) && bc.x < (int) 128u  && bc.y < (int) 128u  && bc.z < (int) 64u ) {
-            const uint wb =  gPgiSideCellIn[((uint)bc.x + 128u * ((uint)bc.y + 128u * (uint)bc.z))] ;
-            if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
+        const float3 gb = ((worldAbs - n * (0.5f * S / Rf)) / S - G0.yzw) * Rf;
+        UNROLL for (uint t = 0u; t < 2u; ++t) {
+            const int3 bc = int3(floor(gb + float3(0.0f, 0.0f, (float)t)));
+            if (all(bc >= int3(0, 0, 0)) && bc.x < (int) 128u  && bc.y < (int) 128u  && bc.z < (int) 64u ) {
+                const uint wb =  gPgiSideCellIn[((uint)bc.x + 128u * ((uint)bc.y + 128u * (uint)bc.z))] ;
+                if (wb != 0u && wb != 0x80000000u) { nS = float3(0.0f, 0.0f, 1.0f); }
+            }
         }
     }
 
