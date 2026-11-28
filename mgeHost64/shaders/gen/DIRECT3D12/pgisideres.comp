@@ -3059,17 +3059,25 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     if (wOpen <= 0.0f) { return false; }
 
 
+
+
+
+
+
     uint homeW = 0u;
     int3 hc = int3(0, 0, 0);
     {
-        const float3 toEye = normalize(eye - worldAbs);
         const float3 g0 = worldAbs / S - G0.yzw;
-        for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
-            const int3 sc = int3(floor((g0 + toEye * (0.125f * (float)k)) * Rf));
-            if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
-            const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
-            if (w == 0x80000000u) { break; }
-            if (w != 0u) { homeW = w; hc = sc; }
+        UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
+            if (homeW != 0u) { continue; }
+            const float3 dir = (pass == 0u) ? n : normalize(eye - worldAbs);
+            for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
+                const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
+                if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
+                const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
+                if (w == 0x80000000u) { break; }
+                if (w != 0u) { homeW = w; hc = sc; }
+            }
         }
     }
 

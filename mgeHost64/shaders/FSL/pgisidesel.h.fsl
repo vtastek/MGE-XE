@@ -61,17 +61,25 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, out(uint4) r0, out(uin
     if (wOpen <= 0.0f) { return false; }   // solid all the way, outside, or no probe in reach: the volume's
     // HOME: the open cell this surface is seen from (2026-11-23, the fort's wall-base strip): step from the surface toward the
     // eye, half a cell at a time, to the first open inside cell. See skyamb.h.fsl's history of pgiSideLookup.
+    // ALONG THE NORMAL FIRST (2026-11-26, ibovivectelvanniviewdependarti): stepping toward the eye made home VIEW-DEPENDENT. Where
+    // that walk crossed a frame standing off the wall (an arch's coarse cells) it came out in another cell, home's quarter vote moved
+    // to other corners, and the weights stepped along the frame's outline PROJECTED ALONG THE VIEW: a sharp light shape on the wall that
+    // slid as the camera turned. The record's N is the prepass's smooth vertex normal, so the walk along it is view-independent; the
+    // eye walk stays the fallback for a surface whose normal runs inside its own solid (the floor beside a wall, the original case).
     uint homeW = 0u;
     int3 hc = int3(0, 0, 0);
     {
-        const float3 toEye = normalize(eye - worldAbs);
         const float3 g0 = worldAbs / S - G0.yzw;
-        for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
-            const int3 sc = int3(floor((g0 + toEye * (0.125f * (float)k)) * Rf));
-            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
-            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
-            if (w == 0x80000000u) { break; }
-            if (w != 0u) { homeW = w; hc = sc; }
+        UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
+            if (homeW != 0u) { continue; }
+            const float3 dir = (pass == 0u) ? n : normalize(eye - worldAbs);
+            for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
+                const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
+                if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+                const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+                if (w == 0x80000000u) { break; }
+                if (w != 0u) { homeW = w; hc = sc; }
+            }
         }
     }
     // Which of the 8 cells may vote: those that AGREE with home (same side, both in reach) on a corner they share.
