@@ -7289,6 +7289,7 @@ namespace {
     uint32_t g_camLogN = 0, g_camLogWhy[5] = {}, g_camLogDist[6] = {}, g_camLogType[6] = {}, g_camLogNew = 0, g_camLogFull = 0;
     float g_pgiBlindLog   = 0.0f;     // knob pgiBlindLog (diag): log the first 40 indoor joins sight refused
     float g_pgiEventSnap  = 1.0f;     // knob pgiEventSnap (convergence step 1, manor): the moved-parts scan keys a part's cell from its centre rounded to 4 u (the part hash's own snap). Kit parts centred ON a 256 u line (x 512.0) flipped floor() with the eye's float noise and hopped cells every frame: events forever, 60% of the captures (ibobalmorahlaalucouncilmanor). 0 = the raw centre
+    float g_pgiVolFitShrink = 1.0f;   // knob pgiVolFitShrink: the indoor fit may shrink when the room needs half the voxel or less (0 = never)
     float g_pgiVolFitPool = 0.0f;     // knob pgiVolFitPool: 1 = under pgiSide the pool's probes still widen the indoor fit (the 11-28 fit loop; see the fit)
     float g_pgiVolFitCell = 1.0f;     // knob pgiVolFitCell (convergence step 1): indoors the fit also spans the room's SHELL (the whole-cell list's parts, clutter and actors out), so the volume takes its final size from the first frame instead of refitting as the pool grows (each refit read the room up to 1000x bright for ~1500 frames, and forked parked runs). 0 = the pool alone
     float g_pgiVolFitMin  = 0.0f;     // knob pgiVolFitMin (test, convergence step 1): the fitted voxel starts at least this big (u), so a growing pool does not refit (0 = off)
@@ -28381,6 +28382,7 @@ namespace {
             { "pgiSelSoft",          &g_pgiSelSoft          },
             { "pgiRecBehind",        &g_pgiRecBehind        },
             { "pgiReachEye",         &g_pgiReachEye         },
+            { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
@@ -79051,7 +79053,19 @@ namespace ForgeRender {
                     const float need =std::max({ (hi[0] - lo[0] + 2.0f * m) / (float)kPgiVX, (hi[1] - lo[1] + 2.0f * m) / (float)kPgiVX,
                                                   (hi[2] - lo[2] + 2.0f * m) / (float)kPgiVZ });
                     float fit = std::max(64.0f, std::ceil(need / 16.0f) * 16.0f);
-                    if (g_pgi.volFitVox > 0.0f) { fit = std::max(fit, g_pgi.volFitVox); }   // never shrinks in a space
+                    // Never shrinks in a space... unless the room now needs HALF the voxel or less (knob pgiVolFitShrink, default 1;
+                    // 0 = never). 2026-11-29, ibovivectelvannitapestery + all3's black captures: one load-time fit took a part still
+                    // at the world origin (extent 5083 x 5788 x 12829 u = the eye to (0,0,0)), the voxel went to 896 u, the next fit
+                    // (1792 x 2176 x 947) could not bring it back, and the cut over a 224 u wall map found 0 open cells: no probes,
+                    // the frame black for the session. The factor 2 is the hysteresis that keeps a settling room from flipping.
+                    if (g_pgi.volFitVox > 0.0f) {
+                        if (g_pgiVolFitShrink > 0.5f && fit * 2.0f <= g_pgi.volFitVox) {
+                            LOG::logline(">> [pgi] volume fit SHRINKS %.0f -> %.0f u (the room needs half or less; pgiVolFitShrink)",
+                                         (double)g_pgi.volFitVox, (double)fit);
+                        } else {
+                            fit = std::max(fit, g_pgi.volFitVox);
+                        }
+                    }
                     if (g_pgiVolFitMin > 0.0f) { fit = std::max(fit, std::ceil(g_pgiVolFitMin / 16.0f) * 16.0f); }
                     // With pgiVoxelIn the room keeps its window at the cap: a pool past it loses its outermost probes,
                     // where falling back to the camera's window lost the room, ~20 s in, all at once.
