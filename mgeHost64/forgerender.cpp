@@ -7199,6 +7199,9 @@ namespace {
     // (pgiNotWallRigid, marked in the prepass normal's alpha) selects with an up normal, as its floor would (the crate leak, 11-28)
     // (pgisidesel.h.fsl). Lane pgiVis1.w.
     float g_pgiSelSoft    = 0.0f;
+    // knob pgiRecBehind (default 1; 0 = as before): a pixel whose half-res record surface is BEHIND it on the same ray (a surface the
+    // prepass never drew: the arena pit's alpha-tested tapestry) takes that record instead of the volume (skyamb.h.fsl pgiSideFetch).
+    float g_pgiRecBehind  = 1.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
     float g_pgiSelEyeOff  = 0.0f;
@@ -28373,6 +28376,7 @@ namespace {
             { "pgiNudgeOpen",        &g_pgiNudgeOpen        },
             { "pgiSelOpen",          &g_pgiSelOpen          },
             { "pgiSelSoft",          &g_pgiSelSoft          },
+            { "pgiRecBehind",        &g_pgiRecBehind        },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
@@ -79829,7 +79833,8 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 14] = (float)g_pgi.gridOrg[1] / gStep;
         mp[kPgiVisFloat + 15] = (float)g_pgi.gridOrg[2] / gStep;
         mp[kPgiVisFloat + 6] = gStep;
-        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 31.0f);   // pgiVis1.w: pgiSelSoft bits
+        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 31.0f)   // pgiVis1.w: pgiSelSoft bits
+                             + (g_pgiRecBehind > 0.5f ? 32.0f : 0.0f);                    // + 32: pgiRecBehind (skyamb.h.fsl pgiSideFetch)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

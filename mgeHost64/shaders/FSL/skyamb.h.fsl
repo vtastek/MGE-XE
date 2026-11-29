@@ -1603,19 +1603,37 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     const float tol = myD * 0.02f + 16.0f;
     int2 best = int2(-1, -1); float bestW = -1.0f; float4 bestM = f4(0.0f);
     int2 bestD = int2(-1, -1); float bestDW = -1.0f; float4 bestDM = f4(0.0f);   // the same surface by depth alone
+    // BEHIND (pgiRecBehind = pgiSelSoft lane bit 32, default on; user 2026-11-29, the arena pit's tapestry "weird blotch shape ...
+    // changes shape with camera distance angle"): a surface the prepass never drew (the alpha-tested tapestry) finds the record
+    // of what is BEHIND it on the same pixel (the wall), fails the 2% + 16 u depth match and fell to the volume, dark here; the
+    // matched rim was where it hangs within that tolerance of the wall, so the shape moved with distance. A record surface
+    // FARTHER along this pixel's ray than this point means this point lies on the visible stretch of that ray: in the open space
+    // in front of that surface, the space its probes were chosen for. So its record serves (same facing; no wall can be in
+    // between, the eye sees through). Only on screen: a clamped edge texel says nothing about this ray.
+    const bool behindOk = (((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 32u) != 0u)
+                       && all(hc >= f2(-0.5f)) && all(hc <= float2(mx) + 0.5f);
+    int2 bestB = int2(-1, -1); float bestBW = -1.0f; float4 bestBM = f4(0.0f);
+    float wR[4];
     // RECORD BLEND (pgiSelSoft bit 1, tasks/forge-gi.md "SOFT SELECTION"): every matching texel's bilinear weight, by depth + normal
     // (wN) and by depth alone (wD), so the records can be blended instead of the nearest taken (the 2 px stairs on every boundary).
     float wN[4], wD[4]; int2 tK[4]; float aK[4];
     UNROLL for (int k = 0; k < 4; ++k) {
-        wN[k] = 0.0f; wD[k] = 0.0f; aK[k] = 0.0f;
+        wN[k] = 0.0f; wD[k] = 0.0f; aK[k] = 0.0f; wR[k] = 0.0f;
         const int2 o = int2(k & 1, k >> 1);
         const int2 t = clamp(i0 + o, int2(0, 0), mx);
         tK[k] = t;
         const float4 m = LoadTex2D(gPgiSideResM, NO_SAMPLER, t, 0);
         if (m.x <= 0.0f) { continue; }
         const float3 rn = float3(m.z, m.w, ((m.y < 0.0f) ? -1.0f : 1.0f) * sqrt(saturate(1.0f - m.z * m.z - m.w * m.w)));
-        if (abs(abs(m.y) - myD) > tol) { continue; }
         const float wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        if (abs(m.y) - myD > tol) {                                      // the record's surface is behind this point
+            if (behindOk && (spec || dot(rn, n) >= 0.7f)) {
+                aK[k] = m.x; wR[k] = max(wb, 1.0e-4f);
+                if (wb > bestBW) { bestBW = wb; bestB = t; bestBM = m; }
+            }
+            continue;
+        }
+        if (abs(abs(m.y) - myD) > tol) { continue; }
         aK[k] = m.x;
         wD[k] = max(wb, 1.0e-4f);
         if (wb > bestDW) { bestDW = wb; bestD = t; bestDM = m; }
@@ -1630,13 +1648,15 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     // matches by depth alone answers before the volume does.
     const bool byN = (best.x >= 0);
     if (best.x < 0) { best = bestD; bestM = bestDM; }
+    const bool byB = (best.x < 0 && bestB.x >= 0);
+    if (byB) { best = bestB; bestM = bestBM; }
     if (best.x < 0) { return f4(0.0f); }
     // The blend's weights: the texels that match as the nearest did (by normal when any does, else by depth), renormalised. The
     // selection debug (5) keeps the nearest: its picks do not blend.
     const bool dbgSel = !spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f;
     const bool blend = ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 1u) != 0u && !dbgSel;
     float wB[4]; float wSum = 0.0f, aBl = 0.0f;
-    UNROLL for (int k = 0; k < 4; ++k) { wB[k] = byN ? wN[k] : wD[k]; wSum += wB[k]; aBl += wB[k] * aK[k]; }
+    UNROLL for (int k = 0; k < 4; ++k) { wB[k] = byB ? wR[k] : (byN ? wN[k] : wD[k]); wSum += wB[k]; aBl += wB[k] * aK[k]; }
     aBl = blend ? aBl / max(wSum, 1.0e-6f) : bestM.x;
     if (gShadowParams.pgiVis1.y > 2.5f && gShadowParams.pgiVis1.y < 3.5f) {   // debug 3: red = the volume's share, green = the probes'
         eIrr = float3(1.0f - aBl, aBl, 0.0f); return float4(eIrr, 1.0f);
