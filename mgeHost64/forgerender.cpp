@@ -7197,8 +7197,9 @@ namespace {
     // walk, view-free); 4 = each corner takes its two best-voted SIDES weighted by their votes, not the argmax; 8 = a neighbour cell that
     // disagrees with home is scaled by its share of agreement, not zeroed; 16 = CLUTTER AS FLOOR: a surface of a draw left out of the wall map
     // (pgiNotWallRigid, marked in the prepass normal's alpha) selects with an up normal, as its floor would (the crate leak, 11-28)
-    // (pgisidesel.h.fsl). Lane pgiVis1.w.
-    float g_pgiSelSoft    = 0.0f;
+    // (pgisidesel.h.fsl). Lane pgiVis1.w. DEFAULT 18 (soft home + clutter as floor) since 2026-11-29 (user: "make warm and 18 default
+    // first ... 18 vs 32, I don't have a preference"; 18 skips bit 1's 4-texel record blend, the per-pixel cost).
+    float g_pgiSelSoft    = 18.0f;
     // knob pgiRecBehind (default 1; 0 = as before): a pixel whose half-res record surface is BEHIND it on the same ray (a surface the
     // prepass never drew: the arena pit's alpha-tested tapestry) takes that record instead of the volume (skyamb.h.fsl pgiSideFetch).
     float g_pgiRecBehind  = 1.0f;
