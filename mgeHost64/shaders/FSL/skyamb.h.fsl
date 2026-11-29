@@ -1613,6 +1613,12 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     const bool behindOk = (((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 32u) != 0u)
                        && all(hc >= f2(-0.5f)) && all(hc <= float2(mx) + 0.5f);
     int2 bestB = int2(-1, -1); float bestBW = -1.0f; float4 bestBM = f4(0.0f);
+    // NEAREST (pgiRecNearest = lane bit 128, default on; 2026-11-29, ibovivectelvannitapestery's stairs: a blue line down the round
+    // column's edge and on the step nosings, the corridor's light). A silhouette pixel's surface turns away fast, so no texel is within
+    // the 2% + 16 u: it fell to the coarse volume, which leaks. The texel nearest in depth (within 8 x the tolerance, not facing away)
+    // is the same object's edge far more often than the volume is right.
+    const bool nearOk = (((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 128u) != 0u);
+    int2 bestC = int2(-1, -1); float bestCd = 1.0e30f; float4 bestCM = f4(0.0f); int bestCk = -1;
     float wR[4];
     // RECORD BLEND (pgiSelSoft bit 1, tasks/forge-gi.md "SOFT SELECTION"): every matching texel's bilinear weight, by depth + normal
     // (wN) and by depth alone (wD), so the records can be blended instead of the nearest taken (the 2 px stairs on every boundary).
@@ -1626,8 +1632,14 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
         if (m.x <= 0.0f) { continue; }
         const float3 rn = float3(m.z, m.w, ((m.y < 0.0f) ? -1.0f : 1.0f) * sqrt(saturate(1.0f - m.z * m.z - m.w * m.w)));
         const float wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        {
+            const float dd = abs(abs(m.y) - myD);
+            if (nearOk && dd <= 8.0f * tol && dd < bestCd && (spec || dot(rn, n) >= 0.0f)) { bestCd = dd; bestC = t; bestCM = m; bestCk = k; }
+        }
         if (abs(m.y) - myD > tol) {                                      // the record's surface is behind this point
-            if (behindOk && (spec || dot(rn, n) >= 0.7f)) {
+            // ...but only a SHORT way behind (2026-11-29, ibovivectelvannitapestery's stairs): a neighbour texel's ray past a thin
+            // edge lands in the corridor beyond it, and this point is not on that ray. A cloth hangs a few units off its wall.
+            if (behindOk && abs(m.y) - myD <= max(4.0f * tol, 96.0f) && (spec || dot(rn, n) >= 0.7f)) {
                 aK[k] = m.x; wR[k] = max(wb, 1.0e-4f);
                 if (wb > bestBW) { bestBW = wb; bestB = t; bestBM = m; }
             }
@@ -1650,13 +1662,19 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     if (best.x < 0) { best = bestD; bestM = bestDM; }
     const bool byB = (best.x < 0 && bestB.x >= 0);
     if (byB) { best = bestB; bestM = bestBM; }
+    const bool byC = (best.x < 0 && bestC.x >= 0);
+    if (byC) { best = bestC; bestM = bestCM; }
     if (best.x < 0) { return f4(0.0f); }
     // The blend's weights: the texels that match as the nearest did (by normal when any does, else by depth), renormalised. The
     // selection debug (5) keeps the nearest: its picks do not blend.
     const bool dbgSel = !spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f;
     const bool blend = ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 1u) != 0u && !dbgSel;
     float wB[4]; float wSum = 0.0f, aBl = 0.0f;
-    UNROLL for (int k = 0; k < 4; ++k) { wB[k] = byB ? wR[k] : (byN ? wN[k] : wD[k]); wSum += wB[k]; aBl += wB[k] * aK[k]; }
+    UNROLL for (int k = 0; k < 4; ++k) {
+        wB[k] = byC ? ((k == bestCk) ? 1.0f : 0.0f) : (byB ? wR[k] : (byN ? wN[k] : wD[k]));
+        if (byC && k == bestCk) { aK[k] = bestCM.x; }
+        wSum += wB[k]; aBl += wB[k] * aK[k];
+    }
     aBl = blend ? aBl / max(wSum, 1.0e-6f) : bestM.x;
     if (gShadowParams.pgiVis1.y > 2.5f && gShadowParams.pgiVis1.y < 3.5f) {   // debug 3: red = the volume's share, green = the probes'
         eIrr = float3(1.0f - aBl, aBl, 0.0f); return float4(eIrr, 1.0f);

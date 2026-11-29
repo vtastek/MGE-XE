@@ -1939,10 +1939,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 2400 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2418 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 2420 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2438 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1990,7 +1990,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 2482 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2500 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -2010,7 +2010,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 2515 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2533 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -2025,14 +2025,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 2636 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2654 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 2647 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2665 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -2056,7 +2056,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 2673 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2691 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -3108,7 +3108,23 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-    if (softHome) {
+
+
+
+
+
+    bool eyeHome = false;
+    if (softHome && (soft & 16u) != 0u && (soft & 256u) != 0u && clutter) {
+        const float3 g0 = worldAbs / S - G0.yzw;
+        for (uint k = 1u; k <= 24u && !eyeHome; ++k) {
+            const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
+            const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { HW[0] = w; hcs[0] = sc; hw[0] = 1.0f; hwSum = 1.0f; eyeHome = true; }
+        }
+    }
+    if (softHome && !eyeHome) {
         const float3 hh = hF + nS * 0.5f;
 
         const int3 hb = int3(floor(hh));

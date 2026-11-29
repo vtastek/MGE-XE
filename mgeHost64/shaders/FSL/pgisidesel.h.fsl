@@ -125,7 +125,23 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-    if (softHome) {
+    // CLUTTER'S HOME IS ON THE EYE'S SIDE (pgiSelSoft bits 2 + 16; user 2026-11-29, ibovivectelvannitapestery: "tapestries ... closely
+    // pressed to the wall and has patches of blue from the corridor behind the wall"). Clutter selects with an UP normal (bit 16), so soft
+    // home's 8 cells sat half a cell above the surface, ON the wall face: with the tight fit (voxel 80 u, wall cells 20 u) they straddled
+    // the thin wall and the corridor's open cells voted. The stretch from a visible point to the eye is open and in the room, so the first
+    // open inside cell along it is home (weight 1); the agree filter then drops the cells across the wall. View-dependent, clutter only.
+    bool eyeHome = false;
+    if (softHome && (soft & 16u) != 0u && (soft & 256u) != 0u && clutter) {   // bit 256 = knob pgiClutterEyeHome
+        const float3 g0 = worldAbs / S - G0.yzw;
+        for (uint k = 1u; k <= 24u && !eyeHome; ++k) {
+            const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { HW[0] = w; hcs[0] = sc; hw[0] = 1.0f; hwSum = 1.0f; eyeHome = true; }
+        }
+    }
+    if (softHome && !eyeHome) {
         const float3 hh = hF + nS * 0.5f;
 
         const int3 hb = int3(floor(hh));
