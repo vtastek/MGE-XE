@@ -29293,6 +29293,8 @@ namespace {
         ImGui::PopTextWrapPos();
     }
 
+    static bool panelSnapValue(const PanelItem& it, double& v);   // the snapshot (defined with the presets)
+    static void panelRevertItem(const PanelItem& it);
     // The hover card + the right-click reset, on whichever control was just submitted. Everything a
     // knob will not fit in its label: what it defaults to, what it spans, and the two ImGui gestures
     // nobody discovers by looking (ctrl+click to TYPE a value, alt-drag to fine-tune).
@@ -29322,11 +29324,16 @@ namespace {
                                         ? (it.fstep > 0.0f ? (double)it.fstep : 0.01)
                                         : (double)(it.ustep ? it.ustep : 1u));
             }
-            ImGui::TextDisabled("right-click to reset to default");
+            {
+                double sv;
+                if (panelSnapValue(it, sv)) { ImGui::TextDisabled("snapshot: %g", sv); }
+            }
+            ImGui::TextDisabled("right-click: back to snapshot, or reset to default");
             if (it.key) { ImGui::TextDisabled("key (for mgeHostPresets.ini): %s", it.key); }
             ImGui::EndTooltip();
         }
         if (ImGui::BeginPopupContextItem("##rst")) {
+            if (ImGui::MenuItem("Back to snapshot")) { panelRevertItem(it); }
             if (ImGui::MenuItem("Reset to default")) { panelResetItem(it); }
             ImGui::EndPopup();
         }
@@ -29727,6 +29734,52 @@ namespace {
         s_down = down;
     }
 
+    // ═══ SNAPSHOT: "GO BACK", NOT TO DEFAULTS ═══════════════════════════════════════════════
+    // User 2026-11-29: "there is a case where I tweak something and want to go back (not to
+    // defaults), only way is to restart the game." The snapshot is every knob's value as the run
+    // started (build default -> saved file -> env arm), taken once at init; "Snapshot now" moves it.
+    // Under a preset it records the layer UNDER the preset, the same rule Save follows.
+    std::unordered_map<const void*, double> g_knobSnap;
+    static bool panelItemRef(const PanelItem& it, KnobRef& k) {
+        if (!it.data || !it.key) { return false; }
+        k.p = it.data;
+        switch (it.type) {
+        case WIDGET_TYPE_CHECKBOX:     k.kind = 'B'; return true;
+        case WIDGET_TYPE_SLIDER_FLOAT:
+        case WIDGET_TYPE_TEXTBOX:      k.kind = 'F'; return true;
+        case WIDGET_TYPE_SLIDER_UINT:  k.kind = 'U'; k.umin = it.umin; k.umax = it.umax; return true;
+        case WIDGET_TYPE_DROPDOWN:     k.kind = 'U'; k.umax = it.count ? it.count - 1u : 0u; return true;
+        default:                       return false;
+        }
+    }
+    static void panelSnapshot() {
+        g_knobSnap.clear();
+        for (const PanelTab& tab : g_panelTabs) {
+            for (const PanelItem& it : tab.items) {
+                KnobRef k;
+                if (panelItemRef(it, k)) { g_knobSnap[it.data] = knobGet(k); }
+            }
+        }
+        for (const PresetHeld& h : g_presetHeld) {          // the layer under the preset
+            auto f = g_knobSnap.find(h.k.p);
+            if (f != g_knobSnap.end() && f->second == h.set) { f->second = h.base; }
+        }
+    }
+    static bool panelSnapValue(const PanelItem& it, double& v) {
+        auto f = g_knobSnap.find(it.data);
+        if (f == g_knobSnap.end()) { return false; }
+        v = f->second;
+        return true;
+    }
+    static bool panelOffSnap(const PanelItem& it) {
+        KnobRef k; double v;
+        return panelItemRef(it, k) && panelSnapValue(it, v) && knobGet(k) != v;
+    }
+    static void panelRevertItem(const PanelItem& it) {
+        KnobRef k; double v;
+        if (panelItemRef(it, k) && panelSnapValue(it, v)) { knobSet(k, v); }
+    }
+
     // ⚠ ONE-TIME AUDIT, AND IT IS WHAT MAKES THE DERIVED KEYS TRUSTWORTHY. Two DIFFERENT knobs
     // sharing a save key is silent data loss with a delay: the file holds one line, the load writes
     // it into whichever control matched first, and the other reverts every session. The same key on
@@ -29991,6 +30044,44 @@ namespace {
                 ImGui::SameLine();
                 if (ImGui::Button("Cancel")) { ImGui::CloseCurrentPopup(); }
                 ImGui::EndPopup();
+            }
+            // BACK TO SNAPSHOT: undo a tuning detour without a restart (and without going to defaults).
+            {
+                uint32_t off = 0;
+                for (const PanelTab& tab : g_panelTabs) {
+                    for (const PanelItem& it : tab.items) { if (panelOffSnap(it)) { ++off; } }
+                }
+                if (ImGui::Button("Back to snapshot")) {
+                    presetForget();
+                    std::unordered_map<const void*, int> done;
+                    uint32_t n = 0;
+                    for (const PanelTab& tab : g_panelTabs) {
+                        for (const PanelItem& it : tab.items) {
+                            if (panelOffSnap(it) && done.emplace(it.data, 1).second) { panelRevertItem(it); ++n; }
+                        }
+                    }
+                    char b[96];
+                    std::snprintf(b, sizeof(b), "back to snapshot: %u knob%s", n, n == 1 ? "" : "s");
+                    g_panelStatus = b;
+                    LOG::logline(">> [panel] %s", b);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Put the %u knob%s you moved since the snapshot back where they were.\n"
+                                      "The snapshot is taken when the game starts, or by \"Snapshot now\".\n"
+                                      "Right-click one knob for just that one.", off, off == 1 ? "" : "s");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Snapshot now")) {
+                    panelSnapshot();
+                    g_panelStatus = "snapshot taken: \"Back to snapshot\" returns here";
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Remember every knob as it is now (under any preset), as the point to go back to.");
+                }
+                if (off) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(0.55f, 0.80f, 1.00f, 1.00f), "%u moved since snapshot", off);
+                }
             }
             ImGui::SameLine();
             if (modified) {
@@ -37763,6 +37854,7 @@ void destroyHostWindow(Renderer* R);
                          modified, modified == 1 ? " is" : "s are",
                          modified ? "" : "  (a clean baseline)");
             presetLoadFile(report);   // none active at startup: the run starts as the panel + env say
+            panelSnapshot();          // "Back to snapshot" = this run as it started
         }
 
         // The ReShade/overlay surface, if asked for. AFTER everything above, because it needs the
