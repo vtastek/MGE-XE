@@ -7332,6 +7332,8 @@ namespace {
     // diagonally, room -> slot -> corridor was one walk, and the stairs, poking into the slot, took the corridor's probe at 0.7.
     // pgiThreadCut, before the watershed.
     float g_pgiThinRegion = 32.0f;
+    float g_pgiVolFitEye   = 0.0f;    // knob pgiVolFitEye: 1 = the eye sizes the indoor voxel too (old); 0 = the shell sizes it, the eye only places the window
+    float g_pgiVolStepMove = 1.0f;    // knob pgiVolStepMove: 1 = a forced window move goes whole corner steps (keeps the cut's probe nodes); 0 = old
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
     float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
     float g_pgiWallMinR   = 64.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
@@ -28400,6 +28402,8 @@ namespace {
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
+            { "pgiVolFitEye",        &g_pgiVolFitEye        },
+            { "pgiVolStepMove",      &g_pgiVolStepMove      },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
@@ -79056,9 +79060,20 @@ namespace ForgeRender {
                     // (the whole field relit from nothing). With the shell in the fit (pgiVolFitCell) the pool is left out there
                     // (knob pgiVolFitPool 1 = the old way).
                     const bool poolFit = !(pgiSideOn() && g_pgiVolFitCell > 0.5f) || g_pgiVolFitPool > 0.5f;
+                    // THE SHELL SIZES THE VOXEL, THE EYE ONLY PLACES THE WINDOW (knob pgiVolFitEye, default 0; 1 = the eye sizes it
+                    // too, the old way). User 2026-11-29, the tower saves: "convergence very slow (buggy amounts of slow)". The fit
+                    // starts at the eye and takes the shell parts' CENTRES, so at the top of the stairs the eye stood 130 u above the
+                    // highest centre (extent z 947 -> 1077), the voxel stepped 80 -> 96 u, every probe node moved and the cut kept 0
+                    // of 1020 probes: the whole room re-converged (~20 s) from walking up a staircase.
+                    float sLo[3] = { 1.0e30f, 1.0e30f, 1.0e30f }, sHi[3] = { -1.0e30f, -1.0e30f, -1.0e30f };
+                    uint32_t nShell = 0;
                     for (const PgiBall& b : g_pgi.pool) {
                         if (!poolFit) { break; }
-                        for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], b.p[k]); hi[k] = std::max(hi[k], b.p[k]); }
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = std::min(lo[k], b.p[k]); hi[k] = std::max(hi[k], b.p[k]);
+                            sLo[k] = std::min(sLo[k], b.p[k]); sHi[k] = std::max(sHi[k], b.p[k]);
+                        }
+                        ++nShell;
                     }
                     // THE ROOM'S SHELL (pgiVolFitCell): the parts' centres (the wall map's own filter: no actors, no clutter under
                     // pgiWallClutter, nothing under 48 u). The pool only reaches them as it grows; the shell is there at once.
@@ -79073,7 +79088,9 @@ namespace ForgeRender {
                             for (int k = 0; k < 3; ++k) {
                                 const float a = bc[k] + fcbvR[56 + k];
                                 lo[k] = std::min(lo[k], a); hi[k] = std::max(hi[k], a);
+                                sLo[k] = std::min(sLo[k], a); sHi[k] = std::max(sHi[k], a);
                             }
+                            ++nShell;
                         };
                         const uint32_t nRigid = g_pgiEmitItems ? std::min<uint32_t>(g_pgiEmitCount, kPgiEmitMax) : 0u;
                         const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
@@ -79101,10 +79118,13 @@ namespace ForgeRender {
                     // A margin: a receiver past the outermost probe still finds it. Two voxels of the room's own fit at most, the
                     // knob capping it: 1024 u fits the chamber (voxel 576) but took a small keep from 80 to 208 u, and light
                     // came through its floor as a level band (user 2026-11-02, ibofortancyliseasternkeepleak).
-                    const float bare = std::max({ (hi[0] - lo[0]) / (float)kPgiVX, (hi[1] - lo[1]) / (float)kPgiVX, (hi[2] - lo[2]) / (float)kPgiVZ });
+                    const bool sizeShell = nShell > 0u && g_pgiVolFitEye < 0.5f;
+                    const float* zLo = sizeShell ? sLo : lo;
+                    const float* zHi = sizeShell ? sHi : hi;
+                    const float bare = std::max({ (zHi[0] - zLo[0]) / (float)kPgiVX, (zHi[1] - zLo[1]) / (float)kPgiVX, (zHi[2] - zLo[2]) / (float)kPgiVZ });
                     const float m = std::min(std::max(0.0f, g_pgiVolMargin), std::max(64.0f, 2.0f * bare));
-                    const float need =std::max({ (hi[0] - lo[0] + 2.0f * m) / (float)kPgiVX, (hi[1] - lo[1] + 2.0f * m) / (float)kPgiVX,
-                                                  (hi[2] - lo[2] + 2.0f * m) / (float)kPgiVZ });
+                    const float need =std::max({ (zHi[0] - zLo[0] + 2.0f * m) / (float)kPgiVX, (zHi[1] - zLo[1] + 2.0f * m) / (float)kPgiVX,
+                                                  (zHi[2] - zLo[2] + 2.0f * m) / (float)kPgiVZ });
                     float fit = std::max(64.0f, std::ceil(need / 16.0f) * 16.0f);
                     // Never shrinks in a space... unless the room now needs HALF the voxel or less (knob pgiVolFitShrink, default 1;
                     // 0 = never). 2026-11-29, ibovivectelvannitapestery + all3's black captures: one load-time fit took a part still
@@ -79131,13 +79151,26 @@ namespace ForgeRender {
                         // Same voxel: an axis whose span pokes out moves only as far as it must. Recentring on every poke
                         // flipped the window z -9 <-> -8 while the pool's height settled (clutterleak 2026-11-23: each flip
                         // rebuilt the wall map, the flow field and the thread cut, ~every 30 frames).
+                        // WHOLE CORNER STEPS (knob pgiVolStepMove, default 1; 0 = the old way): the cut grids its probes every sideStep voxels
+                        // from the window's origin, so a 1-voxel move at step 2 shifted every probe node and the cut kept 0 of 973 (the
+                        // tower, 2026-11-29: the eye climbing the stairs moved the window z 120 -> 121). A forced move goes a whole number
+                        // of steps when the span still fits that way; otherwise as far as it must.
+                        const int stepV = (g_pgiVolStepMove > 0.5f && g_pgi.sideLive) ? std::max(1, g_pgi.sideStep) : 1;
                         auto settle = [&]() {
                             for (int k = 0; k < (pinZ ? 2 : 3); ++k) {
                                 const int n = (k < 2) ? (int)kPgiVX : (int)kPgiVZ;
                                 const int loV = (int)std::floor((lo[k] - m) * iv), hiV = (int)std::floor((hi[k] + m) * iv);
                                 if (loV >= g_pgi.volO[k] && hiV < g_pgi.volO[k] + n) { continue; }
-                                g_pgi.volO[k] = (hiV - loV + 1 <= n) ? std::clamp(g_pgi.volO[k], hiV - n + 1, loV)
-                                                                     : (int)std::floor(0.5f * (lo[k] + hi[k]) * iv) - n / 2;
+                                if (hiV - loV + 1 <= n) {
+                                    const int o0 = g_pgi.volO[k];
+                                    const int o1 = std::clamp(o0, hiV - n + 1, loV);
+                                    const int d = o1 - o0, a = std::abs(d);
+                                    const int dS = (d > 0 ? 1 : -1) * ((a + stepV - 1) / stepV) * stepV;   // away from zero, whole steps
+                                    const int oS = o0 + dS;
+                                    g_pgi.volO[k] = (loV >= oS && hiV < oS + n) ? oS : o1;
+                                } else {
+                                    g_pgi.volO[k] = (int)std::floor(0.5f * (lo[k] + hi[k]) * iv) - n / 2;
+                                }
                             }
                         };
                         if (g_pgi.volInit && fit == g_pgi.volFitVox) {
