@@ -7324,6 +7324,13 @@ namespace {
     float g_pgiThreadView = 0.0f;     // knob pgiThreadView: 1 = draw the regions + thread over the screen (the wall map's view, mode 1)
     float g_pgiThreadTau  = 1.5f;     // knob pgiThreadTau: two regions merge when the smaller's centre stands less than this (cells) above the neck
     float g_pgiThreadRho  = 0.75f;    // knob pgiThreadRho: ...or when the neck is at least this fraction of the smaller centre's distance to the walls
+    // THIN REGIONS ARE WALL (knob pgiThinRegion, u; 0 = off; user 2026-11-29, ibovivectelvannitapestery: "a rare leak on the stairs far
+    // right, blue lights from corridor behind the walls"). Open space where no ball of this radius fits is wall: the void between two
+    // rooms' shells (that tower: a 28-60 u slot between the round room and the corridor, centre 1.4 cells = 28 u; rooms and corridors
+    // there are 5-8 cells) and 1-cell channels through staircased walls. Each conservative wall had a 1-cell hole where it runs
+    // diagonally, room -> slot -> corridor was one walk, and the stairs, poking into the slot, took the corridor's probe at 0.7.
+    // pgiThreadCut, before the watershed.
+    float g_pgiThinRegion = 32.0f;
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
     float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
     float g_pgiWallMinR   = 64.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
@@ -28391,6 +28398,7 @@ namespace {
             { "pgiRecNearest",       &g_pgiRecNearest       },
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
+            { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
@@ -38744,7 +38752,9 @@ void destroyHostWindow(Renderer* R);
         double            msWalk = 0.0, tStart = 0.0, tDone = 0.0;   // hostNowMs at the job's start and end (the warm timeline)
         bool              needCut = false;
         int               eye[3] = { -1000, -1000, -1000 };
-        std::vector<uint8_t>  occ;      // read back from the wall map
+        std::vector<uint8_t>  occRaw;   // read back from the wall map
+        std::vector<uint8_t>  occ;      // occRaw + the thin regions (pgiThinRegion), per cut
+        float    thinU = 0.0f; uint32_t nThinCells = 0;
         std::vector<uint32_t> word;     // region | flags (no walk bits), kept between eye-only runs
         std::vector<uint32_t> out;      // what the view gets
         std::vector<uint8_t>  outside;  // 1 = open but outside the building (a region touching the window's boundary)
@@ -38881,6 +38891,7 @@ void destroyHostWindow(Renderer* R);
         auto idx = [&](int x, int y, int z) { return (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z); };
         auto quit = [&]() { return J.abort.load(std::memory_order_relaxed); };   // a newer wall build (the warm hold)
         const auto tCut0 = std::chrono::steady_clock::now();
+        J.occ = J.occRaw;   // the thin regions of an earlier cut (another knob value) do not carry over
         // 1. squared EDT, one axis at a time. PARALLEL (step 4): every line of a pass is independent; a work item is a slab of
         // lines with its own buffers, so the result is the serial one exactly.
         std::vector<float> d2(N);
@@ -38905,27 +38916,53 @@ void destroyHostWindow(Renderer* R);
                 B.dd[q] = dq * dq + f[v[k]];
             }
         };
-        pgiThrParallel(NZ, [&](int z) {
-            EdtBuf B; B.f.resize(NX);
-            for (int y = 0; y < NY; ++y) {
-                for (int x = 0; x < NX; ++x) { B.f[x] = d2[idx(x, y, z)]; }
-                edtLine(B, NX); for (int x = 0; x < NX; ++x) { d2[idx(x, y, z)] = std::min(B.dd[x], kInf); }
+        auto edtSq = [&](std::vector<float>& a) {   // a: 0 at the sources, kInf elsewhere -> squared distance to the nearest source
+            pgiThrParallel(NZ, [&](int z) {
+                EdtBuf B; B.f.resize(NX);
+                for (int y = 0; y < NY; ++y) {
+                    for (int x = 0; x < NX; ++x) { B.f[x] = a[idx(x, y, z)]; }
+                    edtLine(B, NX); for (int x = 0; x < NX; ++x) { a[idx(x, y, z)] = std::min(B.dd[x], kInf); }
+                }
+            });
+            pgiThrParallel(NZ, [&](int z) {
+                EdtBuf B; B.f.resize(NY);
+                for (int x = 0; x < NX; ++x) {
+                    for (int y = 0; y < NY; ++y) { B.f[y] = a[idx(x, y, z)]; }
+                    edtLine(B, NY); for (int y = 0; y < NY; ++y) { a[idx(x, y, z)] = std::min(B.dd[y], kInf); }
+                }
+            });
+            pgiThrParallel(NY, [&](int y) {
+                EdtBuf B; B.f.resize(NZ);
+                for (int x = 0; x < NX; ++x) {
+                    for (int z = 0; z < NZ; ++z) { B.f[z] = a[idx(x, y, z)]; }
+                    edtLine(B, NZ); for (int z = 0; z < NZ; ++z) { a[idx(x, y, z)] = std::min(B.dd[z], kInf); }
+                }
+            });
+        };
+        edtSq(d2);
+        // THIN SPACE IS WALL (knob pgiThinRegion, u; 0 = off): an opening of the open space. CENTRES = open cells at least r from
+        // every wall (r = pgiThinRegion in cells); an open cell farther than max(r, 1.75) from every centre (1.75 > sqrt 3 keeps a
+        // room's 3D corner cells) has no room for a ball of radius r round it: no one stands there. It goes solid before the
+        // watershed, the probe seeds and the floods. That tower (cell 20 u, r 1.6): the slot between the round room's shell and the
+        // corridor's (centre 1.4 cells), and the 1-cell channel winding through the column's staircased wall, which the watershed
+        // had labelled corridor and which joined it only diagonally; both carried the corridor's probes onto the room's surfaces.
+        J.nThinCells = 0;
+        if (J.thinU > 0.0f && J.cutVox > 0.0f) {
+            const float r = J.thinU / (J.cutVox / (float)PGI_WALL_RATIO);
+            const float rk = std::max(r, 1.75f);
+            if (r > 1.0f) {   // every open cell is at least 1 from a wall: r <= 1 makes every cell a centre
+                std::vector<float> c2(N);
+                for (size_t i = 0; i < N; ++i) { c2[i] = (!J.occ[i] && d2[i] >= r * r) ? 0.0f : kInf; }
+                edtSq(c2);
+                for (size_t i = 0; i < N; ++i) {
+                    if (!J.occ[i] && c2[i] > rk * rk) { J.occ[i] = 1; ++J.nThinCells; }
+                }
+                if (J.nThinCells > 0u) {
+                    for (size_t i = 0; i < N; ++i) { d2[i] = J.occ[i] ? 0.0f : kInf; }
+                    edtSq(d2);
+                }
             }
-        });
-        pgiThrParallel(NZ, [&](int z) {
-            EdtBuf B; B.f.resize(NY);
-            for (int x = 0; x < NX; ++x) {
-                for (int y = 0; y < NY; ++y) { B.f[y] = d2[idx(x, y, z)]; }
-                edtLine(B, NY); for (int y = 0; y < NY; ++y) { d2[idx(x, y, z)] = std::min(B.dd[y], kInf); }
-            }
-        });
-        pgiThrParallel(NY, [&](int y) {
-            EdtBuf B; B.f.resize(NZ);
-            for (int x = 0; x < NX; ++x) {
-                for (int z = 0; z < NZ; ++z) { B.f[z] = d2[idx(x, y, z)]; }
-                edtLine(B, NZ); for (int z = 0; z < NZ; ++z) { d2[idx(x, y, z)] = std::min(B.dd[z], kInf); }
-            }
-        });
+        }
         if (quit()) { return; }
         std::vector<float> D(N);
         J.nOpen = 0;
@@ -39352,9 +39389,14 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint32_t> back(J.nRegions);
         for (auto& kv : rid) { back[kv.second] = kv.first; }
         J.summary.clear();
+        if (J.thinU > 0.0f) {
+            std::snprintf(line, sizeof(line), "\n>> [thread]   thin space made wall (pgiThinRegion %.0f u = %.2f cells): %u cells", (double)J.thinU,
+                          (double)(J.thinU / std::max(J.cutVox / (float)PGI_WALL_RATIO, 1.0f)), J.nThinCells);
+            J.summary += line;
+        }
         for (uint32_t k = 0, shownR = 0; k < J.nRegions && shownR < 16u; ++k) {
             const uint32_t r = order[k];
-            if (outR[r]) { continue; }
+            if (outR[r] || cnt[r] == 0u) { continue; }
             ++shownR;
             std::snprintf(line, sizeof(line), "\n>> [thread]   region %u: %u cells, centre D %.1f cells, mean (%.0f, %.0f, %.0f)", r, cnt[r],
                           (double)peak[back[r]], cx[r] / std::max(1u, cnt[r]), cy[r] / std::max(1u, cnt[r]), cz[r] / std::max(1u, cnt[r]));
@@ -39586,10 +39628,11 @@ void destroyHostWindow(Renderer* R);
                 ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_thr.cutVox, 1.0f) - (float)g_thr.cutO[k]) * (float)PGI_WALL_RATIO);
             }
         }
-        static float s_tau = -1.0f, s_rho = -1.0f;
+        static float s_tau = -1.0f, s_rho = -1.0f, s_thin = -1.0f;
         const int mode = (g_pgiThreadView > 1.5f) ? 2 : 1;
         static bool s_side = false;   // side switched on: publish a cut even if one stands
-        const bool newMap = g_pgi.threadBuild != g_pgi.wallBuilds || s_tau != g_pgiThreadTau || s_rho != g_pgiThreadRho || (side && !s_side);
+        const bool newMap = g_pgi.threadBuild != g_pgi.wallBuilds || s_tau != g_pgiThreadTau || s_rho != g_pgiThreadRho
+                         || s_thin != g_pgiThinRegion || (side && !s_side);
         s_side = side;
         const bool newEye = view && (ec[0] != g_thr.eye[0] || ec[1] != g_thr.eye[1] || ec[2] != g_thr.eye[2] || mode != g_thr.mode);
         g_thr.mode = mode;
@@ -39601,8 +39644,8 @@ void destroyHostWindow(Renderer* R);
             // the build's frame was submitted, then for the queue, once per build.
             if (g_renderFrame < g_pgi.wallFrame + 2u) { return; }
             waitQueueIdle(g_live.pQueue);
-            g_thr.occ.resize((size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z);
-            if (!giReadLayersMem(g_pgi.wall, g_pgi.wallInSR, PGI_WALL_X, PGI_WALL_X, 1u, 0u, PGI_WALL_Z, g_thr.occ.data())) {
+            g_thr.occRaw.resize((size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z);
+            if (!giReadLayersMem(g_pgi.wall, g_pgi.wallInSR, PGI_WALL_X, PGI_WALL_X, 1u, 0u, PGI_WALL_Z, g_thr.occRaw.data())) {
                 LOG::logline("!! [thread] wall map readback failed");
                 return;
             }
@@ -39611,7 +39654,8 @@ void destroyHostWindow(Renderer* R);
             g_thr.cutVox = g_pgi.wallVox;
         }
         if (newMap || g_thr.word.empty()) { g_thr.needCut = true; }
-        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho;
+        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho; s_thin = g_pgiThinRegion;
+        g_thr.thinU = std::max(0.0f, g_pgiThinRegion);   // read by the worker; set here, before it starts
         g_thr.eye[0] = ec[0]; g_thr.eye[1] = ec[1]; g_thr.eye[2] = ec[2];
         const float tau = std::max(0.0f, g_pgiThreadTau), rho = std::clamp(g_pgiThreadRho, 0.05f, 1.0f);
         const bool cut = g_thr.needCut;
