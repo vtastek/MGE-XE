@@ -7011,7 +7011,8 @@ namespace {
     uint32_t  g_pgiCapN    = 0;      // lanes picked this frame (pgiScheduleMore; lane 0 counts)
     uint32_t  g_pgiCapRecN = 0;      // ...and recorded (the frame slot carries it to the GPU timer's drain)
     double    g_pgiCapFaceMs = 0.0;  // a pool face's GPU ms, smoothed (pgiCapBudgetMs's estimate)
-    float     g_pgiCapFaces = 8.0f;     // knob pgiCapFaces: faces a frame indoors, pool faces after the first (1 = the one-face path); default 8 = play_warm.bat since 2026-11-26
+    float     g_pgiCapFaces = 24.0f;    // knob pgiCapFaces: faces a frame indoors, pool faces after the first (1 = the one-face path); default 8 = play_warm.bat since 2026-11-26;
+                                        // 24 since 2026-11-29 with pgiCapCull (user: the gallery "still very slow"): all done 20.9 -> 7.7 s, gpu pgi unchanged (8 = old)
     float     g_pgiCapBudgetMs = 0.0f;  // knob pgiCapBudgetMs: and no more than this capture GPU a frame, by the estimate (0 = no cap)
     struct CapScope {
         CapFace saved;
@@ -7333,6 +7334,7 @@ namespace {
     // pgiThreadCut, before the watershed.
     float g_pgiThinRegion = 32.0f;
     float g_pgiVolFitEye   = 0.0f;    // knob pgiVolFitEye: 1 = the eye sizes the indoor voxel too (old); 0 = the shell sizes it, the eye only places the window
+    float g_pgiCapCull     = 1.0f;    // knob pgiCapCull: 1 = an indoor capture face draws only the parts whose sphere reaches its 90-degree view (pgiRecordEmitters); 0 = all, old
     float g_pgiVolStepMove = 1.0f;    // knob pgiVolStepMove: 1 = a forced window move goes whole corner steps (keeps the cut's probe nodes); 0 = old
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
     float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
@@ -28404,6 +28406,7 @@ namespace {
             { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
             { "pgiVolStepMove",      &g_pgiVolStepMove      },
+            { "pgiCapCull",          &g_pgiCapCull          },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
             { "pgiNudgeClear",       &g_pgiNudgeClear       },
             { "pgiClearKeep",        &g_pgiClearKeep        },
@@ -80475,7 +80478,7 @@ namespace ForgeRender {
     // was filled earlier in this command list). Arena + own-VB rigid parts; dynamic-morph parts
     // (ring VBs) are skipped.
     void pgiRecordEmitters() {
-        static uint32_t s_drawn = 0, s_drawnMM = 0, s_skip = 0, s_calls = 0, s_actors = 0;
+        static uint32_t s_drawn = 0, s_drawnMM = 0, s_skip = 0, s_calls = 0, s_actors = 0, s_culled = 0;
         if (!g_live.pPerBatchSetPgiEmit[0] || !g_live.pPerBatchSetPgiEmitMM[0]) { return; }
         cmdBeginDebugMarker(g_live.pCmd, 1.0f, 0.6f, 0.2f, "PGI near emitters");
         uint32_t drawn = 0, drawnMM = 0, skip = 0, actors = 0;
@@ -80487,6 +80490,30 @@ namespace ForgeRender {
         const bool noActors = true;
         const uint32_t vStride = (uint32_t)sizeof(IPC::GeomVertexWire);
         const uint32_t iStride = (uint32_t)(kStaticInstU32 * sizeof(uint32_t));
+        // THE FACE'S OWN VIEW (knob pgiCapCull, default 1; 0 = every part into every face, the old way). User 2026-11-29, the Narsis
+        // gallery: "still very slow. this place is a problem". Indoors this list is the WHOLE CELL (~1650 parts there) and every
+        // capture face drew all of it, 8 faces a frame: ~13K draws, gpu pgi ~7 ms, 20 ms frames, and the capture rate is what
+        // convergence waits on. A part whose bounding sphere lies wholly outside the face's 90-degree pyramid (capFaceViewProj:
+        // projection scale 1) cannot reach the face; the item worlds are relative to this frame's eye (g_eyeAbsShadow).
+        const bool faceCull = g_pgiCapCull > 0.5f && g_capFace.active;
+        float cFwd[3] = {}, cUp[3] = {}, cRight[3] = {}, cOrg[3] = {};
+        if (faceCull) {
+            probeFaceBasis(g_capFace.face, cFwd, cUp, cRight);
+            for (int a = 0; a < 3; ++a) { cOrg[a] = g_eyeAbsShadow[a] - g_capFace.pos[a]; }
+        }
+        uint32_t culled = 0;
+        auto outsideFace = [&](uint32_t slot, const float* w) {
+            if (!faceCull) { return false; }
+            float c[3], r;
+            pgiActSphereWorld(w, g_meshes[slot], c, r);
+            r += 8.0f;   // a margin for the sphere's float error and the face's edge texels
+            const float q[3] = { c[0] + cOrg[0], c[1] + cOrg[1], c[2] + cOrg[2] };
+            const float d = q[0] * cFwd[0] + q[1] * cFwd[1] + q[2] * cFwd[2];
+            const float u = q[0] * cRight[0] + q[1] * cRight[1] + q[2] * cRight[2];
+            const float v = q[0] * cUp[0] + q[1] * cUp[1] + q[2] * cUp[2];
+            const float rs = r * 1.41421356f;   // the side planes d = |u|, d = |v| have normals (1, -+1) / sqrt 2
+            return d < -r || d - std::fabs(u) < -rs || d - std::fabs(v) < -rs;
+        };
 
         // --- rigid (DrawItemWire[]) ---
         if (g_pgiEmitItems && g_pgiEmitCount && g_live.pFPOpaquePipelineNone) {
@@ -80495,6 +80522,7 @@ namespace ForgeRender {
             cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            uint32_t boundWin = 0xFFFFFFFFu;
             for (uint32_t k = 0; k < n; ++k) {
                 const IPC::DrawItemWire& it = g_pgiEmitItems[k];
                 const uint32_t slot = it.slot;
@@ -80502,13 +80530,18 @@ namespace ForgeRender {
                 if (it.casterFlags & IPC::kDrawActorPart) { ++actors; if (noActors) { ++skip; continue; } }
                 HostMesh& m = g_meshes[slot];
                 if (m.skinned || m.multimap) { ++skip; continue; }
+                if (outsideFace(slot, it.world)) { ++culled; continue; }
                 if (!m.inArena && (!m.vb || !m.ib || m.dynamic)) { ++skip; continue; }
                 Buffer* meshVb = m.inArena ? g_live.pArenaVB : m.vb;
                 Buffer* meshIb = m.inArena ? g_live.pArenaIB : m.ib;
                 if (!meshVb || !meshIb) { ++skip; continue; }
                 // Window w = idx / kBatchSize holds this draw's world; the instance VB is one run.
-                const uint32_t idx = drawn, win = idx / kBatchSize, loc = idx % kBatchSize;
-                if (loc == 0u) { cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetPgiEmit[win]); }
+                // idx = the LIST position, not the draw count: every capture lane of the frame writes these buffers and the GPU
+                // reads them after all lanes recorded, so a slot must hold the same item in every lane. With the face cull a
+                // draw-count index gave each lane's slots different items and every lane drew the last lane's set (the gallery
+                // went 2.5-4x dark).
+                const uint32_t idx = k, win = idx / kBatchSize, loc = idx % kBatchSize;
+                if (win != boundWin) { cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetPgiEmit[win]); boundWin = win; }
                 uint8_t* wdst = (uint8_t*)fbwRange(g_live.pPgiEmitWorldsBuf[win], (uint64_t)loc * 64, 64);
                 std::memcpy(wdst + (size_t)loc * 64, it.world, 64);
                 uint32_t* inst = (uint32_t*)fbwRange(g_live.pPgiEmitInstanceBuf, (uint64_t)idx * kStaticInstU32 * 4, kStaticInstU32 * 4);
@@ -80540,6 +80573,7 @@ namespace ForgeRender {
             cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            uint32_t boundWin = 0xFFFFFFFFu;
             for (uint32_t k = 0; k < n; ++k) {
                 const IPC::MultiMapDrawWire& it = g_pgiEmitMMItems[k];
                 const uint32_t slot = it.slot;
@@ -80547,8 +80581,9 @@ namespace ForgeRender {
                 if (it.drawFlags & IPC::kMMDrawFlagActorPart) { ++actors; if (noActors) { ++skip; continue; } }
                 HostMesh& mm = g_meshes[slot];
                 if (!mm.multimap || !mm.vb || !mm.ib) { ++skip; continue; }
-                const uint32_t idx = drawnMM, win = idx / kBatchSize, loc = idx % kBatchSize;
-                if (loc == 0u) { cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetPgiEmitMM[win]); }
+                if (outsideFace(slot, it.world)) { ++culled; continue; }
+                const uint32_t idx = k, win = idx / kBatchSize, loc = idx % kBatchSize;   // the list position (the rigid loop's note)
+                if (win != boundWin) { cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetPgiEmitMM[win]); boundWin = win; }
                 uint8_t* mdst = (uint8_t*)fbwRange(g_live.pPgiEmitMMWorldsBuf[win], (uint64_t)loc * 64, 64);
                 std::memcpy(mdst + (size_t)loc * 64, it.world, 64);
                 uint32_t* minst = (uint32_t*)fbwRange(g_live.pPgiEmitInstanceBufMM, (uint64_t)idx * kMMInstU32 * 4, kMMInstU32 * 4);
@@ -80576,14 +80611,15 @@ namespace ForgeRender {
         }
         cmdEndDebugMarker(g_live.pCmd);
 
-        s_drawn += drawn; s_drawnMM += drawnMM; s_skip += skip; s_actors += actors;
+        s_drawn += drawn; s_drawnMM += drawnMM; s_skip += skip; s_actors += actors; s_culled += culled;
         if (++s_calls >= 300) {
             LOG::logline(">> [pgi-emis] captures drew the near list (%s): %.1f rigid + %.1f multi-map per capture "
-                         "(%.1f skipped, %.1f actor parts %s) over %u captures; list now %u + %u",
+                         "(%.1f skipped, %.1f actor parts %s, %.1f outside the face: pgiCapCull) over %u captures; list now %u + %u",
                          g_dlExterior ? "emitters" : "INTERIOR whole cell",
                          (double)s_drawn / s_calls, (double)s_drawnMM / s_calls, (double)s_skip / s_calls,
-                         (double)s_actors / s_calls, noActors ? "left out" : "drawn", s_calls, g_pgiEmitCount, g_pgiEmitMMCount);
-            s_drawn = s_drawnMM = s_skip = s_calls = s_actors = 0;
+                         (double)s_actors / s_calls, noActors ? "left out" : "drawn", (double)s_culled / s_calls, s_calls,
+                         g_pgiEmitCount, g_pgiEmitMMCount);
+            s_drawn = s_drawnMM = s_skip = s_calls = s_actors = s_culled = 0;
         }
     }
 
