@@ -29323,6 +29323,7 @@ namespace {
                                         : (double)(it.ustep ? it.ustep : 1u));
             }
             ImGui::TextDisabled("right-click to reset to default");
+            if (it.key) { ImGui::TextDisabled("key (for mgeHostPresets.ini): %s", it.key); }
             ImGui::EndTooltip();
         }
         if (ImGui::BeginPopupContextItem("##rst")) {
@@ -29522,6 +29523,210 @@ namespace {
         }
     }
 
+    // ═══ PRESETS: A LIVE A/B THAT SITS ON TOP OF THE PANEL, NOT IN IT ══════════════════════════
+    // User 2026-11-29: "I still need to switch from 18 to 31 in game to see the change, it is hard
+    // between launches. maybe an easy preset system, without losing my panel settings vs defaults vs
+    // presets." Two launches are two warm-ups and two memories of a look; an A/B is a keypress.
+    //
+    // mgeHostPresets.ini beside the exe: `[name]` sections of `key=value` lines (a line may also be a
+    // whole comma list, so a play_*.bat's MGE_HOST_KNOBS pastes in as is). Keys are the panel's save
+    // keys or MGE_HOST_KNOBS names. Numpad 3 cycles  none -> preset 1 -> ... -> none; the panel's
+    // toolbar has a button per preset.
+    //
+    // THE LAYERING IS WHAT KEEPS THE USER'S TUNING SAFE: build default -> mgeHostPanel.ini -> env arm
+    // -> preset. Applying a preset remembers each knob's value underneath it (`base`); leaving it
+    // (none, or the next preset) puts `base` back. A knob the user moved by hand while the preset held
+    // it is THEIRS, and is left where they put it. SAVE writes the layer underneath, never the
+    // preset's values, so mgeHostPanel.ini cannot quietly become "whatever preset was on".
+    const char* kPresetFile = "mgeHostPresets.ini";
+    struct KnobRef { void* p = nullptr; char kind = 0; uint32_t umin = 0, umax = 0xffffffffu; };
+    static bool knobResolve(const char* key, KnobRef& out) {
+        for (const PanelTab& tab : g_panelTabs) {
+            for (const PanelItem& it : tab.items) {
+                if (!it.data || !((it.key && std::strcmp(it.key, key) == 0)
+                                  || (it.altKey && std::strcmp(it.altKey, key) == 0))) { continue; }
+                out.p = it.data;
+                switch (it.type) {
+                case WIDGET_TYPE_CHECKBOX:     out.kind = 'B'; return true;
+                case WIDGET_TYPE_SLIDER_FLOAT:
+                case WIDGET_TYPE_TEXTBOX:      out.kind = 'F'; return true;
+                case WIDGET_TYPE_SLIDER_UINT:  out.kind = 'U'; out.umin = it.umin; out.umax = it.umax; return true;
+                case WIDGET_TYPE_DROPDOWN:     out.kind = 'U'; out.umax = it.count ? it.count - 1u : 0u; return true;
+                default:                       return false;
+                }
+            }
+        }
+        // Not on the panel (an env-only knob): the registry.
+        if (const Knobs::Entry* e = Knobs::find(key)) {
+            out.p = e->p;
+            switch (e->kind) {
+            case Knobs::KindF: out.kind = 'F'; return true;
+            case Knobs::KindB: out.kind = 'B'; return true;
+            case Knobs::KindU: out.kind = 'U'; out.umax = e->umax; return true;
+            default:           return false;   // string knobs are startup-only (backends)
+            }
+        }
+        return false;
+    }
+    static double knobGet(const KnobRef& k) {
+        switch (k.kind) {
+        case 'F': return (double)*(float*)k.p;
+        case 'B': return *(bool*)k.p ? 1.0 : 0.0;
+        default:  return (double)*(uint32_t*)k.p;
+        }
+    }
+    static void knobSet(const KnobRef& k, double v) {
+        knobRecordOrig(k.p, knobGet(k));   // first write wins: "reset to default" stays the build's
+        switch (k.kind) {
+        case 'F': *(float*)k.p = (float)v; break;
+        case 'B': *(bool*)k.p  = (v != 0.0); break;
+        default: {
+            const double c = v < (double)k.umin ? (double)k.umin : (v > (double)k.umax ? (double)k.umax : v);
+            *(uint32_t*)k.p = (uint32_t)std::llround(c);
+            break;
+        }
+        }
+    }
+
+    struct Preset { std::string name; std::vector<std::pair<std::string, std::string>> kv; };
+    struct PresetHeld { KnobRef k; double base; double set; };
+    std::vector<Preset>     g_presets;
+    std::vector<PresetHeld> g_presetHeld;     // what the ACTIVE preset moved, and what was under it
+    int                     g_presetActive = -1;
+    double                  g_presetOsdUntilMs = 0.0;
+    std::string             g_presetOsd;
+    std::string             g_panelStatus;     // the toolbar's status line (Save, Reload, presets)
+
+    static void presetWriteStarter() {
+        FILE* f = std::fopen(kPresetFile, "w");
+        if (!f) { return; }
+        std::fprintf(f,
+            "# MGE host presets. Numpad 3 cycles  none -> each preset in order -> none; the Dev panel's\n"
+            "# toolbar has a button per preset. Edit freely, then press \"Reload presets\" on the panel.\n"
+            "#\n"
+            "# [name] starts a preset; lines under it are key=value, the panel's save keys (hover a knob\n"
+            "# to see its key) or MGE_HOST_KNOBS names. A comma list on one line works too, so a\n"
+            "# play_*.bat's MGE_HOST_KNOBS pastes in as is.\n"
+            "#\n"
+            "# A preset only sits ON TOP: leaving it (none, or the next one) puts back what was under it,\n"
+            "# and the panel's Save writes what is under it, never the preset's values. A knob you move\n"
+            "# by hand while a preset holds it stays where you put it.\n"
+            "\n[soft18]\npgiSelSoft=18\n\n[soft31]\npgiSelSoft=31\n");
+        std::fclose(f);
+    }
+
+    static void presetLoadFile(std::string& report) {
+        FILE* f = std::fopen(kPresetFile, "r");
+        if (!f) { presetWriteStarter(); f = std::fopen(kPresetFile, "r"); }
+        g_presets.clear();
+        if (!f) { report = "no " + std::string(kPresetFile); return; }
+        char line[2048];
+        while (std::fgets(line, sizeof(line), f)) {
+            std::string s(line);
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) { s.pop_back(); }
+            size_t b = s.find_first_not_of(" \t");
+            if (b == std::string::npos) { continue; }
+            s = s.substr(b);
+            if (s[0] == '#' || s[0] == ';') { continue; }
+            if (s[0] == '[') {
+                const size_t e = s.find(']');
+                g_presets.push_back({ s.substr(1, e == std::string::npos ? std::string::npos : e - 1), {} });
+                continue;
+            }
+            if (g_presets.empty()) { continue; }   // a line before any [name] belongs to nothing
+            size_t pos = 0;
+            while (pos <= s.size()) {
+                const size_t comma = s.find(',', pos);
+                std::string item = s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                pos = (comma == std::string::npos) ? s.size() + 1 : comma + 1;
+                const size_t eq = item.find('=');
+                if (eq == std::string::npos || eq == 0) { continue; }
+                std::string k = item.substr(0, eq), v = item.substr(eq + 1);
+                while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) { k.pop_back(); }
+                while (!k.empty() && (k[0] == ' ' || k[0] == '\t')) { k.erase(0, 1); }
+                while (!v.empty() && (v[0] == ' ' || v[0] == '\t')) { v.erase(0, 1); }
+                if (!k.empty()) { g_presets.back().kv.emplace_back(k, v); }
+            }
+        }
+        std::fclose(f);
+        if (g_presetActive >= (int)g_presets.size()) { g_presetActive = -1; }
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "%s: %u preset%s", kPresetFile, (unsigned)g_presets.size(),
+                      g_presets.size() == 1 ? "" : "s");
+        report = buf;
+        LOG::logline(">> [preset] %s", buf);
+    }
+
+    // Step off the active preset: every knob it still holds at its value goes back to what was under it.
+    static void presetRelease() {
+        for (const PresetHeld& h : g_presetHeld) {
+            if (knobGet(h.k) == h.set) { knobSet(h.k, h.base); }
+        }
+        g_presetHeld.clear();
+        g_presetActive = -1;
+    }
+    // Forget the active preset WITHOUT restoring (after Reset ALL / Reload saved, which rewrote the
+    // layer underneath: putting the old base back would undo what was just asked for).
+    static void presetForget() { g_presetHeld.clear(); g_presetActive = -1; }
+
+    static void presetActivate(int idx, std::string& report) {
+        presetRelease();
+        if (idx < 0 || idx >= (int)g_presets.size()) {
+            report = "preset: none";
+            LOG::logline(">> [preset] none (the panel's values)");
+            g_presetOsd = "preset: none"; g_presetOsdUntilMs = hostNowMs() + 2500.0;
+            return;
+        }
+        const Preset& P = g_presets[(size_t)idx];
+        uint32_t applied = 0, unknown = 0;
+        std::string firstUnknown;
+        for (const auto& kv : P.kv) {
+            KnobRef k;
+            if (!knobResolve(kv.first.c_str(), k)) {
+                ++unknown;
+                if (firstUnknown.empty()) { firstUnknown = kv.first; }
+                continue;
+            }
+            const double base = knobGet(k);
+            knobSet(k, std::atof(kv.second.c_str()));
+            // The same knob twice in one preset: keep the FIRST base (the value under the preset).
+            bool dup = false;
+            for (PresetHeld& h : g_presetHeld) { if (h.k.p == k.p) { h.set = knobGet(k); dup = true; } }
+            if (!dup) { g_presetHeld.push_back({ k, base, knobGet(k) }); }
+            ++applied;
+        }
+        g_presetActive = idx;
+        char buf[220];
+        if (unknown) {
+            std::snprintf(buf, sizeof(buf), "preset %s: %u knob%s, %u UNKNOWN (first: %s)", P.name.c_str(),
+                          applied, applied == 1 ? "" : "s", unknown, firstUnknown.c_str());
+            LOG::logline("!! [preset] %s", buf);
+        } else {
+            std::snprintf(buf, sizeof(buf), "preset %s: %u knob%s", P.name.c_str(), applied, applied == 1 ? "" : "s");
+            LOG::logline(">> [preset] %s", buf);
+        }
+        report = buf;
+        g_presetOsd = "preset: " + P.name;
+        if (unknown) { g_presetOsd += "  (unknown keys, see the panel)"; }
+        g_presetOsdUntilMs = hostNowMs() + 2500.0;
+    }
+
+    // Numpad 3, only while Morrowind has focus (the same guard as the GI capture key).
+    static void presetHotkeyStep() {
+        static bool s_down = false;
+        const bool down = (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) != 0;
+        if (down && !s_down) {
+            char title[64] = {};
+            HWND fg = GetForegroundWindow();
+            if (fg) { GetWindowTextA(fg, title, sizeof(title)); }
+            if (fg && (fg == g_mwHwnd || std::strcmp(title, "Morrowind") == 0)) {
+                const int next = (g_presetActive + 1 >= (int)g_presets.size()) ? -1 : g_presetActive + 1;
+                presetActivate(next, g_panelStatus);
+            }
+        }
+        s_down = down;
+    }
+
     // ⚠ ONE-TIME AUDIT, AND IT IS WHAT MAKES THE DERIVED KEYS TRUSTWORTHY. Two DIFFERENT knobs
     // sharing a save key is silent data loss with a delay: the file holds one line, the load writes
     // it into whichever control matched first, and the other reverts every session. The same key on
@@ -29554,6 +29759,8 @@ namespace {
     static bool panelSaveSettings(std::string& report) {
         FILE* f = std::fopen(kPanelSettingsFile, "w");
         if (!f) { report = "could not open " + std::string(kPanelSettingsFile) + " for writing"; return false; }
+        // A preset's values are not the user's settings: write the layer UNDER it, then put it back.
+        for (const PresetHeld& h : g_presetHeld) { if (knobGet(h.k) == h.set) { knobSet(h.k, h.base); } }
         std::fprintf(f,
             "# MGE Dev panel settings. Written by the SAVE button; loaded at host startup.\n"
             "# Only knobs that DIFFER from the build's default are here \xe2\x80\x94 anything you have not\n"
@@ -29577,9 +29784,10 @@ namespace {
             }
         }
         std::fclose(f);
+        for (const PresetHeld& h : g_presetHeld) { if (knobGet(h.k) == h.base) { knobSet(h.k, h.set); } }
         char buf[160];
-        std::snprintf(buf, sizeof(buf), "saved %u changed knob%s to %s", n, n == 1 ? "" : "s",
-                      kPanelSettingsFile);
+        std::snprintf(buf, sizeof(buf), "saved %u changed knob%s to %s%s", n, n == 1 ? "" : "s",
+                      kPanelSettingsFile, g_presetActive >= 0 ? " (without the preset)" : "");
         report = buf;
         LOG::logline(">> [panel] %s", buf);
         return true;
@@ -29660,7 +29868,7 @@ namespace {
     // Which tab is showing, for "Reset this tab". Written inside the tab loop below and read by the
     // toolbar, which draws first — so it is one frame behind, which no click can notice.
     int         g_panelCurTab = -1;
-    std::string g_panelStatus;
+    // g_panelStatus: declared with the presets above (the hotkey reports into it).
 
     // THE PANEL, DRAWN WHOLE. Registered as ONE WIDGET_TYPE_CUSTOM, so this runs inside the
     // component's own ImGui window (processCustomWidget) and may emit raw ImGui.
@@ -29746,7 +29954,7 @@ namespace {
                                   modified, modified == 1 ? "" : "s", kPanelSettingsFile);
             }
             ImGui::SameLine();
-            if (ImGui::Button("Reload saved")) { panelLoadSettings(g_panelStatus); }
+            if (ImGui::Button("Reload saved")) { presetForget(); panelLoadSettings(g_panelStatus); }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Re-apply %s over the live values.", kPanelSettingsFile);
             }
@@ -29773,6 +29981,7 @@ namespace {
                                     kPanelSettingsFile);
                 if (ImGui::Button("Reset everything")) {
                     uint32_t n = 0;
+                    presetForget();
                     for (PanelTab& tab : g_panelTabs) { n += panelResetTab(tab); }
                     char b[96];
                     std::snprintf(b, sizeof(b), "reset %u knob%s to defaults", n, n == 1 ? "" : "s");
@@ -29788,6 +29997,31 @@ namespace {
                 ImGui::TextColored(ImVec4(1.00f, 0.80f, 0.35f, 1.00f), "%u changed", modified);
             } else {
                 ImGui::TextDisabled("all at defaults");
+            }
+            // PRESETS: one button per [name] in mgeHostPresets.ini; the lit one is on. Numpad 3 cycles.
+            ImGui::TextUnformatted("Preset (numpad 3):");
+            for (int i = -1; i < (int)g_presets.size(); ++i) {
+                ImGui::SameLine();
+                const bool on = (i == g_presetActive);
+                if (on) { ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.50f, 0.10f, 1.00f)); }
+                ImGui::PushID(i + 1000);
+                if (ImGui::Button(i < 0 ? "none" : g_presets[(size_t)i].name.c_str())) {
+                    presetActivate(i, g_panelStatus);
+                }
+                if (ImGui::IsItemHovered()) {
+                    std::string tip;
+                    if (i < 0) { tip = "Your panel values, no preset on top."; }
+                    else { for (const auto& kv : g_presets[(size_t)i].kv) { tip += kv.first + " = " + kv.second + "\n"; } }
+                    ImGui::SetTooltip("%s", tip.c_str());
+                }
+                ImGui::PopID();
+                if (on) { ImGui::PopStyleColor(); }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reload presets")) { presetLoadFile(g_panelStatus); }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Re-read %s beside the exe. The active preset stays on until you switch.",
+                                  kPresetFile);
             }
             if (!g_panelStatus.empty()) {
                 ImGui::PushTextWrapPos(g_panelWrapX);
@@ -32570,6 +32804,7 @@ namespace {
         if (!g_uiInited) {
             return;
         }
+        presetHotkeyStep();
 
         // Attach the buffer-viewer once the AO targets exist (they're built lazily on first
         // renderScene, after initDevUI). The widget clones a pointer to this persistent array.
@@ -32742,6 +32977,18 @@ namespace {
         cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.outWidth, (float)g_live.outHeight, 0.0f, 1.0f);
         cmdSetScissor(g_live.pCmd, 0, 0, g_live.outWidth, g_live.outHeight);
         cmdDrawUserInterface(g_live.pCmd);
+        // The preset switch, said on screen for 2.5 s (the panel is usually hidden while judging).
+        if (!g_presetOsd.empty() && now < g_presetOsdUntilMs) {
+            FontDrawDesc fd = {};
+            fd.pText     = g_presetOsd.c_str();
+            fd.mFontID   = g_uiFontId;
+            fd.mFontSize = 28.0f * g_panelScale;
+            const float2 at(0.42f * (float)g_live.outWidth, 40.0f * g_panelScale);
+            fd.mFontColor = 0xff000000u;   // shadow (A8B8G8R8)
+            cmdDrawTextWithFont(g_live.pCmd, float2(at.x + 2.0f, at.y + 2.0f), &fd);
+            fd.mFontColor = 0xff40ccffu;   // amber
+            cmdDrawTextWithFont(g_live.pCmd, at, &fd);
+        }
         cmdBindRenderTargets(g_live.pCmd, nullptr);
     }
 
@@ -37515,6 +37762,7 @@ void destroyHostWindow(Renderer* R);
             LOG::logline(">> [panel] %u knob%s off the build default for this run%s",
                          modified, modified == 1 ? " is" : "s are",
                          modified ? "" : "  (a clean baseline)");
+            presetLoadFile(report);   // none active at startup: the run starts as the panel + env say
         }
 
         // The ReShade/overlay surface, if asked for. AFTER everything above, because it needs the
