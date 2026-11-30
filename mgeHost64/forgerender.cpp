@@ -7333,6 +7333,7 @@ namespace {
     // diagonally, room -> slot -> corridor was one walk, and the stairs, poking into the slot, took the corridor's probe at 0.7.
     // pgiThreadCut, before the watershed.
     float g_pgiThinRegion = 32.0f;
+    float g_pgiVolFitBox   = 1.0f;    // knob pgiVolFitBox: 1 = the indoor fit spans each shell part's world box; 0 = its centre (old: a dome's apex fell outside)
     float g_pgiVolFitEye   = 0.0f;    // knob pgiVolFitEye: 1 = the eye sizes the indoor voxel too (old); 0 = the shell sizes it, the eye only places the window
     float g_pgiCapCull     = 1.0f;    // knob pgiCapCull: 1 = an indoor capture face draws only the parts whose sphere reaches its 90-degree view (pgiRecordEmitters); 0 = all, old
     float g_pgiVolStepMove = 1.0f;    // knob pgiVolStepMove: 1 = a forced window move goes whole corner steps (keeps the cut's probe nodes); 0 = old
@@ -20410,6 +20411,7 @@ namespace {
         // start with float3 pos). The caster gather transforms it by the draw's world per frame.
         float    localCenter[3];
         float    localRadius;
+        float    localHalf[3] = { 0.0f, 0.0f, 0.0f };   // the model-space AABB's half extents (centre = localCenter): pgi's room fit
         // P1.5 shadows: last-seen ABSOLUTE world transform (+ packed tex/alphaRef + winding),
         // refreshed every frame the slot appears in items[]. Lets the face pass keep casting
         // geometry the CAMERA frustum culled (items[] is the client's visible set — without
@@ -21233,6 +21235,7 @@ namespace {
         uint32_t vertexCount, indexCount;
         float    localCenter[3];
         float    localRadius;
+        float    localHalf[3] = { 0.0f, 0.0f, 0.0f };
         uint32_t refs;     // holder SLOTS only (the tripwire scans exactly these)
         bool     pinned;   // phase 2: the client keeps it past its last holder (kGeomFlagPinned)
     };
@@ -28405,6 +28408,7 @@ namespace {
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
+            { "pgiVolFitBox",        &g_pgiVolFitBox        },
             { "pgiVolStepMove",      &g_pgiVolStepMove      },
             { "pgiCapCull",          &g_pgiCapCull          },
             { "pgiSelEyeOff",        &g_pgiSelEyeOff        },
@@ -79088,10 +79092,19 @@ namespace ForgeRender {
                             float bc[3], br;
                             pgiActSphereWorld(w, g_meshes[slot], bc, br);
                             if (br < 48.0f) { return; }
+                            // THE PART'S BOX, NOT ITS CENTRE (knob pgiVolFitBox, default 1; 0 = centres, the old way). 2026-11-30,
+                            // ibovivectelvannitowerleak2: the upper storey's dome has its centre ~600 u below its apex, so the window
+                            // (fitted to centres, 140 u of air left below the shell) cut the dome off at its top; the open column
+                            // under the apex touched the window's boundary and the cut called the whole storey OUTSIDE: no probe
+                            // voted there, the coarse volume lit the floor with the orange from the hall below.
+                            const HostMesh& hm = g_meshes[slot];
                             for (int k = 0; k < 3; ++k) {
+                                const float e = (g_pgiVolFitBox > 0.5f)
+                                    ? std::fabs(w[k]) * hm.localHalf[0] + std::fabs(w[4 + k]) * hm.localHalf[1] + std::fabs(w[8 + k]) * hm.localHalf[2]
+                                    : 0.0f;
                                 const float a = bc[k] + fcbvR[56 + k];
-                                lo[k] = std::min(lo[k], a); hi[k] = std::max(hi[k], a);
-                                sLo[k] = std::min(sLo[k], a); sHi[k] = std::max(sHi[k], a);
+                                lo[k] = std::min(lo[k], a - e); hi[k] = std::max(hi[k], a + e);
+                                sLo[k] = std::min(sLo[k], a - e); sHi[k] = std::max(sHi[k], a + e);
                             }
                             ++nShell;
                         };
@@ -81461,6 +81474,7 @@ namespace ForgeRender {
                 m.localCenter[1] = b.localCenter[1];
                 m.localCenter[2] = b.localCenter[2];
                 m.localRadius    = b.localRadius;
+                for (int k = 0; k < 3; ++k) { m.localHalf[k] = b.localHalf[k]; }
                 m.vertexCount    = b.vertexCount;
                 m.indexCount     = b.indexCount;
                 m.valid          = true;
@@ -81560,7 +81574,7 @@ namespace ForgeRender {
                     }
                 }
                 float r2 = 0.0f;
-                for (int k = 0; k < 3; ++k) { m.localCenter[k] = 0.5f * (mn[k] + mx[k]); }
+                for (int k = 0; k < 3; ++k) { m.localCenter[k] = 0.5f * (mn[k] + mx[k]); m.localHalf[k] = std::max(0.0f, 0.5f * (mx[k] - mn[k])); }
                 for (uint32_t v = 0; v < hdr.vertexCount; ++v) {
                     float pos[3];
                     std::memcpy(pos, vp + (size_t)v * vStride, sizeof(pos));
@@ -81803,6 +81817,7 @@ namespace ForgeRender {
                         b.localCenter[1] = m.localCenter[1];
                         b.localCenter[2] = m.localCenter[2];
                         b.localRadius = m.localRadius;
+                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; }
                         b.refs = 1;
                         b.pinned = (hdr.flags & IPC::kGeomFlagPinned) != 0;
                         g_arenaBlocks.emplace(hdr.block, b);
@@ -81876,6 +81891,7 @@ namespace ForgeRender {
                         b.localCenter[1] = m.localCenter[1];
                         b.localCenter[2] = m.localCenter[2];
                         b.localRadius = m.localRadius;
+                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; }
                         b.refs = 1;
                         b.pinned = (hdr.flags & IPC::kGeomFlagPinned) != 0;
                         g_arenaBlocks.emplace(hdr.block, b);
