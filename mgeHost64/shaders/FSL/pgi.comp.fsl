@@ -2683,7 +2683,40 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float a = 0.0f;
         // The prepass normal's alpha 2/3 = a draw NOT IN THE WALL MAP (clutter, actors; prepassnormal.h.fsl), 1 = the shell.
         const bool clutter = nT.a < 0.83f;
-        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
+        // THE WALKS TAKE THE FACE NORMAL (knob pgiSelFaceN = lane bit 512, default on; 2026-12-01, ibovivectelvanniblotchtrectl: the blue
+        // band where the stairs meet the ceiling). The prepass normal is the mesh's SMOOTHED vertex normal: on the hall wall's top edge it
+        // tilted ~45 degrees up into the 2-cell ceiling slab, the reach's first step found only the slab's solid cells and its next
+        // (a quarter corner step = 2 cells at step 2) landed on the upper floor: the band took the upper floor's probes. The face's own
+        // normal, from this texel's depth neighbours (the nearer pair per axis, so an edge takes the surface it belongs to), faces the
+        // hall. Shading keeps N; a depth edge on both sides of an axis keeps N.
+        float3 Nw = N;
+        if ((((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 512u) != 0u) {
+            const int2 mxD = int2(dimsD) - int2(1, 1);
+            float3 pn[4]; bool okN[4];
+            const int2 offs[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+            UNROLL for (int q = 0; q < 4; ++q) {
+                const int2 pq = clamp(px + offs[q], int2(0, 0), mxD);
+                const float dq = LoadTex2D(gPgiCamDepth, NO_SAMPLER, pq, 0).r;
+                const float2 nq = float2(((float)pq.x + 0.5f) / dimsD.x * 2.0f - 1.0f, 1.0f - ((float)pq.y + 0.5f) / dimsD.y * 2.0f);
+                const float4 wq = mul(gPgiShadow.invViewProj, float4(nq, dq, 1.0f));
+                pn[q] = wq.xyz / wq.w;
+                okN[q] = dq > 0.0f && any(pq != px);
+            }
+            const float D0 = length(Prel), tolE = 0.02f * D0 + 2.0f;
+            const float eR = okN[0] ? abs(length(pn[0]) - D0) : 1.0e30f, eL = okN[1] ? abs(length(pn[1]) - D0) : 1.0e30f;
+            const float eD = okN[2] ? abs(length(pn[2]) - D0) : 1.0e30f, eU = okN[3] ? abs(length(pn[3]) - D0) : 1.0e30f;
+            const float3 dx = (eR <= eL) ? (pn[0] - Prel) : (Prel - pn[1]);
+            const float3 dy = (eD <= eU) ? (pn[2] - Prel) : (Prel - pn[3]);
+            if (min(eR, eL) < tolE && min(eD, eU) < tolE) {
+                float3 ng = cross(dx, dy);
+                if (dot(ng, ng) > 1.0e-12f) {
+                    ng = normalize(ng);
+                    if (dot(ng, -Prel) < 0.0f) { ng = -ng; }
+                    Nw = ng;
+                }
+            }
+        }
+        if (pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
             // The weighted SH sum, once here instead of once per direction per pixel in the colour frags (step 1b): those

@@ -7213,6 +7213,9 @@ namespace {
     // knob pgiClutterEyeHome (default 1; 0 = as before): under pgiSelSoft 2 + 16 a clutter surface's home is the first open cell toward the
     // eye, not the 8 cells above it (those straddled thin walls: the tapestries' corridor blue; pgisidesel.h.fsl).
     float g_pgiClutterEyeHome = 1.0f;
+    // knob pgiSelFaceN (default 1; 0 = as before): the selection's walks (reach, home) take the surface's face normal from the depth buffer,
+    // not the prepass's smoothed vertex normal, which tilted into a ceiling slab at a wall's top edge (pgi.comp.fsl PGI_SIDERES).
+    float g_pgiSelFaceN = 1.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
     float g_pgiSelEyeOff  = 0.0f;
@@ -28405,6 +28408,7 @@ namespace {
             { "pgiReachEye",         &g_pgiReachEye         },
             { "pgiRecNearest",       &g_pgiRecNearest       },
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
+            { "pgiSelFaceN",         &g_pgiSelFaceN         },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
@@ -79957,7 +79961,8 @@ namespace ForgeRender {
                              + (g_pgiRecBehind > 0.5f ? 32.0f : 0.0f)                     // + 32: pgiRecBehind (skyamb.h.fsl pgiSideFetch)
                              + (g_pgiReachEye > 0.5f ? 64.0f : 0.0f)                      // + 64: pgiReachEye (pgisidesel.h.fsl reach)
                              + (g_pgiRecNearest > 0.5f ? 128.0f : 0.0f)                   // + 128: pgiRecNearest (skyamb.h.fsl pgiSideFetch)
-                             + (g_pgiClutterEyeHome > 0.5f ? 256.0f : 0.0f);              // + 256: pgiClutterEyeHome (pgisidesel.h.fsl)
+                             + (g_pgiClutterEyeHome > 0.5f ? 256.0f : 0.0f)               // + 256: pgiClutterEyeHome (pgisidesel.h.fsl)
+                             + (g_pgiSelFaceN > 0.5f ? 512.0f : 0.0f);                    // + 512: pgiSelFaceN (pgi.comp.fsl PGI_SIDERES)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

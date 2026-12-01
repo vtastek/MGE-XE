@@ -33,7 +33,8 @@
 // (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
 #pragma once
 
-bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
+// Nw = the normal the WALKS take (reach, home): the caller's face normal under pgiSelFaceN (lane bit 512), else N.
+bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
                    out(uint4) r3, out(float) alpha)
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
@@ -57,7 +58,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint
     // Not a guess from the wall cells (5fe4cdcb: "the cell behind is open" also fired on THIN walls standing mid-cell, which then
     // took the next room's probe); user: "we should have info about clutter vs statics, so walls should be safe via that
     // classification". Multimap draws carry no mark yet (Meta has no spare bit): they read as shell.
-    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : n;
+    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : normalize(Nw);
     // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).
     const float3 Q = worldAbs + nS * max(gShadowParams.pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;

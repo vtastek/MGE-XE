@@ -3015,8 +3015,8 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
 }
 #line 2655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-#line 36 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
+#line 37 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
                    out(uint4) r3, out(float) alpha)
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
@@ -3040,7 +3040,7 @@ bool pgiSideSelect(float3 N, float3 worldAbs, float3 eye, bool clutter, out(uint
 
 
 
-    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : n;
+    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : normalize(Nw);
 
     const float3 Q = worldAbs + nS * max( gPgiShadow .pgiVis0.y, 0.125f * S);
     const float3 g = Q / S - G0.yzw;
@@ -3324,7 +3324,40 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         float a = 0.0f;
 
         const bool clutter = nT.a < 0.83f;
-        if (pgiSideSelect(N, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
+
+
+
+
+
+
+        float3 Nw = N;
+        if ((((uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f)) & 512u) != 0u) {
+            const int2 mxD = int2(dimsD) - int2(1, 1);
+            float3 pn[4]; bool okN[4];
+            const int2 offs[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
+            UNROLL for (int q = 0; q < 4; ++q) {
+                const int2 pq = clamp(px + offs[q], int2(0, 0), mxD);
+                const float dq = LoadTex2D(gPgiCamDepth, NO_SAMPLER, pq, 0).r;
+                const float2 nq = float2(((float)pq.x + 0.5f) / dimsD.x * 2.0f - 1.0f, 1.0f - ((float)pq.y + 0.5f) / dimsD.y * 2.0f);
+                const float4 wq = mul(gPgiShadow.invViewProj, float4(nq, dq, 1.0f));
+                pn[q] = wq.xyz / wq.w;
+                okN[q] = dq > 0.0f && any(pq != px);
+            }
+            const float D0 = length(Prel), tolE = 0.02f * D0 + 2.0f;
+            const float eR = okN[0] ? abs(length(pn[0]) - D0) : 1.0e30f, eL = okN[1] ? abs(length(pn[1]) - D0) : 1.0e30f;
+            const float eD = okN[2] ? abs(length(pn[2]) - D0) : 1.0e30f, eU = okN[3] ? abs(length(pn[3]) - D0) : 1.0e30f;
+            const float3 dx = (eR <= eL) ? (pn[0] - Prel) : (Prel - pn[1]);
+            const float3 dy = (eD <= eU) ? (pn[2] - Prel) : (Prel - pn[3]);
+            if (min(eR, eL) < tolE && min(eD, eU) < tolE) {
+                float3 ng = cross(dx, dy);
+                if (dot(ng, ng) > 1.0e-12f) {
+                    ng = normalize(ng);
+                    if (dot(ng, -Prel) < 0.0f) { ng = -ng; }
+                    Nw = ng;
+                }
+            }
+        }
+        if (pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
 
