@@ -97,6 +97,8 @@ namespace MGE::GeometryCache {
         bool     isActorPart = false;
         // Clutter or furniture, not the room's shell (referenceIsClutter). Ships as kDrawClutter / kMMDrawFlagClutter.
         bool     isClutter = false;
+        // A plant STAT ("flora" in its ID; referenceIsClutter). Ships as kDrawFlora / kMMDrawFlagFlora.
+        bool     isFlora = false;
         // SK1 sky takeover: true for entries walked from skyRoot (atmosphere dome, stars,
         // sun, moons, clouds). Sky is alpha-blended and drawn by the Forge host's dedicated
         // sky pass (depth off, behind the opaque world) — it's EXCLUDED from every opaque

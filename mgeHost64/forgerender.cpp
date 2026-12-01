@@ -7360,7 +7360,7 @@ namespace {
     float g_pgiCapCull     = 1.0f;    // knob pgiCapCull: 1 = an indoor capture face draws only the parts whose sphere reaches its 90-degree view (pgiRecordEmitters); 0 = all, old
     float g_pgiVolStepMove = 1.0f;    // knob pgiVolStepMove: 1 = a forced window move goes whole corner steps (keeps the cut's probe nodes); 0 = old
     float g_pgiWallSpread = 1.0f;     // knob pgiWallSpread: the corner mask (pgiWallClamp 5) also takes what open cells within two steps reach (0 = straight lines only). Only the mask's layers change.
-    float g_pgiWallClutter = 1.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter)
+    float g_pgiWallClutter = 2.0f;    // knob pgiWallClutter: 1 = the wall map leaves out draws the client marks CLUTTER (items, containers, lights, furn* statics; IPC kDrawClutter); 2 (default, 2026-12-02) = and FLORA statics (IPC kDrawFlora); 0 = none
     float g_pgiWallMinR   = 64.0f;     // knob pgiWallMinR: wall map leaves out statics whose world bounding radius is under this (0 = none left out)
     float g_pgiWallClamp  = 5.0f;     // (default 2 2026-11-11: hallway leak -40% vs path-traced truth, no blocks on U-hall / stair / moreleak; 3 drew blocks) knob pgiWallClamp: indoors the lookup stays on this side of the nearest wall per axis (wall map's distances; needs pgiWall)
     float g_pgiWallSplat  = 0.0f;     // knob pgiWallSplat (2026-11-11, test): the splat drops a probe whose straight line to the voxel crosses the wall map (needs pgiWall)
@@ -20543,9 +20543,17 @@ namespace {
     // pgiWallMinR. The near pack marks such instances (TexAlpha bit 30 -> opaque.vert ClampMode bit 5 -> the prepass normal's
     // alpha 2/3), so the side selection knows a CLUTTER pixel from a wall's (pgisidesel.h.fsl, pgiSelSoft bit 16; user
     // 2026-11-28: "we should have info about clutter vs statics, so walls should be safe via that classification").
+    // pgiWallClutter 1: the client's CLUTTER; 2 (default): and its FLORA (plant statics, kDrawFlora: their leaves scattered solid cells
+    // through the open room and split the cut into blocks, blotchtrectl 2026-12-02); 0: nothing left out.
+    inline bool pgiClutterRigid(uint32_t cf) {
+        return (g_pgiWallClutter > 0.5f && (cf & IPC::kDrawClutter)) || (g_pgiWallClutter > 1.5f && (cf & IPC::kDrawFlora));
+    }
+    inline bool pgiClutterMM(uint32_t df) {
+        return (g_pgiWallClutter > 0.5f && (df & IPC::kMMDrawFlagClutter)) || (g_pgiWallClutter > 1.5f && (df & IPC::kMMDrawFlagFlora));
+    }
     inline bool pgiNotWallRigid(const IPC::DrawItemWire& it) {
         if (it.casterFlags & kPgiNotWall) { return true; }
-        if (g_pgiWallClutter > 0.5f && (it.casterFlags & IPC::kDrawClutter)) { return true; }
+        if (pgiClutterRigid(it.casterFlags)) { return true; }
         if (g_pgiWallMinR > 0.0f && it.slot < g_meshHigh && g_meshes[it.slot].valid) {
             const float* w = it.world;
             const float s2 = std::max({ w[0] * w[0] + w[1] * w[1] + w[2] * w[2], w[4] * w[4] + w[5] * w[5] + w[6] * w[6],
@@ -32581,7 +32589,7 @@ namespace {
           t.sliderF("Probe GI indoors: ambient takes the vertex-colour lift (0 = keeps MW's baked darkness)", &g_pgiVcolAmb, 0.0f, 1.0f, 0.125f, "%.3f");
           t.sliderF("Probe GI indoors: lookups snap to the voxel in front of the surface", &g_pgiBackSnap, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: WALL CLAMP, the lookup stays this side of the nearest wall (0 off, 1 every axis, 2 up/down only, 3 up/down + sideways on floors; needs the wall map)", &g_pgiWallClamp, 0.0f, 3.0f, 1.0f, "%.0f");
-          t.sliderF("Probe GI indoors: WALL MAP leaves out CLUTTER the game names (items, containers, lights, furn* statics; walls, doors, activators stay). A change rebuilds the map (0/1)", &g_pgiWallClutter, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI indoors: WALL MAP leaves out CLUTTER the game names (items, containers, lights, furn* statics; walls, doors, activators stay). 2 = flora statics too. A change rebuilds the map (0/1/2)", &g_pgiWallClutter, 0.0f, 2.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: WALL MAP leaves out pieces smaller than this bounding radius (u; 0 = everything). Furniture out = only the room shell blocks the flow; a change rebuilds the map", &g_pgiWallMinR, 0.0f, 384.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI indoors: FLOW FIELD lookup steps further out only through SOLID cells (1 along the normal; 2 = out AND UP from the surface, so a skirt hem or a chest bottom leaves the floor's layer); an open cell answers even dim (0 = as before)", &g_pgiFlowEsc, 0.0f, 3.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI indoors: FLOW FIELD lookup's first step off the surface (wall cells of 44 u at 176 u voxels; with the solid-only step above, ~0.5 = the surface's own position)", &g_pgiFlowOff, 0.1f, 4.0f, 0.05f, "%.2f");
@@ -78225,14 +78233,15 @@ namespace ForgeRender {
         // following them (user 2026-11-02). Doors stay in.
         const bool noClutter = g_pgiWallClutter > 0.5f;
         for (uint32_t k = 0; k < nRigid; ++k) {
-            if (noClutter && (g_pgiEmitItems[k].casterFlags & IPC::kDrawClutter)) { continue; }
+            if (pgiClutterRigid(g_pgiEmitItems[k].casterFlags)) { continue; }
             if (!(g_pgiEmitItems[k].casterFlags & kPgiNotWall)) { mix(g_pgiEmitItems[k].slot, g_pgiEmitItems[k].world); }
         }
         for (uint32_t k = 0; k < nMM; ++k) {
-            if (noClutter && (g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagClutter)) { continue; }
+            if (pgiClutterMM(g_pgiEmitMMItems[k].drawFlags)) { continue; }
             if (!(g_pgiEmitMMItems[k].drawFlags & IPC::kMMDrawFlagActorPart)) { mix(g_pgiEmitMMItems[k].slot, g_pgiEmitMMItems[k].world); }
         }
         if (noClutter) { hash += 0xd1b54a32d192ed03ull; }
+        if (g_pgiWallClutter > 1.5f) { hash += 0x2545f4914f6cdd1dull; }   // flora out too
         if (g_pgiWallMinR > 0.0f) { hash += 0x9e3779b97f4a7c15ull * (uint64_t)(uint32_t)std::lround(g_pgiWallMinR); }
         const bool sameWindow = g_pgi.wallLive && g_pgi.wallVox == g_pgi.volVox && g_pgi.wallO[0] == g_pgi.volO[0]
                                 && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2];
@@ -78261,7 +78270,7 @@ namespace ForgeRender {
         for (uint32_t k = 0; k < nRigid; ++k) {
             const IPC::DrawItemWire& it = g_pgiEmitItems[k];
             if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.casterFlags & kPgiNotWall)) { continue; }
-            if (noClutter && (it.casterFlags & IPC::kDrawClutter)) { ++clutterOut; continue; }
+            if (pgiClutterRigid(it.casterFlags)) { ++clutterOut; continue; }
             const HostMesh& m = g_meshes[it.slot];
             if (m.skinned || m.multimap || (!m.inArena && (!m.vb || !m.ib || m.dynamic))) { continue; }
             Buffer* vb = m.inArena ? g_live.pArenaVB : m.vb;
@@ -78287,7 +78296,7 @@ namespace ForgeRender {
         for (uint32_t k = 0; k < nMM; ++k) {
             const IPC::MultiMapDrawWire& it = g_pgiEmitMMItems[k];
             if (it.slot >= g_meshHigh || !g_meshes[it.slot].valid || (it.drawFlags & IPC::kMMDrawFlagActorPart)) { continue; }
-            if (noClutter && (it.drawFlags & IPC::kMMDrawFlagClutter)) { ++clutterOut; continue; }
+            if (pgiClutterMM(it.drawFlags)) { ++clutterOut; continue; }
             const HostMesh& m = g_meshes[it.slot];
             if (!m.multimap || !m.vb || !m.ib) { continue; }
             std::memcpy(wd + (size_t)n * 16u, it.world, 64);
@@ -79123,7 +79132,6 @@ namespace ForgeRender {
                     // pgiWallClutter, nothing under 48 u). The pool only reaches them as it grows; the shell is there at once.
                     if (g_pgiVolFitCell > 0.5f) {
                         const float plo[3] = { lo[0], lo[1], lo[2] }, phi[3] = { hi[0], hi[1], hi[2] };
-                        const bool noClutter = g_pgiWallClutter > 0.5f;
                         auto take = [&](uint32_t slot, const float* w) {
                             if (slot >= g_meshHigh || !g_meshes[slot].valid) { return; }
                             float bc[3], br;
@@ -79149,12 +79157,12 @@ namespace ForgeRender {
                         const uint32_t nMM    = g_pgiEmitMMItems ? std::min<uint32_t>(g_pgiEmitMMCount, kPgiEmitMax) : 0u;
                         for (uint32_t k = 0; k < nRigid; ++k) {
                             const auto& it = g_pgiEmitItems[k];
-                            if ((it.casterFlags & IPC::kDrawActorPart) || (noClutter && (it.casterFlags & IPC::kDrawClutter))) { continue; }
+                            if ((it.casterFlags & IPC::kDrawActorPart) || pgiClutterRigid(it.casterFlags)) { continue; }
                             take(it.slot, it.world);
                         }
                         for (uint32_t k = 0; k < nMM; ++k) {
                             const auto& it = g_pgiEmitMMItems[k];
-                            if ((it.drawFlags & IPC::kMMDrawFlagActorPart) || (noClutter && (it.drawFlags & IPC::kMMDrawFlagClutter))) { continue; }
+                            if ((it.drawFlags & IPC::kMMDrawFlagActorPart) || pgiClutterMM(it.drawFlags)) { continue; }
                             take(it.slot, it.world);
                         }
                         static float s_logged[6] = {};

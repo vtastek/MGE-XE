@@ -4842,6 +4842,7 @@ namespace {
                              | (e.animated ? IPC::kDrawCasterAnimated : 0u)
                              | (e.isActorPart ? IPC::kDrawActorPart : 0u)
                              | (e.isClutter ? IPC::kDrawClutter : 0u)
+                             | (e.isFlora ? IPC::kDrawFlora : 0u)
                              | portalFlags
                              | (g_emitOffView ? IPC::kDrawOffView : 0u);   // FP2 off-view tail
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
@@ -5020,6 +5021,7 @@ namespace {
                             | (e.enchantGlow ? IPC::kMMDrawFlagEnchantGlow : 0u)
                             | (e.isActorPart ? IPC::kMMDrawFlagActorPart : 0u)
                             | (e.isClutter ? IPC::kMMDrawFlagClutter : 0u)
+                            | (e.isFlora ? IPC::kMMDrawFlagFlora : 0u)
                             | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u);   // FP2 off-view tail
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             for (int s = 0; s < ns; ++s) {

@@ -202,6 +202,10 @@ namespace IPC {
     // the reference's base record is an item, container or light (MISC CONT LIGH BOOK ALCH APPA ARMO CLOT INGR LOCK PROB REPA WEAP
     // AMMO), or a STAT whose ID names furniture ("furn"). Kit statics, doors and activators are the room's shell. casterFlags.
     constexpr std::uint32_t kDrawClutter      = 0x80;
+    // FLORA: a STAT whose ID names a plant ("flora": vanilla flora_*, TR / OAAB *_flora_*). Its leaves and fronds voxelise into a
+    // scatter of solid cells in the open room, which split the probe GI cut into cell-shaped blocks (2026-12-02, blotchtrectl's
+    // view-dependent rectangles round the planters). The host counts it as clutter under pgiWallClutter 2. casterFlags.
+    constexpr std::uint32_t kDrawFlora        = 0x100;
 
     // M1c per-frame draw item: which uploaded mesh (slot) to draw, with its current
     // model->world transform (D3DXMATRIX bytes, row-major — uploaded straight into the
@@ -506,6 +510,7 @@ namespace IPC {
     constexpr std::uint32_t kMMDrawFlagEnchantGlow = 2u;   // drawFlags bit1
     constexpr std::uint32_t kMMDrawFlagOffView     = 4u;   // drawFlags bit2 — FP2, see kDrawOffView
     constexpr std::uint32_t kMMDrawFlagClutter     = 16u;  // drawFlags bit4: see kDrawClutter
+    constexpr std::uint32_t kMMDrawFlagFlora       = 32u;  // drawFlags bit5: see kDrawFlora
     constexpr std::uint32_t kMMDrawFlagActorPart   = 8u;   // drawFlags bit3 — see kDrawActorPart
 
     // Per-stage word packers (client builds, host/shader unpack).
