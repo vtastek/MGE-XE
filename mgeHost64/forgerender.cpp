@@ -7223,6 +7223,9 @@ namespace {
     // solid, e.g. a floor or ceiling beside a wall) takes home from the eye walk, so the agree filter drops the room behind the wall.
     // Lane + 2048 (pgisidesel.h.fsl).
     float g_pgiReachEyeHome = 1.0f;
+    // knob pgiReachEyeCheck (default 1; 0 = as before): also a shell surface whose reach found open cells at once takes the eye home
+    // when those cells mostly disagree with the eye walk's cell (a wall-top chamfer whose offset crosses a 1-cell slab). Lane + 4096.
+    float g_pgiReachEyeCheck = 1.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
     float g_pgiSelEyeOff  = 0.0f;
@@ -28418,6 +28421,7 @@ namespace {
             { "pgiSelFaceN",         &g_pgiSelFaceN         },
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
+            { "pgiReachEyeCheck",    &g_pgiReachEyeCheck    },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
@@ -79973,7 +79977,8 @@ namespace ForgeRender {
                              + (g_pgiClutterEyeHome > 0.5f ? 256.0f : 0.0f)               // + 256: pgiClutterEyeHome (pgisidesel.h.fsl)
                              + (g_pgiSelFaceN > 0.5f ? 512.0f : 0.0f)                     // + 512: pgiSelFaceN (pgi.comp.fsl PGI_SIDERES)
                              + (g_pgiReachCell > 0.5f ? 1024.0f : 0.0f)                   // + 1024: pgiReachCell (pgisidesel.h.fsl reach)
-                             + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f);               // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
+                             + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f)                // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
+                             + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f);              // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

@@ -3118,18 +3118,41 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-#line 150 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-    const bool shellEyeHome = (soft & 2048u) != 0u && !clutter && kHit > 0u;
+#line 156 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+    const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;
+    const bool shellAny = (soft & 2048u) != 0u && !clutter;
     bool eyeHome = false;
-    if (softHome && ((((soft & 16u) != 0u && (soft & 256u) != 0u && clutter)) || shellEyeHome)) {
+    if (softHome && (clutterEye || shellAny)) {
         const float3 g0 = worldAbs / S - G0.yzw;
-        for (uint k = 1u; k <= 24u && !eyeHome; ++k) {
+        uint eW = 0u; int3 eC = int3(0, 0, 0);
+        for (uint k = 1u; k <= 24u && eW == 0u; ++k) {
             const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
             if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
             const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
             if (w == 0x80000000u) { break; }
-            if (w != 0u) { HW[0] = w; hcs[0] = sc; hw[0] = 1.0f; hwSum = 1.0f; eyeHome = true; }
+            if (w != 0u) { eW = w; eC = sc; }
         }
+        bool useEye = clutterEye || kHit > 0u;
+        if (!useEye && eW != 0u && (soft & 4096u) != 0u) {
+            const int3 vh = eC / Ri;
+            float dis = 0.0f;
+            UNROLL for (uint j = 0u; j < 8u; ++j) {
+                if (wc[j] <= 0.0f) { continue; }
+                const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
+                bool hasShared = false, agreeH = false;
+                UNROLL for (uint o = 0u; o < 8u; ++o) {
+                    const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
+                    if (any(dh < int3(0, 0, 0)) || any(dh > int3(1, 1, 1))) { continue; }
+                    hasShared = true;
+                    const uint bj = (W[j] >> (3u * o)) & 7u;
+                    const uint bh = (eW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
+                    agreeH = agreeH || ((bj & 4u) != 0u && (bh & 4u) != 0u && (bj & 3u) == (bh & 3u));
+                }
+                if (hasShared && !agreeH) { dis += wc[j]; }
+            }
+            useEye = dis > 0.5f * wOpen;
+        }
+        if (useEye && eW != 0u) { HW[0] = eW; hcs[0] = eC; hw[0] = 1.0f; hwSum = 1.0f; eyeHome = true; }
     }
     if (softHome && !eyeHome) {
         const float3 hh = hF + nS * 0.5f;
