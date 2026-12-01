@@ -7226,6 +7226,10 @@ namespace {
     // knob pgiReachEyeCheck (default 1; 0 = as before): also a shell surface whose reach found open cells at once takes the eye home
     // when those cells mostly disagree with the eye walk's cell (a wall-top chamfer whose offset crosses a 1-cell slab). Lane + 4096.
     float g_pgiReachEyeCheck = 1.0f;
+    // THE REACH POINT SLIDES (knob pgiReachBlend, lane + 8192; 2026-12-01, ibovivectelvanniblotchtrectl's rectangles behind the
+    // plant): from the first step with open cells toward the next by (1 - that step's open share), its 8 cells read there, so the
+    // selection stops jumping where the wall's solid gets a cell thicker. Default 1; 0 = the first hit alone (pgisidesel.h.fsl).
+    float g_pgiReachBlend = 1.0f;
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
     float g_pgiSelEyeOff  = 0.0f;
@@ -7536,6 +7540,11 @@ namespace {
     float g_pgiSideFit    = 1.0f;   // default 1 = play_warm.bat since 2026-11-26. knob pgiSideFit (> 1: TEST, that many probes is the budget): 1 = a cut wanting more probes than the pool's slots stands its probes every 2nd (3rd, 4th) corner until it fits, so the slots never follow the eye (0 = every corner, slots swapped as the eye walks)
     float g_pgiReachK     = 1.2f;   // knob pgiReachK: ...its walk <= K x the straight line + pgiReachAdd cells (1.5 + 1 let the U-hall
     float g_pgiReachAdd   = 0.5f;   //   pillar's floor reach a probe round its corner; a flat wall's walk is ~straight)
+    // A CORNER'S SIDES JOIN (knob pgiSideJoin, cells, default 1.5; 1 = the cut as it was): a candidate seed joins an earlier side when that side's
+    // walk to it is at most 1.5 x the straight line + this. blotchtrectl 2026-12-01 (rectangles behind the plant): two seeds of one
+    // corner in the same open hall, 2.45 cells apart, walked 4.8 round one ragged wall cell (allowed 4.67): two probes, the cells
+    // split between them by walk length, and the wall lit in cell blocks by a dim bluish probe and an orange one.
+    float g_pgiSideJoin   = 1.5f;
     float g_pgiSideLane[3] = {};    // the receivers' last lanes (pgiGrid0.x, ddgiR2.y, the vis lookup on), for the heartbeat
     float g_pgiVisLobe    = 0.0f;   // knob pgiVisLobe: the moments prefiltered under a cos^lobe lobe (DDGI 50); 0 = a 2-texel box (pgi.comp.fsl PGI_VISGATHER)
     // INTERIOR DDGI (tasks/forge-gi.md "DDGI over a capture-fed voxel cache"). PHASE 0: the voxel surface cache alone — every
@@ -28422,6 +28431,7 @@ namespace {
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
             { "pgiReachEyeCheck",    &g_pgiReachEyeCheck    },
+            { "pgiReachBlend",       &g_pgiReachBlend       },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
@@ -28487,6 +28497,7 @@ namespace {
             { "pgiSideRes",          &g_pgiSideRes          },
             { "pgiReachK",           &g_pgiReachK           },
             { "pgiReachAdd",         &g_pgiReachAdd         },
+            { "pgiSideJoin",         &g_pgiSideJoin         },
             { "pgiGrid",             &g_pgiGrid             },
             { "pgiGridS",            &g_pgiGridS            },
             { "pgiGridMove",         &g_pgiGridMove         },
@@ -38810,6 +38821,7 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint8_t> reachSide;     // per slot: which side of that corner (0..3) the cell takes; 255 = none
         std::vector<uint8_t> reachOk;       // per slot: that side's walk is in reach, measured from its PROBE (the seed)
         float reachK = 1.2f, reachAdd = 0.5f;  // ...walk <= K x straight + add (cells): knobs pgiReachK / pgiReachAdd, latched per cut
+        float sideJoin = 1.5f;                 // knob pgiSideJoin, set before the worker starts (a change re-cuts)
         std::vector<uint8_t> cornerSides;   // per corner (VX+1 x VY+1 x VZ+1): its probe count (sides)
         uint32_t nProbes = 0, nCornersMulti = 0; double msReach = 0.0;
         // ...for the lighting (knob pgiSide): per cell the side word (opaque.srt.h gPgiSideCell), and the probes: window corner,
@@ -39219,6 +39231,7 @@ void destroyHostWindow(Renderer* R);
             J.reachSide.assign(N * 8u, 255u);
             J.reachOk.assign(N * 8u, 0u);
             J.reachK = std::max(1.0f, g_pgiReachK); J.reachAdd = std::max(0.0f, g_pgiReachAdd);
+            const float joinAdd = 10.0f * std::max(0.0f, J.sideJoin);   // tenths of a cell (pgiSideJoin)
             J.nProbes = 0; J.nCornersMulti = 0;
             J.sideList.clear();
             const int VX = NX / Rt, VY = NY / Rt, VZ = NZ / Rt;
@@ -39303,7 +39316,7 @@ void destroyHostWindow(Renderer* R);
                         if (taken[c]) { continue; }
                         const float dx = (float)(cand[c].x - sdC.x), dy = (float)(cand[c].y - sdC.y), dz = (float)(cand[c].z - sdC.z);
                         const uint16_t v = dl[lix(cand[c].x, cand[c].y, cand[c].z)];
-                        if (v != 0xFFFFu && (float)v - sd[0] <= 15.0f * std::sqrt(dx * dx + dy * dy + dz * dz) + 10.0f) { taken[c] = 1; }
+                        if (v != 0xFFFFu && (float)v - sd[0] <= 15.0f * std::sqrt(dx * dx + dy * dy + dz * dz) + joinAdd) { taken[c] = 1; }
                     }
                     for (int z = std::max(0, k * Rt - cs * Rt); z < std::min(NZ, k * Rt + cs * Rt); ++z)
                     for (int y = std::max(0, j * Rt - cs * Rt); y < std::min(NY, j * Rt + cs * Rt); ++y)
@@ -39657,11 +39670,11 @@ void destroyHostWindow(Renderer* R);
                 ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_thr.cutVox, 1.0f) - (float)g_thr.cutO[k]) * (float)PGI_WALL_RATIO);
             }
         }
-        static float s_tau = -1.0f, s_rho = -1.0f, s_thin = -1.0f;
+        static float s_tau = -1.0f, s_rho = -1.0f, s_thin = -1.0f, s_join = -1.0f;
         const int mode = (g_pgiThreadView > 1.5f) ? 2 : 1;
         static bool s_side = false;   // side switched on: publish a cut even if one stands
         const bool newMap = g_pgi.threadBuild != g_pgi.wallBuilds || s_tau != g_pgiThreadTau || s_rho != g_pgiThreadRho
-                         || s_thin != g_pgiThinRegion || (side && !s_side);
+                         || s_thin != g_pgiThinRegion || s_join != g_pgiSideJoin || (side && !s_side);
         s_side = side;
         const bool newEye = view && (ec[0] != g_thr.eye[0] || ec[1] != g_thr.eye[1] || ec[2] != g_thr.eye[2] || mode != g_thr.mode);
         g_thr.mode = mode;
@@ -39683,7 +39696,8 @@ void destroyHostWindow(Renderer* R);
             g_thr.cutVox = g_pgi.wallVox;
         }
         if (newMap || g_thr.word.empty()) { g_thr.needCut = true; }
-        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho; s_thin = g_pgiThinRegion;
+        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho; s_thin = g_pgiThinRegion; s_join = g_pgiSideJoin;
+        g_thr.sideJoin = g_pgiSideJoin;
         g_thr.thinU = std::max(0.0f, g_pgiThinRegion);   // read by the worker; set here, before it starts
         g_thr.eye[0] = ec[0]; g_thr.eye[1] = ec[1]; g_thr.eye[2] = ec[2];
         const float tau = std::max(0.0f, g_pgiThreadTau), rho = std::clamp(g_pgiThreadRho, 0.05f, 1.0f);
@@ -79978,7 +79992,8 @@ namespace ForgeRender {
                              + (g_pgiSelFaceN > 0.5f ? 512.0f : 0.0f)                     // + 512: pgiSelFaceN (pgi.comp.fsl PGI_SIDERES)
                              + (g_pgiReachCell > 0.5f ? 1024.0f : 0.0f)                   // + 1024: pgiReachCell (pgisidesel.h.fsl reach)
                              + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f)                // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
-                             + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f);              // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
+                             + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f)               // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
+                             + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f);                 // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

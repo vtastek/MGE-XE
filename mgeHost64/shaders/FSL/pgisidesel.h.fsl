@@ -88,12 +88,21 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     const float dk = ((soft & 1024u) != 0u) ? 1.0f / Rf : 0.25f;
     const uint kN = 3u * mStep + 1u;
     uint kHit = 0u;   // the reach step that found open cells (0 = the surface's own neighbourhood)
-    for (uint k = 0u; k < (reachEye ? kN + 6u * mStep : kN) && wOpen <= 0.0f; ++k) {
+    // THE POINT SLIDES TO THE NEXT STEP (pgiReachBlend = lane bit 8192, default on; 2026-12-01, ibovivectelvanniblotchtrectl's
+    // rectangles behind the plant): the reach stopped at the first step with ANY open cell and the gates divide its votes by their
+    // own sum, so a step that barely touched the room (one cell at a few % weight) voted as fully as a step deep in it; where the
+    // wall's conservative solid gets a cell thicker the hit step changes and the weights jumped in cell-shaped blocks. Now the point
+    // moves from the hit step toward the next one by (1 - the hit step's open share) and its 8 cells are read there: at a share of
+    // ~0 that is the next step (what the old reach found one cell further on), at 1 the hit step itself, so the weights move
+    // continuously as the surface does. (A first try carried both steps' 16 cells: +7 ms of pgi GPU time.) 0 = the first hit alone.
+    const bool reachBlend = (soft & 8192u) != 0u;
+    const uint kMax = reachEye ? kN + 6u * mStep : kN;
+    for (uint k = 0u; k < kMax && wOpen <= 0.0f; ++k) {
         kHit = k;
         const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
         hF = h;
         cb = int3(floor(h));
-        const float3 f = h - floor(h);
+        float3 f = h - floor(h);
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
             const int3 sc = cb + oj;
@@ -105,6 +114,30 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             W[j] = w;
             wc[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
             wOpen += wc[j];
+        }
+        if (reachBlend && wOpen > 0.0f && wOpen < 0.999f && k + 1u < kMax) {
+            const uint k1 = k + 1u;
+            const float3 h1 = ((k1 < kN) ? g + nS * (dk * (float)k1) : g + ve * (dk * (float)(k1 - kN + 1u))) * Rf - 0.5f;
+            const float3 hs = lerp(h, h1, 1.0f - wOpen);
+            const int3 cs = int3(floor(hs));
+            f = hs - floor(hs);
+            uint Ws[8]; float ws[8]; float wS = 0.0f;
+            UNROLL for (uint j = 0u; j < 8u; ++j) {
+                const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+                const int3 sc = cs + oj;
+                uint w = 0u;
+                if (all(sc >= int3(0, 0, 0)) && sc.x < (int)PGI_SIDE_X && sc.y < (int)PGI_SIDE_X && sc.z < (int)PGI_SIDE_Z) {
+                    w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+                }
+                const float3 t3 = lerp(f3(1.0f) - f, f, float3(oj));
+                Ws[j] = w;
+                ws[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
+                wS += ws[j];
+            }
+            if (wS > 0.0f) {   // else keep the hit step's cells
+                UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = Ws[j]; wc[j] = ws[j]; }
+                wOpen = wS; hF = hs; cb = cs;
+            }
         }
     }
     if (wOpen <= 0.0f) { return false; }   // solid all the way, outside, or no probe in reach: the volume's
