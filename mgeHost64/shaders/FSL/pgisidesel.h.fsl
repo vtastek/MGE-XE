@@ -79,8 +79,16 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     // dependent, but only where the normal found nothing at all.
     const bool reachEye = (soft & 64u) != 0u;
     const float3 ve = normalize(eye - worldAbs);
-    for (uint k = 0u; k < (reachEye ? 10u : 4u) && wOpen <= 0.0f; ++k) {
-        const float3 h = ((k < 4u) ? g + nS * (0.25f * (float)k) : g + ve * (0.25f * (float)(k - 3u))) * Rf - 0.5f;
+    // ONE WALL CELL PER STEP (pgiReachCell = lane bit 1024, default on; 2026-12-01, ibovivectelvanniblotchtrectl). The steps were a
+    // quarter NODE, which is one wall cell only at corner step 1; at step 2 (the tower) a step is 2 cells, so the reach jumped a
+    // 2-cell slab in one step and came out in the room beyond. Now each step is one cell and the step count scales with the corner
+    // step, so the reach's length is unchanged (3 cells along N, 6 toward the eye, at step 1; 6 and 12 at step 2), and step 1 is
+    // bit-identical either way. 0 = quarter-node steps.
+    const uint mStep = ((soft & 1024u) != 0u) ? (uint)(Ri / (int)PGI_SIDE_RATIO) : 1u;
+    const float dk = ((soft & 1024u) != 0u) ? 1.0f / Rf : 0.25f;
+    const uint kN = 3u * mStep + 1u;
+    for (uint k = 0u; k < (reachEye ? kN + 6u * mStep : kN) && wOpen <= 0.0f; ++k) {
+        const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
         hF = h;
         cb = int3(floor(h));
         const float3 f = h - floor(h);

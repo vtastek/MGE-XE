@@ -282,6 +282,11 @@ while :; do
   running=$([ "${nproc:-0}" -gt 0 ] && echo True || echo False)
   echo "[harness] t=${el}s newlines=$((mcur-mstartlines)) ${MLABEL}=$got running=$running"
   if [ "$got" -ge "$SAMPLES" ]; then echo "[harness] got $got samples"; break; fi
+  # MGE_STOP_PAT (env, a grep -E pattern): stop as soon as the host log shows it, before the sample count (2026-12-01: a capture
+  # run, tools/softsel/cap.sh, waited ~40 s past its capture's "[gicap] ... done" line for the heartbeat count).
+  if [ -n "${MGE_STOP_PAT:-}" ] && [ "$cur" -gt "$startlines" ] && tail -n +$((startlines + 1)) "$LOG" | grep -qE "$MGE_STOP_PAT"; then
+    echo "[harness] stop pattern seen after ${el}s ($got samples)"; break
+  fi
   # Under Nsight Systems the game starts seconds after the launch (nsys spins up first): give it 120 s (and the UAC prompt).
   if [ "$running" = "False" ] && [ "$got" -eq 0 ] && { [ -z "${MGE_NSYS_OUT:-}" ] || [ "$el" -gt 120 ]; }; then echo "[harness] Morrowind EXITED with 0 samples (crash?)"; break; fi
   if [ "$el" -ge "$TIMEOUT" ]; then echo "[harness] TIMEOUT after ${el}s ($got samples)"; break; fi
