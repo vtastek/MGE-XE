@@ -3417,6 +3417,15 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     ng = normalize(ng);
                     if (dot(ng, -Prel) < 0.0f) { ng = -ng; }
                     Nw = ng;
+
+
+
+
+                    if ((((uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f)) & 32768u) != 0u) {
+                        float t = saturate((0.93969f - dot(ng, N)) * (1.0f / (0.93969f - 0.81915f)));
+                        t = t * t * (3.0f - 2.0f * t);
+                        Nw = normalize(lerp(N, ng, t));
+                    }
                 }
             }
         }

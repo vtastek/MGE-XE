@@ -7216,6 +7216,11 @@ namespace {
     // knob pgiSelFaceN (default 1; 0 = as before): the selection's walks (reach, home) take the surface's face normal from the depth buffer,
     // not the prepass's smoothed vertex normal, which tilted into a ceiling slab at a wall's top edge (pgi.comp.fsl PGI_SIDERES).
     float g_pgiSelFaceN = 1.0f;
+    // knob pgiSelFaceBlend (default 1; 0 = the face normal wherever it is found, lane + 32768): the walks take the smooth normal while the
+    // face normal is within 20 degrees of it, the face normal past 35, a smooth blend between (pgi.comp.fsl PGI_SIDERES). 2026-12-02,
+    // blotchtrectl's last notch: the face normal jumps at every polygon crease of a ragged wall, the walks' point jumped with it and the
+    // selection stepped along the crease (14% at x 407); the smooth normal is continuous there. The slab case it was added for is ~45.
+    float g_pgiSelFaceBlend = 1.0f;
     // knob pgiReachCell (default 1; 0 = quarter-node steps): the selection's reach steps one wall cell, not a quarter node (2 cells at
     // corner step 2, which jumped a 2-cell slab). Lane + 1024 (pgisidesel.h.fsl).
     float g_pgiReachCell = 1.0f;
@@ -28428,6 +28433,7 @@ namespace {
             { "pgiRecNearest",       &g_pgiRecNearest       },
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
             { "pgiSelFaceN",         &g_pgiSelFaceN         },
+            { "pgiSelFaceBlend",     &g_pgiSelFaceBlend     },
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
             { "pgiReachEyeCheck",    &g_pgiReachEyeCheck    },
@@ -79993,7 +79999,8 @@ namespace ForgeRender {
                              + (g_pgiReachCell > 0.5f ? 1024.0f : 0.0f)                   // + 1024: pgiReachCell (pgisidesel.h.fsl reach)
                              + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f)                // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
                              + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f)               // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
-                             + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f);                 // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
+                             + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f)                  // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
+                             + (g_pgiSelFaceBlend > 0.5f ? 32768.0f : 0.0f);              // + 32768: pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

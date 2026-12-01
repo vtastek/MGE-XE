@@ -2713,6 +2713,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     ng = normalize(ng);
                     if (dot(ng, -Prel) < 0.0f) { ng = -ng; }
                     Nw = ng;
+                    // ONLY WHERE IT DEPARTS FROM N (pgiSelFaceBlend = lane bit 32768, default on; 2026-12-02, blotchtrectl's last notch):
+                    // the face normal jumps at every polygon crease of a ragged wall and the walks' point jumped with it, so the
+                    // selection stepped along the crease. Within 20 degrees of N the walks take N (continuous there), past 35 the face
+                    // normal (the slab edge it was added for tilted ~45), smoothly between.
+                    if ((((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 32768u) != 0u) {
+                        float t = saturate((0.93969f - dot(ng, N)) * (1.0f / (0.93969f - 0.81915f)));
+                        t = t * t * (3.0f - 2.0f * t);
+                        Nw = normalize(lerp(N, ng, t));
+                    }
                 }
             }
         }
