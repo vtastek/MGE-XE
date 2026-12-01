@@ -87,7 +87,9 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     const uint mStep = ((soft & 1024u) != 0u) ? (uint)(Ri / (int)PGI_SIDE_RATIO) : 1u;
     const float dk = ((soft & 1024u) != 0u) ? 1.0f / Rf : 0.25f;
     const uint kN = 3u * mStep + 1u;
+    uint kHit = 0u;   // the reach step that found open cells (0 = the surface's own neighbourhood)
     for (uint k = 0u; k < (reachEye ? kN + 6u * mStep : kN) && wOpen <= 0.0f; ++k) {
+        kHit = k;
         const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
         hF = h;
         cb = int3(floor(h));
@@ -139,8 +141,15 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     // home's 8 cells sat half a cell above the surface, ON the wall face: with the tight fit (voxel 80 u, wall cells 20 u) they straddled
     // the thin wall and the corridor's open cells voted. The stretch from a visible point to the eye is open and in the room, so the first
     // open inside cell along it is home (weight 1); the agree filter then drops the cells across the wall. View-dependent, clutter only.
+    // A SHELL SURFACE WHOSE REACH RAN THROUGH SOLID takes the same eye home (pgiReachEyeHome = lane bit 2048, default on; 2026-12-01,
+    // ibovivectelvannisquareleak: blue triangles on the ceiling and floor along a wall). With the face normal (pgiSelFaceN) a ceiling
+    // or floor pixel beside a wall walks straight down / up inside the wall's conservative solid column; the reach's 8 cells there
+    // straddle the wall and the room BEHIND it (r11) votes, and soft home, half a cell on from that point, sits behind the wall too, so
+    // the agree filter kept it. Only where the reach needed more than its first step (kHit > 0): a surface with open cells round it
+    // keeps the view-free home.
+    const bool shellEyeHome = (soft & 2048u) != 0u && !clutter && kHit > 0u;
     bool eyeHome = false;
-    if (softHome && (soft & 16u) != 0u && (soft & 256u) != 0u && clutter) {   // bit 256 = knob pgiClutterEyeHome
+    if (softHome && ((((soft & 16u) != 0u && (soft & 256u) != 0u && clutter)) || shellEyeHome)) {   // bit 256 = knob pgiClutterEyeHome
         const float3 g0 = worldAbs / S - G0.yzw;
         for (uint k = 1u; k <= 24u && !eyeHome; ++k) {
             const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
