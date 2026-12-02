@@ -7355,7 +7355,16 @@ namespace {
     // diagonally, room -> slot -> corridor was one walk, and the stairs, poking into the slot, took the corridor's probe at 0.7.
     // pgiThreadCut, before the watershed.
     float g_pgiThinRegion = 32.0f;
-    float g_pgiVolFitBox   = 1.0f;    // knob pgiVolFitBox: 1 = the indoor fit spans each shell part's world box; 0 = its centre (old: a dome's apex fell outside)
+    // THE WATERSHED CLIMBS AS THE FLOOD WALKS (knob pgiShedGuard, default 1; 0 = old). User 2026-12-02, ibonarsissewershauntednogipar:
+    // "a lack of GI bounce, thin corridor". The sewer's corridors are ~1 wall cell (60 u) wide between 1-cell walls; the climb took
+    // any of 26 neighbours, so it stepped DIAGONALLY across a wall's edge into the void beside it, the corridor's cells joined the
+    // void's basin, and the region touching the window's boundary is OUTSIDE: no probe, the ambient exactly 0 (by faces the corridor
+    // is a sealed 21-cell pocket; by edges it reaches 109K cells and the boundary). 1 = a cell is outside only where the window's
+    // boundary reaches it face by face too; the regions stay as they were (guarding the climb's diagonals instead split rooms:
+    // regions 28 -> 80..115 on the tower, probes inside hollow meshes). pgiThreadCut, the OUTSIDE labels.
+    float g_pgiShedGuard = 1.0f;
+    float g_pgiShedMinCells = 8.0f;   // knob pgiShedMinCells: under pgiShedGuard, a face-sealed pocket of fewer wall cells stays outside (hollow meshes)
+    float g_pgiVolFitBox  = 1.0f;    // knob pgiVolFitBox: 1 = the indoor fit spans each shell part's world box; 0 = its centre (old: a dome's apex fell outside)
     float g_pgiVolFitEye   = 0.0f;    // knob pgiVolFitEye: 1 = the eye sizes the indoor voxel too (old); 0 = the shell sizes it, the eye only places the window
     float g_pgiCapCull     = 1.0f;    // knob pgiCapCull: 1 = an indoor capture face draws only the parts whose sphere reaches its 90-degree view (pgiRecordEmitters); 0 = all, old
     float g_pgiVolStepMove = 1.0f;    // knob pgiVolStepMove: 1 = a forced window move goes whole corner steps (keeps the cut's probe nodes); 0 = old
@@ -28448,6 +28457,8 @@ namespace {
             { "pgiReachBlend",       &g_pgiReachBlend       },
             { "pgiVolFitShrink",     &g_pgiVolFitShrink     },
             { "pgiThinRegion",       &g_pgiThinRegion       },
+            { "pgiShedGuard",        &g_pgiShedGuard        },
+            { "pgiShedMinCells",     &g_pgiShedMinCells     },
             { "pgiVolFitEye",        &g_pgiVolFitEye        },
             { "pgiVolFitBox",        &g_pgiVolFitBox        },
             { "pgiVolStepMove",      &g_pgiVolStepMove      },
@@ -38809,6 +38820,8 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint8_t>  occRaw;   // read back from the wall map
         std::vector<uint8_t>  occ;      // occRaw + the thin regions (pgiThinRegion), per cut
         float    thinU = 0.0f; uint32_t nThinCells = 0;
+        bool     shedGuard = true;   // pgiShedGuard: outside only where the boundary reaches face by face
+        float    shedMinCells = 8.0f;   // pgiShedMinCells: ...a sealed pocket smaller than this stays outside
         std::vector<uint32_t> word;     // region | flags (no walk bits), kept between eye-only runs
         std::vector<uint32_t> out;      // what the view gets
         std::vector<uint8_t>  outside;  // 1 = open but outside the building (a region touching the window's boundary)
@@ -39125,6 +39138,49 @@ void destroyHostWindow(Renderer* R);
             const size_t i = idx(x, y, z);
             if (!J.occ[i]) { outR[rid[find(bas[i])]] = 1; }
         }
+        // ...and only where the boundary reaches it FACE BY FACE (pgiShedGuard): the watershed climbs to any of 26 neighbours, so a
+        // 1-cell corridor between 1-cell walls joined the void's basin diagonally across a wall's edge, though no open face leads
+        // there. Those cells stay inside, under the void region's id (the only inside cells it has).
+        std::vector<uint8_t> faceOut;
+        if (J.shedGuard) {
+            faceOut.assign(N, 0);
+            std::vector<uint32_t> st;
+            for (int z = 0; z < NZ; ++z) for (int y = 0; y < NY; ++y) for (int x = 0; x < NX; ++x) {
+                if (x != 0 && y != 0 && z != 0 && x != NX - 1 && y != NY - 1 && z != NZ - 1) { continue; }
+                const size_t i = idx(x, y, z);
+                if (!J.occ[i]) { faceOut[i] = 1; st.push_back((uint32_t)i); }
+            }
+            while (!st.empty()) {
+                const uint32_t c = st.back(); st.pop_back();
+                const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+                const int nb[6][3] = { { x - 1, y, z }, { x + 1, y, z }, { x, y - 1, z }, { x, y + 1, z }, { x, y, z - 1 }, { x, y, z + 1 } };
+                for (const auto& p : nb) {
+                    if (p[0] < 0 || p[1] < 0 || p[2] < 0 || p[0] >= NX || p[1] >= NY || p[2] >= NZ) { continue; }
+                    const size_t q = idx(p[0], p[1], p[2]);
+                    if (!J.occ[q] && !faceOut[q]) { faceOut[q] = 1; st.push_back((uint32_t)q); }
+                }
+            }
+            // ...but a sealed pocket under pgiShedMinCells cells stays outside: the arena pit had ~200 such cells (hollow meshes'
+            // insides, 1-2 cells each) and the cut gave them 130 probes. The sewer's corridors are 21+ cells.
+            const uint32_t minCells = (uint32_t)std::max(0.0f, J.shedMinCells);
+            std::vector<uint8_t> seen(N, 0);
+            std::vector<uint32_t> comp;
+            for (size_t i0 = 0; i0 < N && minCells > 1u; ++i0) {
+                if (J.occ[i0] || faceOut[i0] || seen[i0] || !outR[rid[find(bas[i0])]]) { continue; }
+                comp.assign(1, (uint32_t)i0); seen[i0] = 1;
+                for (size_t h = 0; h < comp.size(); ++h) {
+                    const uint32_t c = comp[h];
+                    const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+                    const int nb[6][3] = { { x - 1, y, z }, { x + 1, y, z }, { x, y - 1, z }, { x, y + 1, z }, { x, y, z - 1 }, { x, y, z + 1 } };
+                    for (const auto& p : nb) {
+                        if (p[0] < 0 || p[1] < 0 || p[2] < 0 || p[0] >= NX || p[1] >= NY || p[2] >= NZ) { continue; }
+                        const size_t q = idx(p[0], p[1], p[2]);
+                        if (!J.occ[q] && !faceOut[q] && !seen[q]) { seen[q] = 1; comp.push_back((uint32_t)q); }
+                    }
+                }
+                if (comp.size() < minCells) { for (uint32_t c : comp) { faceOut[c] = 1; } }
+            }
+        }
         J.outside.assign(N, 0);
         J.word.assign(N, 0xFFFFu);
         std::vector<uint32_t> cnt(J.nRegions, 0); std::vector<double> cx(J.nRegions, 0.0), cy(J.nRegions, 0.0), cz(J.nRegions, 0.0);
@@ -39132,7 +39188,7 @@ void destroyHostWindow(Renderer* R);
             const size_t i = idx(x, y, z);
             if (J.occ[i]) { continue; }
             const uint32_t r = rid[find(bas[i])];
-            if (outR[r]) { J.outside[i] = 1; J.word[i] = 0xFFFEu; continue; }
+            if (outR[r] && (faceOut.empty() || faceOut[i])) { J.outside[i] = 1; J.word[i] = 0xFFFEu; continue; }
             J.word[i] = std::min(r, 0xFFFDu);
             ++cnt[r]; cx[r] += x; cy[r] += y; cz[r] += z;
         }
@@ -39684,11 +39740,11 @@ void destroyHostWindow(Renderer* R);
                 ec[k] = (int)std::floor((g_eyeAbsShadow[k] / std::max(g_thr.cutVox, 1.0f) - (float)g_thr.cutO[k]) * (float)PGI_WALL_RATIO);
             }
         }
-        static float s_tau = -1.0f, s_rho = -1.0f, s_thin = -1.0f, s_join = -1.0f;
+        static float s_tau = -1.0f, s_rho = -1.0f, s_thin = -1.0f, s_join = -1.0f, s_guard = -1.0f, s_minc = -1.0f;
         const int mode = (g_pgiThreadView > 1.5f) ? 2 : 1;
         static bool s_side = false;   // side switched on: publish a cut even if one stands
         const bool newMap = g_pgi.threadBuild != g_pgi.wallBuilds || s_tau != g_pgiThreadTau || s_rho != g_pgiThreadRho
-                         || s_thin != g_pgiThinRegion || s_join != g_pgiSideJoin || (side && !s_side);
+                         || s_thin != g_pgiThinRegion || s_join != g_pgiSideJoin || s_guard != g_pgiShedGuard || s_minc != g_pgiShedMinCells || (side && !s_side);
         s_side = side;
         const bool newEye = view && (ec[0] != g_thr.eye[0] || ec[1] != g_thr.eye[1] || ec[2] != g_thr.eye[2] || mode != g_thr.mode);
         g_thr.mode = mode;
@@ -39710,8 +39766,10 @@ void destroyHostWindow(Renderer* R);
             g_thr.cutVox = g_pgi.wallVox;
         }
         if (newMap || g_thr.word.empty()) { g_thr.needCut = true; }
-        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho; s_thin = g_pgiThinRegion; s_join = g_pgiSideJoin;
+        s_tau = g_pgiThreadTau; s_rho = g_pgiThreadRho; s_thin = g_pgiThinRegion; s_join = g_pgiSideJoin; s_guard = g_pgiShedGuard; s_minc = g_pgiShedMinCells;
         g_thr.sideJoin = g_pgiSideJoin;
+        g_thr.shedGuard = g_pgiShedGuard > 0.5f;   // read by the worker; set here, before it starts
+        g_thr.shedMinCells = g_pgiShedMinCells;
         g_thr.thinU = std::max(0.0f, g_pgiThinRegion);   // read by the worker; set here, before it starts
         g_thr.eye[0] = ec[0]; g_thr.eye[1] = ec[1]; g_thr.eye[2] = ec[2];
         const float tau = std::max(0.0f, g_pgiThreadTau), rho = std::clamp(g_pgiThreadRho, 0.05f, 1.0f);
