@@ -3269,17 +3269,24 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         if (hwSum > 0.0f) { UNROLL for (uint j = 0u; j < 8u; ++j) { hw[j] /= hwSum; } }
     }
 
+    int3 vJ[8], vH[8];
+    UNROLL for (uint j = 0u; j < 8u; ++j) {
+        vJ[j] = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
+        vH[j] = hcs[j] / Ri;
+    }
+    const int3 vHc = hc / Ri;
+
     if ((softHome || softAgree) && (softHome ? hwSum > 0.0f : homeW != 0u)) {
 
 
-        if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; }
+        if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; vH[0] = vHc; }
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
+            const int3 vj = vJ[j];
             float shW = 0.0f, agW = 0.0f;
-            for (uint q = 0u; q < 8u; ++q) {
+            UNROLL for (uint q = 0u; q < 8u; ++q) {
                 if (hw[q] <= 0.0f) { continue; }
-                const int3 vh = hcs[q] / Ri;
+                const int3 vh = vH[q];
                 bool hasShared = false, agreeH = false;
                 UNROLL for (uint o = 0u; o < 8u; ++o) {
                     const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
@@ -3298,10 +3305,10 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         }
         if (!softHome) { hw[0] = 0.0f; HW[0] = 0u; }
     } else if (homeW != 0u) {
-        const int3 vh = hc / Ri;
+        const int3 vh = vHc;
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
+            const int3 vj = vJ[j];
             bool hasShared = false, agreeH = false;
             UNROLL for (uint o = 0u; o < 8u; ++o) {
                 const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
@@ -3329,8 +3336,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         float4 agree = f4(0.0f);
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
-            const int3 sc = cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
-            const int3 d = c - sc / Ri;
+            const int3 d = c - vJ[j];
             if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
             const uint bits = (W[j] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
             known += wc[j];
@@ -3343,7 +3349,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         if (softHome) {
             UNROLL for (uint q = 0u; q < 8u; ++q) {
                 if (hw[q] <= 0.0f) { continue; }
-                const int3 d = c - hcs[q] / Ri;
+                const int3 d = c - vH[q];
                 if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
                 const uint bits = (HW[q] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
                 known += hw[q];
@@ -3355,7 +3361,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         }
         float aMax = max(max(agree.x, agree.y), max(agree.z, agree.w));
         uint side = (aMax == agree.x) ? 0u : (aMax == agree.y) ? 1u : (aMax == agree.z) ? 2u : 3u;
-        const int3 dh = c - hc / Ri;
+        const int3 dh = c - vHc;
         if (homeW != 0u && all(dh >= int3(0, 0, 0)) && all(dh <= int3(1, 1, 1))) {
             const uint hb = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
             if ((hb & 4u) != 0u) {
