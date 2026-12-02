@@ -33,6 +33,46 @@
 // (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
 #pragma once
 
+// THE NEAREST OPEN CELL, NO CAMERA (pgiReachFree = lane bit 16384, default on; user 2026-12-02, ibonarsissewersshapes: "lots of shapes
+// in ambient view", "they seem to be eye dependent"). Every walk toward the eye (pgiReachEye, the eye home of pgiReachEyeHome /
+// pgiReachEyeCheck / pgiClutterEyeHome) drew the coarse cells it clipped on its way, PROJECTED ALONG THE VIEW: sharp shapes that slid
+// with the camera (moving only the selection's eye 64 u moved them; all four off, they stood still). In their place: from pc (wall
+// cells) along the 26 directions, a cell at a time up to kMax, the first ring with an open inside cell in the hemisphere of nS
+// (the surface's side; a wall to cross is a cell at least, so the room's side comes first), the nearest of that ring.
+// IN THE EYE'S REGION (er = the eye cell's region tag, bits 24..30 of its word; 0 = none): one-cell walls put the cell behind the wall
+// as near as the room's, and the nearest alone took it (the sewer's blue blocks: the next space's probes). A visible surface is in
+// the room the eye stands in, or seen into another through a door; the region changes only where the eye walks through one, so it
+// draws no shape that moves with the view. No cell of that region in reach (a surface in another room): any region, as before.
+bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(uint) ow)
+{
+    oc = int3(0, 0, 0); ow = 0u;
+    const int3 c0 = int3(floor(pc));
+    for (uint pass = 0u; pass < 2u; ++pass) {
+    if (pass == 1u && er == 0u) { break; }
+    const uint want = (pass == 0u) ? er : 0u;
+    uint dead = 0u;   // directions that met an outside cell: nothing past it is this room
+    for (uint k = 1u; k <= kMax; ++k) {
+        float best = 1.0e30f;
+        for (uint a = 0u; a < 27u; ++a) {
+            if (a == 13u) { continue; }   // (0,0,0)
+            const int3 d = int3((int)(a % 3u) - 1, (int)((a / 3u) % 3u) - 1, (int)(a / 9u) - 1);
+            if (dot(normalize(float3(d)), nS) < -0.1f || ((dead >> a) & 1u) != 0u) { continue; }
+            const int3 sc = c0 + d * (int)k;
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { continue; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { dead |= 1u << a; continue; }
+            if (w == 0u) { continue; }
+            if (want != 0u && ((w >> 24u) & 127u) != want) { continue; }
+            const float3 dv = float3(sc) + 0.5f - pc;
+            const float dd = dot(dv, dv);
+            if (dd < best) { best = dd; oc = sc; ow = w; }
+        }
+        if (ow != 0u) { return true; }
+    }
+    }
+    return false;
+}
+
 // Nw = the normal the WALKS take (reach, home): the caller's face normal under pgiSelFaceN (lane bit 512), else N.
 bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
                    out(uint4) r3, out(float) alpha)
@@ -96,7 +136,16 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     // ~0 that is the next step (what the old reach found one cell further on), at 1 the hit step itself, so the weights move
     // continuously as the surface does. (A first try carried both steps' 16 cells: +7 ms of pgi GPU time.) 0 = the first hit alone.
     const bool reachBlend = (soft & 8192u) != 0u;
-    const uint kMax = reachEye ? kN + 6u * mStep : kN;
+    const bool reachFree = (soft & 16384u) != 0u;   // pgiNearestOpen in place of every eye walk
+    uint eyeReg = 0u;   // the eye cell's region tag (0 = the eye is in no open inside cell: any region)
+    if (reachFree) {
+        const int3 ec = int3(floor((eye / S - G0.yzw) * Rf));
+        if (all(ec >= int3(0, 0, 0)) && ec.x < (int)PGI_SIDE_X && ec.y < (int)PGI_SIDE_X && ec.z < (int)PGI_SIDE_Z) {
+            const uint ew = PGIS_CELL((uint)ec.x + PGI_SIDE_X * ((uint)ec.y + PGI_SIDE_X * (uint)ec.z));
+            if (ew != 0x80000000u) { eyeReg = (ew >> 24u) & 127u; }
+        }
+    }
+    const uint kMax = (reachEye && !reachFree) ? kN + 6u * mStep : kN;
     for (uint k = 0u; k < kMax && wOpen <= 0.0f; ++k) {
         kHit = k;
         const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
@@ -138,6 +187,27 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
                 UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = Ws[j]; wc[j] = ws[j]; }
                 wOpen = wS; hF = hs; cb = cs;
             }
+        }
+    }
+    // ...and the reach's own 8 cells keep to the eye's region where any of them is in it (the blocks stood with every eye walk off
+    // too: a cell across a one-cell wall voted with the room's).
+    if (reachFree && eyeReg != 0u && wOpen > 0.0f) {
+        float wIn = 0.0f;
+        UNROLL for (uint j = 0u; j < 8u; ++j) { if (wc[j] > 0.0f && ((W[j] >> 24u) & 127u) == eyeReg) { wIn += wc[j]; } }
+        if (wIn > 0.0f) {
+            UNROLL for (uint j = 0u; j < 8u; ++j) { if (((W[j] >> 24u) & 127u) != eyeReg) { wc[j] = 0.0f; } }
+            wOpen = wIn;
+        }
+    }
+    // ...the normal found nothing: the nearest open cell round the offset point instead of the eye's (6 cells, as the eye's stretch).
+    if (wOpen <= 0.0f && reachEye && reachFree) {
+        int3 oc; uint ow;
+        if (pgiNearestOpen(g * Rf, nS, 6u * mStep, eyeReg, oc, ow)) {
+            kHit = kN;
+            hF = float3(oc);   // the cell itself: weight 1 on corner 0
+            cb = oc;
+            UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = 0u; wc[j] = 0.0f; }
+            W[0] = ow; wc[0] = 1.0f; wOpen = 1.0f;
         }
     }
     if (wOpen <= 0.0f) { return false; }   // solid all the way, outside, or no probe in reach: the volume's
@@ -192,7 +262,8 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     if (softHome && (clutterEye || shellAny)) {
         const float3 g0 = worldAbs / S - G0.yzw;
         uint eW = 0u; int3 eC = int3(0, 0, 0);
-        for (uint k = 1u; k <= 24u && eW == 0u; ++k) {
+        if (reachFree) { pgiNearestOpen(g0 * Rf, nS, 6u, eyeReg, eC, eW); }   // the surface itself, not the offset point
+        for (uint k = 1u; k <= 24u && eW == 0u && !reachFree; ++k) {
             const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
             if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
             const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));

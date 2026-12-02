@@ -7221,6 +7221,10 @@ namespace {
     // blotchtrectl's last notch: the face normal jumps at every polygon crease of a ragged wall, the walks' point jumped with it and the
     // selection stepped along the crease (14% at x 407); the smooth normal is continuous there. The slab case it was added for is ~45.
     float g_pgiSelFaceBlend = 1.0f;
+    // NO WALK TOWARD THE EYE (knob pgiReachFree, lane + 16384, default 1; 0 = old). User 2026-12-02, ibonarsissewersshapes: "lots of
+    // shapes in ambient view ... they seem to be eye dependent". The reach's eye stretch and the eye home drew the coarse cells they
+    // clipped, projected along the view. 1 = the nearest open inside cell in the normal's hemisphere (pgisidesel.h.fsl pgiNearestOpen).
+    float g_pgiReachFree = 1.0f;
     // knob pgiReachCell (default 1; 0 = quarter-node steps): the selection's reach steps one wall cell, not a quarter node (2 cells at
     // corner step 2, which jumped a 2-cell slab). Lane + 1024 (pgisidesel.h.fsl).
     float g_pgiReachCell = 1.0f;
@@ -28451,6 +28455,7 @@ namespace {
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
             { "pgiSelFaceN",         &g_pgiSelFaceN         },
             { "pgiSelFaceBlend",     &g_pgiSelFaceBlend     },
+            { "pgiReachFree",        &g_pgiReachFree        },
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
             { "pgiReachEyeCheck",    &g_pgiReachEyeCheck    },
@@ -38821,7 +38826,8 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint8_t>  occ;      // occRaw + the thin regions (pgiThinRegion), per cut
         float    thinU = 0.0f; uint32_t nThinCells = 0;
         bool     shedGuard = true;   // pgiShedGuard: outside only where the boundary reaches face by face
-        float    shedMinCells = 8.0f;   // pgiShedMinCells: ...a sealed pocket smaller than this stays outside
+        float    shedMinCells = 8.0f;   // pgiShedMinCells: ...a sealed pocket smaller than this stays outside; a region's crumb, solid
+        uint32_t nCrumbCells = 0;       // cells made solid as a region's diagonal crumbs (logged)
         std::vector<uint32_t> word;     // region | flags (no walk bits), kept between eye-only runs
         std::vector<uint32_t> out;      // what the view gets
         std::vector<uint8_t>  outside;  // 1 = open but outside the building (a region touching the window's boundary)
@@ -39192,6 +39198,45 @@ void destroyHostWindow(Renderer* R);
             J.word[i] = std::min(r, 0xFFFDu);
             ++cnt[r]; cx[r] += x; cy[r] += y; cz[r] += z;
         }
+        // A REGION'S DIAGONAL CRUMBS ARE WALL (pgiShedGuard + pgiShedMinCells; user 2026-12-02, ibonarsissewersshapes: blue blocks on the
+        // floor). The climb's diagonals also joined 1-3 cell slivers BEHIND a room's one-cell wall to the room: by faces they are not
+        // part of it. The cut put two of the room's probes there (slots 2 and 4), they saw the corridor beyond, and the floor took
+        // them. A face-connected piece of a region that is not its largest and has fewer than pgiShedMinCells cells goes solid, as
+        // pgiThinRegion would (it cannot at 60 u cells: r = 32 / 60 < 1).
+        J.nCrumbCells = 0;
+        if (J.shedGuard && J.shedMinCells > 1.0f) {
+            const uint32_t minC = (uint32_t)J.shedMinCells;
+            std::vector<int32_t> lab(N, -1);
+            std::vector<uint32_t> csz;
+            std::vector<uint32_t> big(J.nRegions, 0xFFFFFFFFu);
+            std::vector<uint32_t> st;
+            for (size_t i0 = 0; i0 < N; ++i0) {
+                if (J.occ[i0] || J.outside[i0] || lab[i0] >= 0) { continue; }
+                const uint32_t r = J.word[i0] & 0xFFFFu;
+                const int32_t id = (int32_t)csz.size();
+                uint32_t n = 0;
+                st.assign(1, (uint32_t)i0); lab[i0] = id;
+                while (!st.empty()) {
+                    const uint32_t c = st.back(); st.pop_back(); ++n;
+                    const int x = (int)(c % NX), y = (int)((c / NX) % NY), z = (int)(c / ((size_t)NX * NY));
+                    const int nb[6][3] = { { x - 1, y, z }, { x + 1, y, z }, { x, y - 1, z }, { x, y + 1, z }, { x, y, z - 1 }, { x, y, z + 1 } };
+                    for (const auto& p : nb) {
+                        if (p[0] < 0 || p[1] < 0 || p[2] < 0 || p[0] >= NX || p[1] >= NY || p[2] >= NZ) { continue; }
+                        const size_t q = idx(p[0], p[1], p[2]);
+                        if (!J.occ[q] && !J.outside[q] && lab[q] < 0 && (J.word[q] & 0xFFFFu) == r) { lab[q] = id; st.push_back((uint32_t)q); }
+                    }
+                }
+                csz.push_back(n);
+                if (r < J.nRegions && (big[r] == 0xFFFFFFFFu || n > csz[big[r]])) { big[r] = (uint32_t)id; }
+            }
+            for (size_t i = 0; i < N; ++i) {
+                if (lab[i] < 0) { continue; }
+                const uint32_t r = J.word[i] & 0xFFFFu;
+                if (csz[lab[i]] < minC && r < J.nRegions && big[r] != (uint32_t)lab[i]) {
+                    J.occ[i] = 1; J.word[i] = 0xFFFFu; --cnt[r]; ++J.nCrumbCells;
+                }
+            }
+        }
         // NUDGE TO OPEN SPACE (knob pgiNudgeOpen): each open inside cell's clearance (the EDT, tenths of a cell, 0 = solid or outside),
         // published with the cut for the nudge's destination search.
         J.clr.assign(N, 0);
@@ -39449,6 +39494,9 @@ void destroyHostWindow(Renderer* R);
                     wv |= ((uint32_t)(J.reachSide[c * 8u + (size_t)o] & 3u) | 4u) << (3 * o);
                     anyIn = true;
                 }
+                // THE REGION in bits 24..30 (id % 127 + 1; pgisidesel.h.fsl pgiNearestOpen keeps to the eye's region, pgiReachFree), only
+                // on a word that already says something: a 0 word still reads as solid, and the side bits (0..23) are unchanged.
+                if (wv != 0u) { wv |= (((J.word[c] & 0xFFFFu) % 127u) + 1u) << 24; }
                 J.sideWord[c] = wv;
                 ++J.nSideCells; J.nSideNone += anyIn ? 0u : 1u;
             }
@@ -39717,6 +39765,7 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
                 g_thr.needCut = false;
+                LOG::logline(">> [thread] wall build %u: %u crumb cells made solid (pgiShedGuard)", g_pgi.threadBuild, g_thr.nCrumbCells);
                 LOG::logline(">> [thread] wall build %u: %u open cells (%u inside), %u seeds -> %u regions (%u outside), %u portals, "
                              "%u thread cells in %u pieces (tau %.2f rho %.2f); cut %.0f ms, graph (feet + all pairs, %.1f MB) %.0f ms, probe reach (%u probes, %u corners with 2+ sides) %.0f ms, walk %.0f ms%s; job %.0f ms, published %.0f ms after%s",
                              g_pgi.threadBuild, g_thr.nOpen, g_thr.nInside, g_thr.nSeeds, g_thr.nRegions, g_thr.nOutsideR, g_thr.nPortals,
@@ -80066,7 +80115,8 @@ namespace ForgeRender {
                              + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f)                // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
                              + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f)               // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
                              + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f)                  // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
-                             + (g_pgiSelFaceBlend > 0.5f ? 32768.0f : 0.0f);              // + 32768: pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
+                             + (g_pgiSelFaceBlend > 0.5f ? 32768.0f : 0.0f)               // + 32768: pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
+                             + (g_pgiReachFree > 0.5f ? 16384.0f : 0.0f);                 // + 16384: pgiReachFree (pgisidesel.h.fsl pgiNearestOpen)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.

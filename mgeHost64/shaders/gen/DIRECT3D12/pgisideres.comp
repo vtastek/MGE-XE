@@ -3015,7 +3015,38 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
 }
 #line 2655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-#line 37 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 46 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(uint) ow)
+{
+    oc = int3(0, 0, 0); ow = 0u;
+    const int3 c0 = int3(floor(pc));
+    for (uint pass = 0u; pass < 2u; ++pass) {
+    if (pass == 1u && er == 0u) { break; }
+    const uint want = (pass == 0u) ? er : 0u;
+    uint dead = 0u;
+    for (uint k = 1u; k <= kMax; ++k) {
+        float best = 1.0e30f;
+        for (uint a = 0u; a < 27u; ++a) {
+            if (a == 13u) { continue; }
+            const int3 d = int3((int)(a % 3u) - 1, (int)((a / 3u) % 3u) - 1, (int)(a / 9u) - 1);
+            if (dot(normalize(float3(d)), nS) < -0.1f || ((dead >> a) & 1u) != 0u) { continue; }
+            const int3 sc = c0 + d * (int)k;
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { continue; }
+            const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
+            if (w == 0x80000000u) { dead |= 1u << a; continue; }
+            if (w == 0u) { continue; }
+            if (want != 0u && ((w >> 24u) & 127u) != want) { continue; }
+            const float3 dv = float3(sc) + 0.5f - pc;
+            const float dd = dot(dv, dv);
+            if (dd < best) { best = dd; oc = sc; ow = w; }
+        }
+        if (ow != 0u) { return true; }
+    }
+    }
+    return false;
+}
+
+
 bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
                    out(uint4) r3, out(float) alpha)
 {
@@ -3078,7 +3109,16 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
 
 
     const bool reachBlend = (soft & 8192u) != 0u;
-    const uint kMax = reachEye ? kN + 6u * mStep : kN;
+    const bool reachFree = (soft & 16384u) != 0u;
+    uint eyeReg = 0u;
+    if (reachFree) {
+        const int3 ec = int3(floor((eye / S - G0.yzw) * Rf));
+        if (all(ec >= int3(0, 0, 0)) && ec.x < (int) 128u  && ec.y < (int) 128u  && ec.z < (int) 64u ) {
+            const uint ew =  gPgiSideCellIn[((uint)ec.x + 128u * ((uint)ec.y + 128u * (uint)ec.z))] ;
+            if (ew != 0x80000000u) { eyeReg = (ew >> 24u) & 127u; }
+        }
+    }
+    const uint kMax = (reachEye && !reachFree) ? kN + 6u * mStep : kN;
     for (uint k = 0u; k < kMax && wOpen <= 0.0f; ++k) {
         kHit = k;
         const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
@@ -3122,6 +3162,27 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             }
         }
     }
+
+
+    if (reachFree && eyeReg != 0u && wOpen > 0.0f) {
+        float wIn = 0.0f;
+        UNROLL for (uint j = 0u; j < 8u; ++j) { if (wc[j] > 0.0f && ((W[j] >> 24u) & 127u) == eyeReg) { wIn += wc[j]; } }
+        if (wIn > 0.0f) {
+            UNROLL for (uint j = 0u; j < 8u; ++j) { if (((W[j] >> 24u) & 127u) != eyeReg) { wc[j] = 0.0f; } }
+            wOpen = wIn;
+        }
+    }
+
+    if (wOpen <= 0.0f && reachEye && reachFree) {
+        int3 oc; uint ow;
+        if (pgiNearestOpen(g * Rf, nS, 6u * mStep, eyeReg, oc, ow)) {
+            kHit = kN;
+            hF = float3(oc);
+            cb = oc;
+            UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = 0u; wc[j] = 0.0f; }
+            W[0] = ow; wc[0] = 1.0f; wOpen = 1.0f;
+        }
+    }
     if (wOpen <= 0.0f) { return false; }
 
 
@@ -3151,14 +3212,15 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-#line 189 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 259 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
     const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;
     const bool shellAny = (soft & 2048u) != 0u && !clutter;
     bool eyeHome = false;
     if (softHome && (clutterEye || shellAny)) {
         const float3 g0 = worldAbs / S - G0.yzw;
         uint eW = 0u; int3 eC = int3(0, 0, 0);
-        for (uint k = 1u; k <= 24u && eW == 0u; ++k) {
+        if (reachFree) { pgiNearestOpen(g0 * Rf, nS, 6u, eyeReg, eC, eW); }
+        for (uint k = 1u; k <= 24u && eW == 0u && !reachFree; ++k) {
             const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
             if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
             const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
