@@ -115,7 +115,7 @@ bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(
     const int3 c0 = int3(floor(pc));
     // PERF (12-02): the hemisphere test does not depend on the ring or the pass: once, as a mask of the directions left out.
     uint back = 1u << 13u;   // (0,0,0)
-    UNROLL for (uint a0 = 0u; a0 < 27u; ++a0) {   // unrolled: the 26 unit directions fold to constants
+    for (uint a0 = 0u; a0 < 27u; ++a0) {
         const int3 d0 = int3((int)(a0 % 3u) - 1, (int)((a0 / 3u) % 3u) - 1, (int)(a0 / 9u) - 1);
         if (a0 != 13u && dot(normalize(float3(d0)), nS) < -0.1f) { back |= 1u << a0; }
     }
