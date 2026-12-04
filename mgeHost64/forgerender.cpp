@@ -5098,6 +5098,9 @@ namespace {
            kGpuPhasePgiWall,       // pgiWallRecord + pgiWallEyeFlood
            kGpuPhasePgiVox,        // pgiVoxFrameRecord + pgiEyeVisRecord
            kGpuPhasePgiSide,       // the per-side selection (PGI_SIDERES)
+           kGpuPhasePgiPlace,      // the placement grid (PGI place)
+           kGpuPhasePgiVisList,    // the voxels' probe lists (per-point visibility)
+           kGpuPhasePgiSplat,      // the volume splat + fine cascade + blame / link table
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5115,7 +5118,7 @@ namespace {
         "RippleSim", "FbCopyA", "FbCopyB", "CullCam", "CullScan", "CullSun", "CullGrass", "CullCount",
         "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
-        "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide"
+        "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -41724,6 +41727,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseDofPrep, "dof prep" }, { kGpuPhaseDofH, "dof h" },
             { kGpuPhasePgiRelight, "pgi relight" }, { kGpuPhasePgiFlow, "pgi flow" }, { kGpuPhasePgiBalls, "pgi balls" },
             { kGpuPhasePgiWall, "pgi wall" }, { kGpuPhasePgiVox, "pgi vox" }, { kGpuPhasePgiSide, "pgi side" },
+            { kGpuPhasePgiPlace, "pgi place" }, { kGpuPhasePgiVisList, "pgi vislist" }, { kGpuPhasePgiSplat, "pgi splat" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -78940,9 +78944,11 @@ namespace ForgeRender {
             P->place = float4((float)g_pgi.ix0, (float)g_pgi.iy0, 0.0f, 0.0f);
             P->terrain = float4((float)g_terrainGridMinX, (float)g_terrainGridMinY,
                                 (float)g_terrainGridSpanX, (float)g_terrainGridSpanY);
+            gpuPhaseBeginG(kGpuPhasePgiPlace);
             cmdBindPipeline(cmd, g_pgi.pPlace);
             cmdBindDescriptorSet(cmd, 0, g_pgi.set);
             cmdDispatch(cmd, (kPgiG + 7u) / 8u, (kPgiG + 7u) / 8u, 1);
+            gpuPhaseEndG(kGpuPhasePgiPlace);
             BufferBarrier bb = {};
             bb.pBuffer = g_pgi.placeBuf; bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_COPY_SOURCE;
             cmdResourceBarrier(cmd, 1, &bb, 0, nullptr, 0, nullptr);
@@ -79587,9 +79593,11 @@ namespace ForgeRender {
                     lt[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                     lt[1] = lt[0]; lt[1].pTexture = g_pgi.visR;
                     cmdResourceBarrier(cmd, 0, nullptr, 2, lt, 0, nullptr);
+                    gpuPhaseBeginG(kGpuPhasePgiVisList);
                     cmdBindPipeline(cmd, g_pgi.pVisList);
                     cmdBindDescriptorSet(cmd, 4, g_pgi.set);
                     cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u);
+                    gpuPhaseEndG(kGpuPhasePgiVisList);
                     lt[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; lt[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                     lt[1].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; lt[1].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                     cmdResourceBarrier(cmd, 0, nullptr, 2, lt, 0, nullptr);
@@ -79601,6 +79609,7 @@ namespace ForgeRender {
                 vb.mCurrentState = g_pgi.volInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
                 vb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &vb, 0, nullptr);
+                gpuPhaseBeginG(kGpuPhasePgiSplat);
                 cmdBindPipeline(cmd, g_pgi.pSplat);
                 cmdBindDescriptorSet(cmd, 4, g_pgi.set);
                 cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u);
@@ -79659,6 +79668,7 @@ namespace ForgeRender {
                     g_pgiLinksLive = true;
                     ++g_pgiLinkBuilds;
                 }
+                gpuPhaseEndG(kGpuPhasePgiSplat);
                 gpuPhaseBeginG(kGpuPhasePgiFlow);
                 pgiFlowRefresh(cmd);   // THE FLOW FIELD (knob pgiFlow): reads the volume just splatted
                 gpuPhaseEndG(kGpuPhasePgiFlow);
@@ -79954,13 +79964,14 @@ namespace ForgeRender {
                 for (const PgiBall& b : g_pgi.pool) { ++byType[std::min(b.type, 5u)]; }
                 uint32_t nRej = 0;
                 for (const PgiBall& b : g_pgi.pool) { if (b.rej) { ++nRej; } }
-                LOG::logline(">> [pgi] balls: pool %zu (camera %u, sun %u, zenith %u, light %u, bounce %u) | rejected %u, nudged %u (clearance %u) gave up %u | joined %u merged %u evicted %u (cumulative) | sun map %s | gpu pgi %.3f ms (relight %.2f flow %.2f balls %.2f wall %.2f vox %.2f side %.2f ddgi %.2f)"
+                LOG::logline(">> [pgi] balls: pool %zu (camera %u, sun %u, zenith %u, light %u, bounce %u) | rejected %u, nudged %u (clearance %u) gave up %u | joined %u merged %u evicted %u (cumulative) | sun map %s | gpu pgi %.3f ms (relight %.2f flow %.2f balls %.2f wall %.2f vox %.2f side %.2f ddgi %.2f place %.2f vislist %.2f splat %.2f)"
                              " | world faces %02x pend %02x shots %u (sky %u) light events %u at (%.0f,%.0f,%.0f) | hi-res faces %02x cube builds %u %s",
                              g_pgi.pool.size(), byType[1], byType[2], byType[3], byType[4], byType[5], nRej, g_pgi.nudged, g_pgi.nudgeClear, g_pgi.nudgeGaveUp, g_pgi.ballIn, g_pgi.ballMerged,
                              g_pgi.ballEvicted, g_pgiSunVPValid ? "yes" : "no", (double)g_lastGpuPhaseMs[kGpuPhasePgi],
                              g_lastGpuPhaseMs[kGpuPhasePgiRelight], g_lastGpuPhaseMs[kGpuPhasePgiFlow], g_lastGpuPhaseMs[kGpuPhasePgiBalls],
                              g_lastGpuPhaseMs[kGpuPhasePgiWall], g_lastGpuPhaseMs[kGpuPhasePgiVox], g_lastGpuPhaseMs[kGpuPhasePgiSide],
-                             g_lastGpuPhaseMs[kGpuPhaseDdgi],
+                             g_lastGpuPhaseMs[kGpuPhaseDdgi], g_lastGpuPhaseMs[kGpuPhasePgiPlace], g_lastGpuPhaseMs[kGpuPhasePgiVisList],
+                             g_lastGpuPhaseMs[kGpuPhasePgiSplat],
                              (unsigned)g_pgi.worldFaces, (unsigned)g_pgi.worldPend, g_pgi.worldShots, g_pgi.worldSkyShots, g_pgi.resets,
                              (double)g_pgi.worldP[0], (double)g_pgi.worldP[1], (double)g_pgi.worldP[2],
                              (unsigned)g_pgi.worldHiFaces, g_pgi.cubeBuilds,
