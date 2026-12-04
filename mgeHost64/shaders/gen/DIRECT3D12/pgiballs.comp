@@ -1607,6 +1607,8 @@ STRUCT(PgiLightData)
         RWTex2D(float4) gPgiSideResMOut :  register(u60,space2);
         RWTex2D(uint4) gPgiSideRes2Out :  register(u61,space2);
         RWTex2D(uint4) gPgiSideRes3Out :  register(u62,space2);
+
+        RWBuffer(uint4) gPgiSideNocOut :  register(u63,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"

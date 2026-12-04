@@ -2834,6 +2834,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 #define PGIS_MAP(i)            gPgiGridMapIn[(i)]
 #define PGIS_PROBE(p)          gPgiVisProbesIn[(p)]
 #define PGIS_SH(cx, cy, plane) gPgiSHIn.Load(int4((int)(cx), (int)(cy), (int)(plane), 0))
+// The nearest-open scan's world-space cache (pgisidesel.h.fsl; knob pgiSelCache = capTile.w, generation = capTile.z).
+#define PGIS_NOC               gPgiSideNocOut
+#define PGIS_NOC_N             (1u << 18u)
+#define PGIS_NOC_ON            (gPgiParams.capTile.w > 0.5f)
+#define PGIS_NOC_GEN           ((uint)gPgiParams.capTile.z)
 #include "pgisidesel.h.fsl"
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)

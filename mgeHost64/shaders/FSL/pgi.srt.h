@@ -207,5 +207,7 @@ BEGIN_SRT(PgiSrtData)
         DECL_RWTEXTURE(PerBatch, RWTex2D(float4),      gPgiSideResMOut)
         DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes2Out)
         DECL_RWTEXTURE(PerBatch, RWTex2D(uint4),       gPgiSideRes3Out)
+        // ...and the nearest-open scan's WORLD-SPACE CACHE (knob pgiSelCache; pgisidesel.h.fsl): 2^18 uint4, kept across frames.
+        DECL_RWBUFFER (PerBatch, RWBuffer(uint4),      gPgiSideNocOut)
     END_SRT_SET(PerBatch)
 END_SRT(PgiSrtData)

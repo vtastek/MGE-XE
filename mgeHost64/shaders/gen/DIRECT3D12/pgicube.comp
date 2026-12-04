@@ -1607,6 +1607,8 @@ STRUCT(PgiLightData)
         RWTex2D(float4) gPgiSideResMOut :  register(u60,space2);
         RWTex2D(uint4) gPgiSideRes2Out :  register(u61,space2);
         RWTex2D(uint4) gPgiSideRes3Out :  register(u62,space2);
+
+        RWBuffer(uint4) gPgiSideNocOut :  register(u63,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -3013,7 +3015,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 3255 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 3260 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float3 pgiCubeDir(uint f, float2 uv)
 {
     const float a = uv.x * 2.0f - 1.0f, b = uv.y * 2.0f - 1.0f;
@@ -3150,7 +3152,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         Write3D(gPgiLayOut, at, lo);
         Write3D(gPgiLayDOut, at, li);
     }
-#line 3417 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 3422 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
     return;
 }
 #line 1459 "FSL/shaders.list"

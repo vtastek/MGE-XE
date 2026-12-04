@@ -7237,6 +7237,7 @@ namespace {
     // shapes in ambient view ... they seem to be eye dependent". The reach's eye stretch and the eye home drew the coarse cells they
     // clipped, projected along the view. 1 = the nearest open inside cell in the normal's hemisphere (pgisidesel.h.fsl pgiNearestOpen).
     float g_pgiReachFree = 1.0f;
+    float g_pgiSelCache = 1.0f;       // knob pgiSelCache: the nearest-open scan (pgisidesel.h.fsl pgiNearestOpen: the eye home's search) from a world-space cache keyed on (wall cell, hemisphere mask, eye region, reach), exact (12-04). 0 = searched every texel
     float g_pgiRecWide = 1.0f;        // knob pgiRecWide (lane + 131072): a pixel none of whose 4 records selected takes the nearest record in depth that did, out to 5 half-res texels (skyamb.h.fsl pgiSideFetch; lastblotch1's pillar slot). 0 = old: the volume
     // knob pgiReachCell (default 1; 0 = quarter-node steps): the selection's reach steps one wall cell, not a quarter node (2 cells at
     // corner step 2, which jumped a 2-cell slab). Lane + 1024 (pgisidesel.h.fsl).
@@ -7862,6 +7863,8 @@ namespace {
         // that cut's window, and its probes (absolute node, side, seed position), versioned for the pool's sync.
         Buffer*        sideCell = nullptr;
         bool           sideLive = false;
+        Buffer*        sideNoc = nullptr;   // the nearest-open scan's world-space cache (pgiSelCache; pgisidesel.h.fsl)
+        uint32_t       sideGen = 1;         // the side words' generation: bumped at every upload, the cache's stamp
         int32_t        sideO[3] = {};
         float          sideVox = 0.0f;
         std::vector<uint8_t> openClr;         // pgiNudgeOpen: the cut's clearance per wall cell (window sideO x sideVox, tenths of a cell)
@@ -28473,6 +28476,7 @@ namespace {
             { "pgiSelFaceN",         &g_pgiSelFaceN         },
             { "pgiSelFaceBlend",     &g_pgiSelFaceBlend     },
             { "pgiRecWide",          &g_pgiRecWide          },
+            { "pgiSelCache",         &g_pgiSelCache         },
             { "pgiReachFree",        &g_pgiReachFree        },
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
@@ -39847,6 +39851,7 @@ void destroyHostWindow(Renderer* R);
                 if (g_pgiSide > 0.5f && g_pgi.sideCell && g_pgi.sideCell->pCpuMappedAddress
                     && g_thr.sideWord.size() == (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z) {
                     std::memcpy(g_pgi.sideCell->pCpuMappedAddress, g_thr.sideWord.data(), g_thr.sideWord.size() * 4u);
+                    ++g_pgi.sideGen;   // the scan cache's entries of the old words fail their check from here
                     const float cell = g_thr.cutVox / (float)PGI_WALL_RATIO;
                     g_pgi.sideProbes.clear();
                     for (const auto& sp : g_thr.sideList) {
@@ -75342,6 +75347,7 @@ namespace ForgeRender {
         if (g_pgi.probes)  { removeFrameBuf(g_pgi.probes); g_pgi.probes = nullptr; }
         if (g_pgi.gridMap) { removeFrameBuf(g_pgi.gridMap); g_pgi.gridMap = nullptr; }
         if (g_pgi.sideCell) { removeResource(g_pgi.sideCell); g_pgi.sideCell = nullptr; }
+        if (g_pgi.sideNoc) { removeResource(g_pgi.sideNoc); g_pgi.sideNoc = nullptr; }
         g_pgi.sideLive = false;
         if (g_pgi.placeBuf) { removeResource(g_pgi.placeBuf); g_pgi.placeBuf = nullptr; }
         if (g_pgi.placeRb)  { removeResource(g_pgi.placeRb);  g_pgi.placeRb = nullptr; }
@@ -75647,6 +75653,23 @@ namespace ForgeRender {
             waitForAllResourceLoads();
             if (g_pgi.sideCell && g_pgi.sideCell->pCpuMappedAddress) { std::memset(g_pgi.sideCell->pCpuMappedAddress, 0, nCells * 4ull); }
             g_pgi.sideLive = false;
+            ++g_pgi.sideGen;
+            // ...and the nearest-open scan's WORLD-SPACE CACHE (knob pgiSelCache): 2^18 uint4 (4 MB), zeroed (an empty entry fails
+            // its check); entries carry sideGen, so a new upload invalidates them all without a clear.
+            const uint32_t nNoc = 1u << 18;
+            std::vector<uint32_t> zero((size_t)nNoc * 4u, 0u);
+            BufferLoadDesc c = {};
+            c.mDesc.mDescriptors  = DESCRIPTOR_TYPE_RW_BUFFER;
+            c.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+            c.mDesc.mStructStride = 16;
+            c.mDesc.mElementCount = nNoc;
+            c.mDesc.mSize         = (uint64_t)nNoc * 16ull;
+            c.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
+            c.mDesc.pName         = "pgiSideNoc";
+            c.pData               = zero.data();
+            c.ppBuffer            = &g_pgi.sideNoc;
+            addResource(&c, nullptr);
+            waitForAllResourceLoads();
         }
         for (uint32_t i = 0; i < kPgiSetN; ++i) {
             char name[32];
@@ -75782,9 +75805,9 @@ namespace ForgeRender {
         // ONE PROBE PER SIDE's selection pass: its inputs (the frame's own side words, grid map, probes, SH; the prepass normal) and
         // its record, in every instance (only kPgiSideResInst dispatches it); the record to the three receiver sets.
         if (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideRes2 && g_pgi.sideRes3 && g_pgi.sideResM && g_pgi.sideCell
-            && g_live.pSceneNormal1x) {
+            && g_pgi.sideNoc && g_live.pSceneNormal1x) {
             for (uint32_t i = 0; i < kPgiSetN; ++i) {
-                DescriptorData sd[10] = {};
+                DescriptorData sd[11] = {};
                 sd[0].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideCellIn);  sd[0].ppBuffers  = &g_pgi.sideCell;
                 sd[1].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGridMapIn);   sd[1].ppBuffers  = &g_pgi.gridMap;
                 sd[2].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiVisProbesIn); sd[2].ppBuffers  = &g_pgi.probes;
@@ -75795,8 +75818,9 @@ namespace ForgeRender {
                 sd[7].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideResMOut); sd[7].ppTextures = &g_pgi.sideResM;
                 sd[8].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes2Out); sd[8].ppTextures = &g_pgi.sideRes2;
                 sd[9].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideRes3Out); sd[9].ppTextures = &g_pgi.sideRes3;
+                sd[10].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSideNocOut); sd[10].ppBuffers = &g_pgi.sideNoc;
                 for (DescriptorData& x : sd) { x.mCount = 1; }
-                updateDescriptorSet(R, i, g_pgi.set, 10, sd);
+                updateDescriptorSet(R, i, g_pgi.set, 11, sd);
             }
             Texture** rec[5] = { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideRes2, &g_pgi.sideRes3, &g_pgi.sideResM };
             const uint32_t idx[5] = { SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes0), SRT_RES_IDX(SrtData, PerFrame, gPgiSideRes1),
@@ -79845,7 +79869,8 @@ namespace ForgeRender {
             PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiSideResInst]);
             std::memset(P, 0, sizeof(PgiParams));
             P->capPos = float4(fcbvR[56], fcbvR[57], fcbvR[58], 0.0f);   // the frame's lodEye: the frags' camera-relative origin
-            P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, 0.0f, 0.0f);
+            P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, (float)(g_pgi.sideGen & 0xFFFFFFu),
+                                g_pgiSelCache > 0.5f ? 1.0f : 0.0f);   // the scan cache's stamp (exact in a float to 2^24) + on
             TextureBarrier rb[5] = {};
             Texture* rt[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
             for (int k = 0; k < 5; ++k) {
