@@ -1586,6 +1586,7 @@ float4 pgiDdgiReceive(float3 N, float3 worldAbs)
 // so it holds that side's probes out either way). No match (a silhouette, an
 // alpha surface the prepass never drew, a mirror or capture view): 0, the volume answers.
 // spec = N is a specular lookup's direction, not the surface normal: the match is by distance alone.
+#define PGI_REC_WIDE_R 5   // pgiRecWide: rings of half-res records searched where none matched (a 10 px reach)
 float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool spec)
 {
     eIrr = f3(0.0f);
@@ -1664,11 +1665,49 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     if (byB) { best = bestB; bestM = bestBM; }
     const bool byC = (best.x < 0 && bestC.x >= 0);
     if (byC) { best = bestC; bestM = bestCM; }
-    if (best.x < 0) { return f4(0.0f); }
+    // THE NEIGHBOUR'S SELECTION (pgiRecWide = lane bit 131072, default on; user 2026-12-04, ibovivectelvannilastblotch1: "a dark patch
+    // with a hard edge, the pillar looking at the wall"). Where the selection itself gave up (a face in a slot narrower than a wall cell:
+    // no open cell, or none reaching its corners; pgiVisDebug 6), all four records round the pixel are empty and it fell to the volume,
+    // near black against the wall. Rings of records round it, out to PGI_REC_WIDE_R half-res texels, give the nearest one in depth
+    // (within 4 x the tolerance, not facing away) that did select: the same object's next face, so the same probes (the normal still
+    // evaluates them here; AO darkens the slot). Only where nothing matched: no cost elsewhere. (A first try gated the corners round
+    // the reach's point, pgiReachCorners: the open space's probes, "brighter and funky colors".)
+    bool wide = false;
+    if (best.x < 0 && (((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 131072u) != 0u) {
+        const int2 c0 = int2(floor(hc + 0.5f));
+        float bd = 1.0e30f;
+        int2 bW = int2(-1, -1); float4 bWM = f4(0.0f);
+        for (int r = 1; r <= PGI_REC_WIDE_R && bW.x < 0; ++r) {
+            for (int dy = -r; dy <= r; ++dy) {
+                for (int dx = -r; dx <= r; dx += ((abs(dy) == r) ? 1 : 2 * r)) {   // the ring only
+                    const int2 t = c0 + int2(dx, dy);
+                    if (any(t < int2(0, 0)) || any(t > mx)) { continue; }
+                    const float4 m = LoadTex2D(gPgiSideResM, NO_SAMPLER, t, 0);
+                    if (m.x <= 0.0f) { continue; }
+                    const float dd = abs(abs(m.y) - myD);
+                    if (dd > 4.0f * tol || dd >= bd) { continue; }
+                    const float3 rn = float3(m.z, m.w, ((m.y < 0.0f) ? -1.0f : 1.0f) * sqrt(saturate(1.0f - m.z * m.z - m.w * m.w)));
+                    if (!spec && dot(rn, n) < -0.3f) { continue; }
+                    bd = dd; bW = t; bWM = m;
+                }
+            }
+        }
+        if (bW.x >= 0) { best = bW; bestM = bWM; wide = true; }
+    }
+    // DEBUG 7 (pgiVisDebug): where the pixel's selection came from: green = its own records, cyan = a neighbour's (pgiRecWide),
+    // magenta = none (the volume).
+    if (!spec && gShadowParams.pgiVis1.y > 6.5f && gShadowParams.pgiVis1.y < 7.5f) {
+        eIrr = (best.x < 0) ? float3(1.0f, 0.0f, 1.0f) : wide ? float3(0.0f, 1.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
+        return float4(eIrr, 1.0f);
+    }
+    if (best.x < 0) {
+        if (!spec && gShadowParams.pgiVis1.y > 5.5f && gShadowParams.pgiVis1.y < 6.5f) { eIrr = float3(1.0f, 0.0f, 1.0f); return float4(eIrr, 1.0f); }   // DEBUG 6: no record matched
+        return f4(0.0f);
+    }
     // The blend's weights: the texels that match as the nearest did (by normal when any does, else by depth), renormalised. The
-    // selection debug (5) keeps the nearest: its picks do not blend.
-    const bool dbgSel = !spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f;
-    const bool blend = ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 1u) != 0u && !dbgSel;
+    // selection debug (5) keeps the nearest: its picks do not blend. A neighbour's record (wide) is taken whole.
+    const bool dbgSel = !spec && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 6.5f;   // 5 the picks, 6 why it failed
+    const bool blend = ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f) & 1u) != 0u && !dbgSel && !wide;
     float wB[4]; float wSum = 0.0f, aBl = 0.0f;
     UNROLL for (int k = 0; k < 4; ++k) {
         wB[k] = byC ? ((k == bestCk) ? 1.0f : 0.0f) : (byB ? wR[k] : (byN ? wN[k] : wD[k]));
@@ -1716,6 +1755,7 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     // DEBUG 5 (pgiVisDebug): THE SELECTION (pgi.comp.fsl PGI_SIDERES wrote the three heaviest picks over fl[0..5] as
     // (slot + 1, weight) pairs). A 2x2 checkerboard of full pixels: (0,0) and (1,1) white references, (1,0) = (e0/32, w0, e1/32),
     // (0,1) = (w1, e2/32, w2). Every multiplier after this cancels in the neighbour ratio.
+    if (dbgSel && gShadowParams.pgiVis1.y > 5.5f) { eIrr = float3(fl[0], fl[1], fl[2]); return float4(eIrr, 1.0f); }   // DEBUG 6: the colour PGI_SIDERES wrote
     if (dbgSel) {
         const int2 q = int2(floor(pix)) & int2(1, 1);
         eIrr = (q.x == q.y) ? f3(1.0f) : (q.x == 1) ? float3(fl[0] / 32.0f, fl[1], fl[2] / 32.0f) : float3(fl[3], fl[4] / 32.0f, fl[5]);

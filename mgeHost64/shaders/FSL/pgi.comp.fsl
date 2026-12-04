@@ -2917,7 +2917,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 }
             }
         }
-        if (pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
+        uint why = 0u;
+        const bool selOk = pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a, why);
+        // DEBUG 6 (pgiVisDebug): WHY THE SELECTION GAVE UP, per record texel, through the fetch's own matching (skyamb.h.fsl
+        // pgiSideFetch): green = selected, white = off the grid, red = no open cell in reach, blue = every corner gated out,
+        // yellow = no usable probe. A failed texel is written as a match (a = 1) carrying its colour.
+        if (gShadowParams.pgiVis1.y > 5.5f && gShadowParams.pgiVis1.y < 6.5f) {
+            const float3 cw = (why == 0u) ? float3(0.0f, 1.0f, 0.0f) : (why == 1u) ? f3(1.0f)
+                            : (why == 2u) ? float3(1.0f, 0.0f, 0.0f) : (why == 3u) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 1.0f, 0.0f);
+            const float D = length(Prel);
+            m = float4(1.0f, (N.z < 0.0f) ? -D : D, N.x, N.y);
+            s0 = uint4(f32tof16(cw.x) | (f32tof16(cw.y) << 16u), f32tof16(cw.z), 0u, 0u);
+            s1 = uint4(0u, 0u, 0u, 0u); s2 = s1; s3 = s1;
+        } else if (selOk) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
             // The weighted SH sum, once here instead of once per direction per pixel in the colour frags (step 1b): those

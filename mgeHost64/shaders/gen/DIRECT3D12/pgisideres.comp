@@ -1939,10 +1939,10 @@ float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 }
 #line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 2418 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2458 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
 {
-#line 2438 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2478 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float openRef =  gPgiShadow .skyAOGround.y;
 
 
@@ -1990,7 +1990,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under =  gPgiShadow .skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 2500 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2540 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef =  gPgiShadow .skyAOGround.y;
@@ -2010,7 +2010,7 @@ float skyOpenness(float ao, float3 worldPosRel)
 
 float skyAOTermEye(float3 N, float3 worldPosRel)
 {
-#line 2533 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2573 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTerm(N, worldPosRel);
 }
 
@@ -2025,14 +2025,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 {
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
-#line 2654 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2694 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return  gPgiParams .ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 
 
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
-#line 2665 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2705 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (ao < 0.0f) { ao = skyAOTermEye(N, worldPosRel); }
     return skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
@@ -2056,7 +2056,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#line 2691 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2731 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return skyAOTermPx(N, worldPosRel, svPos);
 }
 float3 skyAmbFactorPx(float3 N, float3 worldPosRel, float2 svPos)
@@ -3072,9 +3072,10 @@ bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(
 
 
 bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
-                   out(uint4) r3, out(float) alpha)
+                   out(uint4) r3, out(float) alpha, out(uint) why)
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
+    why = 1u;
     const uint soft = (uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f);
     const bool softHome = (soft & 2u) != 0u, softSide = (soft & 4u) != 0u, softAgree = (soft & 8u) != 0u;
     const float3 n = normalize(N);
@@ -3207,6 +3208,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             W[0] = ow; wc[0] = 1.0f; wOpen = 1.0f;
         }
     }
+    why = 2u;
     if (wOpen <= 0.0f) { return false; }
 
 
@@ -3236,7 +3238,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-#line 286 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 288 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
     const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;
     const bool shellAny = (soft & 2048u) != 0u && !clutter;
     bool eyeHome = false;
@@ -3326,11 +3328,27 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             if ((pgiSidePack(W[j]) & pgiSideShift(pHc, dl)) == 0u) { wc[j] = 0.0f; }
         }
     }
-    const float3 al = g - base;
-    const int3 b = int3(base);
+    float3 al = g - base;
+    int3 b = int3(base);
     const uint uG = (uint) gPgiShadow .pgiParams0.w;
     float wgtK[16]; uint slotK[16];
     float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
+
+
+
+
+
+
+    const bool reCorner = (soft & 65536u) != 0u && kHit > 0u;
+    for (uint cp = 0u; cp < 2u; ++cp) {
+    if (cp == 1u) {
+        if (!reCorner || triIn >= 1.0e-6f) { break; }
+        const float3 gR = (hF + 0.5f) / Rf;
+        const float3 bR = floor(gR);
+        if (any(bR < f3(0.0f)) || any(bR >= dims - 1.0f)) { break; }
+        al = gR - bR; b = int3(bR);
+        sumW = 0.0f; triIn = 0.0f; triValid = 0.0f;
+    }
     UNROLL for (uint i = 0u; i < 16u; ++i) { wgtK[i] = 0.0f; slotK[i] = 0u; }
     UNROLL for (uint i = 0u; i < 8u; ++i) {
         const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
@@ -3415,7 +3433,10 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             triValid += tri * saturate(vy);
         }
     }
+    }
+    why = (triIn < 1.0e-6f) ? 3u : 4u;
     if (sumW < 1.0e-9f || triIn < 1.0e-6f) { return false; }
+    why = 0u;
     const float inv = 1.0f / sumW;
     uint pk[16];
     UNROLL for (uint i = 0u; i < 16u; ++i) {
@@ -3502,7 +3523,19 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 }
             }
         }
-        if (pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a)) {
+        uint why = 0u;
+        const bool selOk = pgiSideSelect(N, Nw, Prel + gPgiParams.capPos.xyz, eye, clutter, r0, r1, r2, r3, a, why);
+
+
+
+        if ( gPgiShadow .pgiVis1.y > 5.5f &&  gPgiShadow .pgiVis1.y < 6.5f) {
+            const float3 cw = (why == 0u) ? float3(0.0f, 1.0f, 0.0f) : (why == 1u) ? f3(1.0f)
+                            : (why == 2u) ? float3(1.0f, 0.0f, 0.0f) : (why == 3u) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 1.0f, 0.0f);
+            const float D = length(Prel);
+            m = float4(1.0f, (N.z < 0.0f) ? -D : D, N.x, N.y);
+            s0 = uint4(f32tof16(cw.x) | (f32tof16(cw.y) << 16u), f32tof16(cw.z), 0u, 0u);
+            s1 = uint4(0u, 0u, 0u, 0u); s2 = s1; s3 = s1;
+        } else if (selOk) {
             const float D = length(Prel);
             m = float4(a, (N.z < 0.0f) ? -D : D, N.x, N.y);
 

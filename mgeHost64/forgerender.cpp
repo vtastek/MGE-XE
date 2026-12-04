@@ -7237,6 +7237,8 @@ namespace {
     // shapes in ambient view ... they seem to be eye dependent". The reach's eye stretch and the eye home drew the coarse cells they
     // clipped, projected along the view. 1 = the nearest open inside cell in the normal's hemisphere (pgisidesel.h.fsl pgiNearestOpen).
     float g_pgiReachFree = 1.0f;
+    float g_pgiReachCorners = 0.0f;   // knob pgiReachCorners (lane + 65536, default 0: "brighter and funky colors", user 12-04): every corner gated out round the surface point (a slot narrower than a wall cell: lastblotch1's pillar) -> gate the corners round the reach's point instead
+    float g_pgiRecWide = 1.0f;        // knob pgiRecWide (lane + 131072): a pixel none of whose 4 records selected takes the nearest record in depth that did, out to 5 half-res texels (skyamb.h.fsl pgiSideFetch; lastblotch1's pillar slot). 0 = old: the volume
     // knob pgiReachCell (default 1; 0 = quarter-node steps): the selection's reach steps one wall cell, not a quarter node (2 cells at
     // corner step 2, which jumped a 2-cell slab). Lane + 1024 (pgisidesel.h.fsl).
     float g_pgiReachCell = 1.0f;
@@ -28471,6 +28473,8 @@ namespace {
             { "pgiClutterEyeHome",   &g_pgiClutterEyeHome   },
             { "pgiSelFaceN",         &g_pgiSelFaceN         },
             { "pgiSelFaceBlend",     &g_pgiSelFaceBlend     },
+            { "pgiReachCorners",     &g_pgiReachCorners     },
+            { "pgiRecWide",          &g_pgiRecWide          },
             { "pgiReachFree",        &g_pgiReachFree        },
             { "pgiReachCell",        &g_pgiReachCell        },
             { "pgiReachEyeHome",     &g_pgiReachEyeHome     },
@@ -80289,7 +80293,9 @@ namespace ForgeRender {
                              + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f)               // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
                              + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f)                  // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
                              + (g_pgiSelFaceBlend > 0.5f ? 32768.0f : 0.0f)               // + 32768: pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
-                             + (g_pgiReachFree > 0.5f ? 16384.0f : 0.0f);                 // + 16384: pgiReachFree (pgisidesel.h.fsl pgiNearestOpen)
+                             + (g_pgiReachFree > 0.5f ? 16384.0f : 0.0f)                  // + 16384: pgiReachFree (pgisidesel.h.fsl pgiNearestOpen)
+                             + (g_pgiReachCorners > 0.5f ? 65536.0f : 0.0f)               // + 65536: pgiReachCorners (pgisidesel.h.fsl corners)
+                             + (g_pgiRecWide > 0.5f ? 131072.0f : 0.0f);                  // + 131072: pgiRecWide (skyamb.h.fsl pgiSideFetch)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.
