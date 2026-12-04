@@ -7184,6 +7184,7 @@ namespace {
                                     // they show the tunnel bright spots again since captures drop MW's set)
     float g_pgiVolTau    = 0.5f;    // knob pgiVolTau: the volume's temporal smoothing (s)
     float g_pgiVolPeriod = 4.0f;    // knob pgiVolPeriod: each voxel re-splatted every N frames
+    float g_pgiSlotCull = 1.0f;     // knob pgiSlotCull: the splat + vislist groups walk only the pool slots their box can reach (same answer, bit for bit; pgi.comp.fsl pgiCandBox). 0 = every slot per voxel
     float g_pgiBlame     = 0.0f;    // knob pgiBlame (debug): rank the probes lighting the crosshair's point; worst = magenta ball
     float g_pgiEventAlways = 1.0f;  // knob pgiEventAlways (2026-11-11): a moved part (a door) re-shoots nearby probes indoors without the voxel cache (0 = cache only, as before)
     float g_pgiSeenRej   = 1.0f;    // knob pgiSeenRej (2026-11-10): rejected probes neither see for the merge nor shoot bounce balls (0 = as before)
@@ -28429,6 +28430,7 @@ namespace {
             { "pgiVoidBack",         &g_pgiVoidBack         },
             { "pgiVolTau",           &g_pgiVolTau           },
             { "pgiVolPeriod",        &g_pgiVolPeriod        },
+            { "pgiSlotCull",         &g_pgiSlotCull         },
             { "pgiKernK",            &g_pgiKernK            },
             { "pgiRecvVis",          &g_pgiRecvVis          },
             { "pgiRecvKnee",         &g_pgiRecvKnee         },
@@ -79563,6 +79565,7 @@ namespace ForgeRender {
                     && g_pgi.wallO[0] == g_pgi.volO[0] && g_pgi.wallO[1] == g_pgi.volO[1] && g_pgi.wallO[2] == g_pgi.volO[2]) {
                     Q->terrain.x = 1.0f;   // pgi.comp.fsl pgiSplatWeight (terrain is free in the splat; capPos.xyz carries blame's point)
                 }
+                Q->terrain.y = std::floor(std::clamp(g_pgiSlotCull, 0.0f, 2.0f) + 0.5f);   // SPLAT + VISLIST: each group walks only its reachable slots (pgiCandBox); 2 = + the check
                 // SPLAT: the darkening rate (place.z is the plane: 9 = fine). NOT while the density ramp still runs (knob
                 // pgiVolDarkRamp): its sparse early probes light what the dense pool will not, and at .15 the keep's start-up
                 // leak took ~15 s to clear (user 2026-11-04: "settles to pitch black but it is late"). Slow darkening is for
@@ -79916,7 +79919,7 @@ namespace ForgeRender {
                     // 8 PAST, 9-11 coarse ok/graze/nearer, 12/13 coarse new/cleared; PGI_DDGIS_* 14 listed, 15 active, 16 off,
                     // 17 untraced, 18 slept, 19 moved, 20/21 inner irradiance sum (x 1024) / count, 22 cleared, 23 flips,
                     // 24/25 the inner box's relative change per update (x 1024) / count, 26 fine voxels carved.
-                    constexpr int kN = 27;
+                    constexpr int kN = 31;
                     uint32_t dl[kN];
                     for (int k = 0; k < kN; ++k) { dl[k] = s[k] - g_pgi.voxHb[k]; g_pgi.voxHb[k] = s[k]; }
                     const uint64_t frames = std::max<uint64_t>(1, (uint64_t)g_renderFrame - g_pgi.voxHbFrame);
@@ -79956,6 +79959,11 @@ namespace ForgeRender {
                                      dl[25] ? 100.0 * (double)dl[24] / 1024.0 / (double)dl[25] : 0.0, 100.0 * dl[23] / nL,
                                      (double)g_lastGpuPhaseMs[kGpuPhaseDdgi],
                                      (pgiDdgiRecvWanted() && g_pgi.ddgiProbeInSR) ? "on" : "off");
+                    }
+                    // THE SLOT CULL's check (pgiSlotCull = 2; pgiddgi.h.fsl PGI_CULLS_*): 0 misses = the culled walks are exact.
+                    if (g_pgiSlotCull > 1.5f) {
+                        LOG::logline(">> [pgi] slot cull check: vislist %u of %u voxels differ | splat %u of %u voxels miss a probe in reach",
+                                     dl[27], dl[28], dl[29], dl[30]);
                     }
                 }
             }

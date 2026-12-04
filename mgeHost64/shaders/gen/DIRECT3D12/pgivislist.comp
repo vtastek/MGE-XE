@@ -2626,7 +2626,7 @@ int2 pgiVisTile(uint p)
 }
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
-#line 57 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 uint pgiVoxPackAlbedo(float3 a)
 {
     const uint3 q = uint3(sqrt(saturate(a)) * 255.0f + 0.5f);
@@ -2657,7 +2657,7 @@ uint pgiVoxMeanAlbedo(uint oldX, bool hadFront, float3 col, uint count)
     }
     return r;
 }
-#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 93 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
@@ -2761,7 +2761,7 @@ float3 pgiDdgiIrradiance(float3 P, float3 N, float4 d0, float4 d1, out float wSu
     if (wSum < 1.0e-6f) { wSum = 0.0f; return f3(0.0f); }
     return acc / wSum;
 }
-#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 94 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 
 
 
@@ -2783,7 +2783,7 @@ uint pgiVoxOr(uint k, int3 c, uint v)
     else { AtomicOr(gPgiVoxOutC[uint3(c)], v, old); }
     return old;
 }
-#line 124 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 128 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, int3 dimsF, float4 cornerC, int3 orgC, int3 dimsC,
                  out uint kHit, out int3 scHit, out uint xHit, out float tHit, out uint axisHit)
 {
@@ -2841,7 +2841,7 @@ bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, in
     }
     return false;
 }
-#line 200 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 204 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 bool pgiDdgiListProbe(uint g, float4 d0, float4 d1, float4 d2, float3 eye, out uint s, out int3 node)
 {
     s = 0u; node = int3(0, 0, 0);
@@ -3013,45 +3013,190 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 465 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+
+
+
+
+
+
+
+
+
+
+#define srt_g_candBits g_candBits
+#line 147
+groupshared uint g_candBits[ 64u ];
+#define srt_g_candBox g_candBox
+#line 148
+groupshared int g_candBox[6];
+#define srt_g_candHist g_candHist
+#line 149
+groupshared uint g_candHist[ 64u ];
+#define srt_g_candLim g_candLim
+#line 150
+groupshared float g_candLim;
+
+
+bool pgiCandUsable(uint p, uint G)
+{
+    const float4 pr = gPgiProbes[p];
+    if (pr.w < 0.5f || pr.w > 2.5f) { return false; }
+    const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
+    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
+    return true;
+}
+float pgiBoxDistMin(float3 P, float3 lo, float3 hi) { return length(max(max(lo - P, P - hi), f3(0.0f))); }
+float pgiBoxDistMax(float3 P, float3 lo, float3 hi) { return length(max(abs(P - lo), abs(P - hi))); }
+
+
+
+
+bool pgiCandBox(uint li, bool on, int3 w, float vs, out float3 lo, out float3 hi)
+{
+    if (li < 3u) { g_candBox[li] = 2147483647; g_candBox[li + 3u] = -2147483647; }
+    if (li <  64u ) { g_candHist[li] = 0u; }
+    GroupMemoryBarrier();
+    if (on) {
+        int pv = 0;
+        AtomicMin(g_candBox[0], w.x, pv); AtomicMin(g_candBox[1], w.y, pv); AtomicMin(g_candBox[2], w.z, pv);
+        AtomicMax(g_candBox[3], w.x, pv); AtomicMax(g_candBox[4], w.y, pv); AtomicMax(g_candBox[5], w.z, pv);
+    }
+    GroupMemoryBarrier();
+    const int3 a = int3(g_candBox[0], g_candBox[1], g_candBox[2]), b = int3(g_candBox[3], g_candBox[4], g_candBox[5]);
+    lo = (float3(a) + 0.5f) * vs;
+    hi = (float3(b) + 0.5f) * vs;
+    return a.x <= b.x;
+}
+
+
+void pgiCandReach(uint li, uint G, bool cull, float3 lo, float3 hi, float Rmax)
+{
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    if (li < nW) {
+        uint bits = 0u;
+        for (uint b = 0u; b < 32u; ++b) {
+            const uint p = li * 32u + b;
+            if (p >= N) { break; }
+            if (!cull) { bits |= 1u << b; continue; }
+            if (!pgiCandUsable(p, G)) { continue; }
+            if (pgiBoxDistMin(gPgiProbes[p].xyz, lo, hi) > Rmax * 1.001f + 1.0f) { continue; }
+            bits |= 1u << b;
+        }
+        g_candBits[li] = bits;
+    }
+    GroupMemoryBarrier();
+}
+
+
+
+void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, uint K)
+{
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    const float bw = max(vs, 1.0f);
+    uint bits = 0u;
+    if (li < nW) {
+        for (uint b = 0u; b < 32u; ++b) {
+            const uint p = li * 32u + b;
+            if (p >= N) { break; }
+            if (!cull) { bits |= 1u << b; continue; }
+            if (!pgiCandUsable(p, G)) { continue; }
+            bits |= 1u << b;
+            uint pv = 0u;
+            AtomicAdd(g_candHist[min((uint)(pgiBoxDistMax(gPgiProbes[p].xyz, lo, hi) / bw),  64u  - 1u)], 1u, pv);
+        }
+    }
+    GroupMemoryBarrier();
+    if (li == 0u) {
+        float lim = 3.0e38f;
+        uint cum = 0u;
+        for (uint h = 0u; h + 1u <  64u ; ++h) {
+            cum += g_candHist[h];
+            if (cum >= K) { lim = (float)(h + 1u) * bw; break; }
+        }
+        g_candLim = lim;
+    }
+    GroupMemoryBarrier();
+    if (li < nW) {
+        const float lim = g_candLim * 1.001f + 1.0f;
+        if (cull && lim < 1.0e38f) {
+            uint keep = bits;
+            while (keep != 0u) {
+                const uint b = firstbitlow(keep);
+                keep &= keep - 1u;
+                if (pgiBoxDistMin(gPgiProbes[li * 32u + b].xyz, lo, hi) > lim) { bits &= ~(1u << b); }
+            }
+        }
+        g_candBits[li] = bits;
+    }
+    GroupMemoryBarrier();
+}
+#line 577 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+uint pgiVisWalk(float3 X, uint G, bool full, out float dk[ 8u ], out uint ik[ 8u ])
+{
+    UNROLL for (uint k = 0u; k <  8u ; ++k) { dk[k] = 1.0e30f; ik[k] =  2047u ; }
+    uint n = 0u;
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    for (uint wi = 0u; wi < nW; ++wi) {
+        uint bits = full ? ((wi * 32u + 32u <= N) ? 0xFFFFFFFFu : ((1u << (N - wi * 32u)) - 1u)) : g_candBits[wi];
+        while (bits != 0u) {
+            const uint p = wi * 32u + firstbitlow(bits);
+            bits &= bits - 1u;
+            const float4 pr = gPgiProbes[p];
+            if (pr.w < 0.5f || pr.w > 2.5f) { continue; }
+            const float3 v = X - pr.xyz;
+            const float dd = dot(v, v);
+            if (dd >= dk[ 8u  - 1u]) { continue; }
+            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+            if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { continue; }
+            if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { continue; }
+            uint at =  8u  - 1u;
+            for (; at > 0u && dk[at - 1u] > dd; --at) { dk[at] = dk[at - 1u]; ik[at] = ik[at - 1u]; }
+            dk[at] = dd; ik[at] = p;
+            n = min(n + 1u,  8u );
+        }
+    }
+    return n;
+}
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(4, 4, 4)
-void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
+void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID : SV_GROUPTHREADID )
 {
     INIT_MAIN;
     const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
     const int3 id = int3(DispatchThreadID);
-    if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const bool inside = id.x < VX && id.y < VX && id.z < VZ;
     const int3 dims = int3(VX, VX, VZ);
     const int3 o = int3(gPgiParams.vol.xyz);
     const int3 m = ((o % dims) + dims) % dims;
     const int3 w = o + ((id - m + dims) % dims);
     const uint tag = ((uint)w.x & 1023u) | (((uint)w.y & 1023u) << 10u) | (((uint)w.z & 1023u) << 20u) | (1u << 30u);
-    const bool fresh = LoadRWTex3D(gPgiVolTag, id) != tag;
+    const bool fresh = inside && LoadRWTex3D(gPgiVolTag, id) != tag;
     const uint period = max((uint)gPgiParams.vol2.z, 1u);
     const uint lin = (uint)(id.x + id.y * VX + id.z * VX * VX);
-    if (!fresh && (lin % period) != (uint)gPgiParams.vol3.x) { return; }
+    const bool on = inside && (fresh || (lin % period) == (uint)gPgiParams.vol3.x);
 
     const float vs = gPgiParams.vol.w;
-    const float3 X = (float3(w) + 0.5f) * vs;
     const uint G = (uint)gPgiParams.grid.y;
+
+    const uint li = GroupThreadID.x + 4u * (GroupThreadID.y + 4u * GroupThreadID.z);
+    float3 bLo, bHi;
+    if (!pgiCandBox(li, on, w, vs, bLo, bHi)) { return; }
+    pgiCandNearest(li, G, gPgiParams.terrain.y > 0.5f, bLo, bHi, vs,  8u );
+    if (!on) { return; }
+
+    const float3 X = (float3(w) + 0.5f) * vs;
     float dk[ 8u ];
     uint ik[ 8u ];
-    UNROLL for (uint k = 0u; k <  8u ; ++k) { dk[k] = 1.0e30f; ik[k] =  2047u ; }
-    uint n = 0u;
-    for (uint p = 0u; p < 2u * G * G; ++p) {
-        const float4 pr = gPgiProbes[p];
-        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }
-        const float3 v = X - pr.xyz;
-        const float dd = dot(v, v);
-        if (dd >= dk[ 8u  - 1u]) { continue; }
-        const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { continue; }
-        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { continue; }
-        uint at =  8u  - 1u;
-        for (; at > 0u && dk[at - 1u] > dd; --at) { dk[at] = dk[at - 1u]; ik[at] = ik[at - 1u]; }
-        dk[at] = dd; ik[at] = p;
-        n = min(n + 1u,  8u );
+    const uint n = pgiVisWalk(X, G, false, dk, ik);
+    if (gPgiParams.terrain.y > 1.5f) {
+        float dk2[ 8u ];
+        uint ik2[ 8u ];
+        bool same = pgiVisWalk(X, G, true, dk2, ik2) == n;
+        UNROLL for (uint k = 0u; k <  8u ; ++k) { same = same && ik2[k] == ik[k] && asuint(dk2[k]) == asuint(dk[k]); }
+        uint o2 = 0u;
+        AtomicAdd(gPgiVoxStats[ 28u ], 1u, o2);
+        if (!same) { AtomicAdd(gPgiVoxStats[ 27u ], 1u, o2); }
     }
     const uint rk = min(min((uint)gPgiParams.ballsMisc.x,  8u ), n);
     const float R = (n > 0u) ? sqrt(dk[max(rk, 1u) - 1u]) * gPgiParams.ballsMisc.y + gPgiParams.ballsMisc.z * vs : 0.0f;

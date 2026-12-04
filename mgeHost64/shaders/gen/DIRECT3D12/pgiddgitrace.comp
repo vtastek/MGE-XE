@@ -2626,7 +2626,7 @@ int2 pgiVisTile(uint p)
 }
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
-#line 57 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 uint pgiVoxPackAlbedo(float3 a)
 {
     const uint3 q = uint3(sqrt(saturate(a)) * 255.0f + 0.5f);
@@ -2657,7 +2657,7 @@ uint pgiVoxMeanAlbedo(uint oldX, bool hadFront, float3 col, uint count)
     }
     return r;
 }
-#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 93 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
@@ -2761,7 +2761,7 @@ float3 pgiDdgiIrradiance(float3 P, float3 N, float4 d0, float4 d1, out float wSu
     if (wSum < 1.0e-6f) { wSum = 0.0f; return f3(0.0f); }
     return acc / wSum;
 }
-#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 94 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 
 
 
@@ -2783,7 +2783,7 @@ uint pgiVoxOr(uint k, int3 c, uint v)
     else { AtomicOr(gPgiVoxOutC[uint3(c)], v, old); }
     return old;
 }
-#line 124 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 128 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, int3 dimsF, float4 cornerC, int3 orgC, int3 dimsC,
                  out uint kHit, out int3 scHit, out uint xHit, out float tHit, out uint axisHit)
 {
@@ -2841,7 +2841,7 @@ bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, in
     }
     return false;
 }
-#line 200 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 204 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 bool pgiDdgiListProbe(uint g, float4 d0, float4 d1, float4 d2, float3 eye, out uint s, out int3 node)
 {
     s = 0u; node = int3(0, 0, 0);
@@ -3013,9 +3013,9 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 1005 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1144 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #define srt_g_pgiA g_pgiA
-#line 1005
+#line 1144
 groupshared float4 g_pgiA[ 64u  *  12u ];
 
 
@@ -3147,7 +3147,7 @@ float pgiSunVisibility(float3 P, float3 N, float3 S, bool march)
     if (sunM >= 0.0f) { return sunM; }
     return march ? pgiSunVis(P, S) : pgiSunOccVis(P);
 }
-#line 1145 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1284 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gobosample.h.fsl"
 #line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gobosample.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gobo.h.fsl"
@@ -3251,7 +3251,7 @@ float fixtureGoboNear(float4 g, uint i, float3 toL)
     float2 e = ((i & 1u) != 0u) ? g.zw : g.xy;
     return fixtureGoboVis(toL, (e.x < 0.0f) ? (-e.x - 1.0f) : e.x, e.y);
 }
-#line 1146 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1285 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgipoint.h.fsl"
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgipoint.h.fsl"
 float3 pgiPointLightRaw(float3 Prel, float3 N)
@@ -3279,7 +3279,7 @@ float3 pgiPointLightRaw(float3 Prel, float3 N)
     }
     return E;
 }
-#line 1147 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1286 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float3 pgiPointLight(float3 Prel, float3 N)
 {
     const float gain = gPgiParams.ambCol.w;
@@ -3300,7 +3300,7 @@ float3 pgiSkyRadiance(float3 d)
     }
     return gPgiParams.ambCol.rgb * f;
 }
-#line 1294 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1433 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(64, 1, 1)
 void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID )

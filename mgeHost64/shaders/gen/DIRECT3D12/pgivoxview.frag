@@ -1008,7 +1008,7 @@ STRUCT(PgiVoxViewParams)
         Tex2D(float2) gPgiDdgiDistV :  register(t5,space3);
 #line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivoxview.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
-#line 57 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 uint pgiVoxPackAlbedo(float3 a)
 {
     const uint3 q = uint3(sqrt(saturate(a)) * 255.0f + 0.5f);
@@ -1039,7 +1039,7 @@ uint pgiVoxMeanAlbedo(uint oldX, bool hadFront, float3 col, uint count)
     }
     return r;
 }
-#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 93 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgilook.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
@@ -1166,8 +1166,8 @@ float3 pgiDdgiIrradiance(float3 P, float3 N, float4 d0, float4 d1, out float wSu
     if (wSum < 1.0e-6f) { wSum = 0.0f; return f3(0.0f); }
     return acc / wSum;
 }
-#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
-#line 112 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 94 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 116 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 uint pgiVoxFetch(uint k, int3 c)
 {
     if (k == 0u) { return LoadTex3D(gPgiVox, NO_SAMPLER, c, 0).x; }
@@ -1237,7 +1237,7 @@ bool pgiVoxMarch(float3 ro, float3 rd, float tMax, float4 cornerF, int3 orgF, in
     }
     return false;
 }
-#line 200 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
+#line 204 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 bool pgiDdgiListProbe(uint g, float4 d0, float4 d1, float4 d2, float3 eye, out uint s, out int3 node)
 {
     s = 0u; node = int3(0, 0, 0);

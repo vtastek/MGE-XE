@@ -52,7 +52,11 @@
 #define PGI_DDGIS_DELTA    24u // the inner box's active probes: |mean irradiance change| / old x 1024 per update (the flicker)
 #define PGI_DDGIS_DELTA_N  25u // ...and how many
 #define PGI_VOXS_CARVED    26u // FINE voxels CARVED empty: capture rays passed through them (a door that swung away)
-#define PGI_VOXS_N        27u  // MUST fit forgerender kPgiVoxStatsLane (128 bytes)
+#define PGI_CULLS_VIS     27u  // pgiSlotCull = 2 (pgi.comp.fsl pgiCandBox): VISLIST voxels whose culled list differs from the full walk's
+#define PGI_CULLS_VIS_N   28u  // ...voxels checked
+#define PGI_CULLS_SPL     29u  // SPLAT voxels with a probe in reach (usable, d < R) that the group's set left out
+#define PGI_CULLS_SPL_N   30u  // ...voxels checked
+#define PGI_VOXS_N        31u  // MUST fit forgerender kPgiVoxStatsLane (128 bytes)
 
 uint pgiVoxPackAlbedo(float3 a)
 {

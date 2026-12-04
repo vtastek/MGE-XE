@@ -135,6 +135,117 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
 
+#if defined(PGI_VISLIST) || defined(PGI_SPLAT)
+// THE GROUP'S CANDIDATES (knob pgiSlotCull, terrain.y in the splat / vislist cbuffer; 2026-12-04). Both passes walked all 2 G^2
+// pool slots for every voxel they rebuilt (vein, 1280x800: splat 0.63 ms, vislist 0.33). Each 4 x 4 x 4 group now bounds the
+// world voxels its working threads hold, tests the pool against that box ONCE (the passes' own early outs: state, validity,
+// rejection, and a reach no voxel in the box can be inside), and each voxel walks only the set bits IN SLOT ORDER: the same
+// probes in the same order as the full walk, so the same sums and the same lists, bit for bit. Thread li < words owns word li
+// (slots 32 li .. 32 li + 31). Off: every slot's bit set = the old walk.
+#define PGI_CAND_WORDS 64u      // 2048 slots; 2 G^2 must fit (G = 24: 1152 = 36 words)
+#define PGI_CAND_HB    64u      // VISLIST: the histogram of the usable probes' farthest distance to the box, in voxels
+GroupShared(uint,  g_candBits[PGI_CAND_WORDS]);
+GroupShared(int,   g_candBox[6]);
+GroupShared(uint,  g_candHist[PGI_CAND_HB]);
+GroupShared(float, g_candLim);
+
+// The passes' per-probe early outs that do not depend on the voxel.
+bool pgiCandUsable(uint p, uint G)
+{
+    const float4 pr = gPgiProbes[p];
+    if (pr.w < 0.5f || pr.w > 2.5f) { return false; }
+    const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
+    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
+    return true;
+}
+float pgiBoxDistMin(float3 P, float3 lo, float3 hi) { return length(max(max(lo - P, P - hi), f3(0.0f))); }
+float pgiBoxDistMax(float3 P, float3 lo, float3 hi) { return length(max(abs(P - lo), abs(P - hi))); }
+
+// Called by EVERY thread of the group (barriers). on = this thread's voxel is rebuilt this frame, w = its world voxel, vs the
+// voxel size. Out: the box of the working voxels' centres (exactly the X each computes). False for the whole group = no thread
+// works.
+bool pgiCandBox(uint li, bool on, int3 w, float vs, out float3 lo, out float3 hi)
+{
+    if (li < 3u) { g_candBox[li] = 2147483647; g_candBox[li + 3u] = -2147483647; }
+    if (li < PGI_CAND_HB) { g_candHist[li] = 0u; }
+    GroupMemoryBarrier();
+    if (on) {
+        int pv = 0;
+        AtomicMin(g_candBox[0], w.x, pv); AtomicMin(g_candBox[1], w.y, pv); AtomicMin(g_candBox[2], w.z, pv);
+        AtomicMax(g_candBox[3], w.x, pv); AtomicMax(g_candBox[4], w.y, pv); AtomicMax(g_candBox[5], w.z, pv);
+    }
+    GroupMemoryBarrier();
+    const int3 a = int3(g_candBox[0], g_candBox[1], g_candBox[2]), b = int3(g_candBox[3], g_candBox[4], g_candBox[5]);
+    lo = (float3(a) + 0.5f) * vs;
+    hi = (float3(b) + 0.5f) * vs;
+    return a.x <= b.x;
+}
+
+// The splat's set: usable and nearer the box than the largest kernel radius any voxel in it uses (Rmax). Every thread calls it.
+void pgiCandReach(uint li, uint G, bool cull, float3 lo, float3 hi, float Rmax)
+{
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    if (li < nW) {
+        uint bits = 0u;
+        for (uint b = 0u; b < 32u; ++b) {
+            const uint p = li * 32u + b;
+            if (p >= N) { break; }
+            if (!cull) { bits |= 1u << b; continue; }
+            if (!pgiCandUsable(p, G)) { continue; }
+            if (pgiBoxDistMin(gPgiProbes[p].xyz, lo, hi) > Rmax * 1.001f + 1.0f) { continue; }
+            bits |= 1u << b;
+        }
+        g_candBits[li] = bits;
+    }
+    GroupMemoryBarrier();
+}
+
+// VISLIST's set: the K nearest usable probes of any voxel in the box are all within D = the K-th smallest FARTHEST distance
+// (box to probe) over the usable probes, bounded above by its histogram bucket's top. Every thread calls it.
+void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, uint K)
+{
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    const float bw = max(vs, 1.0f);
+    uint bits = 0u;
+    if (li < nW) {
+        for (uint b = 0u; b < 32u; ++b) {
+            const uint p = li * 32u + b;
+            if (p >= N) { break; }
+            if (!cull) { bits |= 1u << b; continue; }
+            if (!pgiCandUsable(p, G)) { continue; }
+            bits |= 1u << b;
+            uint pv = 0u;
+            AtomicAdd(g_candHist[min((uint)(pgiBoxDistMax(gPgiProbes[p].xyz, lo, hi) / bw), PGI_CAND_HB - 1u)], 1u, pv);
+        }
+    }
+    GroupMemoryBarrier();
+    if (li == 0u) {
+        float lim = 3.0e38f;                                       // fewer than K, or the K-th in the open last bucket: all
+        uint cum = 0u;
+        for (uint h = 0u; h + 1u < PGI_CAND_HB; ++h) {
+            cum += g_candHist[h];
+            if (cum >= K) { lim = (float)(h + 1u) * bw; break; }
+        }
+        g_candLim = lim;
+    }
+    GroupMemoryBarrier();
+    if (li < nW) {
+        const float lim = g_candLim * 1.001f + 1.0f;
+        if (cull && lim < 1.0e38f) {
+            uint keep = bits;
+            while (keep != 0u) {
+                const uint b = firstbitlow(keep);
+                keep &= keep - 1u;
+                if (pgiBoxDistMin(gPgiProbes[li * 32u + b].xyz, lo, hi) > lim) { bits &= ~(1u << b); }
+            }
+        }
+        g_candBits[li] = bits;
+    }
+    GroupMemoryBarrier();
+}
+#endif
+
 #if defined(PGI_PLACE)
 // ─── PLACE: per window column, the lowest FLOOR and highest TOP over the cell ────────────────────
 // The terrain height at an absolute XY (skyheight.comp.fsl's decode), PGI_NONE off the LAND grid.
@@ -462,44 +573,72 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 // list, so a probe's weight has to reach 0 before it leaves that list, or every voxel face draws a step (first build:
 // R from the 8th probe, per voxel, hard blocks on the floor).
 #define PGI_VIS_K 8u
+// The K nearest usable probes to X, nearest first (ties: the lower slot), over the group's set (full: every slot). Returns how many.
+uint pgiVisWalk(float3 X, uint G, bool full, out float dk[PGI_VIS_K], out uint ik[PGI_VIS_K])
+{
+    UNROLL for (uint k = 0u; k < PGI_VIS_K; ++k) { dk[k] = 1.0e30f; ik[k] = PGI_VIS_NONE; }
+    uint n = 0u;
+    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    for (uint wi = 0u; wi < nW; ++wi) {
+        uint bits = full ? ((wi * 32u + 32u <= N) ? 0xFFFFFFFFu : ((1u << (N - wi * 32u)) - 1u)) : g_candBits[wi];
+        while (bits != 0u) {
+            const uint p = wi * 32u + firstbitlow(bits);
+            bits &= bits - 1u;
+            const float4 pr = gPgiProbes[p];
+            if (pr.w < 0.5f || pr.w > 2.5f) { continue; }           // empty, being cleared, not a field probe
+            const float3 v = X - pr.xyz;
+            const float dd = dot(v, v);
+            if (dd >= dk[PGI_VIS_K - 1u]) { continue; }
+            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+            if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { continue; }
+            if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { continue; }   // rejected
+            uint at = PGI_VIS_K - 1u;
+            for (; at > 0u && dk[at - 1u] > dd; --at) { dk[at] = dk[at - 1u]; ik[at] = ik[at - 1u]; }
+            dk[at] = dd; ik[at] = p;
+            n = min(n + 1u, PGI_VIS_K);
+        }
+    }
+    return n;
+}
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(4, 4, 4)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
     const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
     const int3 id = int3(DispatchThreadID);
-    if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const bool inside = id.x < VX && id.y < VX && id.z < VZ;
     const int3 dims = int3(VX, VX, VZ);
     const int3 o = int3(gPgiParams.vol.xyz);
     const int3 m = ((o % dims) + dims) % dims;
     const int3 w = o + ((id - m + dims) % dims);
     const uint tag = ((uint)w.x & 1023u) | (((uint)w.y & 1023u) << 10u) | (((uint)w.z & 1023u) << 20u) | (1u << 30u);
-    const bool fresh = LoadRWTex3D(gPgiVolTag, id) != tag;
+    const bool fresh = inside && LoadRWTex3D(gPgiVolTag, id) != tag;
     const uint period = max((uint)gPgiParams.vol2.z, 1u);
     const uint lin = (uint)(id.x + id.y * VX + id.z * VX * VX);
-    if (!fresh && (lin % period) != (uint)gPgiParams.vol3.x) { return; }
+    const bool on = inside && (fresh || (lin % period) == (uint)gPgiParams.vol3.x);
 
     const float vs = gPgiParams.vol.w;
-    const float3 X = (float3(w) + 0.5f) * vs;
     const uint G = (uint)gPgiParams.grid.y;
+    // The group's candidates (pgiCandNearest above); no thread leaves before them (barriers).
+    const uint li = GroupThreadID.x + 4u * (GroupThreadID.y + 4u * GroupThreadID.z);
+    float3 bLo, bHi;
+    if (!pgiCandBox(li, on, w, vs, bLo, bHi)) { return; }
+    pgiCandNearest(li, G, gPgiParams.terrain.y > 0.5f, bLo, bHi, vs, PGI_VIS_K);
+    if (!on) { return; }
+
+    const float3 X = (float3(w) + 0.5f) * vs;
     float dk[PGI_VIS_K];
     uint  ik[PGI_VIS_K];
-    UNROLL for (uint k = 0u; k < PGI_VIS_K; ++k) { dk[k] = 1.0e30f; ik[k] = PGI_VIS_NONE; }
-    uint n = 0u;
-    for (uint p = 0u; p < 2u * G * G; ++p) {
-        const float4 pr = gPgiProbes[p];
-        if (pr.w < 0.5f || pr.w > 2.5f) { continue; }           // empty, being cleared, not a field probe
-        const float3 v = X - pr.xyz;
-        const float dd = dot(v, v);
-        if (dd >= dk[PGI_VIS_K - 1u]) { continue; }
-        const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { continue; }
-        if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { continue; }   // rejected
-        uint at = PGI_VIS_K - 1u;
-        for (; at > 0u && dk[at - 1u] > dd; --at) { dk[at] = dk[at - 1u]; ik[at] = ik[at - 1u]; }
-        dk[at] = dd; ik[at] = p;
-        n = min(n + 1u, PGI_VIS_K);
+    const uint n = pgiVisWalk(X, G, false, dk, ik);
+    if (gPgiParams.terrain.y > 1.5f) {                         // pgiSlotCull = 2: the full walk must give the same list
+        float dk2[PGI_VIS_K];
+        uint  ik2[PGI_VIS_K];
+        bool same = pgiVisWalk(X, G, true, dk2, ik2) == n;
+        UNROLL for (uint k = 0u; k < PGI_VIS_K; ++k) { same = same && ik2[k] == ik[k] && asuint(dk2[k]) == asuint(dk[k]); }
+        uint o2 = 0u;
+        AtomicAdd(gPgiVoxStats[PGI_CULLS_VIS_N], 1u, o2);
+        if (!same) { AtomicAdd(gPgiVoxStats[PGI_CULLS_VIS], 1u, o2); }
     }
     const uint rk = min(min((uint)gPgiParams.ballsMisc.x, PGI_VIS_K), n);
     const float R = (n > 0u) ? sqrt(dk[max(rk, 1u) - 1u]) * gPgiParams.ballsMisc.y + gPgiParams.ballsMisc.z * vs : 0.0f;
@@ -2210,10 +2349,22 @@ void pgiRepelAnchor(float3 X, float R, uint G, out float dA, out float lA)
 {
     dA = 0.0f; lA = -1.0f;
     float best = 0.0f;
-    for (uint q = 0u; q < 2u * G * G; ++q) {
-        float4 mq;
-        const float wq = pgiSplatWeight(q, X, R, G, mq) * mq.y;
-        if (wq > best) { best = wq; dA = length(X - gPgiProbes[q].xyz); lA = pgiProbeLum(q, G, mq); }
+#if defined(PGI_SPLAT)
+    // The group's candidates (pgiCandReach), in slot order: the same anchor as the full walk.
+    const uint nW = (2u * G * G + 31u) / 32u;
+    for (uint wi = 0u; wi < nW; ++wi) {
+        uint bits = g_candBits[wi];
+        while (bits != 0u) {
+            const uint q = wi * 32u + firstbitlow(bits);
+            bits &= bits - 1u;
+#else
+    {
+        for (uint q = 0u; q < 2u * G * G; ++q) {
+#endif
+            float4 mq;
+            const float wq = pgiSplatWeight(q, X, R, G, mq) * mq.y;
+            if (wq > best) { best = wq; dA = length(X - gPgiProbes[q].xyz); lA = pgiProbeLum(q, G, mq); }
+        }
     }
 }
 float pgiRepel(float dp, float lp, float dA, float lA)
@@ -2278,12 +2429,12 @@ bool pgiLinkedBoth(uint a, uint b, uint G)
 // 9 fine), its tags the next VZ tag slices.
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(4, 4, 4)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
     const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
     const int3 id = int3(DispatchThreadID);
-    if (id.x >= VX || id.y >= VX || id.z >= VZ) { return; }
+    const bool inside = id.x < VX && id.y < VX && id.z < VZ;
     const int base = (int)(gPgiParams.place.z + 0.5f);
     const int3 tid = int3(id.xy, id.z + (base / 9) * VZ);   // this window's tag cell
     const int3 dims = int3(VX, VX, VZ);
@@ -2291,15 +2442,31 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const int3 m = ((o % dims) + dims) % dims;
     const int3 w = o + ((id - m + dims) % dims);            // the world voxel this cell holds now
     const uint tag = ((uint)w.x & 1023u) | (((uint)w.y & 1023u) << 10u) | (((uint)w.z & 1023u) << 20u) | (1u << 30u);
-    const bool fresh = LoadRWTex3D(gPgiVolTag, tid) != tag;
+    const bool fresh = inside && LoadRWTex3D(gPgiVolTag, tid) != tag;
     const uint period = max((uint)gPgiParams.vol2.z, 1u);
     const uint lin = (uint)(id.x + id.y * VX + id.z * VX * VX);
-    if (!fresh && (lin % period) != (uint)gPgiParams.vol3.x) { return; }
+    const bool on = inside && (fresh || (lin % period) == (uint)gPgiParams.vol3.x);
 
     const float vs = gPgiParams.vol.w;
+    const uint   G = (uint)gPgiParams.grid.y;
+    // The group's candidates (pgiCandReach above): the largest kernel any working voxel in the box uses (R grows, or shrinks,
+    // linearly with the distance to the eye; the holes' wider reach included while it runs). No thread leaves before them.
+    {
+        const uint li = GroupThreadID.x + 4u * (GroupThreadID.y + 4u * GroupThreadID.z);
+        float3 bLo, bHi;
+        if (!pgiCandBox(li, on, w, vs, bLo, bHi)) { return; }
+        const float3 E = gPgiParams.lodEye.xyz;
+        // R is linear in the eye distance, which spans [min, max] over the box: |R| is largest at one end (the weight's test is R^2).
+        float Rmax = max(abs(gPgiParams.vol2.x + gPgiParams.vol2.y * pgiBoxDistMin(E, bLo, bHi)),
+                         abs(gPgiParams.vol2.x + gPgiParams.vol2.y * pgiBoxDistMax(E, bLo, bHi)));
+        if (gPgiParams.place.w > 1.0f && base == 0) { Rmax *= gPgiParams.place.w; }
+        pgiCandReach(li, G, gPgiParams.terrain.y > 0.5f, bLo, bHi, Rmax);
+    }
+    if (!on) { return; }
+
     const float3 X = (float3(w) + 0.5f) * vs;
     const float  R = gPgiParams.vol2.x + gPgiParams.vol2.y * length(X - gPgiParams.lodEye.xyz);
-    const uint   G = (uint)gPgiParams.grid.y;
+    const uint   nW = (2u * G * G + 31u) / 32u;
     float4 acc[7];
     UNROLL for (uint k = 0u; k < 7u; ++k) { acc[k] = f4(0.0f); }
     float sumW = 0.0f, accV = 0.0f;
@@ -2320,26 +2487,46 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     if (wantAnchor && gPgiParams.capPos.x > 0.5f && !fresh) {
         A0 = (uint)(LoadRWTex3D(gPgiVolOut, int3(id.xy, 19 * VZ + id.z)).z + 0.5f);
     }
-    for (uint p = 0u; p < 2u * G * G; ++p) {
-        float4 meta;
-        float wgt = pgiSplatWeight(p, X, R, G, meta);
-        const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-        if (wgt <= 0.0f) { continue; }
-        wgt *= pgiRepelSight(X, gPgiProbes[p].xyz, pgiProbeLum(p, G, meta), dA, lA);
-        if (wantAnchor) {
-            const float cl = wgt * meta.y * pgiProbeLum(p, G, meta);
-            if (cl > bestC) { bestC = cl; bestP = p + 1u; }
+    for (uint wi = 0u; wi < nW; ++wi) {
+        uint bits = g_candBits[wi];
+        while (bits != 0u) {
+            const uint p = wi * 32u + firstbitlow(bits);
+            bits &= bits - 1u;
+            float4 meta;
+            float wgt = pgiSplatWeight(p, X, R, G, meta);
+            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+            if (wgt <= 0.0f) { continue; }
+            wgt *= pgiRepelSight(X, gPgiProbes[p].xyz, pgiProbeLum(p, G, meta), dA, lA);
+            if (wantAnchor) {
+                const float cl = wgt * meta.y * pgiProbeLum(p, G, meta);
+                if (cl > bestC) { bestC = cl; bestP = p + 1u; }
+            }
+            if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
+            // The planes are premultiplied by the probe's validity (meta.y): summing wgt x plane and
+            // wgt x meta.y gives the validity-weighted mean, and a fading-in probe counts partly.
+            UNROLL for (uint k = 0u; k < 7u; ++k) {
+                acc[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+            }
+            sumW += wgt * meta.y;
+            accV += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;   // premultiplied like the planes
+            accL += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));      // the lanterns' L0, likewise
+            accD += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));                 // where this voxel's light stands (skyamb.h pgiDirGate)
         }
-        if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
-        // The planes are premultiplied by the probe's validity (meta.y): summing wgt x plane and
-        // wgt x meta.y gives the validity-weighted mean, and a fading-in probe counts partly.
-        UNROLL for (uint k = 0u; k < 7u; ++k) {
-            acc[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+    }
+    // pgiSlotCull = 2: every probe pgiSplatWeight could weigh here (usable, d < R; the holes' R too) must be in the group's set. The
+    // walks skip a zero weight before anything else, so that is the whole of "the same sums".
+    if (gPgiParams.terrain.y > 1.5f) {
+        float Rc = abs(R);
+        if (gPgiParams.place.w > 1.0f && base == 0) { Rc = max(Rc, abs(R * gPgiParams.place.w)); }
+        bool miss = false;
+        for (uint p = 0u; p < 2u * G * G; ++p) {
+            if ((g_candBits[p / 32u] & (1u << (p % 32u))) != 0u || !pgiCandUsable(p, G)) { continue; }
+            const float3 d = X - gPgiProbes[p].xyz;
+            if (dot(d, d) < Rc * Rc) { miss = true; }
         }
-        sumW += wgt * meta.y;
-        accV += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;   // premultiplied like the planes
-        accL += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));      // the lanterns' L0, likewise
-        accD += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));                 // where this voxel's light stands (skyamb.h pgiDirGate)
+        uint o2 = 0u;
+        AtomicAdd(gPgiVoxStats[PGI_CULLS_SPL_N], 1u, o2);
+        if (miss) { AtomicAdd(gPgiVoxStats[PGI_CULLS_SPL], 1u, o2); }
     }
     float v = saturate(sumW / max(gPgiParams.vol3.w, 1.0e-4f));
     float s = (sumW > 1.0e-5f) ? v / sumW : 0.0f;
@@ -2353,19 +2540,24 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float4 accLF = f4(0.0f);
         float3 accDF = f3(0.0f);
         const float Rf = R * gPgiParams.place.w;
-        for (uint p = 0u; p < 2u * G * G; ++p) {
-            float4 meta;
-            const float wgt = pgiSplatWeight(p, X, Rf, G, meta);
-            if (wgt <= 0.0f) { continue; }
-            if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
-            const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-            UNROLL for (uint k = 0u; k < 7u; ++k) {
-                accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+        for (uint wi = 0u; wi < nW; ++wi) {
+            uint bits = g_candBits[wi];
+            while (bits != 0u) {
+                const uint p = wi * 32u + firstbitlow(bits);
+                bits &= bits - 1u;
+                float4 meta;
+                const float wgt = pgiSplatWeight(p, X, Rf, G, meta);
+                if (wgt <= 0.0f) { continue; }
+                if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
+                const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
+                UNROLL for (uint k = 0u; k < 7u; ++k) {
+                    accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+                }
+                sumF += wgt * meta.y;
+                accVF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
+                accLF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
+                accDF += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
             }
-            sumF += wgt * meta.y;
-            accVF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
-            accLF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
-            accDF += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
         }
         if (sumF > 1.0e-5f) {
             // Stored = V x (v x the normal mean + (1 - v) x the wide mean), V = the voxel's confidence.
