@@ -219,6 +219,10 @@ namespace RenderProcess {
     // what releases the freeze back to normal rendering.
     bool hasCompositeFrame();
 
+    // GPU time of the last host frame the client finished (the host's own timing, one frame behind).
+    // The menu freeze reads it to stop its timed world refresh when the world is expensive.
+    float lastHostGpuFrameMs();
+
     // Drop the captured-alpha buffers filling for a frame that will never be built. Only the menu
     // freeze needs this: it skips the produce, and swapCaptureBuffers() (the sole clear point) goes
     // with it, so captureAlphaDraw would otherwise accumulate for the life of the menu.

@@ -334,6 +334,26 @@ void DistantLand::frameSetupEarly() {
             s_menuClickFrames = kMenuClickRefresh;
         }
         bool refresh = ((s_menuFrame++ % kMenuRefreshEvery) == 0);   // frame 0 of the menu renders
+        // ADAPTIVE (2026-12-04, the "stuck at 24 fps" fix; user's choice). When the world is
+        // expensive the timed refresh is dropped and only clicks refresh. A refresh's host frame
+        // takes the GPU that MW's own Present needs, so by the effects save's orb (host ~105 ms of
+        // GPU) the menu presented 7 x ~5 ms then 1 x ~90 ms, over and over, and that cadence left
+        // G-Sync's low-framerate mode stuck at 2x its minimum = 24 Hz after the menu closed
+        // (user-confirmed: G-Sync off, or menu caching off, never sticks; holding our RT copy off
+        // the GPU did not help: the contention is the host's GPU work itself). Above the threshold
+        // = below ~50 Hz, under the panel's variable-refresh floor. The reading is the last
+        // finished host frame, so it only changes when a click refreshes.
+        constexpr float kMenuRefreshMaxGpuMs = 20.0f;
+        const float hostGpuMs = RenderProcess::lastHostGpuFrameMs();
+        if (refresh && hostGpuMs > kMenuRefreshMaxGpuMs) {
+            refresh = false;
+            static unsigned s_skipLogged = 0;
+            if (s_menuFrame == 1 && s_skipLogged < 16) {   // once per menu opening
+                ++s_skipLogged;
+                LOG::logline(">> [menu] menu opened with the timed world refresh OFF: host GPU frame %.1f ms > %.0f "
+                             "(clicks still refresh)", hostGpuMs, kMenuRefreshMaxGpuMs);
+            }
+        }
         if (s_menuClickFrames > 0) {
             --s_menuClickFrames;
             refresh = true;

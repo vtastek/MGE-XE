@@ -11032,6 +11032,10 @@ namespace RenderProcess {
         return g_mainTexValid;
     }
 
+    float lastHostGpuFrameMs() {
+        return g_lastHostTimings.gpuFrameMs;
+    }
+
     void noteLoadingBar(bool loading) {
         // Set only — cleared by checkCellEpochAndPurge when it acts on it. A load spans many
         // frames and the purge may not get a produced frame until well after the bar drops, so
