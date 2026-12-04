@@ -3015,21 +3015,45 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
 }
 #line 2655 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
-#line 46 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 49 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+uint pgiSidePack(uint w)
+{
+    uint m = 0u;
+    UNROLL for (uint o = 0u; o < 8u; ++o) {
+        const uint b = (w >> (3u * o)) & 7u;
+        if ((b & 4u) != 0u) { m |= 1u << ((b & 3u) * 8u + o); }
+    }
+    return m;
+}
+
+
+uint pgiSideShift(uint m, int3 d)
+{
+    m = (d.x > 0) ? ((m >> 1u) & 0x55555555u) : (d.x < 0) ? ((m << 1u) & 0xAAAAAAAAu) : m;
+    m = (d.y > 0) ? ((m >> 2u) & 0x33333333u) : (d.y < 0) ? ((m << 2u) & 0xCCCCCCCCu) : m;
+    m = (d.z > 0) ? ((m >> 4u) & 0x0F0F0F0Fu) : (d.z < 0) ? ((m << 4u) & 0xF0F0F0F0u) : m;
+    return m;
+}
+
 bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(uint) ow)
 {
     oc = int3(0, 0, 0); ow = 0u;
     const int3 c0 = int3(floor(pc));
+
+    uint back = 1u << 13u;
+    for (uint a0 = 0u; a0 < 27u; ++a0) {
+        const int3 d0 = int3((int)(a0 % 3u) - 1, (int)((a0 / 3u) % 3u) - 1, (int)(a0 / 9u) - 1);
+        if (a0 != 13u && dot(normalize(float3(d0)), nS) < -0.1f) { back |= 1u << a0; }
+    }
     for (uint pass = 0u; pass < 2u; ++pass) {
     if (pass == 1u && er == 0u) { break; }
     const uint want = (pass == 0u) ? er : 0u;
-    uint dead = 0u;
+    uint dead = back;
     for (uint k = 1u; k <= kMax; ++k) {
         float best = 1.0e30f;
         for (uint a = 0u; a < 27u; ++a) {
-            if (a == 13u) { continue; }
+            if (((dead >> a) & 1u) != 0u) { continue; }
             const int3 d = int3((int)(a % 3u) - 1, (int)((a / 3u) % 3u) - 1, (int)(a / 9u) - 1);
-            if (dot(normalize(float3(d)), nS) < -0.1f || ((dead >> a) & 1u) != 0u) { continue; }
             const int3 sc = c0 + d * (int)k;
             if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { continue; }
             const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
@@ -3212,7 +3236,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-#line 259 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 286 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
     const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;
     const bool shellAny = (soft & 2048u) != 0u && !clutter;
     bool eyeHome = false;
@@ -3230,20 +3254,13 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         bool useEye = clutterEye || kHit > 0u;
         if (!useEye && eW != 0u && (soft & 4096u) != 0u) {
             const int3 vh = eC / Ri;
+            const uint pE = pgiSidePack(eW);
             float dis = 0.0f;
             UNROLL for (uint j = 0u; j < 8u; ++j) {
                 if (wc[j] <= 0.0f) { continue; }
-                const int3 vj = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
-                bool hasShared = false, agreeH = false;
-                UNROLL for (uint o = 0u; o < 8u; ++o) {
-                    const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
-                    if (any(dh < int3(0, 0, 0)) || any(dh > int3(1, 1, 1))) { continue; }
-                    hasShared = true;
-                    const uint bj = (W[j] >> (3u * o)) & 7u;
-                    const uint bh = (eW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
-                    agreeH = agreeH || ((bj & 4u) != 0u && (bh & 4u) != 0u && (bj & 3u) == (bh & 3u));
-                }
-                if (hasShared && !agreeH) { dis += wc[j]; }
+                const int3 dl = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri - vh;
+                if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }
+                if ((pgiSidePack(W[j]) & pgiSideShift(pE, dl)) == 0u) { dis += wc[j]; }
             }
             useEye = dis > 0.5f * wOpen;
         }
@@ -3280,23 +3297,19 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
 
 
         if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; vH[0] = vHc; }
+        uint pH[8];
+        UNROLL for (uint q = 0u; q < 8u; ++q) { pH[q] = pgiSidePack(HW[q]); }
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
             const int3 vj = vJ[j];
+            const uint pJ = pgiSidePack(W[j]);
             float shW = 0.0f, agW = 0.0f;
             UNROLL for (uint q = 0u; q < 8u; ++q) {
                 if (hw[q] <= 0.0f) { continue; }
-                const int3 vh = vH[q];
-                bool hasShared = false, agreeH = false;
-                UNROLL for (uint o = 0u; o < 8u; ++o) {
-                    const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
-                    if (any(dh < int3(0, 0, 0)) || any(dh > int3(1, 1, 1))) { continue; }
-                    hasShared = true;
-                    const uint bj = (W[j] >> (3u * o)) & 7u;
-                    const uint bh = (HW[q] >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
-                    agreeH = agreeH || ((bj & 4u) != 0u && (bh & 4u) != 0u && (bj & 3u) == (bh & 3u));
-                }
-                if (hasShared) { shW += hw[q]; agW += agreeH ? hw[q] : 0.0f; }
+                const int3 dl = vj - vH[q];
+                if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }
+                const bool agreeH = (pJ & pgiSideShift(pH[q], dl)) != 0u;
+                shW += hw[q]; agW += agreeH ? hw[q] : 0.0f;
             }
             if (shW > 0.0f) {
                 const float share = agW / shW;
@@ -3305,20 +3318,12 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         }
         if (!softHome) { hw[0] = 0.0f; HW[0] = 0u; }
     } else if (homeW != 0u) {
-        const int3 vh = vHc;
+        const uint pHc = pgiSidePack(homeW);
         UNROLL for (uint j = 0u; j < 8u; ++j) {
             if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = vJ[j];
-            bool hasShared = false, agreeH = false;
-            UNROLL for (uint o = 0u; o < 8u; ++o) {
-                const int3 dh = vj + int3((int)(o & 1u), (int)((o >> 1u) & 1u), (int)(o >> 2u)) - vh;
-                if (any(dh < int3(0, 0, 0)) || any(dh > int3(1, 1, 1))) { continue; }
-                hasShared = true;
-                const uint bj = (W[j] >> (3u * o)) & 7u;
-                const uint bh = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
-                agreeH = agreeH || ((bj & 4u) != 0u && (bh & 4u) != 0u && (bj & 3u) == (bh & 3u));
-            }
-            if (hasShared && !agreeH) { wc[j] = 0.0f; }
+            const int3 dl = vJ[j] - vHc;
+            if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }
+            if ((pgiSidePack(W[j]) & pgiSideShift(pHc, dl)) == 0u) { wc[j] = 0.0f; }
         }
     }
     const float3 al = g - base;
