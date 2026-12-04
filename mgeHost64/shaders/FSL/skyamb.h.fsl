@@ -1671,7 +1671,7 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
     // near black against the wall. Rings of records round it, out to PGI_REC_WIDE_R half-res texels, give the nearest one in depth
     // (within 4 x the tolerance, not facing away) that did select: the same object's next face, so the same probes (the normal still
     // evaluates them here; AO darkens the slot). Only where nothing matched: no cost elsewhere. (A first try gated the corners round
-    // the reach's point, pgiReachCorners: the open space's probes, "brighter and funky colors".)
+    // the reach's point: the open space's probes, "brighter and funky colors"; removed 12-04: off, its loop still cost the selection pass 0.1 ms of 1.33 at 2048x1536.)
     bool wide = false;
     if (best.x < 0 && (((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 131072u) != 0u) {
         const int2 c0 = int2(floor(hc + 0.5f));

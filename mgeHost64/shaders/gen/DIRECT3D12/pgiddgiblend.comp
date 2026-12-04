@@ -3013,21 +3013,21 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 980 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 970 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #define srt_g_ddgiRay g_ddgiRay
-#line 980
+#line 970
 groupshared float4 g_ddgiRay[ 64u ];
 #define srt_g_ddgiDir g_ddgiDir
-#line 981
+#line 971
 groupshared float4 g_ddgiDir[ 64u ];
 #define srt_g_ddgiLum g_ddgiLum
-#line 982
+#line 972
 groupshared float g_ddgiLum[ 64u ];
 #define srt_g_ddgiLumOld g_ddgiLumOld
-#line 983
+#line 973
 groupshared float g_ddgiLumOld[ 64u ];
 #define srt_g_ddgiPr g_ddgiPr
-#line 984
+#line 974
 groupshared float4 g_ddgiPr;
 
 

@@ -374,27 +374,11 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             if ((pgiSidePack(W[j]) & pgiSideShift(pHc, dl)) == 0u) { wc[j] = 0.0f; }
         }
     }
-    float3 al = g - base;
-    int3 b = int3(base);
+    const float3 al = g - base;
+    const int3 b = int3(base);
     const uint uG = (uint)gShadowParams.pgiParams0.w;
     float wgtK[16]; uint slotK[16];
     float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
-    // THE CORNERS FOLLOW THE REACH (pgiReachCorners = lane bit 65536, default on; user 2026-12-04, ibovivectelvannilastblotch1: "a dark
-    // patch with a hard edge, the pillar looking at the wall, it is tight and probably no probe is there"). The pillar's face toward
-    // the wall stands in a slot narrower than a wall cell: the reach walks out of the solid to the room's open cells, but those lie in
-    // another node's cells and share no corner with the nodes round the surface point, so every corner gated out (pgiVisDebug 6 blue)
-    // and the pixel fell to the volume, near black against the wall. When that happens and the reach left its first step, the
-    // corners are gated again round the reach's own point: the field where the room's open space begins.
-    const bool reCorner = (soft & 65536u) != 0u && kHit > 0u;
-    for (uint cp = 0u; cp < 2u; ++cp) {
-    if (cp == 1u) {
-        if (!reCorner || triIn >= 1.0e-6f) { break; }
-        const float3 gR = (hF + 0.5f) / Rf;                            // the reach's point, in nodes
-        const float3 bR = floor(gR);
-        if (any(bR < f3(0.0f)) || any(bR >= dims - 1.0f)) { break; }
-        al = gR - bR; b = int3(bR);
-        sumW = 0.0f; triIn = 0.0f; triValid = 0.0f;
-    }
     UNROLL for (uint i = 0u; i < 16u; ++i) { wgtK[i] = 0.0f; slotK[i] = 0u; }
     UNROLL for (uint i = 0u; i < 8u; ++i) {
         const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
@@ -479,7 +463,6 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             triValid += tri * saturate(vy);
         }
     }
-    }   // cp: the corners round the reach's point (pgiReachCorners)
     why = (triIn < 1.0e-6f) ? 3u : 4u;
     if (sumW < 1.0e-9f || triIn < 1.0e-6f) { return false; }
     why = 0u;

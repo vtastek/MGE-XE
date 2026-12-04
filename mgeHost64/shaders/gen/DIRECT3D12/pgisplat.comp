@@ -3056,6 +3056,7 @@ bool pgiCandBox(uint li, bool on, int3 w, float vs, out float3 lo, out float3 hi
 {
     if (li < 3u) { g_candBox[li] = 2147483647; g_candBox[li + 3u] = -2147483647; }
     if (li <  64u ) { g_candHist[li] = 0u; }
+    if (li <  64u ) { g_candBits[li] = 0u; }
     GroupMemoryBarrier();
     if (on) {
         int pv = 0;
@@ -3070,41 +3071,35 @@ bool pgiCandBox(uint li, bool on, int3 w, float vs, out float3 lo, out float3 hi
 }
 
 
+
 void pgiCandReach(uint li, uint G, bool cull, float3 lo, float3 hi, float Rmax)
 {
-    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
-    if (li < nW) {
-        uint bits = 0u;
-        for (uint b = 0u; b < 32u; ++b) {
-            const uint p = li * 32u + b;
-            if (p >= N) { break; }
-            if (!cull) { bits |= 1u << b; continue; }
+    const uint N = 2u * G * G;
+    for (uint p = li; p < N; p += 64u) {
+        if (cull) {
             if (!pgiCandUsable(p, G)) { continue; }
             if (pgiBoxDistMin(gPgiProbes[p].xyz, lo, hi) > Rmax * 1.001f + 1.0f) { continue; }
-            bits |= 1u << b;
         }
-        g_candBits[li] = bits;
+        uint pv = 0u;
+        AtomicOr(g_candBits[p / 32u], 1u << (p % 32u), pv);
     }
     GroupMemoryBarrier();
 }
 
 
 
+
 void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, uint K)
 {
-    const uint N = 2u * G * G, nW = (N + 31u) / 32u;
+    const uint N = 2u * G * G;
     const float bw = max(vs, 1.0f);
-    uint bits = 0u;
-    if (li < nW) {
-        for (uint b = 0u; b < 32u; ++b) {
-            const uint p = li * 32u + b;
-            if (p >= N) { break; }
-            if (!cull) { bits |= 1u << b; continue; }
+    for (uint p = li; p < N; p += 64u) {
+        uint pv = 0u;
+        if (cull) {
             if (!pgiCandUsable(p, G)) { continue; }
-            bits |= 1u << b;
-            uint pv = 0u;
             AtomicAdd(g_candHist[min((uint)(pgiBoxDistMax(gPgiProbes[p].xyz, lo, hi) / bw),  64u  - 1u)], 1u, pv);
         }
+        AtomicOr(g_candBits[p / 32u], 1u << (p % 32u), pv);
     }
     GroupMemoryBarrier();
     if (li == 0u) {
@@ -3117,21 +3112,16 @@ void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, 
         g_candLim = lim;
     }
     GroupMemoryBarrier();
-    if (li < nW) {
-        const float lim = g_candLim * 1.001f + 1.0f;
-        if (cull && lim < 1.0e38f) {
-            uint keep = bits;
-            while (keep != 0u) {
-                const uint b = firstbitlow(keep);
-                keep &= keep - 1u;
-                if (pgiBoxDistMin(gPgiProbes[li * 32u + b].xyz, lo, hi) > lim) { bits &= ~(1u << b); }
-            }
+    const float lim = g_candLim * 1.001f + 1.0f;
+    if (cull && g_candLim < 1.0e38f) {
+        for (uint p = li; p < N; p += 64u) {
+            if ((g_candBits[p / 32u] & (1u << (p % 32u))) == 0u) { continue; }
+            if (pgiBoxDistMin(gPgiProbes[p].xyz, lo, hi) > lim) { uint pv = 0u; AtomicAnd(g_candBits[p / 32u], ~(1u << (p % 32u)), pv); }
         }
-        g_candBits[li] = bits;
     }
     GroupMemoryBarrier();
 }
-#line 2267 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2257 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 {
     meta = f4(0.0f);
@@ -3225,7 +3215,7 @@ void pgiRepelAnchor(float3 X, float R, uint G, out float dA, out float lA)
         while (bits != 0u) {
             const uint q = wi * 32u + firstbitlow(bits);
             bits &= bits - 1u;
-#line 2364 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2354 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
             float4 mq;
             const float wq = pgiSplatWeight(q, X, R, G, mq) * mq.y;
             if (wq > best) { best = wq; dA = length(X - gPgiProbes[q].xyz); lA = pgiProbeLum(q, G, mq); }
@@ -3278,7 +3268,7 @@ bool pgiLinkedBoth(uint a, uint b, uint G)
     const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
     return ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
 }
-#line 2430 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2420 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(4, 4, 4)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID : SV_GROUPTHREADID )
