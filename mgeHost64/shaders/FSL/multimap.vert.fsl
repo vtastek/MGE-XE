@@ -14,6 +14,15 @@
 #include "tonemap.h.fsl"    // (scenecolor.h.fsl's prerequisite; the curve is never called in a VS)
 #include "linearize.h.fsl" // srgbToLinear() — the scene's transfer function (step 5)
 #include "scenecolor.h.fsl" // decodeAuthored() — MW's authored colours enter the scene domain HERE
+#ifdef MM_VERTEX_LIT
+// multimap_alpha_vl.vert: Route C's light per VERTEX (mmalphalight.h.fsl). Only this variant pulls the
+// lighting headers in; the opaque, prepass and caster passes this vert drives are untouched.
+#include "gobosample.h.fsl"
+#include "skyamb.h.fsl"
+#include "skydome.h.fsl"
+#include "fpshadow.h.fsl"
+#include "mmalphalight.h.fsl"
+#endif
 
 STRUCT(VSInput)
 {
@@ -52,7 +61,11 @@ STRUCT(VSOutput)
     DATA(FLAT(float3),MatEmissive,TEXCOORD7);
     DATA(float3,      WorldPos,   TEXCOORD8); // Tier 3a: world position for point-light eval
     DATA(FLAT(uint4), Stages,     TEXCOORD9); // 4 packed stage words
-    DATA(FLAT(uint),  Packed,     TEXCOORD10);// stageCount(0-2)|vColSource(3-4)|enchantGlow(5)|alphaRef*255(8-15)
+    DATA(FLAT(uint),  Packed,     TEXCOORD10);
+#ifdef MM_VERTEX_LIT
+    DATA(float3,      VLitD,      TEXCOORD11);   // the light per vertex (multimap_alpha_vl.frag reads it)
+    DATA(float3,      VLitA,      TEXCOORD12);
+#endif// stageCount(0-2)|vColSource(3-4)|enchantGlow(5)|alphaRef*255(8-15)
     // IR5 real water reflection: below-water clip, identical to opaque.vert's. Pass-all (0,0,0,1)
     // in every frame cbuffer EXCEPT pReflectFrameCbvGeo → a constant Clip = 1 >= 0 (nothing clipped)
     // in the colour, Z-prepass and shadow-caster passes this vert also drives. In the mirror it keeps
@@ -169,5 +182,15 @@ VSOutput VS_MAIN( VSInput In )
     // ...and, in the world camera, the near/far HANDOVER plane: MW's near set stops where DL starts.
     Out.Clip = handoverNearClip(worldPos.xyz,
                                 dot(gFrameData.gReflWaterClip.xyz, worldPos.xyz) + gFrameData.gReflWaterClip.w);
+#ifdef MM_VERTEX_LIT
+    {
+        const float3 Nv = normalize(Out.Normal);
+        sPgiSmoothN = Nv;   // the probe ambient's own-cell pick, as the frag sets it
+        float3 vd, va;
+        mmAlphaLight(Out.Normal, Nv, Out.WorldPos, f2(0.0f), false, (uint)(gFrameData.debugParams.w + 0.5f), vd, va);
+        Out.VLitD = vd;
+        Out.VLitA = va;
+    }
+#endif
     RETURN(Out);
 }

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 143 "FSL/shaders.list"
+#line 149 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterfill.frag.fsl"
 #line 43 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterfill.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3787,4 +3787,4 @@ float4 PS_MAIN(VSOutput In): SV_TARGET
     float3 c = waterFogComposite(base, rel, wf);
     return (float4(c, 1.0f));
 }
-#line 144 "FSL/shaders.list"
+#line 150 "FSL/shaders.list"

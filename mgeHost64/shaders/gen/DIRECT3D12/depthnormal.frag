@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 63 "FSL/shaders.list"
+#line 69 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/depthnormal.frag.fsl"
 #line 11 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/depthnormal.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2006,4 +2006,4 @@ PSOut PS_MAIN( VSOutput In )
     Out.Normal = prepassNormalOutCM(In.Normal, In.ClampMode);
     return (Out);
 }
-#line 64 "FSL/shaders.list"
+#line 70 "FSL/shaders.list"

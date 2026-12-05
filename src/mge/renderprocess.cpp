@@ -4922,6 +4922,14 @@ namespace {
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             item.srcBlend   = e.srcBlend;
             item.destBlend  = e.destBlend;
+            // Glow map (MW's ADD stage). Skinned vertices carry UV set 0 only, so a glow on another
+            // set is left out rather than sampled with the wrong coordinates. Resolved per frame like
+            // the multi-map stages: a flip book can rebind it (refreshAnimatedTexture).
+            item.glowIndex  = 0u;
+            if (e.glowTextureName && e.glowUV == 0u) {
+                const std::uint32_t g = resolveTextureSlot(e.glowTextureName);
+                if (g != 0u) item.glowIndex = (g & 0xFFFFu) | ((std::uint32_t)(e.glowClamp & 3u) << 16);
+            }
             // Sort key: BONE 0's world translation, eye-relative, along the view forward. Read
             // BEFORE the camera-relative shift below (the shift subtracts the same eyePos, so the
             // key would be identical either way — taking it here keeps it independent of that).
@@ -5022,7 +5030,22 @@ namespace {
                             | (e.isActorPart ? IPC::kMMDrawFlagActorPart : 0u)
                             | (e.isClutter ? IPC::kMMDrawFlagClutter : 0u)
                             | (e.isFlora ? IPC::kMMDrawFlagFlora : 0u)
-                            | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u);   // FP2 off-view tail
+                            | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u)    // FP2 off-view tail
+                            // Route C blend pair + cull, as emitAlphaDraw ships them on AlphaDrawWire.
+                            | ((blended && e.srcBlend == 5u /*SRCALPHA*/ && e.destBlend == 2u /*ONE*/)
+                                   ? IPC::kMMDrawFlagAdditive : 0u)
+                            | ((blended && e.twoSided) ? IPC::kMMDrawFlagTwoSided : 0u)
+                            | ((blended && e.mirrored) ? IPC::kMMDrawFlagMirrored : 0u);
+            if (blended) {
+                // What Route C receives (bounded): the blend pair and cull MW used, per shape.
+                static unsigned s_rcLogged = 0;
+                if (s_rcLogged < 24) {
+                    ++s_rcLogged;
+                    LOG::logline(">> [route-c] %s blend=%u/%u twoSided=%d mirrored=%d stages=%d matA=%.2f",
+                                 e.textureName ? e.textureName : "?", (unsigned)e.srcBlend, (unsigned)e.destBlend,
+                                 e.twoSided ? 1 : 0, e.mirrored ? 1 : 0, ns, e.matDiffuse[3]);
+                }
+            }
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             for (int s = 0; s < ns; ++s) {
                 const std::uint32_t tex = resolveTextureSlot(st[s].name);   // bindless slot (0 = white)

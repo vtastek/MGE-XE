@@ -40,6 +40,12 @@
 #include "opaque.frag.fsl"
 #end
 
+// Skinned parts with a GLOW MAP (12-05): opaque.frag + MW's ADD stage, the glow slot riding OverlayIndex.
+#frag opaque_skinglow.frag
+#define SKIN_GLOW
+#include "opaque.frag.fsl"
+#end
+
 // The FULL build (opaque.frag.fsl TWO BUILDS): + SPECVIS and the debug views. The host swaps it in while one is on.
 #frag opaque_full.frag
 #define OPAQUE_FULL
@@ -150,6 +156,13 @@
 #include "alpha.frag.fsl"
 #end
 
+// The lean twin for UNLIT blended draws (additive glow shells, emissive-1 sparkles, pinned MW VFX):
+// needLight compiled to false, so the lighting path and its registers are gone. Host: alphaLean.
+#frag alpha_unlit.frag
+#define ALPHA_UNLIT
+#include "alpha.frag.fsl"
+#end
+
 // AT1 near-opaque depth prepass: runs BEFORE the alpha colour draws, writes depth ONLY at pixels
 // that are near-opaque (a >= gFrameData.alphaParams.x). Keeps the fold fix (solid cloth self-
 // occludes) while translucent pixels (glass) write nothing, so they can never depth-kill a
@@ -206,6 +219,19 @@
 #end
 
 #frag multimap_alpha.frag
+#include "multimap_alpha.frag.fsl"
+#end
+
+// Route C lit PER VERTEX (user 2026-12-05, the orb's haze shells: MW's fixed function lights per vertex).
+// The pair is private to each other (VLitD/VLitA, TEXCOORD11-12). FT_INVARIANT as multimap.vert: the
+// position must match the prepass bit for bit, or the GEQUAL depth test flickers.
+#vert FT_INVARIANT multimap_alpha_vl.vert
+#define MM_VERTEX_LIT
+#include "multimap.vert.fsl"
+#end
+
+#frag multimap_alpha_vl.frag
+#define MM_VERTEX_LIT
 #include "multimap_alpha.frag.fsl"
 #end
 

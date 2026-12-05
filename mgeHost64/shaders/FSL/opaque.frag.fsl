@@ -103,9 +103,11 @@ float4 PS_MAIN( VSOutput In )
         const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
         if (capDbg == PGI_CAPTURE_DBG || PGI_IS_EMIS(capDbg)) {
             float4 alb = sampleBase(In.TexIndex, In.ClampMode, In.Uv, useLowAF(In.AlphaRef, false));
+#ifndef SKIN_GLOW   // the skinned glow build carries its GLOW slot in OverlayIndex, never a decal
             if (In.OverlayIndex != 0u) {
                 alb.rgb = lerp(alb.rgb, SampleTex2D(gTextures[In.OverlayIndex], gSamplerAnisotropic, In.Uv).rgb, In.Color.a);
             }
+#endif
             if (alb.a < In.AlphaRef) { discard; }
             if (In.AlphaRef <= 0.0f && dot(cross(pbrDPdx, pbrDPdy), In.Normal) * PGI_BACK_SIGN > 0.0f) {
                 RETURN(float4(4.0f, 0.0f, 4.0f, 1.0f));   // a BACK face: the gather's sentinel
@@ -687,6 +689,7 @@ float4 PS_MAIN( VSOutput In )
     // The overlay shares uv0 with the base, so it MUST take the same parallax offset — a decal that
     // stayed on the geometric uv while the base slid under it would swim across the surface as the
     // camera moves. Same two arms, same per-draw branch, same reason as the base tap above.
+#ifndef SKIN_GLOW
     if (In.OverlayIndex != 0u) {
         float3 ov;
         if (paraLive) {
@@ -697,6 +700,7 @@ float4 PS_MAIN( VSOutput In )
         }
         albedo.rgb = lerp(albedo.rgb, ov, In.Color.a);
     }
+#endif
     albedo.rgb = physAlbedo(albedo.rgb);   // PHYSICAL ALBEDO (skyamb.h): the texture's, before weather paints it
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);   // wetness + snow (identity when dry); cutout = foliage
@@ -885,6 +889,13 @@ float4 PS_MAIN( VSOutput In )
     // fixed-function chain. ClampMode bit3 is the per-draw "this shape is enchanted" flag
     // (opaque.vert), and it folds away when clear. Covers the STATIC and SKINNED paths at once:
     // they share this frag, which is how a held weapon and worn armour both light up off one call.
+#ifdef SKIN_GLOW
+    // GLOW MAP on a skinned part (opaque_skinglow.frag, 12-05): MW's ADD stage, c = base * lit + glow,
+    // in the same place and units as multimap.frag's ADD (a glow map, MW family: SUNNY 16). Before the
+    // enchanted-item glow, as MW's extra stage comes after the whole stage chain.
+    c += sampleBase(In.OverlayIndex & 0xFFFFu, (In.OverlayIndex >> 16u) & 0x3u, In.Uv, false).rgb
+       * gShadowParams.sunny16.y;
+#endif
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;   // dev panel: overall output intensity modifier
     c = tonemapInPass(c);

@@ -1668,6 +1668,18 @@ namespace MGE::GeometryCache {
         void refreshAnimatedTexture(CachedGeometry& e, NI::TriBasedGeometry* geom) {
             auto* ps = reinterpret_cast<NI::PropertyState*>(geom->propertyState);
             if (!ps || !ps->texture) return;
+            // The GLOW map too (12-05): a NiFlipController animates whichever map its affectedMap names,
+            // and pc_auroran's chest carries its flip book as base AND glow. Same keep-on-null rule.
+            if (const auto* glowMap = ps->texture->getGlowMap(); glowMap && glowMap->texture
+                && glowMap->texture->isInstanceOfType(NI::RTTIStaticPtr::NiSourceTexture)) {
+                auto* gt = glowMap->texture.get();
+                IDirect3DTexture9* gd = getDX9Texture(gt);
+                if (gd && gd != e.d3dGlow) {
+                    e.glowTextureName = static_cast<NI::SourceTexture*>(gt)->fileName;
+                    e.d3dGlow = gd;
+                    registerTextureName(gt);
+                }
+            }
             const auto* baseMap = ps->texture->getBaseMap();
             if (!baseMap || !baseMap->texture) return;
             auto* tex = baseMap->texture.get();
@@ -6755,6 +6767,10 @@ namespace MGE::GeometryCache {
                 buildSkinnedVB(e, geom, data, si, sd);
                 reclassified = true;
                 if (!wasSkinned) posed = false;   // rigid -> skinned: no snapped palette exists
+            } else if (e.texAnimated) {
+                // Flip book on a SKINNED part (12-05, pc_auroran's chest): the rigid branch below
+                // refreshes it; this branch never did, so the creature froze on its capture frame.
+                refreshAnimatedTexture(e, geom);
             }
             if (!posed) {
                 if (!e.skinnedUnsupported) buildBonePalette(e, geom, si, sd);

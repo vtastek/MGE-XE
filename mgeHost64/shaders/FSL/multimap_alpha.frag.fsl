@@ -13,6 +13,7 @@
 // lockstep with multimap.frag / opaque.frag (Tier 1/2b/3a). Only the last RETURN differs.
 
 #include "opaque.srt.h"
+#include "alphaout.h.fsl"    // ALPHA_RETURN: the one float4 out
 #include "gobosample.h.fsl" // fixtureGoboNear() — the near light's fixture self-shadow when it has no slot (G3)
 #include "texsample.h.fsl"   // sampleBase() — MW address mode + AF level
 #include "skyamb.h.fsl"      // skyAmbFactor() — SH-L1 sky ambient (SH1) + sky AO (SH2)
@@ -23,6 +24,7 @@
 #include "enchantglow.h.fsl" // enchantGlow() — MW's caustic env map over enchanted items
 #include "fpshadow.h.fsl"    // fpShadowVisibility() — first-person direct cube-atlas shadow test
 #include "pgipoint.h.fsl"    // pgiPointLightRaw() — the relight's lanterns, for the oracle's code 70
+#include "mmalphalight.h.fsl" // mmAlphaLight() — the lit block, shared with multimap_alpha_vl.vert
 
 STRUCT(VSOutput)
 {
@@ -40,6 +42,10 @@ STRUCT(VSOutput)
     DATA(float3,      WorldPos,   TEXCOORD8);
     DATA(FLAT(uint4), Stages,     TEXCOORD9);
     DATA(FLAT(uint),  Packed,     TEXCOORD10);
+#ifdef MM_VERTEX_LIT
+    DATA(float3,      VLitD,      TEXCOORD11);   // multimap_alpha_vl.vert: the light, per vertex
+    DATA(float3,      VLitA,      TEXCOORD12);
+#endif
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -73,9 +79,9 @@ float4 PS_MAIN( VSOutput In )
                 else               { emC += t.rgb * gShadowParams.sunny16.y; }      // ADD: a glow map, MW family (SUNNY 16)
             }
             if (baseA < cRef) { discard; }
-            if (emPx) { RETURN(float4(emC, 1.0f)); }
+            if (emPx) { ALPHA_RETURN(float4(emC, 1.0f)); }
             const float vkc = vcolSplitLift(cvcs, In.Color.rgb, In.MatAmbient.x, (uint)(gFrameData.debugParams.w + 0.5f));
-            RETURN(float4(base * pgiCapTint(cvcs, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
+            ALPHA_RETURN(float4(base * pgiCapTint(cvcs, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
         }
     }
     float3 N = normalize(In.Normal);
@@ -88,117 +94,14 @@ float4 PS_MAIN( VSOutput In )
     // from, so aoSample here belongs to whatever is BEHIND the sheet. Same reasoning and same
     // decision as alpha.frag; keep the two in lockstep. Read only for the F12 AO views below.
 
-    // --- BEGIN lit block (DUPLICATED from multimap.frag — keep in lockstep) ---
-    float  ndl = saturate(dot(N, -gFrameData.sunDir.xyz));
-    float3 d = gFrameData.sunCol.rgb * ndl;
-    // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).
-    float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbient(In.Normal, In.WorldPos);
-    // W7b — absorption on the way IN, before the point-light loop adds into `d` (waterfog.h.fsl,
-    // and see opaque.frag for why point lights are excluded). Lockstep with multimap.frag.
-    { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
-    // W32 — a submerged lamp is a caustic PROJECTOR (waterfog.h.fsl). Hoisted out of the loop: above
-    // water this is ONE cbuffer compare for the whole fragment instead of one call per light, and
-    // above water is where all the point-light iterations are.
-    bool causProj = causticProjectorActive(In.WorldPos);
-    // NO AO on ambient — aoSample belongs to the opaque surface BEHIND the sheet, so this was
-    // stamping the wall's occlusion onto a transparent surface in front of it. Same reasoning and
-    // same decision as alpha.frag; keep the two in lockstep. aoSample stays sampled for the F12
-    // AO views (dbg 3/4) below.
-    a *= gFrameData.dbgScales.x;
-    {
-        uint nLights = (uint)gLights.lightParams.x;
-        float reachK = gLights.lightParams.y;
-        int   nfTilesX = (int)gLights.froxelDimsNear.x;
-        bool  clustered = (nfTilesX > 0);
-        uint  fbase = 0u;
-        if (clustered)
-        {
-            int   nfTilesY = (int)gLights.froxelDimsNear.y;
-            int   nfNZ     = (int)gLights.froxelDimsNear.z;
-            float nfTile   = gLights.froxelDimsNear.w;
-            int tx = clamp((int)(In.Position.x / nfTile), 0, nfTilesX - 1);
-            int ty = clamp((int)(In.Position.y / nfTile), 0, nfTilesY - 1);
-            float dd = length(In.WorldPos);
-            int zs = clamp((int)((log(max(dd, 1.0f)) - gLights.froxelZNear.x) * gLights.froxelZNear.y * (float)nfNZ), 0, nfNZ - 1);
-            fbase = (((uint)ty * (uint)nfTilesX + (uint)tx) * (uint)nfNZ + (uint)zs) * 4u;
-        }
-        for (uint wi = 0u; wi < 4u; ++wi)
-        {
-            uint bits;
-            if (clustered) {
-                bits = gFroxelMaskNear[fbase + wi];
-            } else {
-                uint lo = wi * 32u;
-                uint cnt = (lo >= nLights) ? 0u : min(32u, nLights - lo);
-                bits = (cnt >= 32u) ? 0xFFFFFFFFu : ((1u << cnt) - 1u);
-            }
-            while (bits != 0u)
-            {
-                uint i = wi * 32u + firstbitlow(bits);
-                bits = bits & (bits - 1u);
-                if (i >= nLights) { continue; }
-                float4 posR    = gLights.lights[i * 3u + 0u];
-                float3 lightCol= gLights.lights[i * 3u + 1u].rgb;
-                float3 fo      = gLights.lights[i * 3u + 2u].xyz;
-                float  radius  = posR.w;
-                float  reach   = radius * reachK;
-
-                float3 toLight = posR.xyz - In.WorldPos;
-                float  dist2   = dot(toLight, toLight);
-                if (dist2 >= reach * reach) { continue; }
-                float  invDist = rsqrt(max(dist2, 1e-8f));
-                float  dist    = dist2 * invDist;
-
-                float  att = 1.0f / max(fo.z * dist2 + fo.y * dist + fo.x, 1e-4f);
-                att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, dist);
-
-                uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
-                // G3: slotless / goboForceNear -> the fixture gobo (lockstep with multimap.frag).
-                const bool useSlot = slotP1 != 0u && gLights.lightParams.z < 0.5f;
-                if (!useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
-                if (useSlot)
-                {
-                    // FP1e: first-person parts (alphaShadowParams.y) sample the cube atlas DIRECTLY
-                    // from the true world pos + geometric vertex normal — lockstep with
-                    // multimap.frag / opaque.frag, and for their reason: the screen gShadowMask holds
-                    // the WORLD behind the blade, not the blade. Route C now runs in the FP pass (a
-                    // glass dagger's crystal blade is a blended multi-map part), so this frag needs
-                    // the branch that multimap.frag got.
-                    //
-                    // ⚠ THE **AO** HALF NEEDS NO SUCH FIX HERE, and that is worth stating rather
-                    // than leaving as an omission: this frag already applies NO AO to lighting at
-                    // all ("aoSample belongs to the opaque surface BEHIND the sheet"), which is the
-                    // same argument the FP guard makes, reached first for transparency. aoSample
-                    // survives only for the F12 debug views.
-                    //
-                    // ⚠ AND SINCE 2026-09-23 EVERY PART DOES, NOT ONLY FP. A blended multi-map part
-                    // is never drawn into the alpha receiver scratch (that pass is opaque.vert-only),
-                    // so the mask texel under it ALWAYS described some other surface — the world
-                    // behind it or another sheet — and under MSAA an edge pixel's texel is FAR, i.e.
-                    // fully LIT (see alpha.frag, where the same fix removed bright MSAA edge lines in
-                    // a shadowed cave). Route C draws bind only the main and FP PerFrame sets, both
-                    // of which carry gShadowAtlas, so the direct test is always legal here.
-                    att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
-                                        gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
-                }
-
-                float  lambert = saturate(dot(N, toLight) * invDist);
-                // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second
-                // light: the reflected flux is extra energy, and adding it would move the frame's
-                // level and put the exposure servo to work.
-                // ⚠ THE MULTIPLY IS INSIDE THE BRANCH, NOT A `* 1.0` OUTSIDE IT. causProj is false
-                // whenever the feature cannot act, and leaving the original expression textually
-                // untouched is what makes "strength 0 is bit-identical to the pre-W32 build" a
-                // property of the code rather than a bet on the compiler not reassociating a
-                // four-term product.
-                float3 lightAdd = lambert * att * lightCol;
-                if (causProj) { lightAdd *= causticProjector(In.WorldPos, posR.xyz); }
-                d += lightAdd;
-            }
-        }
-    }
-    d *= gFrameData.dbgScales.y;
+#ifdef MM_VERTEX_LIT
+    // Lit per vertex (multimap_alpha_vl.vert, mmalphalight.h.fsl): the interpolated light terms.
+    float3 d = In.VLitD;
+    float3 a = In.VLitA;
+#else
+    float3 d, a;
+    mmAlphaLight(In.Normal, N, In.WorldPos, In.Position.xy, true, aoFlags, d, a);
+#endif
     uint vColSource = (In.Packed >> 3u) & 0x3u;
     // S3a emissive gain — see opaque.frag.
     float3 emis = ((vColSource == 1u) ? In.Color.rgb : In.MatEmissive)
@@ -259,32 +162,32 @@ float4 PS_MAIN( VSOutput In )
         // absolute bent direction where everything does. So flat mid grey == "no bend here",
         // and it must be flat on an OPEN surface — any 4x4 dither-tile texture there means the
         // quadrature reference is not cancelling. Cavities legitimately read as a normal map.
-        if (dbg == 4u) { RETURN(float4(aoSample.rgb * 0.5f + 0.5f, 1.0f)); }
-        float v = aoSample.a; RETURN(float4(v, v, v, 1.0f));
+        if (dbg == 4u) { ALPHA_RETURN(float4(aoSample.rgb * 0.5f + 0.5f, 1.0f)); }
+        float v = aoSample.a; ALPHA_RETURN(float4(v, v, v, 1.0f));
     }
-    if (dbg == 5u) { RETURN(float4(alb, 1.0f)); }
-    if (dbg == PGI_ORACLE_LIGHT) { RETURN(float4(d + a, 1.0f)); }
-    if (dbg == PGI_ORACLE_AMB)   { RETURN(float4(a, 1.0f)); }
+    if (dbg == 5u) { ALPHA_RETURN(float4(alb, 1.0f)); }
+    if (dbg == PGI_ORACLE_LIGHT) { ALPHA_RETURN(float4(d + a, 1.0f)); }
+    if (dbg == PGI_ORACLE_AMB)   { ALPHA_RETURN(float4(a, 1.0f)); }
     if (dbg == PGI_ORACLE_RELIGHT) { const float3 Nv = normalize(In.Normal);   // the relight's own direct formula
-        RETURN(float4(gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) + pgiPointLightRaw(In.WorldPos, Nv), 1.0f)); }
-    if (dbg == PGI_ORACLE_SPEC) { RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }   // no specular here
-    if (dbg == 6u) { RETURN(float4(lit, 1.0f)); }
+        ALPHA_RETURN(float4(gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) + pgiPointLightRaw(In.WorldPos, Nv), 1.0f)); }
+    if (dbg == PGI_ORACLE_SPEC) { ALPHA_RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }   // no specular here
+    if (dbg == 6u) { ALPHA_RETURN(float4(lit, 1.0f)); }
     if (dbg == 7u) {
         float3 al;
         // AMBIENT ONLY: emission is not ambient — it put the candles and the fire into the view (and 4-5x
         // outliers into probe-relight's SHIPPED amb7 column, 2026-10-20).
         al = (vColSource == 2u) ? In.Color.rgb * a : In.MatAmbient * a;
-        RETURN(float4(al, 1.0f));
+        ALPHA_RETURN(float4(al, 1.0f));
     }
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
         float g = saturate(dist * (1.0f / 8192.0f));
-        RETURN(float4(g, g, g, 1.0f));
+        ALPHA_RETURN(float4(g, g, g, 1.0f));
     }
     if (dbg == 10u) {
         uint4 mw = LoadTex2D(gShadowMask, NO_SAMPLER, int2(In.Position.xy), 0).xyzw;
         float g = float(mw.x & 0xFu) * (1.0f / 15.0f);
-        RETURN(float4(g, g, g, 1.0f));
+        ALPHA_RETURN(float4(g, g, g, 1.0f));
     }
 
     // Route C output: MW's full FFE alpha, texA * vcolA * matAlpha — the same expression
@@ -301,5 +204,5 @@ float4 PS_MAIN( VSOutput In )
     // a hard opaque quad where MW draws soft rays. Before Route C existed those rays fell through
     // to the AT3 captured path and got alpha.frag's correct alpha — hence "we used to render it".
     float outA = baseA * In.Color.a;
-    RETURN(float4(c, outA));
+    ALPHA_RETURN(float4(c, outA));
 }

@@ -1,0 +1,5 @@
+// The sorted-alpha frags' OUTPUT, one switch for both (alpha.frag, multimap_alpha.frag): one float4
+// (premultiplied-by-blend colour, coverage alpha) into the MSAA scene target. (A single-sample translucency
+// pair, ALPHA_TRANS, lived here 2026-12-05 for the orb's display-space blend; removed with it — user: it broke
+// candle cores and gained the orb little.)
+#define ALPHA_RETURN(v) RETURN(v)

@@ -37,6 +37,10 @@ STRUCT(VSInput)
 // every enchanted opaque skinned part read as blended and OverlayIndex handed opaque.frag
 // asuint(matAlpha) as a decal slot — white armour. Path-private bits go 30, then 31.
 #define SKIN_BLEND_BIT 0x40000000u
+// Bit 31 = GLOW MAP (host: kSkinGlowBit, 12-05): MatAlphaBits carries the glow slot (low 16) | clamp
+// (16-17) instead of matAlpha, forwarded through OverlayIndex. Set ONLY on opaque parts drawn by the
+// opaque_skinglow.frag pipelines, which read OverlayIndex as the glow, never as a terrain decal.
+#define SKIN_GLOW_BIT 0x80000000u
 
 STRUCT(VSOutput)
 {
@@ -147,7 +151,7 @@ VSOutput VS_MAIN( VSInput In )
     // bindless index and a non-zero value there would sample gTextures[asuint(matAlpha)], far
     // outside the array. Only a BLENDED part (drawn by alpha.frag / alphashadowdepth.frag, which
     // read the slot as matAlpha) may carry it.
-    Out.OverlayIndex = ((In.TexAlpha & SKIN_BLEND_BIT) != 0u) ? In.MatAlphaBits : 0u;
+    Out.OverlayIndex = ((In.TexAlpha & (SKIN_BLEND_BIT | SKIN_GLOW_BIT)) != 0u) ? In.MatAlphaBits : 0u;
     Out.DrawIdx      = 0xFFFFFFFFu;   // no AT3 stage table for skinned parts (alpha.frag sentinel)
     Out.ParamIndex   = 0u;            // no PBR material on skinned parts yet — see the VSOutput note
     // MW near fog, same per-vertex form as opaque.vert (palette is already world-space).

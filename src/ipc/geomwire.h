@@ -428,7 +428,7 @@ namespace IPC {
     // negative-scale bone → inside-out without the mirror pipeline). There is NO per-draw
     // world matrix — the bone palette is already world-space. A SkinnedDrawWire is
     // followed INLINE by numBones * 64 palette bytes (each bone a model->world D3DXMATRIX,
-    // row-major). A skinned-draw blob = repeated [SkinnedDrawWire][palette]. 44 bytes + palette.
+    // row-major). A skinned-draw blob = repeated [SkinnedDrawWire][palette]. 48 bytes + palette.
     struct SkinnedDrawWire {
         std::uint32_t slot;
         std::uint32_t numBones;
@@ -445,7 +445,13 @@ namespace IPC {
         // position (the bones carry it), so the static path's bound-centre expression does not
         // transfer. Eye-relative, so it is invariant to the camera-relative palette shift below.
         float         viewDepth;
+        // GLOW MAP (NiTexturingProperty GLOW_MAP, MW's ADD stage: c = base * lit + glow), 12-05: the
+        // auroran's armour trims and flip-book chest drew dark without it. Bindless slot (low 16) |
+        // clampMode (bits 16-17); 0 = no glow. Shipped only when the glow map samples UV set 0, the
+        // one set SkinnedVertexWire carries.
+        std::uint32_t glowIndex;
     };
+    static_assert(sizeof(SkinnedDrawWire) == 48, "SkinnedDrawWire: client and host walk the blob by this size");
 
     // Tier 4 multi-map per-frame draw item: a STATIC opaque part with up to 4 ORDERED texture
     // stages (built CLIENT-side by replicating rendercachedcolor.cpp::buildCacheStages — present
@@ -512,6 +518,13 @@ namespace IPC {
     constexpr std::uint32_t kMMDrawFlagClutter     = 16u;  // drawFlags bit4: see kDrawClutter
     constexpr std::uint32_t kMMDrawFlagFlora       = 32u;  // drawFlags bit5: see kDrawFlora
     constexpr std::uint32_t kMMDrawFlagActorPart   = 8u;   // drawFlags bit3 — see kDrawActorPart
+    // Route C blend + cull, read only with kMMDrawFlagBlended (12-05, the effects save's orb: its three
+    // multi-map shells are ADDITIVE in MW and single-sided, and Route C drew every blended multi-map
+    // alpha-over and two-sided — the glow darkened what lay behind it and each closed shell added its
+    // inner wall). Same meaning as AlphaDrawWire's blend pair and kAlphaCull* bits.
+    constexpr std::uint32_t kMMDrawFlagAdditive    = 64u;  // drawFlags bit6: SRCALPHA / ONE
+    constexpr std::uint32_t kMMDrawFlagTwoSided    = 128u; // drawFlags bit7: NiStencilProperty DRAW_BOTH
+    constexpr std::uint32_t kMMDrawFlagMirrored    = 256u; // drawFlags bit8: negative-determinant world
 
     // Per-stage word packers (client builds, host/shader unpack).
     constexpr std::uint32_t kMMOpBase  = 0u;

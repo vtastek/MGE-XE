@@ -14,6 +14,7 @@
 // (see [[project_forge_shared_frag_vsoutput]] — a mismatched vert hangs the GPU).
 
 #include "opaque.srt.h"
+#include "alphaout.h.fsl"    // ALPHA_RETURN: the one float4 out
 #include "gobosample.h.fsl" // fixtureGoboNear() — the near light's fixture self-shadow when it has no slot (G3)
 #include "texsample.h.fsl"   // sampleBase() — MW address mode + AF level
 #include "msmrecv.h.fsl"     // sunShadowVisibility() — MSM sun-shadow receiver
@@ -59,9 +60,9 @@ float4 PS_MAIN( VSOutput In )
         if (capDbg == PGI_CAPTURE_DBG || PGI_IS_EMIS(capDbg)) {
             const float4 alb = sampleBase(In.TexIndex, In.ClampMode & 3u, In.Uv, useLowAF(In.AlphaRef, true));
             if (alb.a < In.AlphaRef) { discard; }
-            if (PGI_IS_EMIS(capDbg) && pgiCapEmisPxD(capDbg, In.Position.xy)) { RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }
+            if (PGI_IS_EMIS(capDbg) && pgiCapEmisPxD(capDbg, In.Position.xy)) { ALPHA_RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }
             const float vkc = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, (uint)(gFrameData.debugParams.w + 0.5f));
-            RETURN(float4(physAlbedo(alb.rgb) * pgiCapTint(In.VColSource == 3u ? 2u : In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));   // 3: lit as 2
+            ALPHA_RETURN(float4(physAlbedo(alb.rgb) * pgiCapTint(In.VColSource == 3u ? 2u : In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));   // 3: lit as 2
         }
     }
     float3 N = normalize(In.Normal);
@@ -90,7 +91,7 @@ float4 PS_MAIN( VSOutput In )
     // draw's matDiffuse instance floats with a shadow-caster classification color — GREEN
     // caster / RED not-alpha-over / ORANGE fading / WHITE strict reject / BLUE captured /
     // GRAY casters-off. Returned flat so the alpha set reads at a glance (opaque ignores bit3).
-    if ((aoFlags & 8u) != 0u) { RETURN(float4(In.MatDiffuse, 1.0f)); }
+    if ((aoFlags & 8u) != 0u) { ALPHA_RETURN(float4(In.MatDiffuse, 1.0f)); }
     // SCREEN-SPACE terms must be tagged off in the reflection, exactly as opaque.frag tags them:
     // gAO and gShadowMask are MAIN-VIEW buffers, and indexed by this 1024² mirror RT's pixels they
     // read a completely unrelated part of the screen. This frag only started running in the reflect
@@ -113,8 +114,12 @@ float4 PS_MAIN( VSOutput In )
         if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
     }
     float2 aoUv     = In.Position.xy * gShadowParams.screenAlloc.zw;   // gAO is ALLOC-sized, not render-sized
+#ifdef ALPHA_UNLIT
+    float4 aoSample = float4(0.0f, 0.0f, 0.0f, 1.0f);   // only the F12 views read it, and they take the full variant
+#else
     float4 aoSample = inReflect ? float4(0.0f, 0.0f, 0.0f, 1.0f)       // AO = 1 (no darkening), bent-N unused
                                 : SampleTex2D(gAO, gSamplerAnisotropic, aoUv);
+#endif
     // NO bent-normal bend here, deliberately — this pass has no valid bend to read. gAO is built
     // from the Z-PREPASS depth, and alpha sheets are not in that prepass: the only alpha depth-write
     // is AT1's near-opaque fold fix, which happens inside the ALPHA phase, long after both the
@@ -148,14 +153,61 @@ float4 PS_MAIN( VSOutput In )
     // position, which is the whole reason the receiver is in-frag rather than a screen-space mask:
     // transparents never enter the depth buffer, so a mask could not shadow them at all. Restoring
     // the two-sided/wrap sun on transparents is a separate visual call, not required by the shadow.
-    float  sunVis = sunShadowVisibility(In.WorldPos, N);
-    float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
-    // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).
-    float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbient(In.Normal, In.WorldPos);
-    // W7b — absorption on the way IN, before the point-light loop adds into `d` (waterfog.h.fsl,
-    // and see opaque.frag for why point lights are excluded). Lockstep with opaque.frag.
-    { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
+    //
+    // UNLIT MATERIALS SKIP ALL OF IT (2026-12-04, user: "this emissive glowing orb, wouldn't need AO,
+    // shadows or expensive lighting"). The light reaches the colour ONLY through MatDiffuse * d and
+    // MatAmbient * a (vColSource 0/1; 2 and 3 multiply the vertex colour by d and a instead), and
+    // through the transmission term (strength 0 by default). A material whose diffuse and ambient are
+    // both zero (an additive glow shell: emissive only), or a display-pinned MW VFX (ClampMode bit4,
+    // whose colour is overwritten below), therefore shows none of it, and none of it is computed:
+    // the sky/GI ambient, the sun MSM, every point light with its shadow-atlas test. Same picture to
+    // the bit. The effects save's orb (8 shells across the screen up close) spent ~3 of its ~4 ms
+    // alpha pass here from across the room; up close it was most of a 105 ms frame. Per draw (flat
+    // inputs), so the branch is coherent. Debug views keep the full path (they print d / a).
+    //
+    // AND AN EMISSIVE OF 1 OR MORE IN EVERY CHANNEL (user's call, 2026-12-04: MW-faithful). MW's fixed
+    // function clamps the lit colour to 1, so a material emitting 1 shows texture x 1 under any light:
+    // lights, shadows and ambient cannot change it there. Forge added them on top (1 + d + a), which
+    // brightened the orb by lamps and paid for the whole lighting path. A look change on purpose: such
+    // blended draws show emissive x texture, as in MW. vColSource 0 (material diffuse/ambient) and 2
+    // (vertex colour as diffuse/ambient): both ADD the flat material emissive, so both saturate. The
+    // light orb's own sparkle particles are the second kind: a captured system of 130 additive
+    // sprites, vertex-colour lit, emissive 1, piling across the screen up close (alpha pass 18-120 ms).
+    // Not source 1 (the emissive IS the vertex colour) nor 3 (smoke: its emissive scales with the
+    // ambient instead of adding). 0.999, not 1: the vertex stage's decode (srgbToLinear) hands an
+    // authored 1.0 back a hair under 1 in float; the next byte value down (254/255) decodes to 0.991.
+    const bool emisSaturated = (In.VColSource == 0u || In.VColSource == 2u)
+                            && all(In.MatEmissive >= f3(0.999f));
+    const bool unlitMat = ((In.ClampMode & 16u) != 0u)
+                       || (transStrength == 0.0f
+                           && (emisSaturated
+                               || (In.VColSource < 2u
+                                   && all(In.MatDiffuse == f3(0.0f)) && all(In.MatAmbient == f3(0.0f)))));
+#ifdef ALPHA_UNLIT
+    // THE LEAN VARIANT (alpha_unlit.frag, 2026-12-05): the host routes a draw here only when its own
+    // copy of the unlitMat test above holds (alphaUnlitOnHost) and no F12 view is on. needLight is a
+    // compile-time false, so the compiler strips the sun MSM, the sky/GI ambient, the light loop and
+    // their registers: the same picture as the full variant's unlit branch, at the occupancy of a
+    // texture-and-emissive shader. (The full variant's branch skipped the work but kept the registers,
+    // and an additive pile 5 screens deep is all pixels.)
+    const bool needLight = false;
+#else
+    const bool needLight = !unlitMat || gFrameData.debugParams.x >= 0.5f;
+#endif
+    float  sunVis = 1.0f;
+    float3 d = f3(0.0f);
+    float3 a = f3(0.0f);
+    if (needLight)
+    {
+        sunVis = sunShadowVisibility(In.WorldPos, N);
+        d = gFrameData.sunCol.rgb * ndl * sunVis;
+        // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).
+        a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
+                                   : skyAmbient(In.Normal, In.WorldPos);
+        // W7b — absorption on the way IN, before the point-light loop adds into `d` (waterfog.h.fsl,
+        // and see opaque.frag for why point lights are excluded). Lockstep with opaque.frag.
+        { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
+    }
     // W32 — a submerged lamp is a caustic PROJECTOR (waterfog.h.fsl). Hoisted out of the loop: above
     // water this is ONE cbuffer compare for the whole fragment instead of one call per light, and
     // above water is where all the point-light iterations are.
@@ -177,7 +229,7 @@ float4 PS_MAIN( VSOutput In )
     // Tier 3a point lights — same evalOnePointLight loop as opaque.frag.
     uint litCount = 0u;   // debug (mode 9): point lights that reach this pixel
     {
-        uint nLights = (uint)gLights.lightParams.x;
+        uint nLights = needLight ? (uint)gLights.lightParams.x : 0u;   // 0: unlit material (above)
         float reachK = gLights.lightParams.y;   // host-slaved light reach — see opaque.srt.h
         for (uint i = 0; i < nLights; ++i)
         {
@@ -372,23 +424,27 @@ float4 PS_MAIN( VSOutput In )
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
     // F12 debug views (opaque.frag's, alpha forced 1 so the view reads clearly).
+#ifdef ALPHA_UNLIT
+    const uint dbg = 0u;
+#else
     uint dbg = (uint)(gFrameData.debugParams.x + 0.5f);
+#endif
     if (dbg == 3u || dbg == 4u) {
         // mode 4: the gAO bend term, remapped *0.5+0.5 so zero reads as mid grey. It is not a
         // normal (aocommon.h.fsl): it runs from EXACTLY zero where nothing occludes to the
         // absolute bent direction where everything does. So flat mid grey == "no bend here",
         // and it must be flat on an OPEN surface — any 4x4 dither-tile texture there means the
         // quadrature reference is not cancelling. Cavities legitimately read as a normal map.
-        if (dbg == 4u) { RETURN(float4(aoSample.rgb * 0.5f + 0.5f, 1.0f)); }
-        float v = aoSample.a; RETURN(float4(v, v, v, 1.0f));
+        if (dbg == 4u) { ALPHA_RETURN(float4(aoSample.rgb * 0.5f + 0.5f, 1.0f)); }
+        float v = aoSample.a; ALPHA_RETURN(float4(v, v, v, 1.0f));
     }
-    if (dbg == 5u) { RETURN(float4(albedo.rgb, 1.0f)); }
-    if (dbg == PGI_ORACLE_LIGHT) { RETURN(float4(d + a, 1.0f)); }
-    if (dbg == PGI_ORACLE_AMB)   { RETURN(float4(a, 1.0f)); }
+    if (dbg == 5u) { ALPHA_RETURN(float4(albedo.rgb, 1.0f)); }
+    if (dbg == PGI_ORACLE_LIGHT) { ALPHA_RETURN(float4(d + a, 1.0f)); }
+    if (dbg == PGI_ORACLE_AMB)   { ALPHA_RETURN(float4(a, 1.0f)); }
     if (dbg == PGI_ORACLE_RELIGHT) { const float3 Nv = normalize(In.Normal);   // the relight's own direct formula
-        RETURN(float4(gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) + pgiPointLightRaw(In.WorldPos, Nv), 1.0f)); }
-    if (dbg == PGI_ORACLE_SPEC) { RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }   // no specular here
-    if (dbg == 6u) { RETURN(float4(lit, 1.0f)); }
+        ALPHA_RETURN(float4(gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) + pgiPointLightRaw(In.WorldPos, Nv), 1.0f)); }
+    if (dbg == PGI_ORACLE_SPEC) { ALPHA_RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f)); }   // no specular here
+    if (dbg == 6u) { ALPHA_RETURN(float4(lit, 1.0f)); }
     if (dbg == 7u) {                                      // ambient-only (matches opaque.frag)
         float3 al;
         // AMBIENT ONLY: emission is not ambient — it put the candles and the fire into the view (and 4-5x
@@ -398,20 +454,20 @@ float4 PS_MAIN( VSOutput In )
         if (In.VColSource == 3u)      { al = (In.Color.rgb + In.MatEmissive) * a; }
         else if (In.VColSource == 2u) { al = In.Color.rgb * a; }
         else                          { al = In.MatAmbient * a; }
-        RETURN(float4(al, outA));
+        ALPHA_RETURN(float4(al, outA));
     }
     if (dbg == 8u) {                                      // world-space normal (RGB = N*0.5+0.5)
-        RETURN(float4(N * 0.5f + 0.5f, 1.0f));
+        ALPHA_RETURN(float4(N * 0.5f + 0.5f, 1.0f));
     }
     if (dbg == 9u) {                                      // point-light count heatmap (matches opaque.frag)
         float t = saturate((float)litCount / 8.0f);
         float3 heat = saturate(float3(t * 2.0f, 1.0f - abs(t - 0.5f) * 2.0f, 1.0f - t * 2.0f));
-        RETURN(float4(litCount == 0u ? float3(0.0f, 0.0f, 0.0f) : heat, 1.0f));
+        ALPHA_RETURN(float4(litCount == 0u ? float3(0.0f, 0.0f, 0.0f) : heat, 1.0f));
     }
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
         float g = saturate(dist * (1.0f / 8192.0f));
-        RETURN(float4(g, g, g, 1.0f));
+        ALPHA_RETURN(float4(g, g, g, 1.0f));
     }
-    RETURN(float4(c, outA));
+    ALPHA_RETURN(float4(c, outA));
 }

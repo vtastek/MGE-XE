@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 108 "FSL/shaders.list"
+#line 114 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gifield.frag.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gifield.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2170,4 +2170,4 @@ rgb;
     const float a = (n > 0.0f) ? gShadowParams.skyAOFloor.w : 0.0f;
     return (float4(avg, a));
 }
-#line 109 "FSL/shaders.list"
+#line 115 "FSL/shaders.list"

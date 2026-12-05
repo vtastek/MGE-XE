@@ -1,0 +1,173 @@
+-- OrbShot (dev aid, harness only): MW-vs-Forge screenshot pairs of whatever the save looks at.
+--
+-- WHY: the look of blended VFX (the mages-guild orb: "MW has a brighter core, Forge is faint") has to be judged
+-- against MW's own frame, and the orb moves on every load, so the two frames must come from ONE session.
+--
+-- WHAT: inert unless an `ACTIVE` file sits beside this one. Armed, kWarm seconds after a load it takes kPairs
+-- pairs: hdrdump\orbshot_forge_N.png (seam on), then toggles the seam (the client consumes mge_seam_toggle, as F11),
+-- hdrdump\orbshot_mw_N.png (MW's own DX9 frame), then toggles back. No UI in the shots. DISARM after the run.
+
+local kDir   = "Data Files\\MWSE\\mods\\mgexe\\orbshot\\"
+local kWarm  = 25     -- s after load before the first shot (GI / exposure settle)
+local kPairs = 3
+local kSeamWait = 3   -- s for the client to see the toggle file (polled twice a second) and render a frame
+local kBackWait = 6   -- s after toggling back on (F11 re-warms the host)
+
+local f = io.open(kDir .. "ACTIVE", "r")
+if not f then return end
+f:close()
+
+local function shot(name)
+    local path = "hdrdump\\orbshot_" .. name .. ".png"
+    os.remove(path)   -- saveScreenshot refuses to overwrite
+    local ok, err = pcall(mge.saveScreenshot, { path = path, captureWithUI = false })
+    mwse.log("[orbshot] shot %s ok=%s %s", path, tostring(ok), tostring(err or ""))
+end
+
+local function seam()
+    local t = io.open("mge_seam_toggle", "w")
+    if t then t:write("1") t:close() end
+    mwse.log("[orbshot] seam toggle requested")
+end
+
+-- FREEZE: a `FREEZE` file beside this one stops simulation time for the shots, so the orbiting orb, its shells' UV
+-- scroll and the particles hold still and MW and Forge frame the same state. Restored after the last pair.
+local frozen = false
+local function freeze(on)
+    if on == frozen then return end
+    frozen = on
+    tes3.worldController.simulationTimeScalar = on and 0.00001 or 1.0
+    mwse.log("[orbshot] simulation %s", on and "FROZEN" or "resumed")
+end
+
+local function run(i)
+    if i > kPairs then
+        freeze(false)
+        mwse.log("[orbshot] DONE")
+        return
+    end
+    if i == 1 then
+        local ff = io.open(kDir .. "FREEZE", "r")
+        if ff then ff:close() freeze(true) end
+    end
+    shot("forge_" .. i)
+    timer.start({ type = timer.real, duration = 1, callback = function()
+        seam()
+        timer.start({ type = timer.real, duration = kSeamWait, callback = function()
+            shot("mw_" .. i)
+            timer.start({ type = timer.real, duration = 1, callback = function()
+                seam()
+                timer.start({ type = timer.real, duration = kBackWait, callback = function() run(i + 1) end })
+            end })
+        end })
+    end })
+end
+
+-- DUMP: what the camera looks at, as MW holds it — every shape's properties (texturing maps + apply mode, material,
+-- alpha flags, vertex colour mode, z-buffer, specular) and every dynamic effect (NiTextureEffect env maps) on the way
+-- down. A `DUMP` file beside this one adds it, 20 s after load, before the shots.
+local function try(fn) local ok, v = pcall(fn) if ok then return v end return nil end
+local function col(c) return c and string.format("(%.2f %.2f %.2f)", c.r, c.g, c.b) or "-" end
+-- niDynamicEffectLinkedList: a {data, next} chain
+local function effects(list)
+    local out, n = {}, list
+    while n and #out < 64 do
+        local e = try(function() return n.data end)
+        if e then table.insert(out, e) end
+        n = try(function() return n.next end)
+    end
+    return out
+end
+local kMapNames = { "base", "dark", "detail", "gloss", "glow", "bump", "decal0", "decal1", "decal2", "decal3" }
+
+local function dumpNode(o, depth)
+    if not o or depth > 24 then return end
+    local ind = string.rep("  ", depth)
+    local cull = try(function() return o.appCulled end) and " CULLED" or ""
+    mwse.log("[orbshot] %s%s '%s' flags=0x%X%s", ind, o.RTTI and o.RTTI.name or "?", o.name or "", o.flags or 0, cull)
+    local eff = try(function() return o.effectList end)
+    if eff then
+        for _, e in ipairs(effects(eff)) do
+            mwse.log("[orbshot] %s  EFFECT type=%s on=%s tex=%s", ind, tostring(try(function() return e.type end)),
+                     tostring(try(function() return e.enabled end)),
+                     tostring(try(function() return e.sourceTexture.fileName end)))
+        end
+    end
+    local tp = try(function() return o.texturingProperty end)
+    if tp and try(function() return o.properties end) then
+        mwse.log("[orbshot] %s  TEX apply=%s", ind, tostring(try(function() return tp.applyMode end)))
+        local maps = try(function() return tp.maps end) or {}
+        for i = 1, 10 do
+            local m = try(function() return maps[i] end)
+            if m then
+                mwse.log("[orbshot] %s    %s: %s uv%d clamp=%s", ind, kMapNames[i] or tostring(i),
+                         tostring(try(function() return m.texture.fileName end)), try(function() return m.texCoordSet end) or -1,
+                         tostring(try(function() return m.clampMode end)))
+            end
+        end
+    end
+    local mp = try(function() return o.materialProperty end)
+    if mp then
+        mwse.log("[orbshot] %s  MAT amb%s dif%s spe%s emi%s a=%.2f shine=%.1f", ind, col(mp.ambient), col(mp.diffuse),
+                 col(mp.specular), col(mp.emissive), mp.alpha or -1, mp.shininess or -1)
+    end
+    local ap = try(function() return o.alphaProperty end)
+    if ap then mwse.log("[orbshot] %s  ALPHA flags=0x%X ref=%d", ind, ap.propertyFlags or ap.flags or 0, ap.alphaTestRef or -1) end
+    local vp = try(function() return o.vertexColorProperty end)
+    if vp then mwse.log("[orbshot] %s  VCOL source=%s lighting=%s", ind, tostring(vp.source), tostring(vp.lighting)) end
+    local zp = try(function() return o.zBufferProperty end)
+    if zp then mwse.log("[orbshot] %s  ZBUF flags=0x%X", ind, zp.propertyFlags or zp.flags or 0) end
+    local sp = try(function() return o:getProperty(ni.propertyType.specular) end)
+    if sp then mwse.log("[orbshot] %s  SPEC flags=0x%X", ind, sp.propertyFlags or sp.flags or 0) end
+    local d = try(function() return o.data end)
+    if d then
+        mwse.log("[orbshot] %s  DATA verts=%d uvsets=%d colors=%d skinned=%s", ind, try(function() return d.vertexCount end) or -1,
+                 try(function() return d.textureSets end) or -1, try(function() return #d.colors end) or 0,
+                 tostring(try(function() return o.skinInstance ~= nil end)))
+    end
+    local kids = try(function() return o.children end)
+    if kids then for _, k in pairs(kids) do dumpNode(k, depth + 1) end end
+end
+
+local function dump()
+    local eye = tes3.getPlayerEyePosition()
+    local dir = tes3.getCameraVector()
+    local seen = {}
+    for _, off in ipairs({ 0, -0.08, 0.08 }) do   -- screen centre and a little above/below (the chest sits high)
+        local d = tes3vector3.new(dir.x, dir.y, dir.z + off):normalized()
+        local hit = tes3.rayTest({ position = eye, direction = d, ignore = { tes3.player } })
+        local ref = hit and hit.reference
+        if ref and not seen[ref] then
+            seen[ref] = true
+            mwse.log("[orbshot] DUMP ref=%s obj=%s mesh=%s dist=%.0f hitNode=%s", ref.id, ref.object.id,
+                     tostring(ref.object.mesh), hit.distance or -1, tostring(hit.object and hit.object.name))
+            dumpNode(ref.sceneNode, 0)
+            -- effects attached above the reference (cell / world roots) also reach it
+            local p = ref.sceneNode and ref.sceneNode.parent
+            while p do
+                local eff = try(function() return p.effectList end)
+                if eff then
+                    for _, e in ipairs(effects(eff)) do
+                        mwse.log("[orbshot] ABOVE '%s' EFFECT type=%s tex=%s", p.name or "", tostring(try(function() return e.type end)),
+                                 tostring(try(function() return e.sourceTexture.fileName end)))
+                    end
+                end
+                p = p.parent
+            end
+        end
+    end
+    mwse.log("[orbshot] DUMP done")
+end
+
+event.register(tes3.event.loaded, function()
+    mwse.log("[orbshot] ARMED: %d pairs in %d s", kPairs, kWarm)
+    local df = io.open(kDir .. "DUMP", "r")
+    if df then
+        df:close()
+        timer.start({ type = timer.real, duration = 20, callback = function()
+            local ok, err = pcall(dump)
+            if not ok then mwse.log("[orbshot] DUMP failed: %s", tostring(err)) end
+        end })
+    end
+    timer.start({ type = timer.real, duration = kWarm, callback = function() run(1) end })
+end)

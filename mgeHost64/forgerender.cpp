@@ -2818,6 +2818,7 @@ namespace {
         bool            asyncReady = false;
         Fence*          pFence[kFrameSlots] = {};
         QueryPool*      pGpuQueryPool[kFrameSlots] = {};   // GPU timestamp pool (per-phase 4ms breakdown)
+        QueryPool*      pAlphaStatsPool[kFrameSlots] = {}; // pipeline statistics: alpha MM / list / hero (12-05, the orb)
         uint32_t        recSlot = 0;               // slot of the frame being / last recorded
         double          gpuTickFreq = 0.0;         // timestamp ticks/sec (getTimestampFrequency)
         ID3D12Resource* pSharedRes = nullptr;   // owned by pRT (released on removeRenderTarget)
@@ -3845,6 +3846,12 @@ namespace {
         Shader*        pSkinnedShaderFull = nullptr;   // skinned.vert + opaque_full.frag (OpaqueTwin)
         Pipeline*      pSkinnedPipeline = nullptr;       // FRONT_FACE_CCW (non-mirrored)
         Pipeline*      pSkinnedPipelineMirror = nullptr; // FRONT_FACE_CW (mirrored, neg-determinant bones)
+        // Skinned parts with a GLOW MAP (12-05): skinned.vert + opaque_skinglow.frag. [0] CCW, [1] CW (mirror).
+        // pSkinnedGlowPipeline = main colour (EQUAL, no write); pFPSkinnedGlowPipeline = the reflection /
+        // probe-capture walk's twin (GEQUAL + write, as pFPSkinnedPipeline). Optional: absent, no glow.
+        Shader*        pSkinnedGlowShader = nullptr;
+        Pipeline*      pSkinnedGlowPipeline[2] = {};
+        Pipeline*      pFPSkinnedGlowPipeline[2] = {};
         // Tier 1b Z-prepass: skinned.vert + the shared depthonly.frag (skinned VSOutput == opaque's),
         // GEQUAL + depthWrite, 0 RTs. Skinned COLOUR pipelines flip to CMP_EQUAL + no-write. The
         // depth shader MUST pair skinned.vert (not opaque.vert) with the skinned layout.
@@ -3949,6 +3956,14 @@ namespace {
         // items here; the opaque MM color/prepass/shadow loops skip them.
         Shader*        pMultiMapAlphaShader = nullptr;
         Pipeline*      pMultiMapAlphaPipeline = nullptr;   // blend, depth no-write, CULL_NONE
+        // Route C by MW's blend pair and cull (drawFlags kMMDrawFlagAdditive/TwoSided/Mirrored):
+        // [additive * 3 + cull], cull 0 = NONE, 1 = BACK (CCW), 2 = BACK mirrored (CW). [0] IS
+        // pMultiMapAlphaPipeline. See mmAlphaPipeFor().
+        Pipeline*      pMultiMapAlphaVar[6] = {};
+        // The same six, lit PER VERTEX (multimap_alpha_vl.vert/.frag; knob mmAlphaVertexLit). Main
+        // Route C only: the first-person pass keeps the per-pixel PSOs.
+        Shader*        pMultiMapAlphaVLShader = nullptr;
+        Pipeline*      pMultiMapAlphaVL[6] = {};
         Buffer*        pMMAlphaWorldsBuf = nullptr;        // gBatch: kMaxMMAlpha world window
         DescriptorSet* pPerBatchSetMMAlpha = nullptr;      // gBatch bound to pMMAlphaWorldsBuf
         Buffer*        pInstanceBufMMAlpha = nullptr;      // per-draw instance VB (kMaxMMAlpha entries)
@@ -4110,6 +4125,10 @@ namespace {
         // (the flame inside a glass lantern) — so the write is not merely redundant, it is fatal.
         // The fold fix that needs depth lives in the near-opaque PREPASS below instead.
         Shader*        pAlphaShader = nullptr;
+        Shader*        pAlphaUnlitShader = nullptr;        // alpha_unlit.frag: the lean twin (ALPHA_UNLIT)
+        // The lean twins of the six colour PSOs below, same order as alphaLeanIndex():
+        // 0 over/none 1 over/back 2 over/backMirror 3 add/none 4 add/back 5 add/backMirror.
+        Pipeline*      pAlphaLean[6] = {};
         Pipeline*      pAlphaPipeline = nullptr;           // SRCALPHA/INVSRCALPHA, cull NONE, depth no-write
         Pipeline*      pAlphaPipelineBack = nullptr;       // as above, cull BACK (single-sided, MW default)
         Pipeline*      pAlphaPipelineBackMirror = nullptr; // as Back, FRONT_FACE_CW (mirrored winding)
@@ -4921,6 +4940,20 @@ namespace {
         return g_skinnedAlpha && (it.blendFlags & IPC::kSkinFlagBlended) != 0u;
     }
 
+    // GLOW MAP on an opaque skinned part (12-05, knob skinGlow; 0 = old path, no glow). Bit 31 of the
+    // packed instance word (SKIN_GLOW_BIT in skinned.vert.fsl) makes the vert forward lane 2 (the glow
+    // slot | clamp << 16, in place of matAlpha, which an opaque part never reads) through OverlayIndex.
+    // Every walk that DRAWS opaque skinned colour from these instances must then use a glow pipeline,
+    // because opaque.frag reads OverlayIndex as a terrain decal: the main colour loop and the
+    // reflection / probe-capture walk both ask this one predicate.
+    bool g_skinGlow = true;
+    constexpr uint32_t kSkinGlowBit = 1u << 31;
+    inline bool skinWantsGlow(const IPC::SkinnedDrawWire& it) {
+        return g_skinGlow && (it.glowIndex & 0xFFFFu) != 0u && !skinIsBlended(it)
+            && g_live.pSkinnedGlowPipeline[0] && g_live.pSkinnedGlowPipeline[1]
+            && g_live.pFPSkinnedGlowPipeline[0] && g_live.pFPSkinnedGlowPipeline[1];
+    }
+
     // GPU timestamp phases (the ~4ms gpu breakdown). Index = QueryDesc index in renderScene.
     // kGpuPhasePostDepth: the post-depth compute container (between prepass and reflect). Despite
     // the old "gtao" name it is NOT dominated by AO — it holds linearize (kGpuPhaseLinearize,
@@ -5101,6 +5134,13 @@ namespace {
            kGpuPhasePgiPlace,      // the placement grid (PGI place)
            kGpuPhasePgiVisList,    // the voxels' probe lists (per-point visibility)
            kGpuPhasePgiSplat,      // the volume splat + fine cascade + blame / link table
+           // Inside ColorAlpha (12-05, the orb: alpha 20+ ms with its 130 sprites gone). ColorAlpha - these
+           // three = the distant hero blend + the multimap alpha.
+           kGpuPhaseAlphaSkinN,    // skinned blends, near-opaque group
+           kGpuPhaseAlphaList,     // the AT1 sorted list: captured refill, near-opaque prepass, colour
+           kGpuPhaseAlphaSkinT,    // skinned blends, translucent group
+           kGpuPhaseAlphaHero,     // the distant hero statics' blend (dlDrawHeroBlend)
+           kGpuPhaseAlphaMM,       // the alpha-blended multimap draws (Route C)
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5118,7 +5158,8 @@ namespace {
         "RippleSim", "FbCopyA", "FbCopyB", "CullCam", "CullScan", "CullSun", "CullGrass", "CullCount",
         "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
-        "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat"
+        "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
+        "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -10767,6 +10808,16 @@ namespace {
              | ((clampMode & IPC::kTexFlagEnchantGlow) ? (1u << 29) : 0u);
     }
 
+    // One instance entry { Base, texAlpha, lane 2 }, written identically by the prepass and colour walks.
+    inline void skinPackInst(uint32_t* e, uint32_t base, const IPC::SkinnedDrawWire& it) {
+        const bool glow = skinWantsGlow(it);
+        e[0] = base;
+        e[1] = packTexAlpha(it.texIndex, it.alphaRef, 0u, it.clampMode)
+             | (skinIsBlended(it) ? kSkinBlendBit : 0u) | (glow ? kSkinGlowBit : 0u);
+        if (glow) { e[2] = it.glowIndex; }
+        else      { std::memcpy(&e[2], &it.matAlpha, sizeof(float)); }
+    }
+
     // SK2: D3DBLEND_* (the SkyDrawWire blend factors, captured from NiAlphaProperty) — the host
     // keeps D3D headers out, so these are the literal d3d9.h enum values. Used to classify a
     // captured (src,dst) pair against the prebuilt sky PSO set.
@@ -13879,6 +13930,35 @@ namespace {
                 }
             }
 
+            // GLOW MAP twins (12-05, skinWantsGlow): the same descs with opaque_skinglow.frag. Main colour
+            // (EQUAL, no write) and the reflection walk's GEQUAL + write, each CCW / CW. Non-fatal.
+            {
+                ShaderLoadDesc sgD = {};
+                sgD.mVert.pFileName = "skinned.vert";
+                sgD.mFrag.pFileName = "opaque_skinglow.frag";
+                addShader(R, &sgD, &g_live.pSkinnedGlowShader);
+                if (g_live.pSkinnedGlowShader) {
+                    sg.pShaderProgram = g_live.pSkinnedGlowShader;
+                    DepthStateDesc fpD = {};
+                    fpD.mDepthTest = true;
+                    fpD.mDepthWrite = true;
+                    fpD.mDepthFunc = CMP_GEQUAL;
+                    for (int m = 0; m < 2; ++m) {
+                        sg.pRasterizerState = m ? &skRasterMirror : &skRaster;
+                        sg.pDepthState = &skDepth;
+                        addPipeline(R, &skPd, &g_live.pSkinnedGlowPipeline[m]);
+                        sg.pDepthState = &fpD;
+                        addPipeline(R, &skPd, &g_live.pFPSkinnedGlowPipeline[m]);
+                    }
+                    sg.pRasterizerState = &skRaster;
+                    sg.pDepthState = &skDepth;
+                    sg.pShaderProgram = g_live.pSkinnedShader;
+                }
+                LOG::logline(">> [forge] skinned glow PSOs: %d/4", (g_live.pSkinnedGlowPipeline[0] ? 1 : 0)
+                             + (g_live.pSkinnedGlowPipeline[1] ? 1 : 0) + (g_live.pFPSkinnedGlowPipeline[0] ? 1 : 0)
+                             + (g_live.pFPSkinnedGlowPipeline[1] ? 1 : 0));
+            }
+
             // Tier 1b skinned Z-prepass pipelines: skinned.vert + the shared depthonly.frag
             // (skinned VSOutput == opaque's, so it links), GEQUAL + depthWrite, 0 RTs. Same svl
             // so SV_Position matches the colour pass's EQUAL test. CRITICAL: this MUST use a
@@ -14564,6 +14644,51 @@ namespace {
                 if (!g_live.pMultiMapAlphaPipeline) {
                     std::printf("[forge] addPipeline(multimap_alpha) FAILED\n");
                     return false;
+                }
+                // The other five: MW's blend pair and cull, exactly as the sorted-alpha PSOs take them
+                // (additive = SRCALPHA/ONE with the coverage UNION, see alphaBlendAdd; single-sided =
+                // CULL_BACK, mirrored = CW front). Until 12-05 every blended multi-map drew alpha-over
+                // and two-sided: the effects save's orb shells (additive, single-sided) darkened what
+                // lay behind them and each closed shell added its inner wall.
+                {
+                    BlendStateDesc mmaBlendAdd = mmaBlend;
+                    mmaBlendAdd.mDstFactors[0]      = BC_ONE;
+                    mmaBlendAdd.mSrcAlphaFactors[0] = BC_ONE_MINUS_DST_ALPHA;
+                    mmaBlendAdd.mDstAlphaFactors[0] = BC_ONE;
+                    RasterizerStateDesc rBack = mmaRaster;  rBack.mCullMode = CULL_MODE_BACK;  rBack.mFrontFace = FRONT_FACE_CCW;
+                    RasterizerStateDesc rMir  = rBack;      rMir.mFrontFace = FRONT_FACE_CW;
+                    const BlendStateDesc* blends[2] = { &mmaBlend, &mmaBlendAdd };
+                    const RasterizerStateDesc* rasters[3] = { &mmaRaster, &rBack, &rMir };
+                    g_live.pMultiMapAlphaVar[0] = g_live.pMultiMapAlphaPipeline;
+                    for (uint32_t v = 1; v < 6; ++v) {
+                        mmag.pBlendState      = (BlendStateDesc*)blends[v / 3];
+                        mmag.pRasterizerState = (RasterizerStateDesc*)rasters[v % 3];
+                        addPipeline(R, &mmaPd, &g_live.pMultiMapAlphaVar[v]);
+                        if (!g_live.pMultiMapAlphaVar[v]) {
+                            std::printf("[forge] addPipeline(multimap_alpha variant %u) FAILED — falls back to [0]\n", v);
+                        }
+                    }
+                    // ...and lit per vertex (user 2026-12-05). Non-fatal: missing = per pixel.
+                    ShaderLoadDesc vlDesc = {};
+                    vlDesc.mVert.pFileName = "multimap_alpha_vl.vert";
+                    vlDesc.mFrag.pFileName = "multimap_alpha_vl.frag";
+                    addShader(R, &vlDesc, &g_live.pMultiMapAlphaVLShader);
+                    if (g_live.pMultiMapAlphaVLShader) {
+                        mmag.pShaderProgram = g_live.pMultiMapAlphaVLShader;
+                        int nVL = 0;
+                        for (uint32_t v = 0; v < 6; ++v) {
+                            mmag.pBlendState      = (BlendStateDesc*)blends[v / 3];
+                            mmag.pRasterizerState = (RasterizerStateDesc*)rasters[v % 3];
+                            addPipeline(R, &mmaPd, &g_live.pMultiMapAlphaVL[v]);
+                            nVL += g_live.pMultiMapAlphaVL[v] ? 1 : 0;
+                        }
+                        mmag.pShaderProgram = g_live.pMultiMapAlphaShader;
+                        std::printf("[forge] multimap_alpha per-vertex PSOs: %d/6\n", nVL);
+                    } else {
+                        std::printf("[forge] addShader(multimap_alpha_vl) failed -> per pixel only\n");
+                    }
+                    mmag.pBlendState      = &mmaBlend;
+                    mmag.pRasterizerState = &mmaRaster;
                 }
 
                 BufferLoadDesc maw = {};
@@ -15859,6 +15984,12 @@ namespace {
                 std::printf("[forge] addShader(alpha) FAILED\n");
                 return false;
             }
+            // Non-fatal: missing = every draw takes the full variant (the picture is the same).
+            ShaderLoadDesc auDesc = {};
+            auDesc.mVert.pFileName = "opaque.vert";
+            auDesc.mFrag.pFileName = "alpha_unlit.frag";
+            addShader(R, &auDesc, &g_live.pAlphaUnlitShader);
+            if (!g_live.pAlphaUnlitShader) { std::printf("[forge] addShader(alpha_unlit) failed -> full variant only\n"); }
 
             DepthStateDesc alphaDepth = {};
             alphaDepth.mDepthTest = true;
@@ -15949,6 +16080,23 @@ namespace {
                 || !g_live.pAlphaPipelineAddBack || !g_live.pAlphaPipelineAddBackMirror) {
                 std::printf("[forge] addPipeline(alpha x6) FAILED\n");
                 return false;
+            }
+            if (g_live.pAlphaUnlitShader) {
+                ag.pShaderProgram = g_live.pAlphaUnlitShader;
+                const BlendStateDesc*      lb[6] = { &alphaBlend, &alphaBlend, &alphaBlend, &alphaBlendAdd, &alphaBlendAdd, &alphaBlendAdd };
+                const RasterizerStateDesc* lr[6] = { &alphaRaster, &alphaRasterBack, &alphaRasterBackMirror,
+                                                     &alphaRaster, &alphaRasterBack, &alphaRasterBackMirror };
+                for (int v = 0; v < 6; ++v) {
+                    ag.pBlendState = (BlendStateDesc*)lb[v];
+                    ag.pRasterizerState = (RasterizerStateDesc*)lr[v];
+                    addPipeline(R, &apd, &g_live.pAlphaLean[v]);
+                }
+                ag.pShaderProgram = g_live.pAlphaShader;
+                ag.pBlendState = &alphaBlend;
+                ag.pRasterizerState = &alphaRaster;
+                std::printf("[forge] alpha lean twins: %d/6\n",
+                            (g_live.pAlphaLean[0] != nullptr) + (g_live.pAlphaLean[1] != nullptr) + (g_live.pAlphaLean[2] != nullptr)
+                            + (g_live.pAlphaLean[3] != nullptr) + (g_live.pAlphaLean[4] != nullptr) + (g_live.pAlphaLean[5] != nullptr));
             }
 
             // --- AT1 near-opaque depth prepass PSOs (opaque.vert + alphadepth.frag) --------------
@@ -19816,6 +19964,13 @@ namespace {
                 }
             }
             if (g_live.pGpuQueryPool[0]) {
+                // What the alpha groups COST in pixels (12-05, the orb): PS invocations and clipped
+                // primitives per group. Non-fatal: missing = the heartbeat prints 0.
+                QueryPoolDesc sd = {};
+                sd.pName = "AlphaPipelineStats";
+                sd.mType = QUERY_TYPE_PIPELINE_STATISTICS;
+                sd.mQueryCount = 3;
+                for (uint32_t s2 = 0; s2 < kFrameSlots; ++s2) { initQueryPool(R, &sd, &g_live.pAlphaStatsPool[s2]); }
                 getTimestampFrequency(g_live.pQueue, &g_live.gpuTickFreq);
                 std::printf("[forge] GPU timestamp pool ready (%u phases, freq=%.0f ticks/s)\n",
                             (unsigned)kGpuPhaseCount, g_live.gpuTickFreq);
@@ -22202,6 +22357,26 @@ namespace {
     // It now gates the prepass, i.e. every depth write the alpha list makes. Off = no alpha depth
     // at all (the true "back face shows through the fold" A/B).
     bool g_alphaDepthWrite = true;
+    uint32_t g_lastMMAlphaDrawn = 0;   // heartbeat: blended multimap draws last frame
+    uint32_t g_lastMMAlphaAdd = 0;     // ...of which additive
+    bool     g_alphaLean = true;         // knob alphaLean: unlit sorted-alpha draws take alpha_unlit.frag
+    bool     g_mmAlphaVertexLit = true;  // knob mmAlphaVertexLit: Route C lit per vertex (MW's FFE way)
+    uint32_t g_lastAlphaLeanDrawn = 0;   // heartbeat: of the sorted list, drawn by the lean twin
+    // Pipeline statistics of the alpha groups last frame: [0]=MM [1]=list [2]=hero.
+    uint64_t g_alphaStatPS[3] = {}, g_alphaStatPrim[3] = {};
+    // A query left open, or resolved without its begin, is a D3D12 error: resolve only when all
+    // three closed this frame (bit q set at End).
+    uint32_t g_alphaStatOpenMask = 0;
+    bool     g_alphaStatResolved[kFrameSlots] = {};
+    void alphaStatBegin(uint32_t q) {
+        if (QueryPool* sp = g_live.pAlphaStatsPool[g_live.recSlot]) { QueryDesc d = {}; d.mIndex = q; cmdBeginQuery(g_live.pCmd, sp, &d); }
+    }
+    void alphaStatEnd(uint32_t q) {
+        if (QueryPool* sp = g_live.pAlphaStatsPool[g_live.recSlot]) {
+            QueryDesc d = {}; d.mIndex = q; cmdEndQuery(g_live.pCmd, sp, &d);
+            g_alphaStatOpenMask |= (1u << q);
+        }
+    }
     // Opacity at/above which an alpha pixel may write depth in that prepass (gFrameData.alphaParams.x).
     // 1.0 = only fully-opaque pixels occlude. Lower it if a solid cloth stops self-occluding; raise
     // it if a translucent surface still occludes something behind it. Live.
@@ -28746,6 +28921,9 @@ namespace {
             // staircase: 420 flame billboards in view) can be A/B'd from a minimized harness run.
             { "alphaDepthWrite", &g_alphaDepthWrite },
             { "alphaHighlight", &g_alphaHighlight },   // flat per-class colour on every alpha draw
+            { "alphaLean", &g_alphaLean },             // unlit sorted-alpha draws -> alpha_unlit.frag (0 = full variant)
+            { "skinGlow", &g_skinGlow },               // skinned parts' glow maps -> opaque_skinglow.frag (0 = no glow)
+            { "mmAlphaVertexLit", &g_mmAlphaVertexLit },   // Route C lit per vertex (0 = per pixel)
             { "pbrEnable", &g_pbrEnable },
             { "drawDLStatics", &g_drawDLStatics },
             { "staticsLayerPasses", &g_staticsLayerPasses },
@@ -41737,6 +41915,9 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhasePgiRelight, "pgi relight" }, { kGpuPhasePgiFlow, "pgi flow" }, { kGpuPhasePgiBalls, "pgi balls" },
             { kGpuPhasePgiWall, "pgi wall" }, { kGpuPhasePgiVox, "pgi vox" }, { kGpuPhasePgiSide, "pgi side" },
             { kGpuPhasePgiPlace, "pgi place" }, { kGpuPhasePgiVisList, "pgi vislist" }, { kGpuPhasePgiSplat, "pgi splat" },
+            { kGpuPhaseAlphaSkinN, "alpha skin near" }, { kGpuPhaseAlphaList, "alpha list" },
+            { kGpuPhaseAlphaSkinT, "alpha skin trans" },
+            { kGpuPhaseAlphaHero, "alpha hero" }, { kGpuPhaseAlphaMM, "alpha multimap" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -41803,6 +41984,16 @@ void destroyHostWindow(Renderer* R);
                 const uint64_t b = qd.mBeginTimestamp, e = qd.mEndTimestamp;
                 g_lastGpuPhaseMs[i] = (e > b) ? ((double)(e - b) / g_live.gpuTickFreq) * 1000.0 : 0.0;
                 if (FrameTrace::enabled() && e > b) { traceGpuPhase(i, b, e, ss.sharedFenceValue); }
+            }
+            if (g_live.pAlphaStatsPool[s] && g_alphaStatResolved[s]) {
+                for (uint32_t q = 0; q < 3u; ++q) {
+                    QueryData sd = {};
+                    getQueryData(R, g_live.pAlphaStatsPool[s], q, &sd);
+                    g_alphaStatPS[q] = sd.mPipelineStats.mPSInvocations;
+                    g_alphaStatPrim[q] = sd.mPipelineStats.mCPrimitives;
+                }
+            } else {
+                for (uint32_t q = 0; q < 3u; ++q) { g_alphaStatPS[q] = 0; g_alphaStatPrim[q] = 0; }
             }
             // Several lanes (pgiCapFaces): the phase is all of them, so per face it is the share.
             const double capPerFace = g_lastGpuPhaseMs[kGpuPhasePgiCap] / (double)std::max<uint8_t>(1u, ss.pgiCapN);
@@ -44464,10 +44655,7 @@ void destroyHostWindow(Renderer* R);
                     ++preDrawn;   // the instance slot is CONSUMED whether or not we draw
                     uint32_t* sinst = (uint32_t*)fbwRange(g_live.pInstanceBufSkin,
                                                           (uint64_t)inst * kSkinInstU32 * 4, kSkinInstU32 * 4);
-                    sinst[inst * kSkinInstU32 + 0] = base;
-                    sinst[inst * kSkinInstU32 + 1] = packTexAlpha(item.texIndex, item.alphaRef, 0u, item.clampMode)
-                                                   | (blended ? kSkinBlendBit : 0u);
-                    std::memcpy(&sinst[inst * kSkinInstU32 + 2], &item.matAlpha, sizeof(float));
+                    skinPackInst(&sinst[inst * kSkinInstU32], base, item);
                     // FP2 OFF-VIEW (the hidden 1st-person body): packed above like every part, so the
                     // casters and the reflection — which RECORD from these buffers — can draw it; never
                     // drawn into the main view, whose camera sits inside its head. The client emits
@@ -46465,6 +46653,26 @@ void destroyHostWindow(Renderer* R);
                          g_volFogWaterOn ? "on" : "off",
                          g_lastGpuPhaseMs[kGpuPhaseReflGeo],
                          g_lastGpuPhaseMs[kGpuPhaseReflect] - g_lastGpuPhaseMs[kGpuPhaseReflGeo]);
+            // The alpha phase split (12-05, the orb): which group the alpha ms belongs to. rest = what
+            // no nested bracket covers (should read ~0).
+            LOG::logline(">> [forge-hb] alpha split: skinN=%.2f list=%.2f skinT=%.2f hero=%.2f mm=%.2f(n=%u add=%u) rest=%.2f",
+                         g_lastGpuPhaseMs[kGpuPhaseAlphaSkinN], g_lastGpuPhaseMs[kGpuPhaseAlphaList],
+                         g_lastGpuPhaseMs[kGpuPhaseAlphaSkinT],
+                         g_lastGpuPhaseMs[kGpuPhaseAlphaHero], g_lastGpuPhaseMs[kGpuPhaseAlphaMM], g_lastMMAlphaDrawn, g_lastMMAlphaAdd,
+                         g_lastGpuPhaseMs[kGpuPhaseColorAlpha] - g_lastGpuPhaseMs[kGpuPhaseAlphaSkinN]
+                             - g_lastGpuPhaseMs[kGpuPhaseAlphaList] - g_lastGpuPhaseMs[kGpuPhaseAlphaSkinT]
+                             - g_lastGpuPhaseMs[kGpuPhaseAlphaHero] - g_lastGpuPhaseMs[kGpuPhaseAlphaMM]);
+            {
+                // Pixels shaded per group, in screens (PS invocations / w*h; MSAA shades per pixel
+                // unless sample-rate), and the primitives that survived clipping.
+                const double scr = (double)std::max<uint32_t>(1u, g_live.width * g_live.height);
+                LOG::logline(">> [forge-hb] alpha stats: list ps=%.2f scr (%llu) prim=%llu lean=%u | mm ps=%.2f scr prim=%llu | hero ps=%.2f scr prim=%llu | %ux%u",
+                             g_alphaStatPS[1] / scr, (unsigned long long)g_alphaStatPS[1], (unsigned long long)g_alphaStatPrim[1],
+                             g_lastAlphaLeanDrawn,
+                             g_alphaStatPS[0] / scr, (unsigned long long)g_alphaStatPrim[0],
+                             g_alphaStatPS[2] / scr, (unsigned long long)g_alphaStatPrim[2],
+                             g_live.width, g_live.height);
+            }
             // ===== DOES THE FRAME ADD UP? THE LINE THAT MAKES THAT CHECKABLE ====================
             // `gpu split:` and `gpu color sub:` above print 30-odd phases and there is no way to
             // tell from them whether the phases COVER the frame — so for a long time they did not,
@@ -53395,10 +53603,7 @@ void destroyHostWindow(Renderer* R);
                 ++skinnedDrawn;   // the instance slot is CONSUMED whether or not we draw here
                 uint32_t* sinst = (uint32_t*)fbwRange(g_live.pInstanceBufSkin,
                                                       (uint64_t)inst * kSkinInstU32 * 4, kSkinInstU32 * 4);
-                sinst[inst * kSkinInstU32 + 0] = base;
-                sinst[inst * kSkinInstU32 + 1] = packTexAlpha(item.texIndex, item.alphaRef, 0u, item.clampMode)
-                                               | (blended ? kSkinBlendBit : 0u);
-                std::memcpy(&sinst[inst * kSkinInstU32 + 2], &item.matAlpha, sizeof(float));
+                skinPackInst(&sinst[inst * kSkinInstU32], base, item);
                 skinPrepMs += hostNowMs() - tPrep0;
                 // FP2 off-view body part: packed like every part (the prepass's twin), never drawn
                 // here, and never queued for the main view's alpha stage either.
@@ -53448,10 +53653,12 @@ void destroyHostWindow(Renderer* R);
                 }
 
                 const double tRec0s = hostNowMs();
-                const int mirror = item.mirror ? 1 : 0;
+                // Key = mirror | glow << 1 (skinWantsGlow: the glow map's pipelines).
+                const int mirror = (item.mirror ? 1 : 0) | (skinWantsGlow(item) ? 2 : 0);
                 if (mirror != boundSkinMirror) {
-                    cmdBindPipeline(g_live.pCmd, mirror ? g_live.pSkinnedPipelineMirror
-                                                        : g_live.pSkinnedPipeline);
+                    cmdBindPipeline(g_live.pCmd, (mirror & 2) ? g_live.pSkinnedGlowPipeline[mirror & 1]
+                                               : (mirror & 1) ? g_live.pSkinnedPipelineMirror
+                                                              : g_live.pSkinnedPipeline);
                     boundSkinMirror = mirror;
                     boundWindow = UINT32_MAX;
                     ++skinPipeSwitches;
@@ -55259,6 +55466,7 @@ void destroyHostWindow(Renderer* R);
         // pAlphaInstanceBuf[idx], drawn with firstInstance=idx. matAlpha bit-casts into the spare
         // overlay instance slot [11] (alpha.frag reads asfloat(In.OverlayIndex)).
         uint32_t alphaDrawn = 0;
+        g_lastAlphaLeanDrawn = 0;
         gpuPhaseBegin(kGpuPhaseColorAlpha);
 
         // --- Blended SKINNED parts (ghosts, mane/hair cards) --------------------------------
@@ -55344,11 +55552,17 @@ void destroyHostWindow(Renderer* R);
                   [](const SkinAlphaCmd& a, const SkinAlphaCmd& b) { return a.viewDepth > b.viewDepth; });
 
         // The effectively-opaque half, before every other alpha group (see above).
+        gpuPhaseBegin(kGpuPhaseAlphaSkinN);
         drawSkinAlphaGroup(true, "SKINNED ALPHA near-opaque (solid bodies)");
+        gpuPhaseEnd(kGpuPhaseAlphaSkinN);
 
         // Phase 4: distant hero statics (ghostfence/lava) blend FIRST — they're the farthest
         // translucent geometry, so drawing them before the near sorted-alpha keeps back-to-front.
+        gpuPhaseBegin(kGpuPhaseAlphaHero);
+        alphaStatBegin(2);
         dlDrawHeroBlend();
+        alphaStatEnd(2);
+        gpuPhaseEnd(kGpuPhaseAlphaHero);
 
         // Route C: alpha-BLEND multi-map (Glow-in-the-Dahrk night windows). Same multimap.vert +
         // wide VB + instance format as the opaque MM pass, but multimap_alpha.frag (real vertex
@@ -55356,12 +55570,15 @@ void destroyHostWindow(Renderer* R);
         // base-map-only white via AT3). Own worlds/instance window (kMaxMMAlpha), CULL_NONE (one PSO,
         // winding-irrelevant). Depth GEQUAL test / no-write: occluded by walls, never occludes. Drawn
         // wall-flush and early (before the near sorted-alpha) so foreground alpha blends over it.
-        uint32_t mmAlphaDrawn = 0;
+        uint32_t mmAlphaDrawn = 0, mmAlphaAdd = 0;
+        gpuPhaseBegin(kGpuPhaseAlphaMM);
+        alphaStatBegin(0);
         if (multiMapBlob && multiMapCount && multiMapBytes && g_live.pMultiMapAlphaPipeline) {
             const uint32_t haveMM = multiMapBytes / (uint32_t)sizeof(IPC::MultiMapDrawWire);
             const uint32_t nMM = (multiMapCount < haveMM) ? multiMapCount : haveMM;
             const IPC::MultiMapDrawWire* mmItems = (const IPC::MultiMapDrawWire*)multiMapBlob;
             bool bound = false;
+            Pipeline* mmBoundPipe = nullptr;
             for (uint32_t k = 0; k < nMM; ++k) {
                 const IPC::MultiMapDrawWire& it = mmItems[k];
                 if (!(it.drawFlags & IPC::kMMDrawFlagBlended)) { continue; }   // opaque MM drawn in the color pass
@@ -55390,13 +55607,28 @@ void destroyHostWindow(Renderer* R);
                 fe[14] = it.matAlpha;   // Route C: the ONE loop whose frag actually reads it
                 fe[15] = it.emissiveGain[0]; fe[16] = it.emissiveGain[1]; fe[17] = it.emissiveGain[2];
 
+                // MW's blend pair and cull (kMMDrawFlagAdditive / TwoSided / Mirrored), as the
+                // sorted-alpha list picks them; a variant that failed to build falls back to [0].
+                const uint32_t mmVar = ((it.drawFlags & IPC::kMMDrawFlagAdditive) ? 3u : 0u)
+                                     + ((it.drawFlags & IPC::kMMDrawFlagTwoSided) ? 0u
+                                        : ((it.drawFlags & IPC::kMMDrawFlagMirrored) ? 2u : 1u));
+                Pipeline* mmPipe = g_live.pMultiMapAlphaVar[mmVar] ? g_live.pMultiMapAlphaVar[mmVar]
+                                                                    : g_live.pMultiMapAlphaPipeline;
+                // Lit per vertex (knob mmAlphaVertexLit, default on; user 2026-12-05). F12 views keep it:
+                // they read the same interpolated light.
+                if (g_mmAlphaVertexLit && g_live.pMultiMapAlphaVL[mmVar]) { mmPipe = g_live.pMultiMapAlphaVL[mmVar]; }
+                if (it.drawFlags & IPC::kMMDrawFlagAdditive) { ++mmAlphaAdd; }
                 if (!bound) {
-                    cmdBindPipeline(g_live.pCmd, g_live.pMultiMapAlphaPipeline);
+                    cmdBindPipeline(g_live.pCmd, mmPipe);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetMMAlpha);
                     bound = true;
+                    mmBoundPipe = mmPipe;
+                } else if (mmPipe != mmBoundPipe) {
+                    cmdBindPipeline(g_live.pCmd, mmPipe);   // same root signature: the sets stay bound
+                    mmBoundPipe = mmPipe;
                 }
 
                 HostMesh& mm = g_meshes[slot];
@@ -55405,10 +55637,29 @@ void destroyHostWindow(Renderer* R);
                 cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                 cmdBindIndexBuffer(g_live.pCmd, mm.ib, INDEX_TYPE_UINT16, 0);
                 cmdDrawIndexedInstanced(g_live.pCmd, mm.indexCount, 0, 1, 0, idx);   // firstInstance=idx
+                // What the blended multimap draws ARE (12-05, the orb: this group's cost had no name).
+                static uint32_t s_mmaTick = 0;
+                if (mmAlphaDrawn == 0) { ++s_mmaTick; }   // once per frame: its first blended draw
+                if (s_mmaTick % 1200u == 1u) {
+                    LOG::logline(">> [mma-dump] #%u slot=%u idx=%u stages=%u (%u %u %u %u) vcs=%u glow=%d matA=%.2f "
+                                 "dif=(%.2f,%.2f,%.2f) amb=(%.2f,%.2f,%.2f) em=(%.2f,%.2f,%.2f) t=(%.0f,%.0f,%.0f) flags=0x%x",
+                                 mmAlphaDrawn, slot, mm.indexCount, sc, it.stages[0], it.stages[1], it.stages[2],
+                                 it.stages[3], vcs, glow ? 1 : 0, it.matAlpha,
+                                 it.matDiffuse[0], it.matDiffuse[1], it.matDiffuse[2],
+                                 it.matAmbient[0], it.matAmbient[1], it.matAmbient[2],
+                                 it.matEmissive[0], it.matEmissive[1], it.matEmissive[2],
+                                 it.world[12], it.world[13], it.world[14], it.drawFlags);
+                }
                 ++mmAlphaDrawn;
             }
         }
+        alphaStatEnd(0);
+        gpuPhaseEnd(kGpuPhaseAlphaMM);
+        g_lastMMAlphaDrawn = mmAlphaDrawn;
+        g_lastMMAlphaAdd = mmAlphaAdd;
 
+        gpuPhaseBegin(kGpuPhaseAlphaList);
+        alphaStatBegin(1);
         // AT3: refill the captured VB/IB from this frame's blob ([verts][indices], indices at
         // capturedVertBytes) BEFORE the alpha loop draws the sentinel-slot items. Clamp element
         // counts to the buffer caps; capVertsAvail/capIdxAvail bound the per-draw range check.
@@ -55435,22 +55686,33 @@ void destroyHostWindow(Renderer* R);
 
             // Bring-up diagnostic: dump the first frame's items once (wire ground truth — blend
             // pair, matAlpha, camera-relative translation, mesh validity). Remove after verify.
+            // Also every 1200 frames, the whole list (to 64): what a slow alpha pass is drawing.
             static bool s_alphaDumped = false;
-            if (!s_alphaDumped) {
+            static uint32_t s_alphaDumpTick = 0;
+            const bool dumpAll = (++s_alphaDumpTick % 1200u) == 0u;
+            if (!s_alphaDumped || dumpAll) {
                 s_alphaDumped = true;
-                LOG::logline(">> [alpha-dump] nAlpha=%u (count=%u bytes=%u)", nAlpha, alphaCount, alphaBytes);
-                const uint32_t nDump = (nAlpha < 12u) ? nAlpha : 12u;
+                LOG::logline(">> [alpha-dump] nAlpha=%u (count=%u bytes=%u) capturedIdx=%u", nAlpha, alphaCount, alphaBytes,
+                             capIdxAvail);
+                const uint32_t nDump = (nAlpha < (dumpAll ? 64u : 12u)) ? nAlpha : (dumpAll ? 64u : 12u);
                 for (uint32_t k = 0; k < nDump; ++k) {
                     const IPC::AlphaDrawWire& it = alphaItems[k];
                     const bool haveMesh = (it.slot < g_meshHigh) && g_meshes[it.slot].valid;
                     LOG::logline(">> [alpha-dump] #%u slot=%u tex=%u blend=%u/%u aRef=%.2f matA=%.2f "
-                                 "vcs=%u mir=%d t=(%.0f,%.0f,%.0f) mesh=%s idx=%u",
+                                 "vcs=%u mir=%d t=(%.0f,%.0f,%.0f) dif=(%.2f,%.2f,%.2f) amb=(%.2f,%.2f,%.2f) "
+                                 "em=(%.2f,%.2f,%.2f) ffp=%d mesh=%s idx=%u",
                                  k, it.slot, it.texIndex, it.srcBlend, it.destBlend, it.alphaRef,
                                  it.matAlpha, it.vColSource, worldMirrored(it.world) ? 1 : 0,
                                  it.world[12], it.world[13], it.world[14],
+                                 it.matDiffuse[0], it.matDiffuse[1], it.matDiffuse[2],
+                                 it.matAmbient[0], it.matAmbient[1], it.matAmbient[2],
+                                 it.matEmissive[0], it.matEmissive[1], it.matEmissive[2],
+                                 (it.cullFlags & IPC::kAlphaFfpFolded) ? 1 : 0,
+                                 it.slot == IPC::kAlphaSlotCaptured ? "CAPTURED" :
                                  haveMesh ? (g_meshes[it.slot].skinned ? "SKINNED" :
                                              g_meshes[it.slot].multimap ? "MULTIMAP" : "ok") : "MISSING",
-                                 haveMesh ? g_meshes[it.slot].indexCount : 0);
+                                 it.slot == IPC::kAlphaSlotCaptured ? it.indexCount
+                                 : haveMesh ? g_meshes[it.slot].indexCount : 0);
                 }
                 LOG::flush();
             }
@@ -55477,6 +55739,16 @@ void destroyHostWindow(Renderer* R);
             for (uint32_t k = 0; k < nAlpha; ++k) {
                 const IPC::AlphaDrawWire& it = alphaItems[k];
                 const uint32_t slot = it.slot;
+
+                // A draw that blends to NOTHING: material alpha 0 under a SRCALPHA source factor makes
+                // alpha.frag's output alpha (tex.a x vcol.a x matAlpha) 0, so the source term is 0, and a
+                // ONE or INVSRCALPHA destination keeps the target as it was. MW still issues these (a
+                // faded-out shell; the effects save's orb carries two of its 8 at matAlpha 0, each a
+                // full-lighting layer across the screen up close). Skipped whole: no PSO, no caster.
+                if (it.matAlpha <= 0.0f && it.srcBlend == 5u /*D3DBLEND_SRCALPHA*/
+                    && (it.destBlend == 2u /*ONE*/ || it.destBlend == 6u /*INVSRCALPHA*/)) {
+                    continue;
+                }
 
                 // AT3: a sentinel-slot item draws CAPTURED geometry (client VB/IB Lock-copy) from
                 // pCapAlphaVB/pCapAlphaIB, not an uploaded mesh slot — resolve its buffers/range
@@ -55649,8 +55921,24 @@ void destroyHostWindow(Renderer* R);
                                       && (it.matDiffuse[0] > 0.0f || it.matDiffuse[1] > 0.0f
                                           || it.matDiffuse[2] > 0.0f))
                                    ? 3u : it.vColSource;
+                const bool ffpCeil = isCaptured && capturedFfpCeil(it, additive);
                 inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, vcs, it.clampMode, twoSided)
-                                               | ((isCaptured && capturedFfpCeil(it, additive)) ? kFfpLightCeilBit : 0u);
+                                               | (ffpCeil ? kFfpLightCeilBit : 0u);
+                // THE LEAN TWIN (alpha_unlit.frag). Only when alpha.frag's own unlitMat test would hold
+                // for this draw — never looser: emissive >= 1.0 raw where the frag takes >= 0.999 after
+                // the decode — and no F12 view or debug PSO is on. Same picture; see alpha.frag.
+                if (g_alphaLean && !g_alphaDebugNoDepth && g_debugMode == 0u) {
+                    const bool emisSat = (vcs == 0u || vcs == 2u) && it.matEmissive[0] >= 1.0f
+                                      && it.matEmissive[1] >= 1.0f && it.matEmissive[2] >= 1.0f;
+                    const bool noDA = vcs < 2u && it.matDiffuse[0] == 0.0f && it.matDiffuse[1] == 0.0f
+                                   && it.matDiffuse[2] == 0.0f && it.matAmbient[0] == 0.0f
+                                   && it.matAmbient[1] == 0.0f && it.matAmbient[2] == 0.0f;
+                    if (ffpCeil || (g_alphaTransmitStrength == 0.0f && (emisSat || noDA))) {
+                        const int li = (additive ? 3 : 0) + (twoSided ? 0 : (mirrored ? 2 : 1));
+                        // (the non-additive two-sided pick is pAlphaPipeline = over/none: index 0)
+                        if (g_live.pAlphaLean[li]) { want = g_live.pAlphaLean[li]; ++g_lastAlphaLeanDrawn; }
+                    }
+                }
                 float* finst = (float*)inst;
                 // C3 debug: with the classify toggle on, matDiffuse carries the classification
                 // color instead (alpha.frag's bit3 branch returns In.MatDiffuse flat).
@@ -55761,12 +56049,16 @@ void destroyHostWindow(Renderer* R);
             }
             cmdBindRenderTargets(g_live.pCmd, nullptr);
         }
+        alphaStatEnd(1);
+        gpuPhaseEnd(kGpuPhaseAlphaList);
 
         // The TRANSLUCENT half of the skinned blends (see drawSkinAlphaGroup). Genuine ghosts and
         // fading parts keep the original late slot: they wrote no depth, so ordering is the only
         // tool available, and "creatures stand in front of the world's banners and glass far more
         // often than behind them" is still the best guess for them.
+        gpuPhaseBegin(kGpuPhaseAlphaSkinT);
         drawSkinAlphaGroup(false, "SKINNED ALPHA translucent (ghosts / fades)");
+        gpuPhaseEnd(kGpuPhaseAlphaSkinT);
         gpuPhaseEnd(kGpuPhaseColorAlpha);
 
         // ===================== VOLUMETRIC height fog / sun shafts =====================
@@ -55807,7 +56099,7 @@ void destroyHostWindow(Renderer* R);
             // skip logic lives in one place, and both passes reference identical instance slots.
             struct FPRigidRec { Buffer* vb; Buffer* ib; uint32_t indexCount, firstVertex, firstIndex, idx; int mirror; };
             struct FPSkinRec  { Buffer* vb; Buffer* ib; uint32_t indexCount, instance; int mirror; };
-            struct FPMMRec    { Buffer* vb; Buffer* ib; uint32_t indexCount, idx; int mirror; };
+            struct FPMMRec    { Buffer* vb; Buffer* ib; uint32_t indexCount, idx; int mirror; Pipeline* alphaPipe; };
             static std::vector<FPRigidRec> s_fpRigid;   // single-threaded record (renderScene)
             static std::vector<FPSkinRec>  s_fpSkin;
             static std::vector<FPMMRec>    s_fpMM;       // FP1e opaque multi-map (hilt, fittings)
@@ -55964,11 +56256,18 @@ void destroyHostWindow(Renderer* R);
                     fe[14] = it.matAlpha;   // unused by multimap.frag (opaque forces 1.0); in sync
                     fe[15] = it.emissiveGain[0]; fe[16] = it.emissiveGain[1]; fe[17] = it.emissiveGain[2];
 
-                    // The mirror lane is meaningless for the blended half — pMultiMapAlphaPipeline
-                    // is CULL_MODE_NONE (thin glass, winding-irrelevant) and has no mirror variant —
-                    // so it is recorded but never read there.
+                    // The blended half takes MW's blend pair and cull like the main Route C loop
+                    // (pMultiMapAlphaVar); the opaque half reads the mirror lane.
+                    Pipeline* fpAlphaPipe = nullptr;
+                    if (mmBlended) {
+                        const uint32_t v = ((it.drawFlags & IPC::kMMDrawFlagAdditive) ? 3u : 0u)
+                                         + ((it.drawFlags & IPC::kMMDrawFlagTwoSided) ? 0u
+                                            : ((it.drawFlags & IPC::kMMDrawFlagMirrored) ? 2u : 1u));
+                        fpAlphaPipe = g_live.pMultiMapAlphaVar[v] ? g_live.pMultiMapAlphaVar[v]
+                                                                  : g_live.pMultiMapAlphaPipeline;
+                    }
                     (mmBlended ? s_fpMMAlpha : s_fpMM).push_back(
-                        { mm.vb, mm.ib, mm.indexCount, idx, worldMirrored(it.world) ? 1 : 0 });
+                        { mm.vb, mm.ib, mm.indexCount, idx, worldMirrored(it.world) ? 1 : 0, fpAlphaPipe });
                     ++fpMMDrawn;
                 }
             }
@@ -56094,8 +56393,12 @@ void destroyHostWindow(Renderer* R);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSetFP);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetFPMM);   // the FP MM window
+                Pipeline* fpBound = g_live.pMultiMapAlphaPipeline;
                 for (const FPMMRec& r : s_fpMMAlpha) {
-                    // No winding switch: CULL_MODE_NONE, so there is nothing to flip.
+                    if (r.alphaPipe && r.alphaPipe != fpBound) {
+                        cmdBindPipeline(g_live.pCmd, r.alphaPipe);   // same root signature: sets stay bound
+                        fpBound = r.alphaPipe;
+                    }
                     Buffer*  vbs[2]     = { r.vb, g_live.pFPInstanceBufMM };
                     uint32_t strides[2] = { (uint32_t)sizeof(IPC::GeomVertexWireMM),
                                             (uint32_t)(kMMInstU32 * sizeof(uint32_t)) };
@@ -58455,6 +58758,11 @@ void destroyHostWindow(Renderer* R);
         // read by the drain of this slot (drainSlot), before the slot records again.
         if (QueryPool* qp = g_live.pGpuQueryPool[g_live.recSlot]) {
             cmdResolveQuery(g_live.pCmd, qp, 0, kGpuPhaseCount);
+        }
+        if (QueryPool* sp = g_live.pAlphaStatsPool[g_live.recSlot]) {
+            if (g_alphaStatOpenMask == 7u) { cmdResolveQuery(g_live.pCmd, sp, 0, 3); g_alphaStatResolved[g_live.recSlot] = true; }
+            else { g_alphaStatResolved[g_live.recSlot] = false; }
+            g_alphaStatOpenMask = 0;
         }
         endCmd(g_live.pCmd);
         const double tRec1 = hostNowMs();   // end of CPU recording (record = tRec1 - tRec0)
@@ -81234,9 +81542,13 @@ namespace ForgeRender {
                     ++skinDrawn;
                     continue;
                 }
-                const int mirror = item.mirror ? 1 : 0;
+                // Key = mirror | glow << 1: a glow part's instance carries its glow slot in OverlayIndex,
+                // which skinPSO (opaque.frag) would read as a terrain decal (skinWantsGlow).
+                const int mirror = (item.mirror ? 1 : 0) | (skinWantsGlow(item) ? 2 : 0);
                 if (mirror != boundSkinMirror) {
-                    cmdBindPipeline(g_live.pCmd, skinPSO[mirror]);
+                    const int w = (mirror & 1) ^ (g_reflNearSwapWinding ? 1 : 0);
+                    cmdBindPipeline(g_live.pCmd, (mirror & 2) ? g_live.pFPSkinnedGlowPipeline[w]
+                                                              : skinPSO[mirror & 1]);
                     boundSkinMirror = mirror;
                     boundWindow = UINT32_MAX;
                 }
@@ -82486,6 +82798,10 @@ namespace ForgeRender {
         if (g_live.pInstanceBufSkin) { removeFrameBuf(g_live.pInstanceBufSkin); }
         if (g_live.pSkinnedPipeline)       { removePipeline(R, g_live.pSkinnedPipeline); }
         if (g_live.pSkinnedPipelineMirror) { removePipeline(R, g_live.pSkinnedPipelineMirror); }
+        for (int i = 0; i < 2; ++i) {
+            if (g_live.pSkinnedGlowPipeline[i])   { removePipeline(R, g_live.pSkinnedGlowPipeline[i]); }
+            if (g_live.pFPSkinnedGlowPipeline[i]) { removePipeline(R, g_live.pFPSkinnedGlowPipeline[i]); }
+        }
         if (g_live.pSkinnedPrepassPipeline)       { removePipeline(R, g_live.pSkinnedPrepassPipeline); }
         if (g_live.pSkinnedPrepassPipelineMirror) { removePipeline(R, g_live.pSkinnedPrepassPipelineMirror); }
         if (g_live.pSkinnedShadowPipeline)            { removePipeline(R, g_live.pSkinnedShadowPipeline); }
@@ -82506,6 +82822,7 @@ namespace ForgeRender {
         if (g_live.pSkinnedAlphaShader)    { removeShader(R, g_live.pSkinnedAlphaShader); }
         if (g_live.pSkinnedDepthShader)    { removeShader(R, g_live.pSkinnedDepthShader); }
         if (g_live.pSkinnedShader)         { removeShader(R, g_live.pSkinnedShader); }
+        if (g_live.pSkinnedGlowShader)     { removeShader(R, g_live.pSkinnedGlowShader); }
         // Tier 4 multi-map teardown.
         if (g_live.pPerBatchSetMM)          { removeDescriptorSet(R, g_live.pPerBatchSetMM); }
         if (g_live.pMMWorldsBuf)            { removeFrameBuf(g_live.pMMWorldsBuf); }
@@ -82528,6 +82845,11 @@ namespace ForgeRender {
         if (g_live.pMultiMapPrepassPipelineMirror) { removePipeline(R, g_live.pMultiMapPrepassPipelineMirror); }
         if (g_live.pMultiMapShadowPipeline)            { removePipeline(R, g_live.pMultiMapShadowPipeline); }
         if (g_live.pMultiMapShadowPipelineMirror)      { removePipeline(R, g_live.pMultiMapShadowPipelineMirror); }
+        for (uint32_t v = 1; v < 6; ++v) {   // [0] aliases pMultiMapAlphaPipeline
+            if (g_live.pMultiMapAlphaVar[v]) { removePipeline(R, g_live.pMultiMapAlphaVar[v]); g_live.pMultiMapAlphaVar[v] = nullptr; }
+        }
+        for (Pipeline*& vp : g_live.pMultiMapAlphaVL) { if (vp) { removePipeline(R, vp); vp = nullptr; } }
+        if (g_live.pMultiMapAlphaVLShader) { removeShader(R, g_live.pMultiMapAlphaVLShader); g_live.pMultiMapAlphaVLShader = nullptr; }
         if (g_live.pMultiMapShadowPipelineNone)        { removePipeline(R, g_live.pMultiMapShadowPipelineNone); }
         if (g_live.pMultiMapShadowPipelineFront)       { removePipeline(R, g_live.pMultiMapShadowPipelineFront); }
         if (g_live.pMultiMapShadowPipelineFrontMirror) { removePipeline(R, g_live.pMultiMapShadowPipelineFrontMirror); }
@@ -82603,6 +82925,8 @@ namespace ForgeRender {
         if (g_live.pAlphaPipelineAddBackMirror) { removePipeline(R, g_live.pAlphaPipelineAddBackMirror); }
         if (g_live.pAlphaPipelineDebug)     { removePipeline(R, g_live.pAlphaPipelineDebug); }
         if (g_live.pAlphaShader)            { removeShader(R, g_live.pAlphaShader); }
+        for (Pipeline*& lp : g_live.pAlphaLean) { if (lp) { removePipeline(R, lp); lp = nullptr; } }
+        if (g_live.pAlphaUnlitShader)       { removeShader(R, g_live.pAlphaUnlitShader); g_live.pAlphaUnlitShader = nullptr; }
         if (g_live.pAlphaPrepassPipeline)   { removePipeline(R, g_live.pAlphaPrepassPipeline); }
         if (g_live.pAlphaPrepassPipelineBack) { removePipeline(R, g_live.pAlphaPrepassPipelineBack); }
         if (g_live.pAlphaPrepassPipelineBackMirror) { removePipeline(R, g_live.pAlphaPrepassPipelineBackMirror); }
@@ -83289,6 +83613,7 @@ namespace ForgeRender {
             if (g_live.pComputePool[s])  { exitCmdPool(R, g_live.pComputePool[s]); }
             if (g_live.pCmdPool[s])      { exitCmdPool(R, g_live.pCmdPool[s]); }
             if (g_live.pGpuQueryPool[s]) { exitQueryPool(R, g_live.pGpuQueryPool[s]); }
+            if (g_live.pAlphaStatsPool[s]) { exitQueryPool(R, g_live.pAlphaStatsPool[s]); g_live.pAlphaStatsPool[s] = nullptr; }
         }
         if (g_live.pSemPreAO)     { exitSemaphore(R, g_live.pSemPreAO); }
         if (g_live.pSemAODone)    { exitSemaphore(R, g_live.pSemAODone); }
