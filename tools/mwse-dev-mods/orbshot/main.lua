@@ -156,6 +156,24 @@ local function dump()
             end
         end
     end
+    -- DUMP_MATCH: a `DUMP` file whose first line is a word also dumps every ref within 600 units whose mesh path
+    -- contains it (a small prop the centre ray misses, e.g. "candle").
+    local df = io.open(kDir .. "DUMP", "r")
+    local match = df and df:read("*l")
+    if df then df:close() end
+    if match and #match > 0 then
+        match = match:lower()
+        for ref in tes3.player.cell:iterateReferences() do
+            local mesh = try(function() return ref.object.mesh end)
+            if mesh and not seen[ref] and mesh:lower():find(match, 1, true)
+               and ref.position:distance(eye) < 600 then
+                seen[ref] = true
+                mwse.log("[orbshot] DUMP ref=%s obj=%s mesh=%s dist=%.0f (match '%s')", ref.id, ref.object.id, mesh,
+                         ref.position:distance(eye), match)
+                dumpNode(ref.sceneNode, 0)
+            end
+        end
+    end
     mwse.log("[orbshot] DUMP done")
 end
 

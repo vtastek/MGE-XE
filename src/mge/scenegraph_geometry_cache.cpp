@@ -67,6 +67,18 @@ namespace MGE::GeometryCache {
         // (CachedGeometry::isSky) and forces a per-frame re-upload — the dome's vertex-colour
         // gradient changes every frame (sun angle / weather) without bumping revisionID.
         bool              g_walkingSky = false;
+        // Vertex-colour routing rule (extractMaterial): true = MW's (a colour array drives diffuse
+        // and its alpha, property or not), false = the pre-12-05 property-driven rule. Startup env
+        // MGE_VCOL_MW=0 picks the old one; read once, no per-frame cost.
+        bool vcolMWRule() {
+            static const bool on = [] {
+                char v[8] = {};
+                const bool off = GetEnvironmentVariableA("MGE_VCOL_MW", v, sizeof(v)) > 0 && v[0] == '0';
+                LOG::logline(">> [vcol] vertex-colour rule: %s", off ? "PROPERTY-DRIVEN (MGE_VCOL_MW=0)" : "MW (colour array drives diffuse + alpha)");
+                return !off;
+            }();
+            return on;
+        }
         // Set while walking the WorldController armCamera root (FP1a first-person
         // takeover) so visitGeometry tags entries (CachedGeometry::isFP). The FP walk
         // is exempt from the active-cell gate (the arm subtree rides the camera) and
@@ -1448,35 +1460,30 @@ namespace MGE::GeometryCache {
             // sibling would go permanently dim.
             e.emissiveFlux[0] = e.emissiveFlux[1] = e.emissiveFlux[2] = 0.0f;
             e.emisOwnRetry = 60;   // ~1 s of walks to find a LIGH fixture's own light (computeEmissiveGain)
-            // Vertex-colour routing. MGE's rule is PROPERTY-driven: vertex colours are used only
-            // when a NiVertexColorProperty says so. A shape carrying a colour ARRAY but no such
-            // property falls through as SOURCE_IGNORE, so the material drives diffuse — and with it
-            // the material's ALPHA (XE FixedFuncEmu.fx::vertexMaterialNone returns materialDiffuse.a).
+            // Vertex-colour routing: MW's rule (2026-12-05). D3D fixed function defaults
+            // D3DRS_DIFFUSEMATERIALSOURCE to D3DMCS_COLOR1, so vanilla MW takes diffuse — RGB AND
+            // alpha — from the colour array whenever the shape has one, property or not; OpenMW does
+            // the same (nifosg/nifloader.cpp: setColorMode(hasVertexColors ? AMBIENT_AND_DIFFUSE :
+            // OFF), before any property is read). So a shape with colours and no NiVertexColorProperty
+            // is source 2 here, and every source-2 shape's diffuse alpha is the VERTEX alpha:
+            // MaterialProperty::alpha is dropped (vcolMWRule below, applied after the material read).
             //
-            // THIS IS A KNOWN, DELIBERATE DIVERGENCE — measured 2026-08-01, keep it on purpose:
-            //   - D3D fixed function defaults D3DRS_DIFFUSEMATERIALSOURCE to D3DMCS_COLOR1, so
-            //     vanilla MW uses the colour array whenever the FVF has one, property or not.
-            //   - OpenMW reproduces exactly that (nifosg/nifloader.cpp::applyDrawableProperties):
-            //         mat->setColorMode(hasVertexColors ? AMBIENT_AND_DIFFUSE : OFF);
-            //     keyed on !niGeometryData->mColors.empty() BEFORE any property is consulted.
-            // So both engines let the vertex alpha displace MaterialProperty::alpha; we don't.
+            // History: until 12-05 the rule was PROPERTY-driven (no property = SOURCE_IGNORE, the
+            // material's alpha kept), a deliberate divergence from 2026-08-01 for TR_velk.nif's mane
+            // (white colours, alpha 1, material alpha 0.180 + blend: MW draws an opaque card). The
+            // transcandle save showed its cost: vanilla light_de_candle_24's wax (material alpha 0.40,
+            // vertex alpha 1) drew see-through. A scan of every NIF in use found 150 such shapes
+            // (127 non-skinned: the vanilla wax/lantern glass, TR/OAAB glass and ice, a TR ceiling and
+            // button.nif at material alpha 0 = invisible, 13 with vertex-alpha edge fades we ignored).
+            // User call (12-05): MW faithful. MGE_VCOL_MW=0 = the old rule (read once at startup).
             //
-            // Worked example — TR_velk.nif 'Tri body 1' (the mane, 40 verts): colour array present
-            // (pure white, alpha 1.0), NO NiVertexColorProperty, MaterialProperty alpha 0.180,
-            // NiAlphaProperty blend SRC_ALPHA/INV_SRC_ALPHA. MW and OpenMW discard the 0.180 and
-            // draw an opaque white-lit card; we honour it and the mane reads as translucent strands.
-            // User call (2026-08-01): KEEP OURS — the vanilla result is over-lit against this
-            // renderer's sun shadows / SH sky ambient / GTAO, and the authored 0.180 plus a blend
-            // property is plainly the artist asking for a translucent mane.
-            //
-            // Cost of the divergence, so it is not rediscovered as a bug: 11% of skinned meshes
-            // (51 of 458 sampled) carry colour arrays that this rule makes unreachable — including
-            // that same velk's BODY, 810 hand-painted values, mean 0.826, range 0->1 of baked
-            // shading. Flipping to `e.vColSource = e.hasVertexColor ? 2 : 0` adopts the MW/OpenMW
-            // rule and unlocks them, at the price of the mane. Do not flip it by halves: the RGB
-            // and the alpha ride the SAME diffuse lane in both engines, so taking the vertex colour
-            // for shading necessarily takes its alpha too.
-            e.vColSource = 0;   // SOURCE_IGNORE until a VertexColorProperty says otherwise
+            // The sky keeps its own routing (property-driven, material alpha kept): the host sky pass
+            // replicates MW's star night-fade / cloud cross-fade through matDiffuse[3].
+            const bool mwVcol = vcolMWRule() && !g_walkingSky;
+            {
+                const auto* md = geom->getModelData().get();
+                e.vColSource = (mwVcol && md && md->color) ? 2 : 0;   // property, when present, overrides below
+            }
             e.vcolRef = 0.0f;   // baked with the vertex data (the upload walk)
 
             auto* ps = reinterpret_cast<NI::PropertyState*>(geom->propertyState);
@@ -1507,6 +1514,8 @@ namespace MGE::GeometryCache {
                 e.alphaAnimated = hasController(mp, NI::RTTIStaticPtr::NiAlphaController);
                 e.matAnimated = e.alphaAnimated
                              || hasController(mp, NI::RTTIStaticPtr::NiMaterialColorController);
+                // MW's rule (see the routing note above): diffuse from the vertex = alpha from the vertex.
+                if (mwVcol && e.vColSource == 2) { e.matDiffuse[3] = 1.0f; }
             }
 
             if (ps->alpha) {
@@ -1708,6 +1717,7 @@ namespace MGE::GeometryCache {
             const auto* mp = ps->material;
             e.matDiffuse[0]  = mp->diffuse.r;  e.matDiffuse[1]  = mp->diffuse.g;
             e.matDiffuse[2]  = mp->diffuse.b;  e.matDiffuse[3]  = mp->alpha;
+            if (e.vColSource == 2 && vcolMWRule() && !e.isSky) { e.matDiffuse[3] = 1.0f; }   // MW: vertex alpha (extractMaterial)
             e.matAmbient[0]  = mp->ambient.r;  e.matAmbient[1]  = mp->ambient.g;
             e.matAmbient[2]  = mp->ambient.b;
             e.matEmissive[0] = mp->emissive.r; e.matEmissive[1] = mp->emissive.g;
