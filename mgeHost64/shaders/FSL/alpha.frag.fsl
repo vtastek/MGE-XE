@@ -47,9 +47,10 @@ STRUCT(VSOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-float4 PS_MAIN( VSOutput In )
+ALPHA_PS_OUT PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
+    ALPHA_GROUP_DECL;   // ADD_GROUP: the group target's value (alphaout.h.fsl); 0 until the tail sets it
     // PROBE CAPTURE, LEAN (tasks/forge-gi.md "Light events + lean captures"): a blended shape is captured
     // OPAQUE — its main map, its own alpha test, no blend ("no alpha blending"), no back-face flag (cloth
     // and glass are seen from both sides), no emission. Discarded, a probe saw through glass and window
@@ -420,6 +421,19 @@ float4 PS_MAIN( VSOutput In )
     // attenuated by its own coverage at blend time, exactly as MW's own second draw would be.
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;
+#ifdef ADD_GROUP
+    // THE LAYER AS MW PUT IT ON ITS FRAME (alphaout.h.fsl). Lit: the exposed value, clipped and encoded —
+    // for an emissive-1 layer (m x E = 1 into the curve) that is the texel itself. Display-pinned MW VFX:
+    // the authored texture x emissive directly (vfxGain was a stand-in for exactly this stacking and drops
+    // out). Fogged by the ramp's transmittance (mwFogRamp: 1 = UNFOGGED, applyFog's lerp(sky, lit, fog)): an
+    // additive layer fades into the distance, it does not add the fog colour. Used only by the additive twin; an over twin reads just the coverage.
+    {
+        const float  Eg   = max(gShadowParams.calParams.y, 1.0e-4f);
+        const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? saturate(albedo.rgb * In.MatEmissive)
+                                                          : linearToSrgb(saturate(c * Eg));
+        ALPHA_GROUP_SET(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
+    }
+#endif
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

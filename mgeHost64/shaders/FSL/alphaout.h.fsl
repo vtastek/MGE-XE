@@ -2,4 +2,30 @@
 // (premultiplied-by-blend colour, coverage alpha) into the MSAA scene target. (A single-sample translucency
 // pair, ALPHA_TRANS, lived here 2026-12-05 for the orb's display-space blend; removed with it — user: it broke
 // candle cores and gained the orb little.)
+//
+// ADD_GROUP (the _grp builds, knob addGroup, 2026-12-05): the ADDITIVE GROUP BUFFER. MW drew every additive
+// VFX layer onto its 8-bit frame, so the layers summed in DISPLAY space and clipped there (the light orb is
+// ~12 SRCALPHA/ONE layers). Summing them as linear light and encoding once is far fainter (ten layers of 0.1
+// display: MW 1.0, linear-then-encode ~0.35). The _grp builds write a SECOND target: R8G8B8A8_UNORM, cleared
+// to 0 per frame, which re-enacts MW's frame for those layers only. addgroup.frag later inverts it through the
+// running curve and ADDS it to the HDR scene. The frag does NOT know which blend its draw uses — it always
+// emits (scene colour, (d, a)) and the PSO's per-target blend decides:
+//   ADDITIVE twin   RT0 write mask 0;  RT1 rgb = d * src factor + dst (UNORM saturates per draw, as MW's frame)
+//   OVER twin       RT0 unchanged;     RT1 rgb = dst * (1 - a)   (attenuates the light summed BEHIND it only)
+// RT1 alpha is never written. Every early return (capture, F12 views) leaves the group value at 0: no effect.
+#ifdef ADD_GROUP
+STRUCT(AlphaGroupOut)
+{
+    DATA(float4, scene, SV_Target0);
+    DATA(float4, group, SV_Target1);
+};
+#define ALPHA_PS_OUT AlphaGroupOut
+#define ALPHA_GROUP_DECL float4 alphaGroupVal = float4(0.0f, 0.0f, 0.0f, 0.0f)
+#define ALPHA_GROUP_SET(d, a) alphaGroupVal = float4(saturate(d), (a))
+#define ALPHA_RETURN(v) { AlphaGroupOut alphaOut_; alphaOut_.scene = (v); alphaOut_.group = alphaGroupVal; RETURN(alphaOut_); }
+#else
+#define ALPHA_PS_OUT float4
+#define ALPHA_GROUP_DECL
+#define ALPHA_GROUP_SET(d, a)
 #define ALPHA_RETURN(v) RETURN(v)
+#endif

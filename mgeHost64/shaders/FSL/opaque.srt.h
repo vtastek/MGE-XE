@@ -819,6 +819,18 @@ BEGIN_SRT_NO_AB(SrtData)
         DECL_TEXTURE(PerFrame, Tex2D(float4), gPgiSideResM)
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes2)
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gPgiSideRes3)
+        // THE ADDITIVE GROUP BUFFER (knob addGroup; alphaout.h.fsl): MW's additive VFX layers stacked on an 8-bit
+        // frame of their own during the alpha stage. Read by addgroup.frag ONLY, bound ONLY into the main pPerFrameSet
+        // (gPortalGate's arrangement: the type forks on its own sample-count macro, one SRV slot either way, so the
+        // merged root signature is identical across the variants). Appended last.
+#ifndef ADD_GROUP_SAMPLES
+#define ADD_GROUP_SAMPLES 1
+#endif
+#if ADD_GROUP_SAMPLES > 1
+        DECL_TEXTURE(PerFrame, Tex2DMS(float4, ADD_GROUP_SAMPLES), gAddGroup)
+#else
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gAddGroup)
+#endif
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

@@ -1,0 +1,48 @@
+// mgeHost64 — the ADDITIVE GROUP COMPOSITE (knob addGroup, 2026-12-05).
+//
+// The alpha stage's _grp builds (alphaout.h.fsl) re-enacted MW's 8-bit frame for its additive VFX layers in
+// gAddGroup: each layer's display value summed and saturated per draw, and an alpha-over draw (smoke, glass)
+// dimming only what was summed BEHIND it. This pass hands that display-space result to the HDR scene:
+//
+//     L = (agxInverseNeutral(srgbToLinear(S)) - agxInverseNeutral(0)) / E          ADDED (ONE/ONE)
+//
+// The moon pin's round trip (sky.frag): after the resolve's x E and its AgX, a group over BLACK returns S —
+// MW's own stacked value. Over a lit background the sum is compressed by the curve, which is real
+// compositing. The inverse of 0 is not 0 (the log domain's floor, 2^-12.47) so it is subtracted: an empty
+// texel adds exactly nothing, and is discarded before any of the maths. S = 1 maps to 2^4.03 / E, AgX white:
+// no fp16 risk. Runs PER SAMPLE (SV_SampleIndex) — the group shares the scene's MSAA depth, so its edges are
+// sample-exact and stay that way. Near-grey exact, like the moons: the neutral-axis inverse does not undo the
+// inset's channel mixing, so a saturated glow comes back slightly off-hue.
+//
+// Fullscreen triangle (shadowatlasview.vert), main PerFrame set. Drawn after the alpha stage, before volfog,
+// so fog, bloom, DOF and motion blur all see it; the first-person pass draws after it, so hands cover it.
+
+#include "opaque.srt.h"
+#include "linearize.h.fsl"   // srgbToLinear()
+#include "agx.h.fsl"         // agxInverseNeutral() — the moon pin's half of the round trip
+#include "scenemax.h.fsl"    // clampSceneTerm()
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Uv,       TEXCOORD0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In, SV_SampleIndex(uint) SampleIdx )
+{
+    INIT_MAIN;
+    const int2 coord = int2(In.Position.xy);
+#if ADD_GROUP_SAMPLES > 1
+    const float3 S = LoadTex2DMS(gAddGroup, NO_SAMPLER, coord, SampleIdx).rgb;
+#else
+    const float3 S = LoadTex2D(gAddGroup, NO_SAMPLER, coord, 0).rgb;
+#endif
+    if (all(S <= float3(0.0f, 0.0f, 0.0f))) { discard; }
+    const float  E    = max(gShadowParams.calParams.y, 1.0e-4f);
+    const float3 inv0 = agxInverseNeutral(float3(0.0f, 0.0f, 0.0f), gShadowParams.agxCurve,
+                                          gShadowParams.agxCurveScale, gShadowParams.agxLookParams);
+    const float3 invS = agxInverseNeutral(srgbToLinear(S), gShadowParams.agxCurve,
+                                          gShadowParams.agxCurveScale, gShadowParams.agxLookParams);
+    RETURN(float4(clampSceneTerm(max(invS - inv0, float3(0.0f, 0.0f, 0.0f)) / E), 0.0f));
+}

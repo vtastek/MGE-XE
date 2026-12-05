@@ -235,6 +235,52 @@
 #include "multimap_alpha.frag.fsl"
 #end
 
+// THE ADDITIVE GROUP BUFFER (knob addGroup; alphaout.h.fsl / addgroup.frag.fsl). The four alpha-stage frags
+// again with ADD_GROUP: a second output, the layer's MW display value + coverage, into an 8-bit group target
+// whose per-target blend (on the host's twin PSOs) stacks the additive layers as MW's frame did. The
+// composite comes in one variant per scene sample count (Tex2DMS needs the count as a literal).
+#frag alpha_grp.frag
+#define ADD_GROUP
+#include "alpha.frag.fsl"
+#end
+
+#frag alpha_unlit_grp.frag
+#define ADD_GROUP
+#define ALPHA_UNLIT
+#include "alpha.frag.fsl"
+#end
+
+#frag multimap_alpha_grp.frag
+#define ADD_GROUP
+#include "multimap_alpha.frag.fsl"
+#end
+
+#frag multimap_alpha_vl_grp.frag
+#define ADD_GROUP
+#define MM_VERTEX_LIT
+#include "multimap_alpha.frag.fsl"
+#end
+
+#frag addgroup_sc1.frag
+#define ADD_GROUP_SAMPLES 1
+#include "addgroup.frag.fsl"
+#end
+
+#frag addgroup_sc2.frag
+#define ADD_GROUP_SAMPLES 2
+#include "addgroup.frag.fsl"
+#end
+
+#frag addgroup_sc4.frag
+#define ADD_GROUP_SAMPLES 4
+#include "addgroup.frag.fsl"
+#end
+
+#frag addgroup_sc8.frag
+#define ADD_GROUP_SAMPLES 8
+#include "addgroup.frag.fsl"
+#end
+
 // SK1 sky takeover: alpha-blended sky shapes (SK1 = the gradient dome). Reuses opaque.srt.h /
 // DefaultRootSignature + the opaque GeomVertexWire layout; the host's FIRST blend pipeline
 // (SRCALPHA/INVSRCALPHA, depth off). sky.frag outputs real RGBA for the premultiplied composite.

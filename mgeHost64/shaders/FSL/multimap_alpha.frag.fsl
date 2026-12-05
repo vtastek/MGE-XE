@@ -49,9 +49,10 @@ STRUCT(VSOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
-float4 PS_MAIN( VSOutput In )
+ALPHA_PS_OUT PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
+    ALPHA_GROUP_DECL;   // ADD_GROUP: the group target's value (alphaout.h.fsl); 0 until the tail sets it
     // PROBE CAPTURE, LEAN (multimap.frag's twin, kept in lockstep): captured OPAQUE — no blend, the base
     // stage's alpha test only, no back-face flag. These are the GitD lit WINDOWS: discarded, a probe saw
     // through the pane into the single-sided back of the house behind it (MAGENTA in the probe view, user
@@ -151,6 +152,15 @@ float4 PS_MAIN( VSOutput In )
     // at blend time, as alpha.frag notes.
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.Packed & 0x20u) != 0u);
     c *= gFrameData.dbgScales.w;
+#ifdef ADD_GROUP
+    // The layer as MW put it on its frame — alpha.frag's ADD_GROUP block, lit case (no pinned route here).
+    // outA is formed only at the tail, so its value (baseA * In.Color.a) is written out in full.
+    {
+        const float Eg = max(gShadowParams.calParams.y, 1.0e-4f);
+        ALPHA_GROUP_SET(linearToSrgb(saturate(c * Eg))
+                        * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), baseA * In.Color.a);
+    }
+#endif
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

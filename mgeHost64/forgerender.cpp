@@ -4136,6 +4136,16 @@ namespace {
         Pipeline*      pAlphaPipelineAddBack = nullptr;    // additive, cull BACK (single-sided: the Shield capsule)
         Pipeline*      pAlphaPipelineAddBackMirror = nullptr; // as AddBack, FRONT_FACE_CW
         Pipeline*      pAlphaPipelineDebug = nullptr;      // bring-up: alpha-over, depth OFF, cull NONE (panel toggle)
+        // THE ADDITIVE GROUP BUFFER (knob addGroup; see addGroupTwinAdd): the _grp frags the alpha-stage twins run,
+        // the target they stack MW's additive layers on (R8G8B8A8_UNORM, scene size + sample count, rests in
+        // RENDER_TARGET), and the full-screen composite that adds it to the scene through the inverse curve.
+        Shader*        pAlphaGrpShader = nullptr;          // opaque.vert + alpha_grp.frag
+        Shader*        pAlphaUnlitGrpShader = nullptr;     // opaque.vert + alpha_unlit_grp.frag
+        Shader*        pMMAlphaGrpShader = nullptr;        // multimap.vert + multimap_alpha_grp.frag
+        Shader*        pMMAlphaVLGrpShader = nullptr;      // multimap_alpha_vl.vert + multimap_alpha_vl_grp.frag
+        RenderTarget*  pAddGroupRT = nullptr;
+        Shader*        pAddGroupShader = nullptr;          // shadowatlasview.vert + addgroup_sc{1,2,4,8}.frag
+        Pipeline*      pAddGroupPipeline = nullptr;        // ONE/ONE into the scene, per sample
         // AT1 near-opaque depth PREPASS (opaque.vert + alphadepth.frag, 0 RTs, GEQUAL + WRITE): runs
         // before the alpha colour draws and writes depth ONLY where the pixel is near-opaque
         // (a >= g_alphaDepthRef). Solid cloth self-occludes (fold fix intact); translucent pixels
@@ -5141,6 +5151,7 @@ namespace {
            kGpuPhaseAlphaSkinT,    // skinned blends, translucent group
            kGpuPhaseAlphaHero,     // the distant hero statics' blend (dlDrawHeroBlend)
            kGpuPhaseAlphaMM,       // the alpha-blended multimap draws (Route C)
+           kGpuPhaseAddGroup,      // the additive group composite (knob addGroup), after ColorAlpha
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5159,7 +5170,7 @@ namespace {
         "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
         "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
-        "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM"
+        "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -11889,6 +11900,77 @@ namespace {
         g_opaqueFullOn = false;
     }
 
+    // THE ADDITIVE GROUP BUFFER (knob addGroup, 2026-12-05; alphaout.h.fsl, addgroup.frag.fsl). MW drew its
+    // additive VFX layers onto an 8-bit frame, so they summed in DISPLAY space and clipped there; we summed
+    // linear light and encoded once, which is far fainter (the effects save's orb: core ~105 vs MW 255). Every
+    // colour PSO of the main alpha stage gets a twin that writes a second target, g_live.pAddGroupRT (R8G8B8A8
+    // UNORM, cleared per frame), with the draw's _grp frag. The twin's per-target blend does the work; the frag
+    // always emits (scene, (d, a)):
+    //   additive (dst ONE)  RT0 rgb masked (alpha keeps its coverage union);  RT1 rgb = d * src factor + dst
+    //   alpha-over          RT0 unchanged;                                    RT1 rgb = dst * (1 - a)
+    // UNORM saturates after every draw, exactly like MW's frame; an over draw dims only the light summed behind
+    // it (back-to-front), the identity over(bg + x, s) = over(bg, s) + x(1 - a). addgroup.frag then inverts the
+    // group through the running AgX and adds it to the scene. opaque_full's arrangement: addGroupSwap() puts the
+    // twins in the live pointers, so no draw site changes — but SCOPED to the main alpha stage (the MM group to
+    // the end of the sorted list), because the first-person pass reuses these PSOs over a 1-target bind.
+    struct AddGroupTwin { Pipeline** live; Pipeline* base; Pipeline* grp; };
+    constexpr uint32_t kAddGroupTwinMax = 32u;   // alpha 6 + debug + lean 6 + Route C 6 + Route C per-vertex 6
+    AddGroupTwin g_addGroupTwins[kAddGroupTwinMax] = {};
+    uint32_t     g_addGroupTwinN = 0u;
+    uint32_t     g_addGroupTwinWant = 0u;   // twins asked for (a live PSO existed): all must build to arm
+    bool         g_addGroupSwapped = false;
+    // Right after the base PSO is added from pd (its blend state still set): the same description, 2 targets.
+    void addGroupTwinAdd(Renderer* R, PipelineDesc& pd, Shader* grp, Pipeline** live)
+    {
+        GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+        if (!*live || !g.pBlendState || !g.pColorFormats) { return; }
+        ++g_addGroupTwinWant;
+        if (!grp || g_addGroupTwinN >= kAddGroupTwinMax) { return; }
+        const BlendStateDesc* src = g.pBlendState;
+        const bool additive = (src->mDstFactors[0] == BC_ONE);
+        BlendStateDesc b = *src;
+        b.mIndependentBlend = true;
+        b.mRenderTargetMask = (BlendStateTargets)(BLEND_STATE_TARGET_0 | BLEND_STATE_TARGET_1);
+        if (additive) { b.mColorWriteMasks[0] = COLOR_MASK_ALPHA; }
+        b.mSrcFactors[1]      = additive ? src->mSrcFactors[0] : BC_ZERO;
+        b.mDstFactors[1]      = additive ? BC_ONE : BC_ONE_MINUS_SRC_ALPHA;
+        b.mBlendModes[1]      = BM_ADD;
+        b.mSrcAlphaFactors[1] = BC_ZERO;
+        b.mDstAlphaFactors[1] = BC_ONE;
+        b.mBlendAlphaModes[1] = BM_ADD;
+        b.mColorWriteMasks[1] = (ColorMask)(COLOR_MASK_RED | COLOR_MASK_GREEN | COLOR_MASK_BLUE);
+        TinyImageFormat fmts[2] = { g.pColorFormats[0], TinyImageFormat_R8G8B8A8_UNORM };
+
+        Shader*          s0 = g.pShaderProgram;
+        BlendStateDesc*  b0 = g.pBlendState;
+        TinyImageFormat* f0 = g.pColorFormats;
+        const uint32_t   n0 = g.mRenderTargetCount;
+        g.pShaderProgram = grp;  g.pBlendState = &b;  g.pColorFormats = fmts;  g.mRenderTargetCount = 2;
+        Pipeline* p = nullptr;
+        addPipeline(R, &pd, &p);
+        g.pShaderProgram = s0;   g.pBlendState = b0;  g.pColorFormats = f0;    g.mRenderTargetCount = n0;
+        if (p) { g_addGroupTwins[g_addGroupTwinN++] = { live, *live, p }; }
+        else   { std::printf("[forge] addGroup twin PSO FAILED (the group buffer stays off)\n"); }
+    }
+    void addGroupSwap(bool on)
+    {
+        if (on == g_addGroupSwapped) { return; }
+        for (uint32_t i = 0; i < g_addGroupTwinN; ++i) {
+            *g_addGroupTwins[i].live = on ? g_addGroupTwins[i].grp : g_addGroupTwins[i].base;
+        }
+        g_addGroupSwapped = on;
+    }
+    // Teardown: the base PSOs back live (the existing removes free them), the twins freed here.
+    void addGroupTwinsRelease(Renderer* R)
+    {
+        addGroupSwap(false);
+        for (uint32_t i = 0; i < g_addGroupTwinN; ++i) {
+            if (g_addGroupTwins[i].grp) { removePipeline(R, g_addGroupTwins[i].grp); }
+        }
+        g_addGroupTwinN = 0u;
+        g_addGroupTwinWant = 0u;
+    }
+
     bool createFroxelResources(Renderer* R);   // clustered forward (defined later; called from buildOpaquePath)
     bool createRippleSimResources(Renderer* R);// R2 actor-ripple wave sim (same pattern)
     bool createCausticResources(Renderer* R);  // W23 tiling caustics (same pattern)
@@ -11993,6 +12075,29 @@ namespace {
             addRenderTarget(R, &gDesc, &g_live.pPortalGate);
             if (!g_live.pPortalGate) {
                 std::printf("[forge] addRenderTarget(portalGate) FAILED — stencil portals OFF\n");
+            }
+        }
+
+        // THE ADDITIVE GROUP BUFFER (knob addGroup; see addGroupTwinAdd). R8G8B8A8_UNORM on purpose — every
+        // blend saturates at 1, as MW's 8-bit frame did — and MSAA-matched to pDepth, which it is bound beside
+        // (GEQUAL test, no write). Rests in RENDER_TARGET: the alpha stage's bind clears it, and the composite's
+        // closing barrier puts it back. ~12.6 MB per sample at 2048x1536. Non-fatal: null = the knob stays off.
+        if (g_live.sampleCount == 1u || g_live.sampleCount == 2u || g_live.sampleCount == 4u || g_live.sampleCount == 8u) {
+            RenderTargetDesc gDesc = {};
+            gDesc.mWidth = width;
+            gDesc.mHeight = height;
+            gDesc.mDepth = 1;
+            gDesc.mArraySize = 1;
+            gDesc.mMipLevels = 1;
+            gDesc.mSampleCount = (SampleCount)g_live.sampleCount;
+            gDesc.mFormat = TinyImageFormat_R8G8B8A8_UNORM;
+            gDesc.mStartState = RESOURCE_STATE_RENDER_TARGET;
+            gDesc.mClearValue = {};   // 0: no additive light yet
+            gDesc.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            gDesc.pName = "addGroup";
+            addRenderTarget(R, &gDesc, &g_live.pAddGroupRT);
+            if (!g_live.pAddGroupRT) {
+                std::printf("[forge] addRenderTarget(addGroup) FAILED — additive group buffer OFF\n");
             }
         }
 
@@ -13610,6 +13715,13 @@ namespace {
                 p[np].ppTextures = &g_live.pPortalGate->pTexture;
                 ++np;
             }
+            // The additive group buffer: read by addgroup.frag ONLY, which binds this set (main view only).
+            if (g_live.pAddGroupRT) {
+                p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gAddGroup);
+                p[np].mCount = 1;
+                p[np].ppTextures = &g_live.pAddGroupRT->pTexture;
+                ++np;
+            }
             updateDescriptorSet(R, 0, g_live.pPerFrameSet, np, p);
             bindCausticField(R, g_live.pPerFrameSet, 0);              // W23
             bindGrassCrushField(R, g_live.pPerFrameSet, 0);           // G7
@@ -14668,6 +14780,19 @@ namespace {
                             std::printf("[forge] addPipeline(multimap_alpha variant %u) FAILED — falls back to [0]\n", v);
                         }
                     }
+                    // The additive group buffer's twins (addGroupTwinAdd): Var[0..5], not pMultiMapAlphaPipeline
+                    // (Var[0] aliases it; the draw reads Var and falls back only when a variant failed).
+                    {
+                        ShaderLoadDesc gd = {};
+                        gd.mVert.pFileName = "multimap.vert";
+                        gd.mFrag.pFileName = "multimap_alpha_grp.frag";
+                        addShader(R, &gd, &g_live.pMMAlphaGrpShader);
+                        for (uint32_t v = 0; v < 6; ++v) {
+                            mmag.pBlendState      = (BlendStateDesc*)blends[v / 3];
+                            mmag.pRasterizerState = (RasterizerStateDesc*)rasters[v % 3];
+                            addGroupTwinAdd(R, mmaPd, g_live.pMMAlphaGrpShader, &g_live.pMultiMapAlphaVar[v]);
+                        }
+                    }
                     // ...and lit per vertex (user 2026-12-05). Non-fatal: missing = per pixel.
                     ShaderLoadDesc vlDesc = {};
                     vlDesc.mVert.pFileName = "multimap_alpha_vl.vert";
@@ -14681,6 +14806,13 @@ namespace {
                             mmag.pRasterizerState = (RasterizerStateDesc*)rasters[v % 3];
                             addPipeline(R, &mmaPd, &g_live.pMultiMapAlphaVL[v]);
                             nVL += g_live.pMultiMapAlphaVL[v] ? 1 : 0;
+                            if (v == 0) {
+                                ShaderLoadDesc gd = {};
+                                gd.mVert.pFileName = "multimap_alpha_vl.vert";
+                                gd.mFrag.pFileName = "multimap_alpha_vl_grp.frag";
+                                addShader(R, &gd, &g_live.pMMAlphaVLGrpShader);
+                            }
+                            addGroupTwinAdd(R, mmaPd, g_live.pMMAlphaVLGrpShader, &g_live.pMultiMapAlphaVL[v]);
                         }
                         mmag.pShaderProgram = g_live.pMultiMapAlphaShader;
                         std::printf("[forge] multimap_alpha per-vertex PSOs: %d/6\n", nVL);
@@ -15287,6 +15419,37 @@ namespace {
                 }
             } else {
                 std::printf("[forge] addShader(volfog) FAILED — volumetric fog disabled\n");
+            }
+
+            // THE ADDITIVE GROUP COMPOSITE (knob addGroup; addgroup.frag.fsl): the same fullscreen triangle and
+            // PerFrame set, ADDED (ONE/ONE) into the scene, per sample. Alpha adds 0: coverage is the twins'
+            // business (their RT0 alpha keeps the additive draws' union). Non-fatal: null = the knob stays off.
+            if (g_live.pAddGroupRT) {
+                ShaderLoadDesc agDesc = {};
+                agDesc.mVert.pFileName = "shadowatlasview.vert";
+                agDesc.mFrag.pFileName = (g_live.sampleCount == 8u) ? "addgroup_sc8.frag"
+                                       : (g_live.sampleCount == 4u) ? "addgroup_sc4.frag"
+                                       : (g_live.sampleCount == 2u) ? "addgroup_sc2.frag" : "addgroup_sc1.frag";
+                addShader(R, &agDesc, &g_live.pAddGroupShader);
+                if (g_live.pAddGroupShader) {
+                    BlendStateDesc agBlend = {};
+                    agBlend.mIndependentBlend   = false;
+                    agBlend.mRenderTargetMask   = BLEND_STATE_TARGET_0;
+                    agBlend.mSrcFactors[0]      = BC_ONE;
+                    agBlend.mDstFactors[0]      = BC_ONE;
+                    agBlend.mBlendModes[0]      = BM_ADD;
+                    agBlend.mSrcAlphaFactors[0] = BC_ZERO;
+                    agBlend.mDstAlphaFactors[0] = BC_ONE;
+                    agBlend.mBlendAlphaModes[0] = BM_ADD;
+                    agBlend.mColorWriteMasks[0] = COLOR_MASK_ALL;
+                    sag.pShaderProgram = g_live.pAddGroupShader;
+                    sag.pBlendState = &agBlend;
+                    addPipeline(R, &savPd, &g_live.pAddGroupPipeline);
+                    sag.pBlendState = nullptr;
+                }
+                if (!g_live.pAddGroupPipeline) {
+                    std::printf("[forge] addgroup composite FAILED — additive group buffer OFF\n");
+                }
             }
 
             // --- SKY-AO GROUND TRUTH (dev tool, tasks/forge-skyao-oracle.md) ----------------------
@@ -15990,6 +16153,15 @@ namespace {
             auDesc.mFrag.pFileName = "alpha_unlit.frag";
             addShader(R, &auDesc, &g_live.pAlphaUnlitShader);
             if (!g_live.pAlphaUnlitShader) { std::printf("[forge] addShader(alpha_unlit) failed -> full variant only\n"); }
+            // The additive group buffer's twins (addGroupTwinAdd). Non-fatal: missing = knob addGroup stays off.
+            {
+                ShaderLoadDesc gd = {};
+                gd.mVert.pFileName = "opaque.vert";
+                gd.mFrag.pFileName = "alpha_grp.frag";
+                addShader(R, &gd, &g_live.pAlphaGrpShader);
+                gd.mFrag.pFileName = "alpha_unlit_grp.frag";
+                addShader(R, &gd, &g_live.pAlphaUnlitGrpShader);
+            }
 
             DepthStateDesc alphaDepth = {};
             alphaDepth.mDepthTest = true;
@@ -16039,8 +16211,10 @@ namespace {
             ag.pRasterizerState = &alphaRaster;
             ag.pShaderProgram = g_live.pAlphaShader;
             addPipeline(R, &apd, &g_live.pAlphaPipeline);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipeline);
             ag.pBlendState = &alphaBlendAdd;
             addPipeline(R, &apd, &g_live.pAlphaPipelineAdd);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineAdd);
 
             // Single-sided alpha (CULL_BACK): MW draws any alpha shape WITHOUT NiStencilProperty
             // DRAW_BOTH single-sided (backface-culled). Forcing CULL_NONE on a solid 3D alpha mesh
@@ -16059,10 +16233,12 @@ namespace {
             ag.pBlendState = &alphaBlend;               // alpha-over
             ag.pRasterizerState = &alphaRasterBack;
             addPipeline(R, &apd, &g_live.pAlphaPipelineBack);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineBack);
             RasterizerStateDesc alphaRasterBackMirror = alphaRasterBack;
             alphaRasterBackMirror.mFrontFace = FRONT_FACE_CW;
             ag.pRasterizerState = &alphaRasterBackMirror;
             addPipeline(R, &apd, &g_live.pAlphaPipelineBackMirror);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineBackMirror);
             // Additive single-sided. Additive was pinned CULL_NONE on the theory that winding is
             // irrelevant to a glow, but a closed additive SHELL drawn two-sided adds its inner wall
             // too: the Shield capsule (e\magic_hit_S.nif, MW cull CCW) doubled its haze and showed
@@ -16070,8 +16246,10 @@ namespace {
             ag.pBlendState = &alphaBlendAdd;
             ag.pRasterizerState = &alphaRasterBack;
             addPipeline(R, &apd, &g_live.pAlphaPipelineAddBack);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineAddBack);
             ag.pRasterizerState = &alphaRasterBackMirror;
             addPipeline(R, &apd, &g_live.pAlphaPipelineAddBackMirror);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineAddBackMirror);
             ag.pBlendState = &alphaBlend;
             ag.pRasterizerState = &alphaRaster;         // restore CULL_NONE
 
@@ -16090,6 +16268,7 @@ namespace {
                     ag.pBlendState = (BlendStateDesc*)lb[v];
                     ag.pRasterizerState = (RasterizerStateDesc*)lr[v];
                     addPipeline(R, &apd, &g_live.pAlphaLean[v]);
+                    addGroupTwinAdd(R, apd, g_live.pAlphaUnlitGrpShader, &g_live.pAlphaLean[v]);
                 }
                 ag.pShaderProgram = g_live.pAlphaShader;
                 ag.pBlendState = &alphaBlend;
@@ -16154,6 +16333,7 @@ namespace {
             ag.pDepthState = &alphaDepthOff;
             ag.pBlendState = &alphaBlend;
             addPipeline(R, &apd, &g_live.pAlphaPipelineDebug);
+            addGroupTwinAdd(R, apd, g_live.pAlphaGrpShader, &g_live.pAlphaPipelineDebug);
             ag.pDepthState = &alphaDepth;   // restore for clarity (apd is local; no later use)
             if (!g_live.pAlphaPipelineDebug) {
                 std::printf("[forge] addPipeline(alpha debug) FAILED\n");
@@ -22361,6 +22541,9 @@ namespace {
     uint32_t g_lastMMAlphaAdd = 0;     // ...of which additive
     bool     g_alphaLean = true;         // knob alphaLean: unlit sorted-alpha draws take alpha_unlit.frag
     bool     g_mmAlphaVertexLit = true;  // knob mmAlphaVertexLit: Route C lit per vertex (MW's FFE way)
+    bool     g_addGroup = true;          // knob addGroup: MW's additive VFX stacked in display space (addGroupTwinAdd; default on, user 12-05)
+    bool     g_lastAddGroupOn = false;   // heartbeat: the group buffer armed last frame
+    uint32_t g_lastAddGroupAdditive = 0; // heartbeat: ...and the additive draws it stacked
     uint32_t g_lastAlphaLeanDrawn = 0;   // heartbeat: of the sorted list, drawn by the lean twin
     // Pipeline statistics of the alpha groups last frame: [0]=MM [1]=list [2]=hero.
     uint64_t g_alphaStatPS[3] = {}, g_alphaStatPrim[3] = {};
@@ -28924,6 +29107,7 @@ namespace {
             { "alphaLean", &g_alphaLean },             // unlit sorted-alpha draws -> alpha_unlit.frag (0 = full variant)
             { "skinGlow", &g_skinGlow },               // skinned parts' glow maps -> opaque_skinglow.frag (0 = no glow)
             { "mmAlphaVertexLit", &g_mmAlphaVertexLit },   // Route C lit per vertex (0 = per pixel)
+            { "addGroup", &g_addGroup },               // additive VFX stacked in display space (0 = linear sum)
             { "pbrEnable", &g_pbrEnable },
             { "drawDLStatics", &g_drawDLStatics },
             { "staticsLayerPasses", &g_staticsLayerPasses },
@@ -31371,6 +31555,7 @@ namespace {
           t.checkbox("ALPHA: skinned blends (ghosts / hair cards composite)", &g_skinnedAlpha);
           t.checkbox("ALPHA: two-sided lighting (light far face so shadow shows)", &g_alphaTwoSidedLight);
           t.sliderF("ALPHA: light transmission strength", &g_alphaTransmitStrength, 0.0f, 1.0f, 0.02f);
+          t.checkbox("ALPHA: additive group buffer (MW's VFX layers stacked in display space)", &g_addGroup);
           t.flush(); }
 
         // -- Tab: PBR materials (tasks/forge-pbr-materials.md, Track C) --
@@ -41918,6 +42103,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseAlphaSkinN, "alpha skin near" }, { kGpuPhaseAlphaList, "alpha list" },
             { kGpuPhaseAlphaSkinT, "alpha skin trans" },
             { kGpuPhaseAlphaHero, "alpha hero" }, { kGpuPhaseAlphaMM, "alpha multimap" },
+            { kGpuPhaseAddGroup, "add group" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -46655,13 +46841,16 @@ void destroyHostWindow(Renderer* R);
                          g_lastGpuPhaseMs[kGpuPhaseReflect] - g_lastGpuPhaseMs[kGpuPhaseReflGeo]);
             // The alpha phase split (12-05, the orb): which group the alpha ms belongs to. rest = what
             // no nested bracket covers (should read ~0).
-            LOG::logline(">> [forge-hb] alpha split: skinN=%.2f list=%.2f skinT=%.2f hero=%.2f mm=%.2f(n=%u add=%u) rest=%.2f",
+            // grp = the additive group composite (outside ColorAlpha, so not in rest); on = the knob armed this
+            // frame, add = the additive draws it stacked (0 = the composite was skipped).
+            LOG::logline(">> [forge-hb] alpha split: skinN=%.2f list=%.2f skinT=%.2f hero=%.2f mm=%.2f(n=%u add=%u) rest=%.2f grp=%.2f(on=%d add=%u)",
                          g_lastGpuPhaseMs[kGpuPhaseAlphaSkinN], g_lastGpuPhaseMs[kGpuPhaseAlphaList],
                          g_lastGpuPhaseMs[kGpuPhaseAlphaSkinT],
                          g_lastGpuPhaseMs[kGpuPhaseAlphaHero], g_lastGpuPhaseMs[kGpuPhaseAlphaMM], g_lastMMAlphaDrawn, g_lastMMAlphaAdd,
                          g_lastGpuPhaseMs[kGpuPhaseColorAlpha] - g_lastGpuPhaseMs[kGpuPhaseAlphaSkinN]
                              - g_lastGpuPhaseMs[kGpuPhaseAlphaList] - g_lastGpuPhaseMs[kGpuPhaseAlphaSkinT]
-                             - g_lastGpuPhaseMs[kGpuPhaseAlphaHero] - g_lastGpuPhaseMs[kGpuPhaseAlphaMM]);
+                             - g_lastGpuPhaseMs[kGpuPhaseAlphaHero] - g_lastGpuPhaseMs[kGpuPhaseAlphaMM],
+                         g_lastGpuPhaseMs[kGpuPhaseAddGroup], g_lastAddGroupOn ? 1 : 0, g_lastAddGroupAdditive);
             {
                 // Pixels shaded per group, in screens (PS invocations / w*h; MSAA shades per pixel
                 // unless sample-rate), and the primitives that survived clipping.
@@ -55467,6 +55656,27 @@ void destroyHostWindow(Renderer* R);
         // overlay instance slot [11] (alpha.frag reads asfloat(In.OverlayIndex)).
         uint32_t alphaDrawn = 0;
         g_lastAlphaLeanDrawn = 0;
+        // THE ADDITIVE GROUP BUFFER (knob addGroup; addGroupTwinAdd). Arms only with every twin built, the target
+        // and the composite present, and AgX running: the composite inverts THAT curve (under the legacy cubic
+        // there is no inverse to hand it, so the knob is forced off, logged once per cause).
+        bool addGroupOn = false;
+        uint32_t addGroupAdditive = 0;
+        // F12 views also disarm it, silently: their frags return before the group value is set, so an
+        // additive draw (scene rgb masked) would vanish from the view.
+        if (g_addGroup && g_debugMode == 0u) {
+            const bool twinsOk = g_addGroupTwinN > 0u && g_addGroupTwinN == g_addGroupTwinWant;
+            addGroupOn = agxActive() && twinsOk && g_live.pAddGroupRT && g_live.pAddGroupPipeline;
+            static int s_addGroupWhy = -1;
+            const int why = addGroupOn ? 0 : !agxActive() ? 1 : !twinsOk ? 2 : 3;
+            if (why != s_addGroupWhy) {
+                s_addGroupWhy = why;
+                LOG::logline(">> [forge] addGroup: %s (twins %u/%u, target %s, composite %s)",
+                             why == 0 ? "ON" : why == 1 ? "OFF: the display curve is not AgX"
+                                     : why == 2 ? "OFF: a twin PSO failed" : "OFF: target or composite missing",
+                             g_addGroupTwinN, g_addGroupTwinWant, g_live.pAddGroupRT ? "ok" : "missing",
+                             g_live.pAddGroupPipeline ? "ok" : "missing");
+            }
+        }
         gpuPhaseBegin(kGpuPhaseColorAlpha);
 
         // --- Blended SKINNED parts (ghosts, mane/hair cards) --------------------------------
@@ -55571,6 +55781,20 @@ void destroyHostWindow(Renderer* R);
         // winding-irrelevant). Depth GEQUAL test / no-write: occluded by walls, never occludes. Drawn
         // wall-flush and early (before the near sorted-alpha) so foreground alpha blends over it.
         uint32_t mmAlphaDrawn = 0, mmAlphaAdd = 0;
+        // The group buffer's span opens HERE: the skinned near-opaque group and the hero blend above drew over a
+        // 1-target bind with their own PSOs (no twins), and nothing drawn before this point can carry additive
+        // light into the group. Cleared by this bind; the twins go live until the sorted list ends.
+        if (addGroupOn) {
+            BindRenderTargetsDesc gbind = {};
+            gbind.mRenderTargetCount = 2;
+            gbind.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
+            gbind.mRenderTargets[1] = { g_live.pAddGroupRT, LOAD_ACTION_CLEAR };
+            gbind.mDepthStencil = { g_live.pDepth, LOAD_ACTION_LOAD };   // GEQUAL test, never write
+            cmdBindRenderTargets(g_live.pCmd, &gbind);
+            cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+            cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+            addGroupSwap(true);
+        }
         gpuPhaseBegin(kGpuPhaseAlphaMM);
         alphaStatBegin(0);
         if (multiMapBlob && multiMapCount && multiMapBytes && g_live.pMultiMapAlphaPipeline) {
@@ -55657,6 +55881,7 @@ void destroyHostWindow(Renderer* R);
         gpuPhaseEnd(kGpuPhaseAlphaMM);
         g_lastMMAlphaDrawn = mmAlphaDrawn;
         g_lastMMAlphaAdd = mmAlphaAdd;
+        addGroupAdditive += mmAlphaAdd;
 
         gpuPhaseBegin(kGpuPhaseAlphaList);
         alphaStatBegin(1);
@@ -55880,6 +56105,7 @@ void destroyHostWindow(Renderer* R);
                 if (g_alphaDebugNoDepth && g_live.pAlphaPipelineDebug) {
                     want = g_live.pAlphaPipelineDebug;   // bring-up: depth off, alpha-over
                 }
+                if (additive) { ++addGroupAdditive; }
 
                 // Depth pick (the fold fix). A draw contributes depth ONLY if it can legitimately
                 // occlude: never additive (a glow is light, not a surface), never captured (smoke /
@@ -56024,6 +56250,10 @@ void destroyHostWindow(Renderer* R);
             BindRenderTargetsDesc abind = {};
             abind.mRenderTargetCount = 1;
             abind.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
+            if (addGroupOn) {   // the twins are live: the group target rides along (cleared at the MM bind)
+                abind.mRenderTargetCount = 2;
+                abind.mRenderTargets[1] = { g_live.pAddGroupRT, LOAD_ACTION_LOAD };
+            }
             abind.mDepthStencil = { g_live.pDepth, LOAD_ACTION_LOAD };
             cmdBindRenderTargets(g_live.pCmd, &abind);
             cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
@@ -56051,6 +56281,7 @@ void destroyHostWindow(Renderer* R);
         }
         alphaStatEnd(1);
         gpuPhaseEnd(kGpuPhaseAlphaList);
+        addGroupSwap(false);   // the group span ends: skinT and the first-person pass bind 1 target
 
         // The TRANSLUCENT half of the skinned blends (see drawSkinAlphaGroup). Genuine ghosts and
         // fading parts keep the original late slot: they wrote no depth, so ordering is the only
@@ -56060,6 +56291,38 @@ void destroyHostWindow(Renderer* R);
         drawSkinAlphaGroup(false, "SKINNED ALPHA translucent (ghosts / fades)");
         gpuPhaseEnd(kGpuPhaseAlphaSkinT);
         gpuPhaseEnd(kGpuPhaseColorAlpha);
+
+        // ===================== THE ADDITIVE GROUP COMPOSITE (knob addGroup) =====================
+        // After the whole alpha stage and before volfog, so fog, bloom, DOF and motion blur see the glow; the
+        // first-person pass draws after it (hands cover it, as in MW). Only on frames that stacked an additive
+        // layer — an empty group adds exactly nothing, so skipping it is the same picture.
+        g_lastAddGroupOn = addGroupOn;
+        g_lastAddGroupAdditive = addGroupOn ? addGroupAdditive : 0u;
+        gpuPhaseBegin(kGpuPhaseAddGroup);
+        if (addGroupOn && addGroupAdditive) {
+            cmdBeginDebugMarker(g_live.pCmd, 1.0f, 0.8f, 0.3f, "ADDITIVE GROUP COMPOSITE");
+            cmdBindRenderTargets(g_live.pCmd, nullptr);
+            RenderTargetBarrier gb = {};
+            gb.pRenderTarget = g_live.pAddGroupRT;
+            gb.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
+            gb.mNewState     = RESOURCE_STATE_SHADER_RESOURCE;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &gb);
+            BindRenderTargetsDesc cbind = {};
+            cbind.mRenderTargetCount = 1;
+            cbind.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
+            cmdBindRenderTargets(g_live.pCmd, &cbind);
+            cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+            cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+            cmdBindPipeline(g_live.pCmd, g_live.pAddGroupPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+            cmdDraw(g_live.pCmd, 3, 0);
+            cmdBindRenderTargets(g_live.pCmd, nullptr);
+            gb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;   // back for next frame's clear
+            gb.mNewState     = RESOURCE_STATE_RENDER_TARGET;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &gb);
+            cmdEndDebugMarker(g_live.pCmd);
+        }
+        gpuPhaseEnd(kGpuPhaseAddGroup);
 
         // ===================== VOLUMETRIC height fog / sun shafts =====================
         passVolumetricFogAndBackstop(colorTarget, gpuPhaseBegin, gpuPhaseEnd);
@@ -82776,6 +83039,13 @@ namespace ForgeRender {
         }
         if (g_live.pDefaultWhite)   { removeResource(g_live.pDefaultWhite); }
         opaqueTwinsRelease(R);   // lean PSOs back live (freed below), full twins freed
+        addGroupTwinsRelease(R); // base alpha PSOs back live (freed below), group twins freed
+        if (g_live.pAddGroupPipeline)     { removePipeline(R, g_live.pAddGroupPipeline); g_live.pAddGroupPipeline = nullptr; }
+        if (g_live.pAddGroupShader)       { removeShader(R, g_live.pAddGroupShader); g_live.pAddGroupShader = nullptr; }
+        if (g_live.pAlphaGrpShader)       { removeShader(R, g_live.pAlphaGrpShader); g_live.pAlphaGrpShader = nullptr; }
+        if (g_live.pAlphaUnlitGrpShader)  { removeShader(R, g_live.pAlphaUnlitGrpShader); g_live.pAlphaUnlitGrpShader = nullptr; }
+        if (g_live.pMMAlphaGrpShader)     { removeShader(R, g_live.pMMAlphaGrpShader); g_live.pMMAlphaGrpShader = nullptr; }
+        if (g_live.pMMAlphaVLGrpShader)   { removeShader(R, g_live.pMMAlphaVLGrpShader); g_live.pMMAlphaVLGrpShader = nullptr; }
         if (g_live.pOpaqueShaderFull)  { removeShader(R, g_live.pOpaqueShaderFull);  g_live.pOpaqueShaderFull = nullptr; }
         if (g_live.pSkinnedShaderFull) { removeShader(R, g_live.pSkinnedShaderFull); g_live.pSkinnedShaderFull = nullptr; }
         if (g_live.pOpaquePipeline) { removePipeline(R, g_live.pOpaquePipeline); }
@@ -83595,6 +83865,7 @@ namespace ForgeRender {
         if (g_live.pSceneColor)      { removeRenderTarget(R, g_live.pSceneColor); }
         if (g_live.pDepth)          { removeRenderTarget(R, g_live.pDepth); }
         if (g_live.pSceneNormal)    { removeRenderTarget(R, g_live.pSceneNormal); }
+        if (g_live.pAddGroupRT)     { removeRenderTarget(R, g_live.pAddGroupRT); g_live.pAddGroupRT = nullptr; }
         if (g_live.pSceneNormal1x)  { removeResource(g_live.pSceneNormal1x); }
         // The overlay window first: its swapchain references the present queue and its command
         // pool the device, so it goes before anything below tears those down.
