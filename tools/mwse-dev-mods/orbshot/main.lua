@@ -161,6 +161,33 @@ local function dump()
     local df = io.open(kDir .. "DUMP", "r")
     local match = df and df:read("*l")
     if df then df:close() end
+    -- DUMP word "anim": every ref in the cell (any distance) whose scene graph carries a controller, with the object type
+    -- and the controller classes — the parts that move without being an activator/actor (spikes save's reactor).
+    if match and match:lower() == "anim" then
+        local function ctrlNames(n, acc)
+            if not n then return end
+            local c = try(function() return n.controller end)
+            while c do
+                local nm = try(function() return c.runTimeTypeInformation.name end) or "?"
+                acc[nm] = (acc[nm] or 0) + 1
+                c = try(function() return c.nextController end)
+            end
+            local kids = try(function() return n.children end)
+            if kids then for _, k in ipairs(kids) do ctrlNames(k, acc) end end
+        end
+        for ref in tes3.player.cell:iterateReferences() do
+            local acc = {}
+            ctrlNames(ref.sceneNode, acc)
+            if next(acc) then
+                local s = ""
+                for k, v in pairs(acc) do s = s .. k .. "x" .. v .. " " end
+                mwse.log("[orbshot] ANIM ref=%s type=%s mesh=%s dist=%.0f ctrls=%s", ref.id,
+                         tostring(ref.object.objectType), tostring(try(function() return ref.object.mesh end)),
+                         ref.position:distance(eye), s)
+            end
+        end
+        match = nil
+    end
     if match and #match > 0 then
         match = match:lower()
         for ref in tes3.player.cell:iterateReferences() do

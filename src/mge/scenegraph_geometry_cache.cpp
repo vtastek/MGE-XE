@@ -3041,23 +3041,36 @@ namespace MGE::GeometryCache {
         // fixture with only a flame-texture controller reads as static (→ cached tile). Walks up
         // to the node owning the TES3 reference (object root); parents above it are shared
         // cell/world scene nodes. Called ONCE per entry at capture, like referenceLiveKind.
+        //
+        // A SEQUENCE-DRIVEN part counts too (spikes save, 2026-12-06): an activator whose .kf groups play through a
+        // NiKeyframeManager on its object root holds its keyframe controllers INACTIVE (flags 0x4: clamp, Active clear)
+        // until the manager plays the group, which is after capture. The reactor's rods read as still, and their slide
+        // changed the probe-GI wall map's list hash every few frames: ~300 rebuilds a run, each ~39 ms of 'reflect'
+        // (the 53-85 ms spikes). So an inactive transform controller counts when the root carries an active manager.
         bool hasTransformAnim(const NI::ObjectNET* obj) {
+            bool idleTransform = false;   // a transform controller seen, not active (yet)
+            bool rootPlayer = false;      // an active NiKeyframeManager on the object root
             for (const NI::ObjectNET* node = obj; node; ) {
-                for (const NI::TimeController* c = node->controllers; c; c = c->nextController) {
-                    if ((c->flags & NI::TimeControllerFlags::Active) == 0) continue;
-                    if (c->isInstanceOfType(NI::RTTIStaticPtr::NiKeyframeController)
-                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiPathController)
-                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiLookAtController)
-                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiRollController)) {
-                        return true;
-                    }
-                }
-                // Stop once the node owning the TES3 reference (object root) is checked — parents
-                // above it are shared cell/world nodes not specific to this reference.
                 bool atRoot = false;
                 for (const NI::ExtraData* ed = node->extraData; ed; ed = ed->next) {
                     if (ed->isOfType(NI::RTTIStaticPtr::TES3ObjectExtraData)) { atRoot = true; break; }
                 }
+                for (const NI::TimeController* c = node->controllers; c; c = c->nextController) {
+                    const bool active = (c->flags & NI::TimeControllerFlags::Active) != 0;
+                    if (c->isInstanceOfType(NI::RTTIStaticPtr::NiKeyframeController)
+                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiPathController)
+                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiLookAtController)
+                     || c->isInstanceOfType(NI::RTTIStaticPtr::NiRollController)) {
+                        if (active) { return true; }
+                        idleTransform = true;
+                    }
+                    else if (atRoot && active && c->isInstanceOfType(NI::RTTIStaticPtr::NiKeyframeManager)) {
+                        rootPlayer = true;
+                    }
+                }
+                if (rootPlayer && idleTransform) { return true; }   // the root's sequence player will switch them on
+                // Stop once the node owning the TES3 reference (object root) is checked — parents
+                // above it are shared cell/world nodes not specific to this reference.
                 if (atRoot) break;
                 if (!node->isInstanceOfType(NI::RTTIStaticPtr::NiAVObject)) break;
                 node = static_cast<const NI::AVObject*>(node)->parentNode;
