@@ -25242,7 +25242,9 @@ namespace {
     // (overlitnormals). The norm is the E of an ordinary candle-lit room (the user's captures 4.6 / 7.2 / 11.2 / 16.8,
     // geometric mean ~9); a dark place may open at most expIntStops past it. 0 stops or norm 0 = off (the 1000 rail).
     float  g_expIntNorm  = 9.0f;     // knob expIntNorm: the E of a normally lit interior
-    float  g_expIntStops = 2.0f;     // knob expIntStops: how far past it a dark interior view may open
+    // 2.0 -> 2.5 (user 2026-12-06, ibonarsisguildofmagestoodark: "entering this dark place exposure goes up a bit more",
+    // elsewhere the same): only a view that hits the ceiling moves; E 36 -> 50.9.
+    float  g_expIntStops = 2.5f;     // knob expIntStops: how far past it a dark interior view may open
     // THE OPEN-SKY CEILING (user, 2026-10-15): a dark place in daylight may adapt at most this many
     // stops above what OPEN SKY needs right now — E_open, the exposure that puts an upward 18% card in
     // open air at mid-grey: 1 / (sun x sin(elevation) + ambient), the physical sky's own light in
