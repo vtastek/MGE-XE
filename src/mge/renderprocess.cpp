@@ -1224,6 +1224,17 @@ namespace {
                                  ? (texSlot & ~IPC::kFlipLayerMask) : texSlot;
         return ((std::uint64_t)book << 32) | (std::uint64_t)vertCount;
     }
+    // The one exception to "slot 0 never matches": a FLIP-BOOK FRAME MW HAS NOT BOUND BEFORE. MW creates
+    // a frame's GPU texture the first time it draws it, AFTER the worker's refreshAnimatedTexture visit
+    // could have named it, so that frame's first DIP reaches captureAlphaDraw unnamed (slot 0), skipped
+    // the dedup and drew as a WHITE copy over the cached book (the mages-guild orb's 300-frame sray fan,
+    // 12-07: a white "flower" flickering through the book's whole first cycle after entering the cell).
+    // Every cached flip-animated blend therefore also records this key; an unnamed DIP whose
+    // (triangle, vertex) counts match one is that unregistered frame and is dropped. The high half is a
+    // sentinel no bindless slot reaches (slots fit 16 bits), the triangle count narrows the alias.
+    inline std::uint64_t alphaDedupUnnamedFlipKey(std::uint32_t triCount, std::uint32_t vertCount) {
+        return ((std::uint64_t)(0xFFFF0000u | (triCount & 0xFFFFu)) << 32) | (std::uint64_t)vertCount;
+    }
     // DOUBLE-BUFFERED (2026-07-21): the WORKER clears+builds g_alphaDedup in buildGeometryDrawLists
     // while MAIN's captureAlphaDraw reads it — the same worker-build/main-read race as the capture
     // scratch. Reading it directly made the glow-window blended-MM draw flicker white/orange (main
@@ -5483,6 +5494,9 @@ namespace {
                     if (texSlot != 0u) {
                         g_alphaDedup.insert(alphaDedupKey(texSlot, e.vertexCount));
                     }
+                }
+                if (e.texAnimated) {
+                    g_alphaDedup.insert(alphaDedupUnnamedFlipKey(e.triangleCount, e.vertexCount));
                 }
                 return;
             }
@@ -11301,6 +11315,17 @@ namespace RenderProcess {
                 ++g_capDedupDrops;
                 return;
             }
+        } else if (g_alphaDedupActive.count(alphaDedupUnnamedFlipKey(rs->primCount, rs->vertCount)) != 0) {
+            // A cached flip book's frame MW is binding for the first time (see alphaDedupUnnamedFlipKey):
+            // the host already draws that frame from the book's array, so this white copy is a duplicate.
+            static std::uint32_t s_flipLogged = 0;
+            if (s_flipLogged < 8) {
+                ++s_flipLogged;
+                LOG::logline("!! [alpha-dedup] dropped unnamed DIP vc=%u tri=%u (unregistered frame of a cached flip book)",
+                             rs->vertCount, rs->primCount);
+            }
+            ++g_capDedupDrops;
+            return;
         }
 
         // Caps: keep the shared captured buffers within their single-chunk budget. Drop WHOLE

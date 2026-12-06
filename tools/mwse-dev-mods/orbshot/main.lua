@@ -25,7 +25,7 @@ local function shot(name)
     local ui = io.open(kDir .. "UI", "r")
     if ui then ui:close() end
     local ok, err = pcall(mge.saveScreenshot, { path = path, captureWithUI = ui ~= nil })
-    mwse.log("[orbshot] shot %s ok=%s %s", path, tostring(ok), tostring(err or ""))
+    mwse.log("[orbshot] shot %s ok=%s %s t=%.3f", path, tostring(ok), tostring(err or ""), os.clock())
 end
 
 local function seam()
@@ -208,8 +208,75 @@ local function dump()
     mwse.log("[orbshot] DUMP done")
 end
 
+-- DOOR: a `DOOR` file beside this one walks through the nearest door 8 s after load (tes3.positionCell to its
+-- destination, the same cell change a door makes), then shoots in the NEW cell: a burst of forge-only shots
+-- (hdrdump\orbshot_burst_N.png, catches a per-frame flicker) and the usual pairs. For bugs that a direct save
+-- load does not show (orb flicker save, 2026-12-07: only after entering through the door).
+local function burst(i, n)
+    if i > n then return end
+    shot("burst_" .. i)
+    timer.start({ type = timer.real, duration = 0.15, callback = function() burst(i + 1, n) end })
+end
+
+local doorArmed = false
+event.register(tes3.event.cellChanged, function(e)
+    if not doorArmed then return end
+    doorArmed = false
+    mwse.log("[orbshot] DOOR arrived in %s", tostring(e.cell and e.cell.id))
+    -- MWBURST: the burst is of MW's OWN frames (seam off from 4 s to the end of the burst), to see what MW shows
+    -- at a moment a Forge burst caught. The animation phase is fixed by the load, so the two runs line up.
+    local mb = io.open(kDir .. "MWBURST", "r")
+    if mb then
+        mb:close()
+        timer.start({ type = timer.real, duration = 4, callback = seam })
+        timer.start({ type = timer.real, duration = 8, callback = function() burst(1, 12) end })
+        timer.start({ type = timer.real, duration = 14, callback = seam })
+    else
+        timer.start({ type = timer.real, duration = 8, callback = function() burst(1, 12) end })
+    end
+    timer.start({ type = timer.real, duration = kWarm, callback = function() run(1) end })
+end)
+
+local function walkDoor()
+    local eye = tes3.getPlayerEyePosition()
+    local best, bestD
+    for ref in tes3.player.cell:iterateReferences(tes3.objectType.door) do
+        local dest = try(function() return ref.destination end)
+        if dest then
+            local d = ref.position:distance(eye)
+            if not bestD or d < bestD then best, bestD = ref, d end
+        end
+    end
+    if not best then mwse.log("[orbshot] DOOR: no door with a destination in this cell") return end
+    local dest = best.destination
+    mwse.log("[orbshot] DOOR %s dist=%.0f -> %s", best.id, bestD, tostring(dest.cell and dest.cell.id))
+    doorArmed = true
+    tes3.positionCell({ cell = dest.cell, position = dest.marker.position, orientation = dest.marker.orientation })
+end
+
 event.register(tes3.event.loaded, function()
+    local dr = io.open(kDir .. "DOOR", "r")
+    if dr then
+        dr:close()
+        mwse.log("[orbshot] ARMED (DOOR): walking through the nearest door in 8 s")
+        timer.start({ type = timer.real, duration = 8, callback = function()
+            local ok, err = pcall(walkDoor)
+            if not ok then mwse.log("[orbshot] DOOR failed: %s", tostring(err)) end
+        end })
+        return
+    end
     mwse.log("[orbshot] ARMED: %d pairs in %d s", kPairs, kWarm)
+    -- MWBURST: the burst is of MW's OWN frames (seam off from 4 s to the end of the burst), to see what MW shows
+    -- at a moment a Forge burst caught. The animation phase is fixed by the load, so the two runs line up.
+    local mb = io.open(kDir .. "MWBURST", "r")
+    if mb then
+        mb:close()
+        timer.start({ type = timer.real, duration = 4, callback = seam })
+        timer.start({ type = timer.real, duration = 8, callback = function() burst(1, 12) end })
+        timer.start({ type = timer.real, duration = 14, callback = seam })
+    else
+        timer.start({ type = timer.real, duration = 8, callback = function() burst(1, 12) end })
+    end
     local df = io.open(kDir .. "DUMP", "r")
     if df then
         df:close()
