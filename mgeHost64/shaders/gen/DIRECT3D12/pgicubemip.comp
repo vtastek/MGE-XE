@@ -1388,7 +1388,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1195
+
+
+
+    float4 fogMapRow[8];
+#line 1199
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"

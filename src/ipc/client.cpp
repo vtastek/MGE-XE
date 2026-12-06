@@ -736,6 +736,8 @@ namespace IPC {
 		params.nearCellReach = m_nearCellReach;
 		params.nearRefsVersion = m_nearRefsVersion;
 		params.nearFwd[0] = m_nearFwd[0]; params.nearFwd[1] = m_nearFwd[1]; params.nearFwd[2] = m_nearFwd[2];
+		params.fogMapCount = m_fogMapCount;
+		for (std::uint32_t i = 0; i < kFogMapMax; ++i) { params.fogMaps[i] = m_fogMaps[i]; }
 		params.uiList = m_uiList; params.uiVertBytes = m_uiVertBytes; params.uiIdxBytes = m_uiIdxBytes;
 		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0;
 		params.pgiEmitList = m_pgiEmitList; params.pgiEmitCount = m_pgiEmitCount; params.pgiEmitBytes = m_pgiEmitBytes;

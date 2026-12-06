@@ -4,6 +4,7 @@
 #include "mge/dlmath.h"
 #include "ipc/hostframetimings.h"   // IPC::HostFrameTimings (RenderFrameParameters OUT block)
 #include "ipc/weatherwire.h"       // IPC::WeatherWire (RenderFrameParameters IN block)
+#include "ipc/fogmapwire.h"        // IPC::FogMapWire (RenderFrameParameters IN block)
 
 #include <cstddef>
 #include <cstdint>
@@ -680,6 +681,11 @@ namespace IPC {
         // reach, not at the fire camera's: in park mode the two differ by a frame of motion, which
         // sliced the near side off small rocks and wall corners at speed.
         IN float nearFwd[3];
+        // NIF FOG_MAP texture effects visible this frame (ipc/fogmapwire.h): the world projection of each,
+        // indexed by the overlay alpha draws' stageCount. Appended at the end of the IN block (same rule as
+        // above; rebuild and deploy both binaries together).
+        IN std::uint32_t fogMapCount;
+        IN FogMapWire fogMaps[kFogMapMax];
 
         OUT std::uint32_t bytesWritten;
         OUT double renderMs;             // host-side render+readback time

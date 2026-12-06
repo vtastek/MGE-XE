@@ -1388,7 +1388,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1195
+
+
+
+    float4 fogMapRow[8];
+#line 1199
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -7032,6 +7036,101 @@ float3 pgiPointLightRaw(float3 Prel, float3 N)
     return E;
 }
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/agx.h.fsl"
+#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/agx.h.fsl"
+float3 agxInset(float3 v)
+{
+    return float3(
+        dot(v, float3(0.842479062253094f, 0.0784335999999992f, 0.0792237451477643f)),
+        dot(v, float3(0.0423282422610123f, 0.878468636469772f, 0.0791661274605434f)),
+        dot(v, float3(0.0423756549057051f, 0.0784336f, 0.879142973793104f)));
+}
+
+
+float3 agxOutsetMat(float3 v)
+{
+    return float3(
+        dot(v, float3( 1.19687900512017f, -0.0980208811401368f, -0.0990297440797205f)),
+        dot(v, float3(-0.0528968517574562f, 1.15190312990417f, -0.0989611768448433f)),
+        dot(v, float3(-0.0529716355144438f, -0.0980434501171241f, 1.15107367264116f)));
+}
+#line 151 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/agx.h.fsl"
+float3 agxContrast(float3 x, float4 curve, float4 curveScale)
+{
+    float3 px = float3(curveScale.z, curveScale.z, curveScale.z);
+
+
+    float3 hi = step(px, x);
+    float3 S = lerp(float3(-curveScale.x, -curveScale.x, -curveScale.x),
+                     float3( curveScale.y, curveScale.y, curveScale.y), hi);
+    float3 p = lerp(float3(curve.y, curve.y, curve.y),
+                     float3(curve.z, curve.z, curve.z), hi);
+    float3 t = max(curve.x * (x - px) / S, float3(0.0f, 0.0f, 0.0f));
+    return (t / pow(1.0f + pow(t, p), 1.0f / p)) * S + float3(curveScale.w, curveScale.w, curveScale.w);
+}
+#line 211 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/agx.h.fsl"
+float3 agxInverseNeutral(float3 d, float4 curve, float4 curveScale, float4 look)
+{
+    float3 v = pow(max(d, float3(0.0f, 0.0f, 0.0f)), float3(1.0f / 2.2f, 1.0f / 2.2f, 1.0f / 2.2f));
+
+
+
+    float invPow = 1.0f / max(look.y, 1.0e-4f);
+    v = (pow(max(v, float3(0.0f, 0.0f, 0.0f)), float3(invPow, invPow, invPow)) - look.w)
+      / max(look.x, 1.0e-4f);
+
+
+
+
+    float3 py = float3(curveScale.w, curveScale.w, curveScale.w);
+    float3 hi = step(py, v);
+    float3 S = lerp(float3(-curveScale.x, -curveScale.x, -curveScale.x),
+                     float3( curveScale.y, curveScale.y, curveScale.y), hi);
+    float3 p = lerp(float3(curve.y, curve.y, curve.y),
+                     float3(curve.z, curve.z, curve.z), hi);
+    float3 y = clamp((v - py) / S, float3(0.0f, 0.0f, 0.0f),
+                      float3(1.0f - 1.0e-5f, 1.0f - 1.0e-5f, 1.0f - 1.0e-5f));
+    float3 t = y / pow(max(1.0f - pow(y, p), float3(1.0e-12f, 1.0e-12f, 1.0e-12f)),
+                        float3(1.0f, 1.0f, 1.0f) / p);
+    float3 x = clamp(t * S / max(curve.x, 1.0e-4f) + float3(curveScale.z, curveScale.z, curveScale.z),
+                      float3(0.0f, 0.0f, 0.0f), float3(1.0f, 1.0f, 1.0f));
+
+    return exp2(x * ( (4.026069f)  -  (-12.47393f) ) +  (-12.47393f) );
+}
+
+
+
+
+
+
+
+float3 agx(float3 v, float4 curve, float4 curveScale)
+{
+    v = agxInset(max(v, float3(0.0f, 0.0f, 0.0f)));
+
+
+    v = clamp(log2(max(v, float3(1.0e-10f, 1.0e-10f, 1.0e-10f))),
+              float3( (-12.47393f) ,  (-12.47393f) ,  (-12.47393f) ),
+              float3( (4.026069f) ,  (4.026069f) ,  (4.026069f) ));
+    v = (v -  (-12.47393f) ) * (1.0f / ( (4.026069f)  -  (-12.47393f) ));
+    return agxContrast(v, curve, curveScale);
+}
+#line 277 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/agx.h.fsl"
+float3 agxLook(float3 v, float slope, float power, float sat, float offset)
+{
+    v = pow(max(v * slope + offset, float3(0.0f, 0.0f, 0.0f)),
+            float3(power, power, power));
+    float luma = dot(v, float3(0.2126f, 0.7152f, 0.0722f));
+    return luma + sat * (v - luma);
+}
+
+
+float3 agxOutset(float3 v)
+{
+    v = agxOutsetMat(v);
+    return pow(max(v, float3(0.0f, 0.0f, 0.0f)), float3(2.2f, 2.2f, 2.2f));
+}
+#line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
 
 STRUCT(VSOutput)
 {
@@ -7050,7 +7149,7 @@ STRUCT(VSOutput)
     DATA(FLAT(uint), OverlayIndex,TEXCOORD9);
     DATA(FLAT(uint), ClampMode, TEXCOORD10);
     DATA(FLAT(uint), DrawIdx, TEXCOORD11);
-#line 47
+#line 48
 };
 
 [RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
@@ -7058,6 +7157,36 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 {
     //INIT_MAIN;
     ;
+
+
+
+
+
+
+
+
+    if (In.DrawIdx != 0xFFFFFFFFu)
+    {
+        const uint fogW = gAlphaStages[In.DrawIdx].w;
+        if (fogW >= 0x100u)
+        {
+            const uint fogCap = (uint)(gFrameData.debugParams.x + 0.5f);
+            if (fogCap ==  64u  ||  ((fogCap) == 65u || (fogCap) == 66u || (fogCap) == 67u ) ) { discard; }
+            const uint fi = min(fogW & 0xFFu, 3u);
+            const float4 ur = gShadowParams.fogMapRow[fi * 2u];
+            const float4 vr = gShadowParams.fogMapRow[fi * 2u + 1u];
+            const float2 fuv = float2(dot(ur.xyz, In.WorldPos) + ur.w, dot(vr.xyz, In.WorldPos) + vr.w);
+            const float4 ft = sampleBase(In.TexIndex, In.ClampMode & 3u, fuv, false);
+            const float E = max(gShadowParams.calParams.y, 1.0e-4f);
+            float3 fc = (gShadowParams.agxCurve.w > 0.5f)
+                      ? agxInverseNeutral(saturate(ft.rgb), gShadowParams.agxCurve, gShadowParams.agxCurveScale,
+                                          gShadowParams.agxLookParams)
+                      : ft.rgb;
+            fc = clampSceneTerm(max(fc, f3(0.0f)) / E);
+            ;
+            return (float4(fc, ft.a)) ;
+        }
+    }
 
 
 
@@ -7127,7 +7256,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
     float4 aoSample = inReflect ? float4(0.0f, 0.0f, 0.0f, 1.0f)
                                 : SampleTex2D(gAO, gSamplerAnisotropic, aoUv);
-#line 144 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 175 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     float sndl = dot(N, -gFrameData.sunDir.xyz);
 
 
@@ -7137,7 +7266,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float ndl = saturate(sndl);
-#line 180 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 211 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const bool emisSaturated = (In.VColSource == 0u || In.VColSource == 2u)
                             && all(In.MatEmissive >= f3(0.999f));
     const bool unlitMat = ((In.ClampMode & 16u) != 0u)
@@ -7174,7 +7303,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 228 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 259 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     a *= gFrameData.dbgScales.x;
 
 
@@ -7204,7 +7333,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
             uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
-#line 282 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 313 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
             const bool useSlot = slotP1 != 0u && !inReflect && gLights.lightParams.z < 0.5f;
             if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
             if (receiveShadows && useSlot)
@@ -7275,7 +7404,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     if (albedo.a < In.AlphaRef) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 368 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 399 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -7339,7 +7468,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;
-#line 444 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 475 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

@@ -403,6 +403,11 @@ namespace MGE::GeometryCache {
         //
         // Raw engine node → vtable-validated before every deref, and cleared by purgeAll.
         const void* visOwner = nullptr;
+        // A NIF-authored NiTextureEffect of type FOG_MAP in this shape's ancestry (the reactor's haze,
+        // xpc_imp_furn_reactor.nif: MW draws a second SRCALPHA/INVSRCALPHA pass of the shape with the
+        // effect's texture at a world-projected UV). Pinned in g_fogMapPins (cleared by purgeAll), so the
+        // per-frame read of its world transform never chases a freed effect. Bound once at capture.
+        const void* fogMap = nullptr;
         // MW's enchanted-item glow reaches this shape: the game's ONE shared enchant
         // NI::TextureEffect is attached to a node above it, so MW's own fixed-function renderer
         // lays the magicitem\caust00..31 caustic environment map over the item. The Forge path has
@@ -539,6 +544,11 @@ namespace MGE::GeometryCache {
     // bindless slot and ships that in the frame's lighting block. Set by onFrameReady's glow pass,
     // beside the CachedGeometry::enchantGlow stamps that say which shapes it applies to.
     const char* enchantGlowTexture();
+
+    // A bound NIF fog map's state THIS frame (CachedGeometry::fogMap — pinned, so always safe to read):
+    // MW's own world projection, refreshed every update (NiTextureEffect 0xD8 rows + 0xFC translation:
+    // uv = row.xyz . P_world + row.w, ABSOLUTE world), the texture's file name and its clamp mode.
+    void fogMapRead(const void* fx, float rows[2][4], unsigned& clamp, const char*& texture);
 
     // The WHOLE 32-frame caustic book (engine-owned filename pointers, valid for the session).
     // Returns the frame count and writes a generation that bumps whenever MW reallocates the book,

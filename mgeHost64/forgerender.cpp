@@ -23,6 +23,7 @@
 #include "forgerender.h"
 #include "ipc/geomwire.h"
 #include "ipc/hostframetimings.h"   // IPC::HostFrameTimings (fillFrameTimings)
+#include "ipc/fogmapwire.h"          // IPC::FogMapWire (NIF fog-map overlays, setFogMaps)
 #include "ipc/frametrace.h"          // MGE_FRAME_TRACE=1 timeline spans (frametrace-html.py)
 #include "mge/configuration.h"   // Configuration.DL.* for the host-owned live distant-land cull
 #include "support/log.h"   // LOG::logline -> mgeHost64.log (LOGF goes to uncaptured stdout)
@@ -8613,6 +8614,7 @@ namespace {
     constexpr uint32_t kShadowOrgFloat        = kDdgiRecvFloat + 12;    // shadowOrg: the origin gap's request bits
     constexpr uint32_t kContactFloat          = kShadowOrgFloat + 4;    // contactVP (16) + contactParams (4): contact shadows
     constexpr uint32_t kApFog2Float           = kContactFloat + 20;     // apFog2: the sea's own sky-dome fade start
+    constexpr uint32_t kFogMapRowFloat        = kApFog2Float + 4;       // fogMapRow[8]: NIF fog-map projections (u, v per effect)
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -8713,6 +8715,9 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, contactVP) == kContactFloat * sizeof(float), "kContactFloat does not land on contactVP");
     static_assert((kContactFloat + 20) * sizeof(float) <= kShadowParamsBytes, "contactVP + contactParams must fit inside the ShadowMaskParams CBV");
     static_assert((kApFog2Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog2 must fit inside the ShadowMaskParams CBV");
+    static_assert(offsetof(ShadowMaskParams, fogMapRow) == kFogMapRowFloat * sizeof(float), "kFogMapRowFloat does not land on fogMapRow");
+    static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
+                  "fogMapRow must fit inside the ShadowMaskParams CBV");
     static_assert((kDdgiRecvFloat + 12) * sizeof(float) <= kShadowParamsBytes,
                   "ddgiR0/R1/R2 must fit inside the ShadowMaskParams CBV");
     static_assert((kApFogFloat + 8) * sizeof(float) <= kShadowParamsBytes,
@@ -38887,6 +38892,15 @@ void destroyHostWindow(Renderer* R);
     // Forward axis of the camera the fired draw list was CLASSIFIED with (see dlPackSlabRotation).
     float g_nearBuildFwd[3] = { 0.0f, 0.0f, 0.0f };
 
+    // NIF FOG_MAP table of the frame being rendered (ipc/fogmapwire.h). Published into
+    // ShadowMaskParams::fogMapRow at the alpha stage (publishFogMaps), where the overlay draws read it.
+    IPC::FogMapWire g_fogMaps[IPC::kFogMapMax] = {};
+    unsigned        g_fogMapCount = 0;
+    void setFogMaps(unsigned count, const IPC::FogMapWire* maps) {
+        g_fogMapCount = count < IPC::kFogMapMax ? count : IPC::kFogMapMax;
+        for (unsigned i = 0; i < g_fogMapCount; ++i) { g_fogMaps[i] = maps[i]; }
+    }
+
     void setNearCells(int centreX, int centreY, unsigned loadedMask, float reach, unsigned nearRefsVersion,
                       const float buildFwd[3]) {
         g_nearBuildFwd[0] = buildFwd[0]; g_nearBuildFwd[1] = buildFwd[1]; g_nearBuildFwd[2] = buildFwd[2];
@@ -55964,6 +55978,19 @@ void destroyHostWindow(Renderer* R);
             static std::vector<AlphaCmd> s_alphaCmds;   // reused across frames (no per-frame alloc)
             s_alphaCmds.clear();
 
+            // NIF fog maps: this frame's projections, for the overlay draws below (alpha.frag fog branch).
+            // Every row is written every frame (unused ones zero), so a stale effect can never project.
+            if (float* fm = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kFogMapRowFloat * sizeof(float),
+                                             4 * 2 * IPC::kFogMapMax * sizeof(float))) {
+                for (unsigned i = 0; i < IPC::kFogMapMax; ++i) {
+                    const bool on = i < g_fogMapCount;
+                    for (unsigned c = 0; c < 4; ++c) {
+                        fm[kFogMapRowFloat + i * 8 + c]     = on ? g_fogMaps[i].uRow[c] : 0.0f;
+                        fm[kFogMapRowFloat + i * 8 + 4 + c] = on ? g_fogMaps[i].vRow[c] : 0.0f;
+                    }
+                }
+            }
+
             for (uint32_t k = 0; k < nAlpha; ++k) {
                 const IPC::AlphaDrawWire& it = alphaItems[k];
                 const uint32_t slot = it.slot;
@@ -56118,7 +56145,9 @@ void destroyHostWindow(Renderer* R);
                 // still contributes nothing, and a part fading out (matAlpha -> 0) stops on its own.
                 // Cull mode matches the colour PSO or the depth would not describe the same surface.
                 Pipeline* wantDepth = nullptr;
-                if (g_alphaDepthWrite && !g_alphaDebugNoDepth && !additive && !isCaptured) {
+                // ...and never a NIF fog-map overlay: it lies ON its shape's own opaque surface.
+                const bool fogOverlay = (it.stageCount & IPC::kAlphaFogMapFlag) != 0u;
+                if (g_alphaDepthWrite && !g_alphaDebugNoDepth && !additive && !isCaptured && !fogOverlay) {
                     wantDepth = twoSided ? g_live.pAlphaPrepassPipeline
                                          : (mirrored ? g_live.pAlphaPrepassPipelineBackMirror
                                                      : g_live.pAlphaPrepassPipelineBack);
@@ -56193,7 +56222,10 @@ void destroyHostWindow(Renderer* R);
                 // entry from an earlier frame can never leak a texture into an unrelated draw.
                 if (g_live.pAlphaStagesBuf) {
                     uint32_t* stg = (uint32_t*)fbwRange(g_live.pAlphaStagesBuf, (uint64_t)idx * 16, 16);
-                    const uint32_t n = (it.stageCount < 3u) ? it.stageCount : 3u;
+                    // A NIF fog-map overlay keeps its marker (w = 0x100 | table index): alpha.frag's fog branch.
+                    const uint32_t n = (it.stageCount & IPC::kAlphaFogMapFlag)
+                                     ? (IPC::kAlphaFogMapFlag | (it.stageCount & 0xFFu))
+                                     : ((it.stageCount < 3u) ? it.stageCount : 3u);
                     stg[idx * 4u + 0u] = it.stages[0];
                     stg[idx * 4u + 1u] = it.stages[1];
                     stg[idx * 4u + 2u] = it.stages[2];

@@ -20,7 +20,11 @@ f:close()
 local function shot(name)
     local path = "hdrdump\\orbshot_" .. name .. ".png"
     os.remove(path)   -- saveScreenshot refuses to overwrite
-    local ok, err = pcall(mge.saveScreenshot, { path = path, captureWithUI = false })
+    -- A `UI` file beside this one captures WITH the UI: in menu mode the frame is cached and the pre-UI capture never
+    -- runs (fog save: a menu opened on load, only the first shot landed); the with-UI capture still does.
+    local ui = io.open(kDir .. "UI", "r")
+    if ui then ui:close() end
+    local ok, err = pcall(mge.saveScreenshot, { path = path, captureWithUI = ui ~= nil })
     mwse.log("[orbshot] shot %s ok=%s %s", path, tostring(ok), tostring(err or ""))
 end
 

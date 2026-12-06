@@ -3192,6 +3192,42 @@ namespace MGE::GeometryCache {
         // counts — a controller may target the NiTriShape directly) so a later frame can ask "has
         // your owner been hidden?" without re-walking. Bounded by kMaxParentDepth like every other
         // climb here; called once per entry at capture, alongside bindSwitchOwner.
+        // FOG-MAP binding (see CachedGeometry::fogMap). A dynamic effect in a node's effect list reaches that
+        // node's whole subtree, so the nearest ancestor carrying a NIF NiTextureEffect wins. The game's shared
+        // enchant effect is excluded: it has its own top-down path (stampEnchantGlow).
+        std::vector<NI::Pointer<NI::TextureEffect>> g_fogMapPins;
+        void bindFogMap(CachedGeometry& e, NI::AVObject* geom) {
+            e.fogMap = nullptr;
+            NI::TextureEffect* enchant = MGE::WorldControllerView::enchantedItemEffect();
+            NI::Node* p = geom->parentNode;
+            for (int depth = 0; p && depth < kMaxParentDepth; ++depth) {
+                for (const NI::DynamicEffectLinkedList* l = &p->effectList; l && l->data; l = l->next) {
+                    NI::DynamicEffect* fx = l->data;
+                    if (fx == enchant || !fx->isInstanceOfType(NI::RTTIStaticPtr::NiTextureEffect)) continue;
+                    auto* te = static_cast<NI::TextureEffect*>(fx);
+                    // The NIF's texture type and coordinate generation sit in the fields SharedSE leaves unnamed,
+                    // read off a live effect (fog save 2026-12-06): 0x10C filtering, 0x110 clamp, 0x114 type,
+                    // 0x118 coordinate generation — the reactor's (2, 0, 3, 0) against the NIF's TRILERP / CLAMP /
+                    // FOG_MAP / WORLD_PARALLEL, and the bronze bars' environment maps (2, 3, 2, 2). Fog maps that
+                    // project world-parallel only: the others are environment maps (a different overlay).
+                    if (te->unknown_0x114 != 3 || te->unknown_0x118 != 0) continue;
+                    static std::unordered_set<const void*> s_logged;
+                    if (s_logged.size() < 16 && s_logged.insert(te).second) {
+                        LOG::logline(">> [fogmap] bound %s (clamp %d) above shape '%s'",
+                                     (te->sourceTexture && te->sourceTexture->fileName) ? te->sourceTexture->fileName : "-",
+                                     te->unknown_0x110, geom->name ? geom->name : "");
+                    }
+                    bool pinned = false;
+                    for (const auto& q : g_fogMapPins) { if (q.get() == te) { pinned = true; break; } }
+                    if (!pinned) { g_fogMapPins.emplace_back(te); }
+                    e.fogMap = te;
+                    return;
+                }
+                if (p->getTes3Reference(false)) break;   // the object root: nodes above are shared cell nodes
+                p = p->parentNode;
+            }
+        }
+
         void bindVisOwner(CachedGeometry& e, NI::AVObject* geom) {
             e.visOwner = nullptr;
             if (hasController(geom, NI::RTTIStaticPtr::NiVisController)) {
@@ -3411,6 +3447,7 @@ namespace MGE::GeometryCache {
                 // NiVisController binding (animated hide/show). Sky is exempt for the same reason
                 // as the switch binding: the sky walk has its own visibility rules.
                 if (!g_walkingSky) bindVisOwner(e, geom);
+                if (!g_walkingSky) bindFogMap(e, geom);
                 // Portal-object identity (stencil "fake hole" grouping key). Sky is exempt for the
                 // same reason as the two bindings above, and carries no TES3 reference anyway.
                 if (!g_walkingSky) bindPortalOwner(e, geom);
@@ -6486,6 +6523,7 @@ namespace MGE::GeometryCache {
         // have made re-captured fixtures permanently dim even without the crash.
         g_emisGroups.clear();
         g_moverCandidates.clear();   // whole cache dropped → no derived membership survives
+        g_fogMapPins.clear();        // the fog-map effects the dropped entries pinned (CachedGeometry::fogMap)
         g_skyKeys.clear();
         g_fpKeys.clear();
         g_switchKeys.clear();        // switchOwner points at engine nodes this purge invalidates
@@ -7041,6 +7079,17 @@ namespace MGE::GeometryCache {
         m[3] = s * R.m0.y; m[4] = s * R.m1.y; m[5] = s * R.m2.y;
         m[6] = s * R.m0.z; m[7] = s * R.m1.z; m[8] = s * R.m2.z;
         return true;
+    }
+
+    void fogMapRead(const void* fx, float rows[2][4], unsigned& clamp, const char*& texture) {
+        const auto* te = static_cast<const NI::TextureEffect*>(fx);
+        const float* m = &te->unknown_0xD8.m0.x;
+        const float* t = &te->unknnown_0xFC.x;
+        for (int r = 0; r < 2; ++r) {
+            rows[r][0] = m[3 * r]; rows[r][1] = m[3 * r + 1]; rows[r][2] = m[3 * r + 2]; rows[r][3] = t[r];
+        }
+        clamp   = (unsigned)te->unknown_0x110 & 3u;
+        texture = (te->sourceTexture && te->sourceTexture->fileName) ? te->sourceTexture->fileName : nullptr;
     }
 
     const char* enchantGlowTexture() {

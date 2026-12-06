@@ -1388,7 +1388,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog2;
-#line 1195
+
+
+
+    float4 fogMapRow[8];
+#line 1199
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

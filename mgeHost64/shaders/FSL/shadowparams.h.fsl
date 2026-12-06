@@ -1192,4 +1192,8 @@ STRUCT(ShadowMaskParams)
     // resolved variance), what the far-sea target reflects with. zw reserved.
     // Appended last.
     DATA(float4,   apFog2,           None);
+    // NIF FOG_MAP texture effects (ipc/fogmapwire.h; alpha.frag's fog-map branch): per effect i, rows 2i (u) and
+    // 2i+1 (v) of its world projection, uv = dot(row.xyz, WorldPos) + row.w on the CAMERA-RELATIVE WorldPos (the
+    // client folds the build eye into .w). Rewritten every frame; unused rows are 0. Appended last.
+    DATA(float4,   fogMapRow[8],     None);
 };

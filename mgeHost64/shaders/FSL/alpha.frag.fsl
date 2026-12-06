@@ -26,6 +26,7 @@
 #include "enchantglow.h.fsl" // enchantGlow() — MW's caustic env map over enchanted items
 #include "fpshadow.h.fsl"    // fpShadowVisibility() — direct cube-atlas test for non-owners of the mask
 #include "pgipoint.h.fsl"    // pgiPointLightRaw() — the relight's lanterns, for the oracle's code 70
+#include "agx.h.fsl"         // agxInverseNeutral() — the NIF fog map's display colour back into the scene
 
 STRUCT(VSOutput)
 {
@@ -51,6 +52,36 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     ALPHA_GROUP_DECL;   // ADD_GROUP: the group target's value (alphaout.h.fsl); 0 until the tail sets it
+    // NIF FOG MAP (ipc/fogmapwire.h; gAlphaStages.w = 0x100 | table index). MW's second pass over a shape inside a
+    // FOG_MAP NiTextureEffect's scope: the effect texture at a UV projected from the world position (TCI camera-space
+    // position x a COUNT2 matrix), colour AND alpha from that texel alone, SRCALPHA/INVSRCALPHA (logged from MW's
+    // frame, fog save 2026-12-06). No lighting, no material, no mesh UV. The texel is MW's DISPLAY colour, so it enters
+    // the scene the way the moons do: through the running curve's inverse over E, which the resolve hands back as
+    // the authored colour (exact for an over-blend onto black; over a lit surface the lerp happens in scene light,
+    // which the curve then compresses — real compositing, as everywhere else in the alpha list). Ahead of the probe
+    // capture: a capture draws blended shapes OPAQUE, and this overlay is not a surface.
+    if (In.DrawIdx != 0xFFFFFFFFu)
+    {
+        const uint fogW = gAlphaStages[In.DrawIdx].w;
+        if (fogW >= 0x100u)
+        {
+            const uint fogCap = (uint)(gFrameData.debugParams.x + 0.5f);
+            if (fogCap == PGI_CAPTURE_DBG || PGI_IS_EMIS(fogCap)) { discard; }
+            const uint   fi = min(fogW & 0xFFu, 3u);
+            const float4 ur = gShadowParams.fogMapRow[fi * 2u];
+            const float4 vr = gShadowParams.fogMapRow[fi * 2u + 1u];
+            const float2 fuv = float2(dot(ur.xyz, In.WorldPos) + ur.w, dot(vr.xyz, In.WorldPos) + vr.w);
+            const float4 ft = sampleBase(In.TexIndex, In.ClampMode & 3u, fuv, false);
+            const float  E  = max(gShadowParams.calParams.y, 1.0e-4f);
+            float3 fc = (gShadowParams.agxCurve.w > 0.5f)
+                      ? agxInverseNeutral(saturate(ft.rgb), gShadowParams.agxCurve, gShadowParams.agxCurveScale,
+                                          gShadowParams.agxLookParams)
+                      : ft.rgb;
+            fc = clampSceneTerm(max(fc, f3(0.0f)) / E);
+            ALPHA_GROUP_SET(f3(0.0f), ft.a);
+            ALPHA_RETURN(float4(fc, ft.a));
+        }
+    }
     // PROBE CAPTURE, LEAN (tasks/forge-gi.md "Light events + lean captures"): a blended shape is captured
     // OPAQUE — its main map, its own alpha test, no blend ("no alpha blending"), no back-face flag (cloth
     // and glass are seen from both sides), no emission. Discarded, a probe saw through glass and window

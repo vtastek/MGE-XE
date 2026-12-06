@@ -81,6 +81,8 @@ namespace IPC {
 		float m_nearCellReach = 0.0f;
 		std::uint32_t m_nearRefsVersion = 0;
 		float m_nearFwd[3] = { 0.0f, 1.0f, 0.0f };
+		std::uint32_t m_fogMapCount = 0;
+		FogMapWire m_fogMaps[kFogMapMax] = {};
 		VecId m_uiList = InvalidVector;
 		std::uint32_t m_uiVertBytes = 0, m_uiIdxBytes = 0;
 		VecId m_pgiEmitList = InvalidVector, m_pgiEmitMMList = InvalidVector;
@@ -475,6 +477,12 @@ namespace IPC {
 			m_nearCellX = cx; m_nearCellY = cy; m_nearCellMask = mask; m_nearCellReach = reach;
 			m_nearRefsVersion = nearRefsVersion;
 			m_nearFwd[0] = fwd[0]; m_nearFwd[1] = fwd[1]; m_nearFwd[2] = fwd[2];
+		}
+
+		// NIF FOG_MAP effects of the payload about to be kicked (bridge.h fogMaps); count 0 = none.
+		void setNextFogMaps(std::uint32_t count, const FogMapWire* maps) {
+			m_fogMapCount = count < kFogMapMax ? count : kFogMapMax;
+			for (std::uint32_t i = 0; i < m_fogMapCount; ++i) { m_fogMaps[i] = maps[i]; }
 		}
 
 		// Tier 1: tell the host which sync object we will wait before copying the shared RT, i.e.

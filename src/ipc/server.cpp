@@ -760,6 +760,8 @@ namespace IPC {
 			// reaches. Mask 0 (no centre cell) ⇒ the host keeps its fixed near-cut distance.
 			ForgeRender::setNearCells(params.nearCellX, params.nearCellY,
 				params.nearCellMask, params.nearCellReach, params.nearRefsVersion, params.nearFwd);
+			// NIF FOG_MAP effects (ipc/fogmapwire.h): the rows the fog-map overlay alpha draws read.
+			ForgeRender::setFogMaps(params.fogMapCount, params.fogMaps);
 			// Tier 1: does the client hold the sync object that makes overlapping this frame's GPU
 			// work past our reply safe? Fail-safe — anything but an explicit 1 (semaphore) or 2 (event)
 			// makes renderScene settle its own frame before returning, exactly as it did pre-Tier-1.

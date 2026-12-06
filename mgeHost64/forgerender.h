@@ -14,6 +14,8 @@ namespace IPC { struct HostFrameTimings; }
 // Same rule for the S1 weather row: ipc/weatherwire.h is itself dependency-free (<cstdint> only),
 // but forgerender.cpp is the TU that includes it, not this header.
 namespace IPC { struct WeatherWire; }
+// ...and the NIF fog-map table (ipc/fogmapwire.h, <cstdint> only).
+namespace IPC { struct FogMapWire; }
 
 namespace ForgeRender {
     // D1 probe: bring the full Forge stack up (mem/filesystem/log → GPU config →
@@ -71,6 +73,10 @@ namespace ForgeRender {
     // detail. Centre bit clear / reach 0 ⇒ gate off, the fixed near-cut distance applies instead.
     void setNearCells(int centreX, int centreY, unsigned loadedMask, float reach, unsigned nearRefsVersion,
                       const float buildFwd[3]);
+
+    // NIF FOG_MAP texture effects visible this frame (ipc/fogmapwire.h): each one's camera-relative
+    // world projection, read by the fog-map overlay alpha draws (alpha.frag, ShadowMaskParams::fogMapRow).
+    void setFogMaps(unsigned count, const IPC::FogMapWire* maps);
 
     // ...and WHICH references MW actually holds in those cells: each reference root's placement
     // origin with the cell it is FILED under. A reference can stand outside its own cell, so the

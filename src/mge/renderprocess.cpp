@@ -4796,6 +4796,71 @@ namespace {
                      hasD3D ? 1 : 0, glow ? 1 : 0, name ? name : "(null)");
     }
 
+    // NIF FOG_MAP overlays (ipc/fogmapwire.h). emitStaticDraw notes each fog-mapped main-pass shape here;
+    // the alpha merge turns them into overlay candidates sorted with the rest of the blended set. The
+    // table holds one camera-relative world projection per distinct effect, built lazily at emit and
+    // shipped with the payload (same lifecycle as g_alphaScratch: reset at the build, read at the kick).
+    struct FogCand { SlotInfo* si; const MGE::GeometryCache::CachedGeometry* e; };
+    std::vector<FogCand> g_fogCands;
+    IPC::FogMapWire g_fogMapTable[IPC::kFogMapMax];
+    const void*     g_fogMapFx[IPC::kFogMapMax];
+    std::uint32_t   g_fogMapTex[IPC::kFogMapMax];
+    std::uint32_t   g_fogMapClamp[IPC::kFogMapMax];
+    std::uint32_t   g_fogMapCount = 0;
+
+    // 1-based table index for this effect (0 = table full). MW refreshes the effect's world projection
+    // (NiTextureEffect 0xD8 rows, 0xFC translation: uv = M * P_world + t) every update, so reading it
+    // per frame follows the animated 'Effect' node exactly. The build eye folds into t so the host can
+    // apply the rows to its camera-relative WorldPos (P_world = P_rel + eye).
+    std::uint32_t fogMapIndex(const void* fx) {
+        for (std::uint32_t i = 0; i < g_fogMapCount; ++i) { if (g_fogMapFx[i] == fx) { return i + 1; } }
+        if (g_fogMapCount >= IPC::kFogMapMax) { return 0; }
+        float rows[2][4]; unsigned clamp = 3u; const char* tex = nullptr;
+        MGE::GeometryCache::fogMapRead(fx, rows, clamp, tex);
+        const double* eye = MGE::ExactPos::eye();
+        IPC::FogMapWire& w = g_fogMapTable[g_fogMapCount];
+        for (int r = 0; r < 2; ++r) {
+            float* row = (r == 0) ? w.uRow : w.vRow;
+            row[0] = rows[r][0]; row[1] = rows[r][1]; row[2] = rows[r][2];
+            row[3] = (float)((double)rows[r][3] + rows[r][0] * eye[0] + rows[r][1] * eye[1] + rows[r][2] * eye[2]);
+        }
+        g_fogMapFx[g_fogMapCount]    = fx;
+        g_fogMapTex[g_fogMapCount]   = tex ? resolveTextureSlot(tex) : 0u;
+        g_fogMapClamp[g_fogMapCount] = clamp;
+        return ++g_fogMapCount;
+    }
+
+    // The overlay itself: the SAME mesh slot and world as the shape's opaque draw, MW's second pass —
+    // the effect's texture at the projected UV, SRCALPHA/INVSRCALPHA, no vertex colour, white material.
+    // The host's alpha.frag takes the fog-map branch on stageCount's marker.
+    void emitFogMapDraw(SlotInfo& si, const MGE::GeometryCache::CachedGeometry& e, std::uint32_t& count) {
+            const std::uint32_t fi = fogMapIndex(e.fogMap);
+            if (fi == 0u) { return; }
+            IPC::AlphaDrawWire item;
+            item.slot      = si.slot;
+            item.texIndex  = g_fogMapTex[fi - 1];
+            item.srcBlend  = 5u;   // D3DBLEND_SRCALPHA
+            item.destBlend = 6u;   // D3DBLEND_INVSRCALPHA
+            item.alphaRef  = 0.0f;
+            item.clampMode = g_fogMapClamp[fi - 1];
+            for (int k = 0; k < 3; ++k) {
+                item.matDiffuse[k] = item.matAmbient[k] = item.matEmissive[k] = 1.0f;
+                item.emissiveGain[k] = 1.0f;
+            }
+            item.matAlpha   = 1.0f;
+            item.vColSource = 0u;
+            memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
+            shipEntryT(&item.world[12], e);
+            item.vertexBase = item.indexBase = item.indexCount = 0;
+            item.cullFlags  = (e.twoSided ? IPC::kAlphaCullTwoSided : 0u) | (e.mirrored ? IPC::kAlphaCullMirrored : 0u);
+            item.stageCount = IPC::kAlphaFogMapFlag | (fi - 1u);
+            item.stages[0] = item.stages[1] = item.stages[2] = 0;
+            const std::size_t at = g_alphaScratch.size();
+            g_alphaScratch.resize(at + sizeof(item));
+            memcpy(g_alphaScratch.data() + at, &item, sizeof(item));
+            ++count;
+    }
+
     // FP1a: `dst` defaults to the main-pass scratch; buildFPDrawLists redirects the
     // identical packing into the FP scratch (same wire format, different host pass).
     void emitStaticDraw(SlotInfo& si, const MGE::GeometryCache::CachedGeometry& e,
@@ -4876,6 +4941,9 @@ namespace {
                 g_playerPatch.push_back({ 0, (std::uint32_t)(at + offsetof(IPC::DrawItemWire, world)
                                                                 + 12 * sizeof(float)), 1 });
             }
+            // A NIF fog map reaches this shape: its overlay joins the sorted alpha list (main pass only —
+            // the probe/FP scratches have no alpha stage of their own for it, and a portal role is not a view).
+            if (e.fogMap && &dst == &g_drawScratch && portalFlags == 0u) { g_fogCands.push_back({ &si, &e }); }
             ++count;
     }
 
@@ -5245,6 +5313,8 @@ namespace {
         g_skinnedScratch.clear();
         g_multiMapScratch.clear();
         g_alphaScratch.clear();
+        g_fogCands.clear();
+        g_fogMapCount = 0;
 
         const bool wantStatic  = (bool)g_drawVec;
         const bool wantSkinned = (bool)g_skinnedVec;
@@ -5280,6 +5350,7 @@ namespace {
             SlotInfo* si;                                       // cached: valid; captured: nullptr
             const MGE::GeometryCache::CachedGeometry* e;        // cached: valid; captured: nullptr
             const CapturedAlphaRec* cap;                        // captured: valid; cached: nullptr
+            bool fog = false;                                   // a NIF fog-map overlay of the cached opaque e
         };
         static std::vector<AlphaCand> alphaCands;   // single-threaded; reused frame-to-frame
         alphaCands.clear();
@@ -5914,6 +5985,15 @@ namespace {
                 const float dz = rec.centroid[2] - DistantLand::eyePos.z;
                 alphaCands.push_back({ dx * fwdX + dy * fwdY + dz * fwdZ, nullptr, nullptr, &rec });
             }
+            // NIF fog-map overlays, depth-keyed like a cached blend (bound centre through the world).
+            for (const FogCand& fc : g_fogCands) {
+                const float* w = fc.e->worldTransformD3D;
+                const float cx = fc.e->boundsCenter[0], cy = fc.e->boundsCenter[1], cz = fc.e->boundsCenter[2];
+                const float wx = cx * w[0] + cy * w[4] + cz * w[8]  + w[12] - DistantLand::eyePos.x;
+                const float wy = cx * w[1] + cy * w[5] + cz * w[9]  + w[13] - DistantLand::eyePos.y;
+                const float wz = cx * w[2] + cy * w[6] + cz * w[10] + w[14] - DistantLand::eyePos.z;
+                alphaCands.push_back({ wx * fwdX + wy * fwdY + wz * fwdZ, fc.si, fc.e, nullptr, true });
+            }
         }
 
         // AT1/AT3: back-to-front (descending view depth — farthest drawn first, MW's sort) then pack.
@@ -5935,6 +6015,8 @@ namespace {
             for (std::size_t i = first; i < alphaCands.size(); ++i) {
                 if (alphaCands[i].cap) {
                     emitCapturedAlphaDraw(*alphaCands[i].cap, alphaCount);
+                } else if (alphaCands[i].fog) {
+                    emitFogMapDraw(*alphaCands[i].si, *alphaCands[i].e, alphaCount);
                 } else {
                     emitAlphaDraw(*alphaCands[i].si, *alphaCands[i].e, alphaCount);
                 }
@@ -9751,6 +9833,7 @@ namespace RenderProcess {
             }
             {
                 MGE_ZoneScopedN("kick:rpc");
+                g_client->setNextFogMaps(g_fogMapCount, g_fogMapTable);   // NIF fog maps of THIS payload
                 ok = g_client->renderSceneKickoff(frame, (const float*)&viewProj, lighting,
                          haveDraw ? g_drawVec->id() : IPC::InvalidVector,
                          haveDraw ? drawCount : 0,
