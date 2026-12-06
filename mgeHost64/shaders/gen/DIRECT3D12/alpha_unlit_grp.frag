@@ -7211,7 +7211,14 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
             if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
             if (receiveShadows && useSlot)
             {
-                att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+
+
+
+
+
+
+                const float3 nGeo = normalize(In.Normal);
+                att *= goboSlotFade(fpShadowVisibility(In.WorldPos, dot(nGeo, toLight) < 0.0f ? -nGeo : nGeo, slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);
             }
             else if (receiveShadows && slotP1 != 0u && !inReflect)
@@ -7270,7 +7277,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     if (albedo.a < In.AlphaRef) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 361 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 368 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -7353,7 +7360,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
     const uint dbg = 0u;
-#line 446 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 453 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

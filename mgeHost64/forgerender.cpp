@@ -29108,6 +29108,7 @@ namespace {
             { "skinGlow", &g_skinGlow },               // skinned parts' glow maps -> opaque_skinglow.frag (0 = no glow)
             { "mmAlphaVertexLit", &g_mmAlphaVertexLit },   // Route C lit per vertex (0 = per pixel)
             { "addGroup", &g_addGroup },               // additive VFX stacked in display space (0 = linear sum)
+            { "alphaTwoSidedLight", &g_alphaTwoSidedLight },   // blended sheets lit |N.L| (0 = MW's one-sided N.L)
             { "pbrEnable", &g_pbrEnable },
             { "drawDLStatics", &g_drawDLStatics },
             { "staticsLayerPasses", &g_staticsLayerPasses },

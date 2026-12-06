@@ -1480,10 +1480,14 @@ namespace MGE::GeometryCache {
             // The sky keeps its own routing (property-driven, material alpha kept): the host sky pass
             // replicates MW's star night-fade / cloud cross-fade through matDiffuse[3].
             const bool mwVcol = vcolMWRule() && !g_walkingSky;
-            {
-                const auto* md = geom->getModelData().get();
-                e.vColSource = (mwVcol && md && md->color) ? 2 : 0;   // property, when present, overrides below
-            }
+            // THE COLOUR ARRAY, not the property, decides where alpha comes from: MW's PropertyState
+            // carries an inherited default NiVertexColorProperty (source AMB_DIFF) on shapes that never
+            // authored one, so vColSource is 2 on a shape WITHOUT colours too. D3D's COLOR1 source with
+            // no colour stream falls back to the material, so such a shape keeps its material alpha
+            // (seethrough save, 2026-12-06: tr_furn_de_rm_wallscrn's paper at 0.80, every blended prop
+            // in the room at 1.00 since a9281104 - the paper drew opaque).
+            const bool hasVcolArray = [&] { const auto* md = geom->getModelData().get(); return md && md->color; }();
+            e.vColSource = (mwVcol && hasVcolArray) ? 2 : 0;   // property, when present, overrides below
             e.vcolRef = 0.0f;   // baked with the vertex data (the upload walk)
 
             auto* ps = reinterpret_cast<NI::PropertyState*>(geom->propertyState);
@@ -1515,7 +1519,7 @@ namespace MGE::GeometryCache {
                 e.matAnimated = e.alphaAnimated
                              || hasController(mp, NI::RTTIStaticPtr::NiMaterialColorController);
                 // MW's rule (see the routing note above): diffuse from the vertex = alpha from the vertex.
-                if (mwVcol && e.vColSource == 2) { e.matDiffuse[3] = 1.0f; }
+                if (mwVcol && hasVcolArray && e.vColSource == 2) { e.matDiffuse[3] = 1.0f; }
             }
 
             if (ps->alpha) {
@@ -1717,7 +1721,10 @@ namespace MGE::GeometryCache {
             const auto* mp = ps->material;
             e.matDiffuse[0]  = mp->diffuse.r;  e.matDiffuse[1]  = mp->diffuse.g;
             e.matDiffuse[2]  = mp->diffuse.b;  e.matDiffuse[3]  = mp->alpha;
-            if (e.vColSource == 2 && vcolMWRule() && !e.isSky) { e.matDiffuse[3] = 1.0f; }   // MW: vertex alpha (extractMaterial)
+            if (e.vColSource == 2 && vcolMWRule() && !e.isSky) {   // MW: vertex alpha, when there ARE vertex colours (extractMaterial)
+                const auto* md = geom->getModelData().get();
+                if (md && md->color) { e.matDiffuse[3] = 1.0f; }
+            }
             e.matAmbient[0]  = mp->ambient.r;  e.matAmbient[1]  = mp->ambient.g;
             e.matAmbient[2]  = mp->ambient.b;
             e.matEmissive[0] = mp->emissive.r; e.matEmissive[1] = mp->emissive.g;

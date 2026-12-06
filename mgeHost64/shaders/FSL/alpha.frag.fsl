@@ -283,7 +283,14 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
             if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
             if (receiveShadows && useSlot)
             {
-                att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+                // THE BIAS NORMAL FACES THE LIGHT (seethrough save, 2026-12-06). fpShadowVisibility pushes the
+                // test point along N by a grazing-scaled bias. A sheet lit from its FAR face (two-sided |N.L|,
+                // or the transmission term) has N pointing away from the lamp, so the push went BEHIND its own
+                // atlas depth: the paper shadowed itself everywhere except near normal incidence (bias 0), a
+                // lit circle with acne rings instead of the paper's lit-side look. Turned toward the light the
+                // push leaves the caster on either face; a front-lit fragment is unchanged.
+                const float3 nGeo = normalize(In.Normal);
+                att *= goboSlotFade(fpShadowVisibility(In.WorldPos, dot(nGeo, toLight) < 0.0f ? -nGeo : nGeo, slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
             }
             else if (receiveShadows && slotP1 != 0u && !inReflect)   // screen-space mask — see inReflect
