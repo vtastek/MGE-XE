@@ -56,6 +56,11 @@ STRUCT(VSOutput)
     // ([[project_forge_shared_frag_vsoutput]]: a frag reading a field its vert never wrote is a
     // bindless index into garbage, and a GPU hang).
     DATA(FLAT(uint),  ParamIndex, TEXCOORD12);
+    // The client's flux/area emissive gain, RAW (it is also folded into MatEmissive / Color above). AFTER
+    // ParamIndex for the prefix rule: alpha.frag reads this far (declaring ParamIndex unused) so its additive
+    // group layer can light the shape as MW did, with the AUTHORED emissive (alpha.frag ADD_GROUP block).
+    // skinned.vert carries it at the same place, pinned to 1.
+    DATA(FLAT(float3),EmisGain,   TEXCOORD13);
     // Real water reflection (IR3): below-water clip, the same mechanism statics.vert/terrain.vert
     // already use. Pass-all (0,0,0,1) in every frame cbuffer EXCEPT pReflectFrameCbvGeo → a constant
     // Clip = 1 >= 0 (nothing clipped) in the main/FP/sun/shadow-face passes. In the mirror it keeps
@@ -184,6 +189,7 @@ VSOutput VS_MAIN( VSInput In )
     Out.OverlayIndex = In.OverlayIndex;   // terrain DECAL_1 slot (0 = no decal)
     Out.DrawIdx      = drawIndex;         // side-table index (alpha.frag -> gAlphaStages)
     Out.ParamIndex   = In.ParamIndex;     // PBR _paramh slot (0 = shade exactly as before)
+    Out.EmisGain     = emisGain;          // raw, for alpha.frag's MW-lit group layer
     // MW near fog (per-vertex, as FFE): dist is camera distance = |worldPos - eye| (the view
     // transform is rigid, so this equals length(viewpos)). fog = saturate((end-dist)/(end-start)).
     float dist = length(worldPos.xyz - gFrameData.eyePos.xyz);

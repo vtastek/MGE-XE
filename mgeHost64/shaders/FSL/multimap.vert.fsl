@@ -66,6 +66,10 @@ STRUCT(VSOutput)
     DATA(float3,      VLitD,      TEXCOORD11);   // the light per vertex (multimap_alpha_vl.frag reads it)
     DATA(float3,      VLitA,      TEXCOORD12);
 #endif// stageCount(0-2)|vColSource(3-4)|enchantGlow(5)|alphaRef*255(8-15)
+    // The client's flux/area emissive gain, RAW (also folded into MatEmissive / Color). Last, after the
+    // VL pair, so every other paired frag's struct stays a prefix; multimap_alpha.frag's additive group
+    // layer reads it to light the shape with the AUTHORED emissive, as MW did.
+    DATA(FLAT(float3),EmisGain,   TEXCOORD13);
     // IR5 real water reflection: below-water clip, identical to opaque.vert's. Pass-all (0,0,0,1)
     // in every frame cbuffer EXCEPT pReflectFrameCbvGeo → a constant Clip = 1 >= 0 (nothing clipped)
     // in the colour, Z-prepass and shadow-caster passes this vert also drives. In the mirror it keeps
@@ -168,6 +172,7 @@ VSOutput VS_MAIN( VSInput In )
     float3 emisGain = max(In.MatAlphaGain.yzw, float3(0.0f, 0.0f, 0.0f));
     if (vColSource == 1u) { Out.Color.rgb *= emisGain; }
     else                  { Out.MatEmissive *= emisGain; }
+    Out.EmisGain = emisGain;   // raw, for multimap_alpha.frag's MW-lit group layer
     Out.Stages = In.Stages;
     // Packed keeps the LEGACY interpolator layout — stageCount(0-2)|vColSource(3-4)|
     // alphaRef*255(8-15) — repacked explicitly from the new Meta bits, so multimap.frag /

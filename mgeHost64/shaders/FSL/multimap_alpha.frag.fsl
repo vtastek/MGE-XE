@@ -46,6 +46,7 @@ STRUCT(VSOutput)
     DATA(float3,      VLitD,      TEXCOORD11);   // multimap_alpha_vl.vert: the light, per vertex
     DATA(float3,      VLitA,      TEXCOORD12);
 #endif
+    DATA(FLAT(float3),EmisGain,   TEXCOORD13);   // the client's flux/area gain, raw (ADD_GROUP: undone for MW's lighting)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -122,6 +123,16 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     float3 c   = lit;
     float3 alb = float3(1.0f, 1.0f, 1.0f);
     float  baseA = 1.0f;
+#ifdef ADD_GROUP
+    // The group layer lit as MW lit it: the AUTHORED emissive, the client's flux/area gain undone (alpha.frag's
+    // ADD_GROUP note: the orb's sray carries x0.09). Tracked beside c through the same stage loop.
+    const float3 gainG  = In.EmisGain;
+    const float3 emisMW = float3((gainG.x > 1.0e-6f) ? emis.x / gainG.x : emis.x,
+                                 (gainG.y > 1.0e-6f) ? emis.y / gainG.y : emis.y,
+                                 (gainG.z > 1.0e-6f) ? emis.z / gainG.z : emis.z);
+    const float3 litMW  = lit - emis + emisMW;
+    float3 cGrp = litMW;
+#endif
     for (uint s = 0u; s < 4u; ++s)
     {
         if (s >= stageCount) { break; }
@@ -142,6 +153,12 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
         else if (op == 1u) { c *= t.rgb;        alb *= t.rgb; }
         else if (op == 2u) { float3 m = mod2xStage(t.rgb); c *= m; alb *= m; }
         else               { c += t.rgb * gShadowParams.sunny16.y; alb += t.rgb; }   // ADD glow: MW family (SUNNY 16)
+#ifdef ADD_GROUP
+        if (op == 0u)      { float3 b = physAlbedo(t.rgb) * albScale; cGrp = b * (litMW + expandExposedEmissiveDelta(emisMW, b, t.a * In.Color.a)); }
+        else if (op == 1u) { cGrp *= t.rgb; }
+        else if (op == 2u) { cGrp *= mod2xStage(t.rgb); }
+        else               { cGrp += t.rgb * gShadowParams.sunny16.y; }
+#endif
     }
 
     // Alpha test on the BASE stage (kept for parity; these windows carry no test → alphaRef 0).
@@ -150,14 +167,17 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // MW's enchanted-item glow (Packed bit5 — see multimap.vert). Multiplicative on the shaded
     // result, and not scaled by the output alpha: the blend PSO is SRCALPHA, so coverage is applied
     // at blend time, as alpha.frag notes.
-    c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.Packed & 0x20u) != 0u);
+    const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.Packed & 0x20u) != 0u);
+    c *= encG;
     c *= gFrameData.dbgScales.w;
 #ifdef ADD_GROUP
+    cGrp *= encG * gFrameData.dbgScales.w;
     // The layer as MW put it on its frame — alpha.frag's ADD_GROUP block, lit case (no pinned route here).
     // outA is formed only at the tail, so its value (baseA * In.Color.a) is written out in full.
+    // Exposed at the reference 1/m, not the live E — see alpha.frag's block for why.
     {
-        const float Eg = max(gShadowParams.calParams.y, 1.0e-4f);
-        ALPHA_GROUP_SET(linearToSrgb(saturate(c * Eg))
+        const float Eref = 1.0f / max(gShadowParams.sunny16.y, 1.0e-4f);
+        ALPHA_GROUP_SET(linearToSrgb(saturate(cGrp * Eref))
                         * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), baseA * In.Color.a);
     }
 #endif

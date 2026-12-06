@@ -45,6 +45,8 @@ STRUCT(VSOutput)
     DATA(FLAT(uint),  OverlayIndex,TEXCOORD9);// AT1: matAlpha bit-cast (overlay slot reused)
     DATA(FLAT(uint),  ClampMode,  TEXCOORD10);// MW texture address mode (0..3) -> sampleBase()
     DATA(FLAT(uint),  DrawIdx,    TEXCOORD11);// AT3: this draw's index into gAlphaStages
+    DATA(FLAT(uint),  ParamIndex, TEXCOORD12);// unused here; declared so EmisGain keeps the prefix rule
+    DATA(FLAT(float3),EmisGain,   TEXCOORD13);// the client's flux/area gain, raw (ADD_GROUP: undone for MW's lighting)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -429,6 +431,18 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // flame textures keep their whole shape in alpha (rgb is a flat bright field), so without
     // it the transparent corners of the quad get the full gain and the flame renders SQUARE.
     float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
+#ifdef ADD_GROUP
+    // The group layer is lit as MW lit it: with the AUTHORED emissive. The client's flux/area gain (folded
+    // in by the vert) gives a shell an HDR radiance consistent with its light's flux over its area — a Forge
+    // choice MW's 8-bit layer never made. The orb's big shells carry x0.07-0.10 (aura16/17), so they entered
+    // the stack 10-14x short and MW's clipped white core never formed (12-07, approach series: MW 4000 px
+    // at 255 from 300 u, Forge 0-50). The scene path (c) keeps the gain.
+    const float3 gainG  = In.EmisGain;
+    const float3 emisMW = float3((gainG.x > 1.0e-6f) ? emis.x / gainG.x : emis.x,
+                                 (gainG.y > 1.0e-6f) ? emis.y / gainG.y : emis.y,
+                                 (gainG.z > 1.0e-6f) ? emis.z / gainG.z : emis.z);
+    float3 cGrp = albedo.rgb * (lit - emis + emisMW + expandExposedEmissiveDelta(emisMW, albedo.rgb, outA));
+#endif
     // MW VFX — DISPLAY-PINNED (ClampMode bit4, host kFfpLightCeilBit / wire kAlphaFfpFolded). MW
     // lit this spell effect under a white ambient (the client folded that fixed-function result
     // into the emissive) and drew texture x emissive straight onto the 8-bit frame: a DISPLAY
@@ -457,18 +471,25 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // Multiplicative on the shaded colour — see opaque.frag for the two-pass derivation. No extra
     // scaling by outA: the pipeline blends SRCALPHA, so a translucent item's glow is already
     // attenuated by its own coverage at blend time, exactly as MW's own second draw would be.
-    c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
+    const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
+    c *= encG;
     c *= gFrameData.dbgScales.w;
 #ifdef ADD_GROUP
+    cGrp *= encG * gFrameData.dbgScales.w;
     // THE LAYER AS MW PUT IT ON ITS FRAME (alphaout.h.fsl). Lit: the exposed value, clipped and encoded —
     // for an emissive-1 layer (m x E = 1 into the curve) that is the texel itself. Display-pinned MW VFX:
     // the authored texture x emissive directly (vfxGain was a stand-in for exactly this stacking and drops
     // out). Fogged by the ramp's transmittance (mwFogRamp: 1 = UNFOGGED, applyFog's lerp(sky, lit, fog)): an
     // additive layer fades into the distance, it does not add the fog colour. Used only by the additive twin; an over twin reads just the coverage.
+    // The layer is exposed at the REFERENCE exposure 1/m (m = sunny16.y, what "1 MW unit" is in scene units),
+    // not the live E: MW stacked fixed display values, and the composite divides the stack by the live E, so a
+    // live E here counted the exposure twice. The orb's shells saturated across a dark room (E 25) and faded up
+    // close (E 5.3: the walls lit by the orb's own light pull the meter down; 12-07, "getting closer, it dims").
+    // At 1/m an emissive-1 layer is the texel itself (cGrp carries the authored emissive, see above).
     {
-        const float  Eg   = max(gShadowParams.calParams.y, 1.0e-4f);
+        const float  Eref = 1.0f / max(gShadowParams.sunny16.y, 1.0e-4f);
         const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? saturate(albedo.rgb * In.MatEmissive)
-                                                          : linearToSrgb(saturate(c * Eg));
+                                                          : linearToSrgb(saturate(cGrp * Eref));
         ALPHA_GROUP_SET(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
     }
 #endif

@@ -254,7 +254,79 @@ local function walkDoor()
     tes3.positionCell({ cell = dest.cell, position = dest.marker.position, orientation = dest.marker.orientation })
 end
 
+-- APPROACH: an `APPROACH` file whose first line is a mesh substring (e.g. "lightanimated") walks the camera toward
+-- that ref's AttachLight node (the orb itself, which rides a path) in steps, facing it, with a forge/mw pair per
+-- step: hdrdump\orbshot_{forge,mw}_d<dist>.png. Frozen per pair. For a look that changes
+-- with distance (orb, 12-07: "brighter from a distance, getting closer it dims").
+local kApproach = { 800, 500, 300, 180, 100 }
+local function findOrb(match)
+    for ref in tes3.player.cell:iterateReferences() do
+        local mesh = try(function() return ref.object.mesh end)
+        if mesh and mesh:lower():find(match, 1, true) and ref.sceneNode then
+            local n = try(function() return ref.sceneNode:getObjectByName("AttachLight") end) or ref.sceneNode
+            return ref, n
+        end
+    end
+end
+local function approach(match)
+    local ref, node = findOrb(match)
+    if not ref then mwse.log("[orbshot] APPROACH: no ref matching '%s'", match) return end
+    local eye0 = tes3.getPlayerEyePosition()
+    local function place(d)
+        local orb = node.worldTransform.translation:copy()
+        local dir = (orb - eye0)
+        dir.z = 0
+        dir = dir:normalized()
+        local eyeH = tes3.getPlayerEyePosition().z - tes3.player.position.z
+        local eye = orb - dir * d
+        eye.z = eye0.z
+        tes3.player.position = tes3vector3.new(eye.x, eye.y, eye.z - eyeH)
+        local to = orb - eye
+        local yaw = math.atan2(to.x, to.y)
+        local pitch = -math.atan2(to.z, math.sqrt(to.x * to.x + to.y * to.y))
+        tes3.player.orientation = tes3vector3.new(pitch, 0, yaw)
+        mwse.log("[orbshot] APPROACH d=%d orb=(%.0f,%.0f,%.0f) eye=(%.0f,%.0f,%.0f)", d, orb.x, orb.y, orb.z, eye.x, eye.y, eye.z)
+    end
+    -- Placed, then 6 s of LIVE time for the exposure to settle on that view; then re-aimed at the orb (it rides a
+    -- path) and frozen for the pair, so MW and Forge frame the same state. Unfrozen again before the next step.
+    local function step(i)
+        if i > #kApproach then mwse.log("[orbshot] DONE") return end
+        local d = kApproach[i]
+        place(d)
+        timer.start({ type = timer.real, duration = 6, callback = function()
+          place(d)
+          freeze(true)
+          timer.start({ type = timer.real, duration = 0.5, callback = function()
+            shot("forge_d" .. d)
+            timer.start({ type = timer.real, duration = 1, callback = function()
+                seam()
+                timer.start({ type = timer.real, duration = kSeamWait, callback = function()
+                    shot("mw_d" .. d)
+                    timer.start({ type = timer.real, duration = 1, callback = function()
+                        seam()
+                        freeze(false)
+                        timer.start({ type = timer.real, duration = kBackWait, callback = function() step(i + 1) end })
+                    end })
+                end })
+            end })
+          end })
+        end })
+    end
+    step(1)
+end
+
 event.register(tes3.event.loaded, function()
+    local ap = io.open(kDir .. "APPROACH", "r")
+    if ap then
+        local match = (ap:read("*l") or ""):lower()
+        ap:close()
+        mwse.log("[orbshot] ARMED (APPROACH '%s')", match)
+        timer.start({ type = timer.real, duration = 15, callback = function()
+            local ok, err = pcall(approach, match)
+            if not ok then mwse.log("[orbshot] APPROACH failed: %s", tostring(err)) end
+        end })
+        return
+    end
     local dr = io.open(kDir .. "DOOR", "r")
     if dr then
         dr:close()
