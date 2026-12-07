@@ -2951,6 +2951,19 @@ namespace MGE::GeometryCache {
             return clutter;
         }
 
+        // A reference node of one of MW's editor-marker objects ("CLONE TravelMarker", or the bare
+        // id). See the deep walk's EDITOR MARKERS refusal.
+        static bool isEditorMarkerNode(const char* name) {
+            if (!name) return false;
+            if (_strnicmp(name, "CLONE ", 6) == 0) name += 6;
+            static const char* const kIds[] = { "TravelMarker", "NorthMarker", "DoorMarker",
+                                                "PrisonMarker", "TempleMarker", "DivineMarker" };
+            for (const char* id : kIds) {
+                if (_stricmp(name, id) == 0) return true;
+            }
+            return false;
+        }
+
         // Is this node inside a DISABLED reference? MW has no separate "hidden" flag: disabling a
         // reference IS app-culling its scene node, and the node stays parented under the cell root
         // (TES3Reference.cpp:474 — disable() = sceneNode->setAppCulled(true), enable() clears it).
@@ -3675,6 +3688,18 @@ namespace MGE::GeometryCache {
                                  av->worldBoundOrigin.x, av->worldBoundOrigin.y,
                                  av->worldBoundOrigin.z);
                 }
+                return;
+            }
+            // EDITOR MARKERS (TravelMarker, NorthMarker, DoorMarker, PrisonMarker, TempleMarker,
+            // DivineMarker): Construction Set aids MW app-culls on the reference node, so in game they
+            // look exactly like an off-screen fixture to the deep walk, which un-hid them. 2026-12-07,
+            // Narsis Guild of Mages: Commons: an untextured `marker_travel` (r 128) parked at the world
+            // ORIGIN entered the interior whole-cell list, stretched the probe-volume fit 16 km tall
+            // (voxel 80 -> 896 u) and left the room with no probe GI at all. Identified by the ref's
+            // object ID, as the engines do (OpenMW isHiddenMarker + its default-statics table): the
+            // reference node is named "CLONE <id>". The NIFs carry no "MRK" data (checked). Culled
+            // only, so the console's "tm" (which un-culls markers) still behaves as MW does.
+            if (culled && bypassCullDeep && isEditorMarkerNode(av->getName())) {
                 return;
             }
             // bypassCullDeep un-hides app-culled subtrees to reach off-screen fixtures (post-purge
