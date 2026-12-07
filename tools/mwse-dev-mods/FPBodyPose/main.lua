@@ -12,8 +12,9 @@
 --   2. The same group in the body's AnimationData. The 1st- and 3rd-person .kf files put a group
 --      at different times (idle ~206 s vs ~0-2 s), so the clock is mapped PIECEWISE through each
 --      group's own action key times (start, loop start, loop stop, stop, ...).
---   3. The body's controllers are evaluated at the mapped time: the whole body at the lower
---      layer's, then the upper-body subtree at the upper's, then the left arm at its own.
+--   3. The body is posed at each layer's mapped time (whole-body evaluations: the bones answer only
+--      the root's controller) and the upper body's subtree is kept from its own. A held light's arm
+--      is MW's own 3rd-person pose, recorded there and saved per race/sex (see recordArm).
 --   4. Root motion: walking keys move the movement root ("Bip01") forward through the cycle. MW
 --      takes that out as the actor's movement; here its horizontal position is put back, or the
 --      body would slide ahead and snap back every stride.
@@ -70,9 +71,117 @@ local function clearHeadShift(root)
     headShift = nil
 end
 
+-- The local transforms of a subtree (every node under `name`, inclusive) after posing the whole body at time t.
+local function poseSubtree(body, name, t)
+    local top = body:getObjectByName(name)
+    if not top then return nil end
+    body:update({ controllers = true, time = t })
+    local out = {}
+    local function walk(n)
+        out[#out + 1] = { n, n.rotation:copy(), n.translation:copy(), n.scale }
+        if n:isInstanceOfType(ni.type.NiNode) then
+            for i = 1, #n.children do
+                local c = n.children[i]
+                if c then walk(c) end
+            end
+        end
+    end
+    walk(top)
+    return out
+end
+
+local function restorePose(pose)
+    if not pose then return end
+    for _, e in ipairs(pose) do
+        e[1].rotation, e[1].translation, e[1].scale = e[2], e[3], e[4]
+    end
+end
+
+-- MW's OWN left-arm pose for a held light, recorded in 3rd person. Posing the body at the torch group's times does not
+-- reproduce it: the arm a given time yields depends on state MW's root animation controller carries, so it came out
+-- different after every view switch (user 2026-12-07: "every switch, a different shadow"), and the clocks alone either
+-- replayed the raise or followed the idle loop (the carried candle's shadow swinging). In 3rd person MW holds that arm
+-- still (measured), so its pose is recorded there, bone by bone by name, once the group has played 0.3 s (past the
+-- raise), and put back in 1st person while the torch group stays on the arm.
+local mwArm = nil          -- { {name, rotation, translation, scale}, ... }
+local torch3PSince = nil
+local function recordArm(body)
+    local top = body:getObjectByName(kLeftArmBone)
+    if not top then return end
+    local out = {}
+    local function walk(n)
+        if n.name and n.name ~= "" then
+            out[#out + 1] = { n.name, n.rotation:copy(), n.translation:copy(), n.scale }
+        end
+        if n:isInstanceOfType(ni.type.NiNode) then
+            for i = 1, #n.children do
+                local c = n.children[i]
+                if c then walk(c) end
+            end
+        end
+    end
+    walk(top)
+    mwArm = out
+end
+local function applyArm(body)
+    for _, e in ipairs(mwArm) do
+        local n = body:getObjectByName(e[1])
+        if n then n.rotation, n.translation, n.scale = e[2], e[3], e[4] end
+    end
+end
+
+-- The recorded arm persists in Data Files/MWSE/config/FPBodyPose_arm.json, keyed by race and sex (the skeleton and
+-- animation it was recorded on), so a session that starts in 1st person has MW's pose from the first frame.
+local armSavedAt = -1e9
+local function armKey()
+    local o = tes3.player and tes3.player.object
+    if not o or not o.race then return nil end
+    return o.race.id:lower() .. (o.female and "_f" or "_m")
+end
+local function saveArm()
+    local key = armKey()
+    if not key or not mwArm or os.clock() - armSavedAt < 10 then return end
+    armSavedAt = os.clock()
+    local all = mwse.loadConfig("FPBodyPose_arm", {})
+    local list = {}
+    for _, e in ipairs(mwArm) do
+        local r, t = e[2], e[3]
+        list[#list + 1] = { n = e[1], r = { r.x.x, r.x.y, r.x.z, r.y.x, r.y.y, r.y.z, r.z.x, r.z.y, r.z.z },
+                            t = { t.x, t.y, t.z }, s = e[4] }
+    end
+    all[key] = list
+    mwse.saveConfig("FPBodyPose_arm", all)
+end
+local armLoadTried = nil   -- the key a load was last attempted for: the file is read once, not every frame
+local function loadArm()
+    local key = armKey()
+    if not key or armLoadTried == key then return nil end
+    armLoadTried = key
+    local list = mwse.loadConfig("FPBodyPose_arm", {})[key]
+    if not list then return nil end
+    local out = {}
+    for _, e in ipairs(list) do
+        local r = e.r
+        out[#out + 1] = { e.n, tes3matrix33.new(tes3vector3.new(r[1], r[2], r[3]), tes3vector3.new(r[4], r[5], r[6]),
+                                                tes3vector3.new(r[7], r[8], r[9])),
+                          tes3vector3.new(e.t[1], e.t[2], e.t[3]), e.s }
+    end
+    return out
+end
+
 local function onSimulated()
     if not config.enabled then return end
     local mobile = tes3.mobilePlayer
+    if mobile and mobile.is3rdPerson then
+        local a = tes3.player.attachments and tes3.player.attachments.animation
+        local body = tes3.player.sceneNode
+        if a and body and a.currentAnimGroups[3] == tes3.animationGroup.torch then
+            torch3PSince = torch3PSince or os.clock()
+            if os.clock() - torch3PSince > 0.3 then recordArm(body) saveArm() end
+        else
+            torch3PSince = nil
+        end
+    end
     if not mobile or mobile.is3rdPerson then   -- 3rd person: MW animates the body itself
         if headShift then
             local a = tes3.player and tes3.player.attachments and tes3.player.attachments.animation
@@ -102,15 +211,22 @@ local function onSimulated()
     local rx, ry
     if root then rx, ry = root.translation.x, root.translation.y end
 
+    -- Each layer posed at its own time. Updating the upper-body / left-arm subtree's controllers alone does NOTHING (measured
+    -- 2026-12-07: the hand moved 0.00 u): the body's bones are driven by the animation controller at its root, from the
+    -- time that root update is given. So the whole body is posed once per distinct time and the layer's subtree local
+    -- transforms are kept: left arm (its own time), then upper body (its time), then the whole body at the lower layer's,
+    -- and the kept subtrees are put back on top. Before this, the left arm followed the idle clock: with a candle in
+    -- hand the idle loop's restart pose dropped the arm 30 u every 2.67 s and the light's shadow swung with it.
+    local torchArm = armsAnim.currentAnimGroups[3] == tes3.animationGroup.torch
+    -- No recording at all yet (first session, never in 3rd person with a light): the arm stays on the whole-body pose,
+    -- which holds still but at the hip — MW only raises the arm once it animates the body in 3rd person.
+    local leftPose = (not torchArm and tLeft ~= tLower) and poseSubtree(body, kLeftArmBone, tLeft) or nil
+    local upperPose = (tUpper ~= tLower) and poseSubtree(body, kUpperBone, tUpper) or nil
     body:update({ controllers = true, time = tLower })
-    if tUpper ~= tLower then
-        local upper = body:getObjectByName(kUpperBone)
-        if upper then upper:update({ controllers = true, time = tUpper }) end
-    end
-    if tLeft ~= tUpper then
-        local left = body:getObjectByName(kLeftArmBone)
-        if left then left:update({ controllers = true, time = tLeft }) end
-    end
+    restorePose(upperPose)
+    restorePose(leftPose)
+    if torchArm and not mwArm then mwArm = loadArm() end   -- a pose recorded in an earlier session
+    if torchArm and mwArm then applyArm(body) end
 
     if root then
         root.translation = tes3vector3.new(rx, ry, root.translation.z)
@@ -168,5 +284,7 @@ end
 
 event.register("initialized", function()
     event.register("simulated", onSimulated)
+    -- A loaded save may be another character (race, sex): forget the arm in memory; the file has it per key.
+    event.register("loaded", function() mwArm, armLoadTried, torch3PSince = nil, nil, nil end)
     mwse.log("[FPBodyPose] initialized (enabled=%s)", tostring(config.enabled))
 end)
