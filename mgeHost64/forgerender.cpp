@@ -21149,11 +21149,12 @@ namespace {
     // bake this caster re-renders). Cheap: called only at a change site (appear/move/release), not
     // per frame. Uses the slot's last-frame absPos, which for a static light equals this frame's;
     // a moved light re-renders via its own must-path anyway.
+    extern float g_shadowRangeK;   // defined with the shadow knobs below
     static inline void markSlotsDirtyNear(float cx, float cy, float cz, float wr) {
         for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
             ShadowSlot& sl = g_shadowSlots[s];
             if (!sl.valid) { continue; }
-            const float rr = 2.0f * sl.radius + wr;
+            const float rr = std::min(2.0f, g_shadowRangeK) * sl.radius + wr;   // == the bake's gatherReach
             const float dx = cx - sl.absPos[0], dy = cy - sl.absPos[1], dz = cz - sl.absPos[2];
             if (dx*dx + dy*dy + dz*dz <= rr * rr) { sl.dirty = true; }
         }
@@ -50569,6 +50570,10 @@ void destroyHostWindow(Renderer* R);
             // the per-frame budget, gather each one's casters into its GPU region, build its 6 face
             // CBVs, and record a render job. Standing still leaves this empty → shadow phase ≈ 0.
             static std::vector<uint32_t> dirty; dirty.clear();
+            {   // the static gather reaches g_shadowRangeK*r, so a change to it re-bakes every tile
+                static float s_bakedRangeK = -1.0f;
+                if (g_shadowRangeK != s_bakedRangeK) { s_bakedRangeK = g_shadowRangeK; markAllSlotsDirty(); }
+            }
             bool dynHit[kMaxShadowLights] = {};   // C4b: slot has a mover (skinned/MM) in reach → dyn tile re-renders
             for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
@@ -50685,13 +50690,39 @@ void destroyHostWindow(Renderer* R);
             // is SKIPPED this frame (stays dirty; being must/oldest it's first in line at the
             // empty pool next frame) while smaller slots behind it still pack.
             uint32_t usedMats = 0;
+            // MOVING lights share the pool. A moving light (a torch carried by a walking NPC, the player's
+            // light) needs a bake EVERY frame — the mask already uses its new position — but a big one fills the
+            // 768 cap and the pool (a 64 KB CBV = 1024 matrices, minus this frame's movers) fits one: four
+            // torch-bearers re-baked in turn, so the room's shadows from each torch updated every 3rd-4th frame
+            // (user 2026-12-07, catacombs gallery). So the moving dirty slots split what is free: each keeps its
+            // NEAREST casters (the gather is ranked by surface distance) and drops its farthest, faintest ones,
+            // and every one of them re-bakes this frame. Still lights keep the full cap; they bake rarely, so
+            // taking turns costs them nothing visible.
+            uint32_t movingCap = kShadowMaxCasters;
+            {
+                uint32_t nMoving = 0;
+                for (const uint32_t s : dirty) {
+                    const ShadowSlot& ms = g_shadowSlots[s];
+                    if (ms.liveMoveFrame != 0 || ms.lastRenderFrame == 0) { ++nMoving; }
+                }
+                const uint32_t freeMats = kShadowWorldMatrices - std::min<uint32_t>((uint32_t)g_dynMoverCasters.size(), kShadowWorldMatrices);
+                if (nMoving > 1) { movingCap = std::min(kShadowMaxCasters, freeMats / nMoving); }
+            }
             uint8_t*  swd  = (uint8_t*)fbw(g_live.pShadowWorldsBuf);
             uint32_t* sins = (uint32_t*)fbw(g_live.pShadowInstanceBuf);
             for (uint32_t di = 0; di < (uint32_t)dirty.size(); ++di) {
                 const uint32_t s = dirty[di];   // ≤ kMaxShadowLights jobs; face CBVs are per-slot (s*6)
                 ShadowSlot& sl = g_shadowSlots[s];
                 const bool wasMust = (sl.lastRenderFrame == 0);   // diag: fresh/moved/evict vs stale
-                const float reach = 2.0f * sl.radius;
+                const float reach = 2.0f * sl.radius;   // the bake's far plane (the atlas depth range)
+                // The GATHER reaches only the mask's test range: the mask tests receivers out to rangeK*r, and a
+                // caster wholly farther from the light than that can shadow none of them. It gathered to the 2r
+                // far plane, ~9x the volume at rangeK 0.95, so a big light (an NPC's r 1536 torch in the
+                // catacombs gallery) filled the 768 cap and only ONE such bake fit the 1024-matrix pool a frame:
+                // four walking torch-bearers re-baked in turn, every 4th frame, and the room's shadows from each
+                // torch updated at ~19 Hz while the light moved every frame (user 2026-12-07: "the low update is
+                // only on other objects' shadows"). markSlotsDirtyNear uses the same reach.
+                const float gatherReach = std::min(reach, g_shadowRangeK * sl.radius);
                 const float lax = sl.absPos[0], lay = sl.absPos[1], laz = sl.absPos[2];   // ABSOLUTE
 
                 // Caster gather over RESIDENT lastWorld records (ABSOLUTE space; owned statics only).
@@ -50732,7 +50763,7 @@ void destroyHostWindow(Renderer* R);
                     const float wr = hm.localRadius * std::sqrt(smax);
                     const float dx = cx - lax, dy = cy - lay, dz = cz - laz;
                     const float d2 = dx*dx + dy*dy + dz*dz;
-                    const float rr = reach + wr;
+                    const float rr = gatherReach + wr;
                     if (d2 > rr * rr) { continue; }
                     // C3b self-source suppression: a full-emissive material is MW's marker for a
                     // light's own hot part (lantern paper, candle flame). With the per-texel carve ON
@@ -50791,7 +50822,7 @@ void destroyHostWindow(Renderer* R);
                             const float wr = hm.localRadius * std::sqrt(smax);
                             const float dx = cx - lax, dy = cy - lay, dz = cz - laz;
                             const float d = std::sqrt(dx*dx + dy*dy + dz*dz);
-                            if (d > reach + wr) { continue; }
+                            if (d > gatherReach + wr) { continue; }
                             const char* why = "kept";
                             if (hm.skinned)                                        { why = "skinned"; }
                             else if (hm.multimap)                                  { why = "multimap(dyn-only)"; }
@@ -50824,10 +50855,11 @@ void destroyHostWindow(Renderer* R);
                 sl.lantEncl  = minEncl;
                 sl.isLantern = (minEncl <= g_shadowLanternEnclose);
                 const double tPkCap0 = hostNowMs();
-                if (gc.size() > kShadowMaxCasters) {
-                    std::nth_element(gc.begin(), gc.begin() + kShadowMaxCasters, gc.end(),
+                const uint32_t slotCap = (sl.liveMoveFrame != 0 || wasMust) ? movingCap : kShadowMaxCasters;
+                if (gc.size() > slotCap) {
+                    std::nth_element(gc.begin(), gc.begin() + slotCap, gc.end(),
                                      [](const GatherC& a, const GatherC& b) { return a.surf < b.surf; });
-                    gc.resize(kShadowMaxCasters);
+                    gc.resize(slotCap);
                 }
                 g_setupBlkMs[kSetupBlkPackCap] += hostNowMs() - tPkCap0;
                 // Prefix-sum fit check: skip (not stop) so smaller dirty slots behind a fat one

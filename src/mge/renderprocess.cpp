@@ -1037,6 +1037,11 @@ namespace {
         std::uint32_t id;
         std::uint32_t lastFrame;    // g_frame it was last seen
         float         lastPos[3];   // world position when last seen (for moved / teleport test)
+        // Actor-held lights (an NPC's / creature's torch) only — see actorLightSmooth in buildLightList.
+        double        rawPrev[3];   // last frame's walked position
+        double        rawChange[3]; // the walked position at its last change
+        double        vel[3];       // per-frame velocity between the last two changes
+        std::uint32_t changeFrame;  // g_frame of the last change (0 = none yet)
     };
     std::unordered_map<const void*, LightTrack> g_lightTracks;
     std::uint32_t                               g_nextLightId = 1;   // 0 = "no identity"
@@ -6222,7 +6227,9 @@ namespace {
                 const float* p = pl.worldPos;
                 auto it = g_lightTracks.find(pl.source);
                 if (it == g_lightTracks.end()) {
-                    LightTrack t{ g_nextLightId++, g_frame, { p[0], p[1], p[2] } };
+                    LightTrack t{};
+                    t.id = g_nextLightId++; t.lastFrame = g_frame;
+                    t.lastPos[0] = p[0]; t.lastPos[1] = p[1]; t.lastPos[2] = p[2];
                     g_lightTracks.emplace(pl.source, t);
                     id = t.id;
                     flags = IPC::kLightFlagNew;
@@ -6242,6 +6249,40 @@ namespace {
                     id = t.id;
                     t.lastFrame  = g_frame;
                     t.lastPos[0] = p[0]; t.lastPos[1] = p[1]; t.lastPos[2] = p[2];
+                }
+            }
+            // ACTOR-HELD LIGHT SMOOTHING (2026-12-07). MW updates an NPC's skeleton on every OTHER frame
+            // (measured on the gallery save: the torch's AttachLight, its parent and the Shield bone all
+            // held still on exactly half the frames, at the walk and at Present alike). The NPC steps at
+            // half rate and its own shadow steps with it, but every shadow its torch throws on the room
+            // swings over a long lever arm, so the room's shadows judder (user: "the NPC's shadow looks
+            // more stable vs the surrounding objects' shadows which jitter a lot"). On a held frame right
+            // after a change the light goes one frame further along its own velocity; two held frames
+            // mean it stopped, and it holds. The player's light is rebuilt from its root (carried) instead.
+            double smoothEx[3];
+            bool   smoothOn = false;
+            if (!pl.carried && pl.ownerBase) {
+                const uint32_t ty = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(pl.ownerBase) + 0x4);
+                auto tit = g_lightTracks.find(pl.source);
+                if ((ty == '_CPN' || ty == 'AERC') && tit != g_lightTracks.end() && !(flags & IPC::kLightFlagNew)) {
+                    LightTrack& t = tit->second;
+                    const double* raw = pl.worldPosExact;
+                    const bool changed = raw[0] != t.rawPrev[0] || raw[1] != t.rawPrev[1] || raw[2] != t.rawPrev[2];
+                    if (changed) {
+                        const std::uint32_t gap = t.changeFrame ? (g_frame - t.changeFrame) : 0u;
+                        double v2 = 0.0;
+                        for (int c = 0; c < 3; ++c) {
+                            t.vel[c] = (gap >= 1u && gap <= 3u) ? (raw[c] - t.rawChange[c]) / (double)gap : 0.0;
+                            v2 += t.vel[c] * t.vel[c];
+                        }
+                        if (v2 > 40.0 * 40.0) { t.vel[0] = t.vel[1] = t.vel[2] = 0.0; }   // a jump, not a walk
+                        std::memcpy(t.rawChange, raw, sizeof t.rawChange);
+                        t.changeFrame = g_frame;
+                    } else if (t.changeFrame && g_frame - t.changeFrame == 1u) {
+                        for (int c = 0; c < 3; ++c) smoothEx[c] = raw[c] + t.vel[c];
+                        smoothOn = true;
+                    }
+                    std::memcpy(t.rawPrev, raw, sizeof t.rawPrev);
                 }
             }
 
@@ -6321,6 +6362,9 @@ namespace {
                     st[c] = (float)ex[c];
                 }
                 MGE::ExactPos::rel(w.posRadius, st, ex, MGE::ExactPos::on(MGE::ExactPos::kRigid));
+            } else if (smoothOn) {
+                const float st[3] = { (float)smoothEx[0], (float)smoothEx[1], (float)smoothEx[2] };
+                MGE::ExactPos::rel(w.posRadius, st, smoothEx, MGE::ExactPos::on(MGE::ExactPos::kRigid));
             } else {
                 MGE::ExactPos::rel(w.posRadius, pl.worldPos, pl.worldPosExact,
                                    MGE::ExactPos::on(MGE::ExactPos::kRigid));

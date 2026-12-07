@@ -61,10 +61,11 @@ namespace MGE::SceneGraph {
         bool  fixture;       // name matches an ESM fixture prefix (light*/torch*/furn*). Runtime-
                              // injected fill (nameless window/ambient lights) is NOT a fixture →
                              // lower shadow-slot priority so real fixtures win. Set in extractPointLight.
-        bool  carried;       // the PLAYER's held light (torch/lantern), tagged by the first-person
-                             // carried-light walk. It moves every frame with the camera, so its host
-                             // shadow slot must re-render dynamically each frame and NEVER cache a
-                             // baked tile — a cached tile detaches under slow rotation. Set in runWalk.
+        bool  carried;       // the PLAYER's held light (torch/lantern), tagged in runWalk: in 1st person
+                             // by the body-root bypass walk, in 3rd by its owning reference. It moves
+                             // every frame with the camera, so its host shadow slot must re-render
+                             // dynamically each frame and NEVER cache a baked tile — a cached tile
+                             // detaches under slow rotation.
         // Carried light only: its position in the player body root's frame (world = rootT +
         // local*M, M = s*R^T rows), taken in the SAME walk as worldPos. The Forge feed rebuilds the
         // light from the root it bakes the body against and adds the player's park-lag delta at fire,

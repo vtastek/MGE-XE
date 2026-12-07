@@ -312,34 +312,50 @@ namespace MGE::SceneGraph {
             // nodes still honour their own flags, a NiLight has one parent so nothing the
             // main walks saw can repeat, and in 3rd person the body isn't appCulled (the
             // objRoot walk already covered it), so this runs only when needed.
-            if (!MWBridge::get()->is3rdPerson()) {
-                if (NI::Node* body = MWBridge::get()->getPlayer3rdPersonNode()) {
-                    // Any point light discovered under the held body root is the player's carried
-                    // light. It rides the camera and moves every frame, so tag it: the host forces
-                    // its shadow slot to re-render dynamically each frame instead of caching a baked
-                    // tile that would detach under slow rotation.
+            if (NI::Node* body = MWBridge::get()->getPlayer3rdPersonNode()) {
+                // The player's carried light rides the camera and moves every frame, so tag it: the
+                // host forces its shadow slot to re-render dynamically each frame instead of caching a
+                // baked tile that would detach under slow rotation, and the Forge feed rebuilds it from
+                // the body root it bakes the body against (+ the fire-time park-lag delta), so light
+                // and body never drift a frame apart.
+                double rootT[3];
+                const bool haveRoot = MGE::GeometryCache::playerRootOrigin(rootT);
+                const auto& R = body->worldTransform.rotation;
+                const float s = body->worldTransform.scale;
+                auto tagCarried = [&](PointLight& L) {
+                    L.carried = true;
+                    // Root-local position (world = T + s*R*local -> local = R^T (world - T) / s).
+                    if (haveRoot && s > 0.0f) {
+                        const double d0 = L.worldPosExact[0] - rootT[0];
+                        const double d1 = L.worldPosExact[1] - rootT[1];
+                        const double d2 = L.worldPosExact[2] - rootT[2];
+                        L.carriedLocal[0] = (float)((R.m0.x * d0 + R.m1.x * d1 + R.m2.x * d2) / s);
+                        L.carriedLocal[1] = (float)((R.m0.y * d0 + R.m1.y * d1 + R.m2.y * d2) / s);
+                        L.carriedLocal[2] = (float)((R.m0.z * d0 + R.m1.z * d1 + R.m2.z * d2) / s);
+                        L.carriedLocalValid = true;
+                    }
+                };
+                if (!MWBridge::get()->is3rdPerson()) {
+                    // 1st person: any point light discovered under the held body root is the player's.
                     const size_t before = gw_pointLights->size();
                     const auto count = body->children.getEndIndex();
                     for (size_t i = 0; i < count; ++i) {
                         walk(body->children.at(i));
                     }
-                    double rootT[3];
-                    const bool haveRoot = MGE::GeometryCache::playerRootOrigin(rootT);
-                    const auto& R = body->worldTransform.rotation;
-                    const float s = body->worldTransform.scale;
                     for (size_t i = before; i < gw_pointLights->size(); ++i) {
-                        PointLight& L = (*gw_pointLights)[i];
-                        L.carried = true;
-                        // Root-local position (world = T + s*R*local -> local = R^T (world - T) / s).
-                        if (haveRoot && s > 0.0f) {
-                            const double d0 = L.worldPosExact[0] - rootT[0];
-                            const double d1 = L.worldPosExact[1] - rootT[1];
-                            const double d2 = L.worldPosExact[2] - rootT[2];
-                            L.carriedLocal[0] = (float)((R.m0.x * d0 + R.m1.x * d1 + R.m2.x * d2) / s);
-                            L.carriedLocal[1] = (float)((R.m0.y * d0 + R.m1.y * d1 + R.m2.y * d2) / s);
-                            L.carriedLocal[2] = (float)((R.m0.z * d0 + R.m1.z * d1 + R.m2.z * d2) / s);
-                            L.carriedLocalValid = true;
-                        }
+                        tagCarried((*gw_pointLights)[i]);
+                    }
+                } else {
+                    // 3rd person (2026-12-07): the objRoot walk already found the light, untagged, so it
+                    // went down the moving-light path at its walk position — on the async snapshot a
+                    // frame off the body the payload bakes — and every shadow the held candle threw on
+                    // the room jittered while turning or walking backwards (the player's own shadow,
+                    // moving with the light, stayed still). Tag the lights whose owning reference is the player:
+                    // its scene node (Reference @ 0x10, as extractPointLight reads it) is this body.
+                    for (PointLight& L : *gw_pointLights) {
+                        if (!L.ownerRef) continue;
+                        const auto* refNode = *reinterpret_cast<const NI::Node* const*>(static_cast<const char*>(L.ownerRef) + 0x10);
+                        if (refNode == body) tagCarried(L);
                     }
                 }
             }
