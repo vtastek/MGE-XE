@@ -1790,7 +1790,8 @@ namespace {
     // Tier 1 EVENT handoff — the fallback when the semaphore import is unavailable (Wine/Proton).
     // A manual-reset event the HOST resets and re-arms (SetEventOnCompletion) with every frame's
     // fence signal; we only ever WAIT it, on the CPU, before the RT copy. g_frameEventOk ⇒ we told
-    // the host clientSyncsOnFence = 2. Never used while g_frameSemOk (the GPU wait is strictly better).
+    // the host clientSyncsOnFence = 2. Never used while g_frameSemOk. The DEFAULT on every platform
+    // since 12-07: the GPU wait pinned windowed G-Sync at 24 Hz (probeSharedFenceSemaphore).
     // One per host RT slot (P3): the host re-arms only the slot it is about to draw into, so the
     // event we wait for frame N is never reset by the arming of N+1.
     HANDLE      g_frameEvent[2] = {};             // duplicated host event handles (we own them)
@@ -1978,12 +1979,15 @@ namespace {
             return;
         }
 
-        // MGE_TIER1_SEM=0: skip the import, so a Windows run takes the EVENT handoff — the Wine/Proton
-        // path — and it can be exercised (and A/B'd) without the Linux box.
+        // The semaphore handoff is OPT-IN (MGE_TIER1_SEM=1); the default is the EVENT handoff, a CPU
+        // wait before the submit. The GPU-side wait put an unresolved cross-process fence wait into
+        // DXVK's queue right ahead of MW's present, and that is what pinned windowed G-Sync at 24 Hz
+        // after a menu + one late host frame (tasks/stuck-24fps.md, 12-07: semaphore locked 4 of 6
+        // trigger runs, event 0 of 3; steady-play dt equal, 24.1 vs 24.2 ms).
         {
             char v[4] = {};
-            if (GetEnvironmentVariableA("MGE_TIER1_SEM", v, sizeof(v)) > 0 && v[0] == '0') {
-                LOG::logline(">> [seam][tier1] MGE_TIER1_SEM=0 — semaphore import skipped (event handoff test)");
+            if (!(GetEnvironmentVariableA("MGE_TIER1_SEM", v, sizeof(v)) > 0 && v[0] == '1')) {
+                LOG::logline(">> [seam][tier1] semaphore import skipped — EVENT handoff (default; MGE_TIER1_SEM=1 = GPU wait)");
                 return;
             }
         }

@@ -4,7 +4,7 @@
 # Usage: forge-perf-run.sh [samples=5] [timeout=180] [save.ess] [renderScale] [hostKnobs] [trace] [clientEnv]
 #
 # clientEnv (7th arg) = comma-separated NAME=VALUE pairs set in the game's environment, for client
-# arms that are env-driven (e.g. MGE_TIER1_SEM=0 forces the event handoff on Windows). The names in
+# arms that are env-driven (e.g. MGE_TIER1_SEM=1 opts into the GPU-semaphore handoff; the event handoff is the default). The names in
 # CLIENT_ENV_NAMES below are always cleared first, so a stale user variable cannot label the arm.
 #
 # trace (6th arg, any non-empty value) = MGE_FRAME_TRACE=1 for both processes, without an env-var
