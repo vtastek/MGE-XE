@@ -212,10 +212,45 @@ end
 -- destination, the same cell change a door makes), then shoots in the NEW cell: a burst of forge-only shots
 -- (hdrdump\orbshot_burst_N.png, catches a per-frame flicker) and the usual pairs. For bugs that a direct save
 -- load does not show (orb flicker save, 2026-12-07: only after entering through the door).
+-- BURST: a `BURST` file whose first line is "<count> <interval s>" (e.g. "40 0.1") overrides the burst's 12 x 0.15 s,
+-- to film motion over a longer window (periodic shadow jump, 2026-12-07). The burst always starts 8 s after load.
+local kBurstN, kBurstDt = 12, 0.15
+do
+    local bf = io.open(kDir .. "BURST", "r")
+    if bf then
+        local n, dt = (bf:read("*l") or ""):match("(%d+)%s+([%d%.]+)")
+        bf:close()
+        kBurstN, kBurstDt = tonumber(n) or kBurstN, tonumber(dt) or kBurstDt
+    end
+end
+-- HEADLOG: a `HEADLOG` file beside this one logs, every frame of the burst, the 3rd-person body's head bone and the
+-- camera (world units) plus the playing animation groups: tells an idle fidget of the body from a stale shadow pose.
+local headLogOn = false
+do
+    local hf = io.open(kDir .. "HEADLOG", "r")
+    if hf then
+        hf:close()
+        event.register(tes3.event.enterFrame, function()
+            if not headLogOn then return end
+            local node = tes3.player and tes3.player.sceneNode
+            local head = node and node:getObjectByName("Bip01 Head")
+            local cam = tes3.getCameraPosition()
+            local g = { tes3.getAnimationGroups({ reference = tes3.player }) }
+            if head then
+                local h = head.worldTransform.translation
+                mwse.log("[orbshot] head t=%.3f head=(%.1f,%.1f,%.1f) cam=(%.1f,%.1f,%.1f) d=(%.1f,%.1f,%.1f) grp=%s/%s/%s",
+                    os.clock(), h.x, h.y, h.z, cam.x, cam.y, cam.z, h.x - cam.x, h.y - cam.y, h.z - cam.z,
+                    tostring(g[1]), tostring(g[2]), tostring(g[3]))
+            end
+        end)
+    end
+end
 local function burst(i, n)
+    n = (n == 12) and kBurstN or n
+    headLogOn = i <= n
     if i > n then return end
     shot("burst_" .. i)
-    timer.start({ type = timer.real, duration = 0.15, callback = function() burst(i + 1, n) end })
+    timer.start({ type = timer.real, duration = kBurstDt, callback = function() burst(i + 1, n) end })
 end
 
 local doorArmed = false
@@ -252,6 +287,40 @@ local function walkDoor()
     mwse.log("[orbshot] DOOR %s dist=%.0f -> %s", best.id, bestD, tostring(dest.cell and dest.cell.id))
     doorArmed = true
     tes3.positionCell({ cell = dest.cell, position = dest.marker.position, orientation = dest.marker.orientation })
+end
+
+-- OPENDOOR: an `OPENDOOR` file beside this one makes the player activate the nearest door WITHOUT a destination
+-- (a swinging door) 8 s after load, again at 12 s (close) and at 16 s (open), logging the door's yaw every frame:
+-- for a shadow that jitters only while a door opens (door save, 2026-12-07).
+local openDoorRef, openDoorT0 = nil, 0
+local function nearestSwingDoor()
+    local eye = tes3.getPlayerEyePosition()
+    local best, bestD
+    for ref in tes3.player.cell:iterateReferences(tes3.objectType.door) do
+        local dest = try(function() return ref.destination end)
+        if not dest then
+            local d = ref.position:distance(eye)
+            if not bestD or d < bestD then best, bestD = ref, d end
+        end
+    end
+    return best, bestD
+end
+local function activateDoor(tag)
+    if not openDoorRef then
+        local d
+        openDoorRef, d = nearestSwingDoor()
+        if not openDoorRef then mwse.log("[orbshot] OPENDOOR: no swinging door in this cell") return end
+        mwse.log("[orbshot] OPENDOOR %s dist=%.0f pos=(%.0f,%.0f,%.0f)", openDoorRef.id, d,
+            openDoorRef.position.x, openDoorRef.position.y, openDoorRef.position.z)
+        openDoorT0 = os.clock()
+        event.register(tes3.event.enterFrame, function()
+            if os.clock() - openDoorT0 > 12 then return end
+            local o = openDoorRef.orientation
+            mwse.log("[orbshot] door t=%.3f yaw=%.4f", os.clock() - openDoorT0, o.z)
+        end)
+    end
+    mwse.log("[orbshot] OPENDOOR %s at t=%.3f", tag, os.clock() - openDoorT0)
+    tes3.player:activate(openDoorRef)
 end
 
 -- APPROACH: an `APPROACH` file whose first line is a mesh substring (e.g. "lightanimated") walks the camera toward
@@ -315,6 +384,42 @@ local function approach(match)
     step(1)
 end
 
+-- NPCLIGHT: an `NPCLIGHT` file beside this one logs, once a second, how many rendered frames (enterFrame) moved the
+-- AttachLight node of the nearest NPC carrying a light, vs frames it held still (NPC torch shadow jitter, 2026-12-07:
+-- MGE's light walk sees it move on only half the frames — is that MW's own update rate?).
+do
+    local nf = io.open(kDir .. "NPCLIGHT", "r")
+    if nf then
+        nf:close()
+        local node, prev, frames, stalls, t0, simPrev, simStalls = nil, nil, 0, 0, 0, nil, 0
+        event.register(tes3.event.enterFrame, function()
+            if not tes3.player then return end
+            if not node or not node.parent then
+                node, prev = nil, nil
+                local best
+                for ref in tes3.player.cell:iterateReferences(tes3.objectType.npc) do
+                    local al = ref.sceneNode and ref.sceneNode:getObjectByName("AttachLight")
+                    if al and al.children and #al.children > 0 then
+                        local d = ref.position:distance(tes3.player.position)
+                        if not best or d < best then best, node = d, al end
+                    end
+                end
+                if not node then return end
+            end
+            local p = node.worldTransform.translation:copy()
+            if prev then
+                frames = frames + 1
+                if p == prev then stalls = stalls + 1 end
+            end
+            prev = p
+            if os.clock() - t0 >= 1 then
+                if frames > 0 then mwse.log("[orbshot] npclight 1s: frames=%d stalls=%d", frames, stalls) end
+                t0, frames, stalls = os.clock(), 0, 0
+            end
+        end)
+    end
+end
+
 event.register(tes3.event.loaded, function()
     local ap = io.open(kDir .. "APPROACH", "r")
     if ap then
@@ -325,6 +430,18 @@ event.register(tes3.event.loaded, function()
             local ok, err = pcall(approach, match)
             if not ok then mwse.log("[orbshot] APPROACH failed: %s", tostring(err)) end
         end })
+        return
+    end
+    local od = io.open(kDir .. "OPENDOOR", "r")
+    if od then
+        od:close()
+        mwse.log("[orbshot] ARMED (OPENDOOR): open at 8 s, close at 12 s, open at 16 s")
+        for _, step in ipairs({ { 8, "open" }, { 12, "close" }, { 16, "open" } }) do
+            timer.start({ type = timer.real, duration = step[1], callback = function()
+                local ok, err = pcall(activateDoor, step[2])
+                if not ok then mwse.log("[orbshot] OPENDOOR failed: %s", tostring(err)) end
+            end })
+        end
         return
     end
     local dr = io.open(kDir .. "DOOR", "r")
@@ -338,6 +455,21 @@ event.register(tes3.event.loaded, function()
         return
     end
     mwse.log("[orbshot] ARMED: %d pairs in %d s", kPairs, kWarm)
+    -- POV: a `POV` file beside this one switches to 3rd person at 3 s and back to 1st at 5 s, before the burst at 8 s
+    -- (carried-candle shadow swing, 2026-12-07: only after a view switch or a door).
+    local pv = io.open(kDir .. "POV", "r")
+    if pv then
+        local stay3 = (pv:read("*l") or ""):match("^3") ~= nil   -- "3" on the first line: stay in 3rd person
+        pv:close()
+        timer.start({ type = timer.real, duration = 3, callback = function()
+            mwse.log("[orbshot] POV -> 3rd (%s)", tostring(pcall(tes3.force3rdPerson)))
+        end })
+        if not stay3 then
+            timer.start({ type = timer.real, duration = 5, callback = function()
+                mwse.log("[orbshot] POV -> 1st (%s)", tostring(pcall(tes3.force1stPerson)))
+            end })
+        end
+    end
     -- MWBURST: the burst is of MW's OWN frames (seam off from 4 s to the end of the burst), to see what MW shows
     -- at a moment a Forge burst caught. The animation phase is fixed by the load, so the two runs line up.
     local mb = io.open(kDir .. "MWBURST", "r")

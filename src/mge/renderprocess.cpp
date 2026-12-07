@@ -6094,8 +6094,8 @@ namespace {
         // HERE, LAST on each of the three lists, with that list's OffView bit: every main-view walk
         // on the host fills these slots and skips the draw, and because nothing follows them no other
         // part's slot moves. The casters and the reflections draw them. Classified in dispatch's own
-        // order (skinned first, then multimap, then static); BLENDED rigid parts are left out — the
-        // casters skip them and a reflected translucent is not worth an alpha path of its own.
+        // order (skinned first, then multimap, then static). BLENDED rigid parts (a held candle's flames) go
+        // on the alpha list flagged kAlphaCullOffView: shadow casters only, never drawn (not in reflections).
         {
             static std::uint32_t s_lastSk = ~0u, s_lastMM = ~0u, s_lastSt = ~0u;
             std::uint32_t nSk = 0, nMM = 0, nSt = 0;
@@ -6111,8 +6111,23 @@ namespace {
                     if (wantSkinned) { emitSkinnedDraw(ks->second, e, skinnedCount); ++nSk; }
                     continue;
                 }
-                if (e.blendEnable || e.isPickRoot) continue;
+                if (e.isPickRoot) continue;
                 const bool isMM = e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+                if (e.blendEnable) {
+                    // A blended rigid part (the held candle's flames) goes on the ALPHA list as a shadow-only
+                    // caster: in 3rd person the main-view alpha draw registers it, in 1st person nothing did, so
+                    // the flames cast only from the records 3rd person left behind — frozen where the view
+                    // switched (user 2026-12-07: "in FP after movement flames disappear").
+                    if (wantAlpha && !isMM) {
+                        const std::size_t at = g_alphaScratch.size();
+                        emitAlphaDraw(ks->second, e, alphaCount);
+                        if (g_alphaScratch.size() > at) {
+                            IPC::AlphaDrawWire* w = reinterpret_cast<IPC::AlphaDrawWire*>(g_alphaScratch.data() + at);
+                            w->cullFlags |= IPC::kAlphaCullOffView;
+                        }
+                    }
+                    continue;
+                }
                 if (isMM) {
                     if (wantMM) { emitMultiMapDraw(ks->second, e, multiMapCount, g_multiMapScratch, /*blended=*/false); ++nMM; }
                 } else if (wantStatic) {

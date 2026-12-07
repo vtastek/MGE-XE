@@ -803,6 +803,10 @@ namespace IPC {
     };
     constexpr std::uint32_t kAlphaCullTwoSided = 1u;   // bit0
     constexpr std::uint32_t kAlphaCullMirrored = 2u;   // bit1
+    // bit2: FP2 OFF-VIEW — a blended part of the hidden 1st-person body (the held candle's flames). Never drawn:
+    // the host registers it as a cutout SHADOW CASTER only (LIVE, so the per-frame dynamic tile, same frame as
+    // the body). Appended after the sorted list, so it never moves another item's draw order.
+    constexpr std::uint32_t kAlphaCullOffView  = 4u;
     // bit2 (captured DIPs only, not a cull bit — it rides the same flags word): MW drew this under
     // its VFX lighting (white device ambient), and the client already folded MW's fixed-function
     // result into matEmissive. The host shades it from that emissive alone, no scene light/ambient.

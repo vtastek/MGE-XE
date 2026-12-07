@@ -103,6 +103,15 @@ end
 -- replayed the raise or followed the idle loop (the carried candle's shadow swinging). In 3rd person MW holds that arm
 -- still (measured), so its pose is recorded there, bone by bone by name, once the group has played 0.3 s (past the
 -- raise), and put back in 1st person while the torch group stays on the arm.
+-- SKELETON BONES ONLY ("Bip01 ..." and "... Bone", e.g. Shield Bone, which carries the light). The subtree also holds
+-- the held item's own nodes, and those must not be recorded: their names repeat inside one mesh (the candelabra has
+-- two "ShadowBox" nodes at z 8.79 and z 0.03, three "CandleFlame"s), and getObjectByName returns the FIRST match, so
+-- every duplicate was written onto one node and the last won. The holder dropped 8.8 u off its sticks in 1st person
+-- (user 2026-12-07: "holes in FP, as if sticks are higher than the holder") and the flames were frozen in place. An
+-- attached item follows its bone; its own nodes keep their own transforms and controllers.
+local function isBone(name)
+    return name ~= nil and (name:sub(1, 6) == "Bip01 " or name:sub(-5) == " Bone")
+end
 local mwArm = nil          -- { {name, rotation, translation, scale}, ... }
 local torch3PSince = nil
 local function recordArm(body)
@@ -110,7 +119,7 @@ local function recordArm(body)
     if not top then return end
     local out = {}
     local function walk(n)
-        if n.name and n.name ~= "" then
+        if isBone(n.name) then
             out[#out + 1] = { n.name, n.rotation:copy(), n.translation:copy(), n.scale }
         end
         if n:isInstanceOfType(ni.type.NiNode) then
@@ -125,7 +134,7 @@ local function recordArm(body)
 end
 local function applyArm(body)
     for _, e in ipairs(mwArm) do
-        local n = body:getObjectByName(e[1])
+        local n = isBone(e[1]) and body:getObjectByName(e[1])   -- the filter also cleans a pose saved before it
         if n then n.rotation, n.translation, n.scale = e[2], e[3], e[4] end
     end
 end

@@ -20893,6 +20893,12 @@ namespace {
         // an ACTIVE transform controller, i.e. it really moves. Only consulted for rigid LIVE
         // meshes when g_shadowSourceMover is on (skinned/character movers take the skinned path).
         bool     animated;
+        // A LIVE rigid caster that is MOVING without a controller — a door: MW swings it by rotating
+        // the reference itself, so `animated` is 0 and it used to stay a static caster, re-baking
+        // every static tile in reach on each swing step under the budget (half the slots every other
+        // frame: the door's shadow juddered while it opened). Set on its first move, cleared once it
+        // has sat still kCasterSettleFrames; while set, isRigidMover() puts it in the dynamic tile.
+        bool     swingMover;
         // NiUVController takeover: the shipped key track (GeomUVAnimWire + linear keys). uvKeys
         // is tf_malloc'd ((keyCountU + keyCountV) x {t, v}, U track first); null = no animation.
         // uvAnimFrame/uvAnimId memoize this frame's gUVAnim table assignment (uvAnimIdFor) so the
@@ -21001,7 +21007,7 @@ namespace {
         return isLive && (!g_shadowSourceMover || animated);
     }
     static inline bool isRigidMover(const HostMesh& hm) {
-        return rigidMoverPred(hm.isLive, hm.animated);
+        return rigidMoverPred(hm.isLive, hm.animated || hm.swingMover);
     }
 
     // --- NiUVController takeover: per-frame UV-animation table fill -----------------------
@@ -21215,11 +21221,22 @@ namespace {
                 const float ocy = lc[0]*ow[1] + lc[1]*ow[5] + lc[2]*ow[9]  + ow[13];
                 const float ocz = lc[0]*ow[2] + lc[1]*ow[6] + lc[2]*ow[10] + ow[14];
                 const float mdx = ncx - ocx, mdy = ncy - ocy, mdz = ncz - ocz;
+                // A LIVE rigid caster without a controller (a door) swings in the DYNAMIC tile: the
+                // static tiles are dirtied once when it starts (they drop it) and once when it settles
+                // (they take it back at rest), not on every step. See HostMesh::swingMover.
+                const bool canSwing = isLive && g_shadowRigidMovers && g_shadowSourceMover;
                 if (mdx*mdx + mdy*mdy + mdz*mdz > kCasterMoveEps * kCasterMoveEps) {
                     shm.everMoved     = true;
                     shm.lastMoveFrame = g_renderFrame;   // C4b: recency for settle-detection
-                    markSlotsDirtyNear(ncx, ncy, ncz, wr);   // shadow arrives at the new location
-                    markSlotsDirtyNear(ocx, ocy, ocz, wr);   // and clears from the vacated one
+                    const bool swinging = shm.swingMover;
+                    if (canSwing) { shm.swingMover = true; }
+                    if (!swinging) {
+                        markSlotsDirtyNear(ncx, ncy, ncz, wr);   // shadow arrives at the new location
+                        markSlotsDirtyNear(ocx, ocy, ocz, wr);   // and clears from the vacated one
+                    }
+                } else if (shm.swingMover && g_renderFrame - shm.lastMoveFrame > kCasterSettleFrames) {
+                    shm.swingMover = false;   // came to rest: back into the static gathers at its final pose
+                    markSlotsDirtyNear(ncx, ncy, ncz, wr);
                 }
                 if (emissiveHot != shm.emissiveHot) { markSlotsDirtyNear(ncx, ncy, ncz, wr); }
                 // THE TEXTURE ARRIVED (user 2026-11-23: a carved lantern "traps most light, not all ... feel like it mips
@@ -27980,6 +27997,13 @@ namespace {
         }
         return best;
     }
+    // LANTERN vs CANDLE — the gate ALL THREE lantern features hang off (the soft fade, the low-res
+    // tile, and the emissive carve's owner below). A light counts as caged/diffused only
+    // if it sits within this fraction of its holder's radius from the holder's centre: 0.5 = the light is
+    // in the middle half of the shade (a lantern), ~1.0 = anywhere inside the bound at all, which is the
+    // degenerate old behaviour (a candle's flame is inside its own candle's bounding sphere, so EVERY
+    // fixture light qualified and both features went global). Tune against the encl= read in [p3-slot].
+    float g_shadowLanternEnclose = 0.5f;
     static uint32_t emissiveOwnerSlot(const HostMesh& hm) {
         if (!hm.emissiveHot || hm.lastWorldFrame == 0) { return 0; }
         const float* w = hm.lastWorld;   // ABSOLUTE
@@ -27994,7 +28018,16 @@ namespace {
         // Light inside the mesh's bound (+ the same slack the fixture emissive-vouch uses, so a flame
         // billboard whose light origin sits just off its centre still claims its own light). NEAREST
         // wins: two candles a hand's width apart must each own their own flame, not the other's.
-        const float reach = wr + g_shadowFixtureEmissiveBox;
+        //
+        // OPAQUE casters own only a light that sits DEEP inside them (g_shadowLanternEnclose, the
+        // isLantern rule): a lantern's paper has its light at depth ~0.15 of its radius, but a held
+        // candelabra's wax (three sticks in one mesh, emissive 0.66) had the flame ABOVE it at 1.12 —
+        // outside the bound, reached only through the box slack — so the wax was carved out of its own
+        // light and the sticks vanished from the candle's shadow while the holder, wicks and flames
+        // stayed. Wax is a real occluder; only a shade AROUND the light is a self-cage. The slack stays
+        // for alpha casters (the flame billboard it was added for, glass).
+        const float reach = hm.alphaCaster ? wr + g_shadowFixtureEmissiveBox
+                                           : wr * g_shadowLanternEnclose;
         uint32_t best = 0; float bestD2 = reach * reach;
         // Every VALID slot, active or not (2026-11-23): ownership is geometry. Keyed on activeThisFrame it followed the active
         // cap (4b), so a lantern baked while its own light sat capped resolved to nobody (or its neighbour) and kept the cage.
@@ -28021,12 +28054,6 @@ namespace {
     // soft by the big-light rule): a wide penumbra across 4.3 u texels banded into the mask's 16 levels and
     // magnified the glass carve's texels ~60x. Full res + the crisp PCF grid instead.
     uint32_t g_shadowLanternShift = 1;   // back ON 2026-11-05 (user: hides aliasing, cheaper than blurs; the crate staircase is a mesh-shape problem)
-    // LANTERN vs CANDLE — the gate BOTH lantern features hang off. A light counts as caged/diffused only
-    // if it sits within this fraction of its holder's radius from the holder's centre: 0.5 = the light is
-    // in the middle half of the shade (a lantern), ~1.0 = anywhere inside the bound at all, which is the
-    // degenerate old behaviour (a candle's flame is inside its own candle's bounding sphere, so EVERY
-    // fixture light qualified and both features went global). Tune against the encl= read in [p3-slot].
-    float g_shadowLanternEnclose = 0.5f;
     // C3a: cutout-blend casters (see g_texAlphaKind). Toggling OFF forgets alpha-origin caster
     // records so their cached shadows drop immediately (manager sweep).
     bool  g_shadowBlendCasters = true;
@@ -29387,6 +29414,7 @@ namespace {
             { "specVisVtxN",         &g_specVisVtxN         },   // rays off the prepass's smooth normal (0 = the depth normal)
             { "prepassNormal",       &g_prepassNormal       },   // STARTUP: the prepass writes pSceneNormal (0 = depth-only PSOs)
             { "sceneExport",         &g_sceneExport         },   // STARTUP: retain geometry + DDS bytes for the scene export
+            { "shadowEmissiveLog",   &g_shadowEmissiveLog   },   // the [emhot] per-caster carve trace (panel checkbox)
             { "shadowEmissiveCast",  &g_shadowEmissiveCast  },   // 0 = a fixture's whole mesh dropped from its light's casters (the truth's model)
             { "shadowSkinned",       &g_shadowSkinnedCasters },  // 0 = no skinned bodies (nor the 1P body's off-view rigid parts) in the point shadows (the truth exports none)
             { "shadowMM",            &g_shadowMMCasters     },   // 0 = no multimap parts (NPC heads) in the point shadows
@@ -33721,6 +33749,7 @@ namespace {
         m.prevBoneFrame = 0;
         m.everMoved = false;   // a recycled slot starts as a fresh static until proven a mover
         m.lastMoveFrame = 0;
+        m.swingMover = false;
     }
 
     // Free everything parked by frames up to and including `upTo` (UINT64_MAX = all of it, for
@@ -47361,6 +47390,7 @@ void destroyHostWindow(Renderer* R);
             for (uint32_t i = 0; i < nA; ++i) {
                 const IPC::AlphaDrawWire& it = al[i];
                 if (it.slot == IPC::kAlphaSlotCaptured || it.destBlend != kD3DBLEND_INVSRCALPHA || it.matAlpha <= 0.5f) { continue; }
+                if (it.cullFlags & IPC::kAlphaCullOffView) { continue; }   // FP2 hidden body: the truth exports none
                 if (it.alphaRef <= 0.0f && texAlphaKindOf(it.texIndex) == kTexAlphaSoft) { continue; }
                 if (!(it.alphaRef > 0.0f || g_shadowBlendRef > 0.0f || texAlphaKindOf(it.texIndex) == kTexAlphaMask)) { continue; }
                 if (!seen.insert(it.slot).second) { continue; }
@@ -47633,6 +47663,23 @@ void destroyHostWindow(Renderer* R);
                      nGeomMissing, missingGeom.c_str(),
                      nTexMissing, missingTex.c_str(), skinnedCount, nSkipFlag, nFlip, hostNowMs() - t0);
         LOG::flush();
+    }
+
+    // C3a gate for a cached alpha-over draw as a SHADOW CASTER (see the cached-alpha loop's colour legend for each
+    // reason). Returns whether it registers and the record's packed tex/alpha + emissive-hot inputs.
+    static bool alphaCasterArgs(const IPC::AlphaDrawWire& it, uint32_t& texAlphaPacked, bool& emissiveHot) {
+        if ((it.stageCount & IPC::kAlphaFogMapFlag) != 0u) { return false; }   // overlay pass, never an occluder
+        if (it.destBlend != kD3DBLEND_INVSRCALPHA) { return false; }
+        if (it.matAlpha <= 0.5f) { return false; }
+        if (it.alphaRef <= 0.0f && texAlphaKindOf(it.texIndex) == kTexAlphaSoft) { return false; }
+        if (!(it.alphaRef > 0.0f || g_shadowBlendRef > 0.0f || texAlphaKindOf(it.texIndex) == kTexAlphaMask)) { return false; }
+        float refUse = (it.alphaRef > g_shadowBlendRef) ? it.alphaRef : g_shadowBlendRef;
+        if (refUse <= 0.0f) { refUse = 0.5f; }   // MASK-only path with the knob at 0
+        const float* em = it.matEmissive;
+        const float emMax = em[0] > em[1] ? (em[0] > em[2] ? em[0] : em[2]) : (em[1] > em[2] ? em[1] : em[2]);
+        emissiveHot = (it.vColSource != 1u) && emMax >= g_shadowEmissiveSkip;
+        texAlphaPacked = packTexAlpha(it.texIndex, refUse, it.vColSource, it.clampMode);
+        return true;
     }
 
     bool renderScene(const float* viewProj, const float* lighting, const void* drawBlob,
@@ -48045,6 +48092,7 @@ void destroyHostWindow(Renderer* R);
                     g_meshes[s2].prevBoneFrame  = 0;       // MB-1b: and no cross-cell bone pairs
                     g_meshes[s2].everMoved      = false;
                     g_meshes[s2].lastMoveFrame  = 0;
+                    g_meshes[s2].swingMover     = false;
                     g_meshes[s2].inCasterList   = false;   // index rebuilds from this frame's records
                 }
                 g_casterSlots.clear();
@@ -49241,10 +49289,29 @@ void destroyHostWindow(Renderer* R);
                     if (it == s_seen.end() || it->second != sig) {
                         s_seen[slot] = sig;
                         const uint32_t owner = haveMesh ? emissiveOwnerSlot(g_meshes[slot]) : 0u;
+                        // depth of the enclosed light in this mesh's bound: d / world radius (the
+                        // isLantern read: a lantern's shade ~0.2-0.3, a flame on a stick ~1)
+                        float dEn = -1.0f, wrEn = 0.0f;
+                        if (haveMesh && encl != 0u) {
+                            const HostMesh& hm = g_meshes[slot];
+                            const float* w = hm.lastWorld;
+                            const float cx = hm.localCenter[0]*w[0] + hm.localCenter[1]*w[4] + hm.localCenter[2]*w[8]  + w[12];
+                            const float cy = hm.localCenter[0]*w[1] + hm.localCenter[1]*w[5] + hm.localCenter[2]*w[9]  + w[13];
+                            const float cz = hm.localCenter[0]*w[2] + hm.localCenter[1]*w[6] + hm.localCenter[2]*w[10] + w[14];
+                            const float s0 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
+                            const float s1 = w[4]*w[4] + w[5]*w[5] + w[6]*w[6];
+                            const float s2 = w[8]*w[8] + w[9]*w[9] + w[10]*w[10];
+                            const float smax = std::max(s0, std::max(s1, s2));
+                            wrEn = hm.localRadius * std::sqrt(smax);
+                            const ShadowSlot& esl = g_shadowSlots[encl - 1];
+                            const float dx = esl.absPos[0] - cx, dy = esl.absPos[1] - cy, dz = esl.absPos[2] - cz;
+                            dEn = std::sqrt(dx*dx + dy*dy + dz*dz);
+                        }
                         LOG::logline(">> [emhot] slot=%u tex=%u emMax=%.3f em=(%.3f,%.3f,%.3f) vcs=%u "
-                                     "hot=%d owner=%u encloses=%u skip=%.2f%s",
+                                     "hot=%d owner=%u encloses=%u d=%.1f wr=%.1f depth=%.2f skip=%.2f%s",
                                      slot, items[i].texIndex, emMax, em[0], em[1], em[2],
                                      items[i].vColSource, (int)emissiveHot, owner, encl,
+                                     dEn, wrEn, (wrEn > 1e-3f) ? dEn / wrEn : -1.0f,
                                      g_shadowEmissiveSkip,
                                      (encl != 0u && !emissiveHot)
                                          ? "  <-- CAGES ITS LIGHT AND IS NOT EMISSIVE (no knob can carve it)"
@@ -49253,6 +49320,31 @@ void destroyHostWindow(Renderer* R);
                                      : (!emissiveHot) ? "  <-- below skip threshold" : "");
                     }
                 }
+            }
+        }
+        // C3a cutout-blend casters, registered HERE — before the shadow manager, with the items above — and not in the
+        // cached-alpha draw loop, which runs after the bake: there a record always carried the PREVIOUS frame's pose
+        // into this frame's shadow (age 1), so a carried candle's flames trailed the candle whenever it moved (user
+        // 2026-12-07: "flames ... appear detached when there is movement"). The draw loop keeps only the debug colours.
+        if (g_shadowBlendCasters && alphaBlob && alphaCount && alphaBytes) {
+            const uint32_t nA = std::min<uint32_t>(std::min<uint32_t>(alphaCount, alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire)),
+                                                   kMaxAlphaDraws);
+            const IPC::AlphaDrawWire* al = (const IPC::AlphaDrawWire*)alphaBlob;
+            for (uint32_t i = 0; i < nA; ++i) {
+                const IPC::AlphaDrawWire& it = al[i];
+                const uint32_t slot = it.slot;
+                if (slot == IPC::kAlphaSlotCaptured || slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
+                const HostMesh& m = g_meshes[slot];
+                if (m.skinned || m.multimap) { continue; }
+                if (m.inArena ? !(g_live.pArenaVB && g_live.pArenaIB) : !(m.vb && m.ib)) { continue; }
+                uint32_t packed = 0; bool hot = false;
+                if (!alphaCasterArgs(it, packed, hot)) { continue; }
+                // C4d: alpha-origin records (hammock/banner cutouts) stay on the cached static path; the hidden
+                // 1st-person body's blended parts ride with the body, LIVE, in the per-frame dynamic tile.
+                const bool offView = (it.cullFlags & IPC::kAlphaCullOffView) != 0u;
+                if (offView && !g_shadowSkinnedCasters) { continue; }   // shadowSkinned 0 drops the whole player body
+                refreshCasterRecord(slot, it.world, packed, hot, /*alphaCaster=*/true,
+                                    /*isLive=*/offView, /*animated=*/offView);
             }
         }
         const double tShadowMgr0 = hostNowMs();
@@ -56026,6 +56118,7 @@ void destroyHostWindow(Renderer* R);
             for (uint32_t k = 0; k < nAlpha; ++k) {
                 const IPC::AlphaDrawWire& it = alphaItems[k];
                 const uint32_t slot = it.slot;
+                if (it.cullFlags & IPC::kAlphaCullOffView) { continue; }   // FP2 hidden body: caster only (registered pre-manager)
 
                 // A draw that blends to NOTHING: material alpha 0 under a SRCALPHA source factor makes
                 // alpha.frag's output alpha (tex.a x vcol.a x matAlpha) 0, so the source term is 0, and a
@@ -56054,6 +56147,7 @@ void destroyHostWindow(Renderer* R);
                 //   CYAN   cached, SOFT texture with no NIF alpha test (glass/smoke — no holes to
                 //          carve, so the knob's threshold would invent a solid occluder)
                 //   WHITE  cached, strict-mode reject (knob 0, no NIF test, not MASK-classified)
+                //   MAGENTA cached, FOG_MAP overlay (a second pass over a registered shape: never a caster)
                 //   GRAY   cutout-blend casters checkbox is off
                 float clsR = 0.4f, clsG = 0.4f, clsB = 0.4f;
                 if (isCaptured) {
@@ -56106,7 +56200,16 @@ void destroyHostWindow(Renderer* R);
                     // The per-texture term is transparent COVERAGE, so kTexAlphaSoft carries it
                     // and only real cutouts reach the knob.
                     if (g_shadowBlendCasters) {
-                        if (it.destBlend != kD3DBLEND_INVSRCALPHA) {
+                        if ((it.stageCount & IPC::kAlphaFogMapFlag) != 0u) {
+                            // A FOG_MAP overlay is MW's second pass over a shape already drawn (and
+                            // already registered) on the SAME mesh slot. Registering it too gave the
+                            // slot two caster records per frame — the reactor's opaque LIVE pass vs
+                            // this emissive alpha non-LIVE one — so emissiveHot/alphaCaster/isLive
+                            // flipped every frame: every slot in reach re-baked each frame (budget
+                            // halved to every other frame) and the activator hopped between the
+                            // dynamic and the static shadow tile. A haze is not an occluder.
+                            clsR = 1.0f; clsG = 0.0f; clsB = 1.0f;         // MAGENTA: fog-map overlay
+                        } else if (it.destBlend != kD3DBLEND_INVSRCALPHA) {
                             clsR = 1.0f; clsG = 0.0f; clsB = 0.0f;         // RED: not alpha-over
                         } else if (it.matAlpha <= 0.5f) {
                             clsR = 1.0f; clsG = 0.4f; clsB = 0.0f;         // ORANGE: fading
@@ -56115,19 +56218,8 @@ void destroyHostWindow(Renderer* R);
                             clsR = 0.0f; clsG = 0.8f; clsB = 1.0f;         // CYAN: nothing to carve
                         } else if (it.alphaRef > 0.0f || g_shadowBlendRef > 0.0f
                                    || texAlphaKindOf(it.texIndex) == kTexAlphaMask) {
-                            clsR = 0.0f; clsG = 1.0f; clsB = 0.0f;         // GREEN: caster registered
-                            float refUse = (it.alphaRef > g_shadowBlendRef) ? it.alphaRef : g_shadowBlendRef;
-                            if (refUse <= 0.0f) { refUse = 0.5f; }   // MASK-only path with the knob at 0
-                            const float* em = it.matEmissive;
-                            const float emMax = em[0] > em[1] ? (em[0] > em[2] ? em[0] : em[2])
-                                                              : (em[1] > em[2] ? em[1] : em[2]);
-                            const bool emissiveHot = (it.vColSource != 1u) && emMax >= g_shadowEmissiveSkip;
-                            refreshCasterRecord(slot, it.world,
-                                                packTexAlpha(it.texIndex, refUse, it.vColSource, it.clampMode),
-                                                emissiveHot, /*alphaCaster=*/true,
-                                                /*isLive=*/false, /*animated=*/false);   // C4d: alpha-origin records
-                                                                     // (hammock/banner cutouts) stay
-                                                                     // on the cached static path
+                            clsR = 0.0f; clsG = 1.0f; clsB = 0.0f;         // GREEN: caster registered (before the
+                                                                           // shadow manager: alphaCasterArgs)
                         } else {
                             clsR = 1.0f; clsG = 1.0f; clsB = 1.0f;         // WHITE: strict-mode reject
                         }
@@ -82417,6 +82509,7 @@ namespace ForgeRender {
                     rm.prevBoneFrame  = 0;   // MB-1b: ...and no bone-palette pair either
                     rm.everMoved      = false;
                     rm.lastMoveFrame  = 0;
+                    rm.swingMover     = false;
                     if (rm.valid) {
                         releaseMeshBuffers(rm);
                         rm.valid = false;
