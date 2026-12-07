@@ -5150,7 +5150,27 @@ namespace MGE::GeometryCache {
                 if (bodyAnim && t != s_lastT) { s_still = 0; }
                 else if (!paused && s_still < kOffViewLiveFrames) { ++s_still; }
                 s_lastT = t;
-                const bool live = s_fp2Body && !is3rd && s_still < kOffViewLiveFrames;
+                // CHARACTER GENERATION (user 2026-12-07): the race isn't picked yet, so the hidden body
+                // is MW's placeholder and must cast no shadow. MW's own flag: the global CharGenState is
+                // 1 from New Game, 10 through the tutorial, -1 once the captain's door is passed
+                // (Morrowind.esm Main / CharGen / CharGenDoorExitCaptain). The record is session-stable,
+                // so it is kept once found; until then (records not loaded yet, or a total conversion
+                // without it = no chargen) it is asked again every 300 frames.
+                static void* s_charGenVar = nullptr;
+                static uint32_t s_charGenAsk = 0;
+                if (!s_charGenVar && (s_charGenAsk++ % 300) == 0) {
+                    s_charGenVar = mwBridge->getGlobalVar("CharGenState");
+                    LOG::logline("[fp2] CharGenState global %s (frame %llu) value %.1f", s_charGenVar ? "found" : "NOT found",
+                                 (unsigned long long)g_frame, s_charGenVar ? (double)mwBridge->getGlobalVarValue(s_charGenVar) : 0.0);
+                }
+                const bool charGen = s_charGenVar && mwBridge->getGlobalVarValue(s_charGenVar) != -1.0f;
+                static bool s_wasCharGen = false;
+                if (charGen != s_wasCharGen) {
+                    LOG::logline("[fp2] character generation %s: the 1st-person body %s",
+                                 charGen ? "ON" : "done", charGen ? "casts nothing" : "may go live");
+                    s_wasCharGen = charGen;
+                }
+                const bool live = s_fp2Body && !is3rd && s_still < kOffViewLiveFrames && !charGen;
                 if (live != g_offViewBodyLive) {
                     LOG::logline("[fp2] 1st-person body %s (frame %llu)",
                                  live ? "LIVE: shadows + reflections" : "off", (unsigned long long)g_frame);
@@ -6327,7 +6347,9 @@ namespace MGE::GeometryCache {
         int depth = 0;
         for (const NI::AVObject* a = geom; a && depth < 12 && used + 2 < n; a = a->parentNode, ++depth) {
             const char* nm = a->getName();
-            const int w = snprintf(buf + used, n - used, "%s%s", depth ? " <- " : "", nm ? nm : "?");
+            // [C] = app-culled, [MRK] = editor-marker string extra data on this hop.
+            const int w = snprintf(buf + used, n - used, "%s%s%s%s", depth ? " <- " : "", nm ? nm : "?",
+                                   a->getAppCulled() ? "[C]" : "", a->hasStringDataWithValue("MRK") ? "[MRK]" : "");
             if (w < 0) break;
             used += (size_t)w;
         }
