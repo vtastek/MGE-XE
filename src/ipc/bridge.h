@@ -751,6 +751,11 @@ namespace IPC {
         // probe GI. The client then skips the Present, so the screen keeps MW's last loading image and the room appears finished.
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         OUT std::uint32_t giHold;
+
+        // TEST ONLY (tasks/stuck-24fps.md): copies of a 64 MB scratch buffer the host adds to THIS frame's GPU work, so
+        // the client's MGE_STALL_TEST can make a host GPU spike on cue (the 24 fps lock's real trigger). 0 = none, always,
+        // outside that test. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both).
+        IN std::uint32_t devGpuBurn;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

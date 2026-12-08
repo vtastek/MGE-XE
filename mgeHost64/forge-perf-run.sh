@@ -47,7 +47,7 @@ SCALE="${4:-}"
 KNOBS="${5:-}"
 if [ -n "${6:-}" ]; then MGE_FRAME_TRACE=1; fi
 CLIENTENV="${7:-}"
-CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_FRAME_AHEAD MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_FREEZE_CLOCK MGE_SET_HOUR MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_STEP_DOWN MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_CLIENT_MSAA MGE_IPC_RECORD MGE_IPC_RECORD_FRAMES MGE_UI_CENSUS MGE_SEAM_PROBE MGE_COPY_SYNC MGE_COPY_FLUSH MGE_COPY_PRERECORD MGE_SHOT_PATH MGE_SHOT_DELAY MGE_FP2_PROBE MGE_FP2_BODY MGE_ROTATE_REF MGE_ADVANCE_TIME"
+CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_FRAME_AHEAD MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_FREEZE_CLOCK MGE_SET_HOUR MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_STEP_DOWN MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_CLIENT_MSAA MGE_IPC_RECORD MGE_IPC_RECORD_FRAMES MGE_UI_CENSUS MGE_SEAM_PROBE MGE_COPY_SYNC MGE_COPY_FLUSH MGE_COPY_PRERECORD MGE_SHOT_PATH MGE_SHOT_DELAY MGE_FP2_PROBE MGE_FP2_BODY MGE_ROTATE_REF MGE_ADVANCE_TIME MGE_COPY_THREAD MGE_COPY_WAIT_MS"
 LOG="$DIR/mgeHost64.log"
 CFG="$DIR/Data Files/MWSE/config/instant load.json"
 CFGBAK="$(mktemp)"
@@ -181,6 +181,15 @@ else
   ENVSET="${ENVSET}Remove-Item Env:MGE_EXACT_POS -ErrorAction SilentlyContinue; "
 fi
 
+# The artificial 24 fps trigger (client, mged3d8device.cpp notePresentCadence): MGE_STALL_TEST="start_s,dur_s,ms".
+# Needs MGE_HARNESS_SHOW=1 too: G-Sync only engages on a focused, visible window.
+if [ -n "${MGE_STALL_TEST:-}" ]; then
+  echo "[harness] MGE_STALL_TEST=$MGE_STALL_TEST"
+  ENVSET="${ENVSET}\$env:MGE_STALL_TEST='$MGE_STALL_TEST'; "
+else
+  ENVSET="${ENVSET}Remove-Item Env:MGE_STALL_TEST -ErrorAction SilentlyContinue; "
+fi
+
 # Frame timeline trace (src/ipc/frametrace.h), both processes: MGE_FRAME_TRACE=1 from the caller's env.
 # Dumps land beside Morrowind.exe; render them with mgexe-devkit/tools/frametrace-{summary,html}.py.
 if [ -n "${MGE_FRAME_TRACE:-}" ]; then
@@ -222,7 +231,17 @@ if [ -n "${MGE_NSYS_OUT:-}" ]; then
   NSYS='C:\Program Files\NVIDIA Corporation\Nsight Systems 2026.5.1\target-windows-x64\nsys.exe'
   echo "[harness] Nsight Systems (elevated) -> ${MGE_NSYS_OUT}.nsys-rep (delay ${MGE_NSYS_DELAY:-60}s, ${MGE_NSYS_DURATION:-5}s)"
   NPS="$(dirname "$0")/.nsys-launch.ps1"
-  printf '%s\r\nSet-Location '"'"'%s'"'"'\r\n& '"'"'%s'"'"' profile -t wddm --wddm-additional-events=true --wddm-memory-trace=false --delay=%s --duration=%s -f true -o '"'"'%s'"'"' '"'"'%s\\Morrowind.exe'"'"' *> '"'"'%s.log'"'"'\r\n' \
+  # MGE_NSYS_METRICS=<set>|1: also sample the GPU's hardware counters at 10 kHz (needs admin: the
+  # elevated launch has it): what the GPU is limited BY, not only how long each pass takes. <set> is a
+  # `nsys profile --gpu-metrics-set=help` alias, e.g. ad10x-gfxt (graphics unit throughputs, RTX 40);
+  # 1 = nsys's default set for the GPU (SM active/issue, DRAM bandwidth).
+  NMET=""
+  case "${MGE_NSYS_METRICS:-}" in
+    ""|0) ;;
+    1) NMET="--gpu-metrics-devices=all --gpu-metrics-frequency=10000 " ;;
+    *) NMET="--gpu-metrics-devices=all --gpu-metrics-frequency=10000 --gpu-metrics-set=${MGE_NSYS_METRICS} " ;;
+  esac
+  printf '%s\r\nSet-Location '"'"'%s'"'"'\r\n& '"'"'%s'"'"' profile -t wddm --wddm-additional-events=true --wddm-memory-trace=false '"$NMET"'--delay=%s --duration=%s -f true -o '"'"'%s'"'"' '"'"'%s\\Morrowind.exe'"'"' *> '"'"'%s.log'"'"'\r\n' \
     "$ENVSET" "$WINDIR" "$NSYS" "${MGE_NSYS_DELAY:-60}" "${MGE_NSYS_DURATION:-5}" "$MGE_NSYS_OUT" "$WINDIR" "$MGE_NSYS_OUT" > "$NPS"
   powershell.exe -Command "Start-Process powershell -Verb RunAs -WindowStyle Minimized -ArgumentList '-ExecutionPolicy','Bypass','-File','$(wslpath -w "$NPS")'" >/dev/null 2>&1
 else

@@ -5,6 +5,7 @@
 #include "proxydx/devicelock.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -21,6 +22,7 @@
 #include "imgui_panels.h"
 #include "renderprocess.h"
 #include "scenegraph_geometry_cache.h"   // restoreWorldSuppression (MW-ONLY-UI)
+#include "scenegraph.h"
 #include "mge_tracy.h"
 #include "drawstats.h"
 #include "swgamma.h"
@@ -192,6 +194,162 @@ static void framePaceLimit() {
     QueryPerformanceCounter(&now);
     if (double(now.QuadPart) - nextTick > period) {
         nextTick = double(now.QuadPart) + period;
+    }
+}
+
+// Present-cadence probe (2026-12-07). "Stuck at 24 fps" = G-Sync's low-framerate mode held at 2x
+// the panel floor (dt 41.7 ms) by an uneven present cadence (see 647e22e6, the menu case). The user
+// now sees it after loads. The fix must even the cadence, not raise the menu/load content rate (a
+// 3D MWSE menu is planned), so first measure: every load-bar and menu episode is summarised, then
+// the first 2 s of play after it, and a play window sitting at ~41.7 ms is flagged.
+// TEST ONLY: read by DistantLand's menu freeze (distantland.cpp); set by MGE_STALL_TEST's fake menu below.
+bool g_testFakeMenu = false;
+// TEST ONLY: host GPU burn copies for the next kick (bridge.h devGpuBurn); MGE_STALL_TEST's 6th field, throttle phase only.
+unsigned g_testHostBurn = 0;
+
+static void notePresentCadence(bool loading, bool menu) {
+    static LARGE_INTEGER freq = {}, last = {};
+    if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (last.QuadPart == 0) { last = now; return; }
+    const float dt = float(double(now.QuadPart - last.QuadPart) * 1000.0 / double(freq.QuadPart));
+    last = now;
+
+    enum { kPlay = 0, kMenu = 1, kLoad = 2 };
+    static const char* const kName[] = { "play", "menu", "load" };
+    const int phase = loading ? kLoad : (menu ? kMenu : kPlay);
+    static int s_phase = kPlay, s_prevPhase = kPlay;
+    static std::vector<float> s_dts;          // this episode (play: a rolling window)
+    static unsigned s_playFrames = 0, s_logged = 0;
+    static bool s_postLogged = true, s_lockLogged = false;
+
+    auto summary = [](std::vector<float> v, char* out, size_t cap) {
+        float total = 0.0f, maxStep = 0.0f;
+        for (size_t i = 0; i < v.size(); ++i) {
+            total += v[i];
+            if (i) maxStep = (std::max)(maxStep, std::fabs(v[i] - v[i - 1]));
+        }
+        std::sort(v.begin(), v.end());
+        auto pct = [&](float p) { return v[(std::min)(v.size() - 1, size_t(p * float(v.size())))]; };
+        const size_t n = v.size();
+        size_t over100 = 0;
+        for (float x : v) over100 += (x > 100.0f);
+        snprintf(out, cap, "n=%zu %.2f s | dt min %.1f p10 %.1f p50 %.1f p90 %.1f max %.1f ms | >100 ms %zu | "
+                 "max step %.1f ms", n, total * 0.001f, v[0], pct(0.1f), pct(0.5f), pct(0.9f), v[n - 1], over100, maxStep);
+    };
+
+    if (phase != s_phase) {
+        if (s_phase != kPlay && !s_dts.empty() && s_logged < 64) {
+            ++s_logged;
+            char buf[256];
+            summary(s_dts, buf, sizeof buf);
+            char seq[400] = {};   // the first 40 present intervals, in whole ms
+            size_t len = 0;
+            for (size_t i = 0; i < s_dts.size() && i < 40 && len + 8 < sizeof seq; ++i)
+                len += snprintf(seq + len, sizeof seq - len, "%s%.0f", i ? " " : "", s_dts[i]);
+            LOG::logline(">> [cadence] %s episode ended: %s | first: %s", kName[s_phase], buf, seq);
+        }
+        s_prevPhase = s_phase;
+        s_phase = phase;
+        s_dts.clear();
+        s_playFrames = 0;
+        s_postLogged = (phase != kPlay);
+        s_lockLogged = false;
+    }
+
+    s_dts.push_back(dt);
+    if (phase != kPlay) {
+        if (s_dts.size() > 8192) s_dts.erase(s_dts.begin(), s_dts.begin() + 4096);
+        return;
+    }
+
+    ++s_playFrames;
+    // TEST ONLY — MGE_STALL_TEST="start_s,dur_s,ms[,every[,menu_s[,burn]]]": the artificial 24 fps trigger. At start_s
+    // seconds of cumulative play: first (menu_s > 0) a FAKE MENU for menu_s seconds — the client's menu-freeze path
+    // with no menu open (host not kicked, last frame re-shown, 1-in-8 refresh; user 2026-12-07: "stop host for a
+    // while to simulate the menu, then throttle the first frames"); then the THROTTLE: every `every`-th present
+    // (default 1; 2 = slow, fast, slow) sleeps ms, for dur_s seconds (0 = one frame; negative = that many FRAMES,
+    // so "15,-3,100,2,3" = 3 s fake menu, then slow, fast, slow), then stops. The probe above then says whether
+    // the cadence came back or stayed LOCKED at ~41.7 ms.
+    // burn (> 0) also makes the HOST's GPU slow on every throttle frame: that many 64 MB buffer copies at the top of
+    // its frame (the lock's real trigger in LA3 was a few 25-28 ms host GPU frames right after the menu).
+    // Several specs separated by ';' run in sequence; a later spec's start_s counts from the previous one's end.
+    {
+        struct Spec { float start, dur, ms, menuS; int every; unsigned burn; };
+        static std::vector<Spec> s_specs;
+        static size_t s_i = 0;
+        static float s_playMs = 0.0f, s_t0 = 0.0f;
+        static unsigned s_k = 0;
+        enum { kWait, kMenu, kThrottle, kDone };
+        static int s_st = kDone;
+        static bool s_parsed = false;
+        if (!s_parsed) {
+            s_parsed = true;
+            char v[512] = {};
+            if (GetEnvironmentVariableA("MGE_STALL_TEST", v, sizeof v) > 0) {
+                for (char* tok = strtok(v, ";"); tok; tok = strtok(nullptr, ";")) {
+                    Spec sp = { -1.0f, 0.0f, 0.0f, 0.0f, 1, 0u };
+                    if (sscanf(tok, "%f,%f,%f,%d,%f,%u", &sp.start, &sp.dur, &sp.ms, &sp.every, &sp.menuS, &sp.burn) >= 3) {
+                        if (sp.every < 1) sp.every = 1;
+                        s_specs.push_back(sp);
+                        LOG::logline("!! [stall-test] spec %zu: +%.1f s, fake menu %.1f s, then %.0f ms on every %d. present for %.1f %s, host burn %u",
+                                     s_specs.size(), sp.start, sp.menuS, sp.ms, sp.every, sp.dur, sp.dur < 0.0f ? "frames" : "s", sp.burn);
+                    }
+                }
+                if (!s_specs.empty()) s_st = kWait;
+            }
+        }
+        if (s_st != kDone) {
+            const Spec& sp = s_specs[s_i];
+            s_playMs += dt;
+            if (s_st == kWait && s_playMs >= sp.start * 1000.0f) {
+                s_t0 = s_playMs;
+                s_k = 0;
+                s_st = (sp.menuS > 0.0f) ? kMenu : kThrottle;
+                g_testFakeMenu = (s_st == kMenu);
+                LOG::logline("!! [stall-test] spec %zu %s (play frame %u)", s_i + 1,
+                             s_st == kMenu ? "FAKE MENU on" : "THROTTLE on", s_playFrames);
+            } else if (s_st == kMenu && s_playMs - s_t0 >= sp.menuS * 1000.0f) {
+                g_testFakeMenu = false;
+                s_t0 = s_playMs;
+                s_st = kThrottle;
+                LOG::logline("!! [stall-test] spec %zu FAKE MENU off, THROTTLE on (play frame %u)", s_i + 1, s_playFrames);
+            }
+            g_testHostBurn = (s_st == kThrottle) ? sp.burn : 0u;
+            if (s_st == kThrottle) {
+                if ((s_k++ % unsigned(sp.every)) == 0) Sleep(DWORD(sp.ms));
+                const bool over = (sp.dur < 0.0f) ? (s_k >= unsigned(-sp.dur)) : (s_playMs - s_t0 >= sp.dur * 1000.0f);
+                if (over) {
+                    LOG::logline("!! [stall-test] spec %zu OFF (play frame %u) — watch [cadence] / [lowfps]", s_i + 1, s_playFrames);
+                    g_testHostBurn = 0u;
+                    if (++s_i < s_specs.size()) { s_st = kWait; s_playMs = 0.0f; } else { s_st = kDone; }
+                }
+            }
+        }
+    }
+    float sum = 0.0f;
+    for (float x : s_dts) sum += x;
+    if (!s_postLogged && sum >= 2000.0f && s_logged < 64) {   // the first 2 s of play after a menu/load
+        s_postLogged = true;
+        ++s_logged;
+        char buf[256];
+        summary(s_dts, buf, sizeof buf);
+        LOG::logline(">> [cadence] play, first 2 s after %s: %s", kName[s_prevPhase], buf);
+    }
+    constexpr size_t kWin = 96;
+    if (s_postLogged && s_dts.size() > kWin) s_dts.erase(s_dts.begin(), s_dts.end() - kWin);
+    if (!s_lockLogged && s_dts.size() == kWin) {
+        size_t locked = 0;
+        for (float x : s_dts) locked += (x > 40.5f && x < 43.0f);
+        if (locked * 5 >= kWin * 4 && s_logged < 64) {   // 80% of the last 96 presents at ~41.7 ms
+            s_lockLogged = true;
+            ++s_logged;
+            char buf[256];
+            summary(s_dts, buf, sizeof buf);
+            LOG::logline("!! [cadence] play LOCKED at ~41.7 ms (%zu/%zu presents), %u play frames after a %s: %s",
+                         locked, kWin, s_playFrames, kName[s_prevPhase], buf);
+        }
     }
 }
 
@@ -481,6 +639,7 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
         // other frame, so this sees every load, including the reload-in-place that changes neither
         // the cell pointer nor the eye position.
         RenderProcess::noteLoadingBar(mwBridge->isLoadingBar());
+        notePresentCadence(mwBridge->isLoadingBar() || mwBridge->IsLoadScreen(), mwBridge->IsMenu());
 
         if (Configuration.Force3rdPerson && DistantLand::ready) {
             // Set 3rd person camera

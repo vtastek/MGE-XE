@@ -766,6 +766,7 @@ namespace IPC {
 			// work past our reply safe? Fail-safe — anything but an explicit 1 (semaphore) or 2 (event)
 			// makes renderScene settle its own frame before returning, exactly as it did pre-Tier-1.
 			ForgeRender::setClientSyncsOnFence(params.clientSyncsOnFence);
+			ForgeRender::setDevGpuBurn(params.devGpuBurn);   // TEST ONLY (MGE_STALL_TEST host spike)
 			// Mode-3 park: the delta the sky payload was pre-cancelled by, so the reflect pass can
 			// put its sky mirror plane at the FIRE-time camera height (see bridge.h).
 			ForgeRender::setSkyParkEyeDelta(params.skyParkEyeDelta);

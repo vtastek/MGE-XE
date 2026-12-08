@@ -90,6 +90,8 @@ namespace IPC {
 		// Tier 1 overlap consent — see setClientSyncsOnFence. 0 = host must keep fence-waiting,
 		// 1 = semaphore, 2 = event.
 		std::uint32_t m_clientSyncsOnFence = 0;
+		// TEST ONLY: bridge.h devGpuBurn for the next RenderFrame (MGE_STALL_TEST's host spike).
+		std::uint32_t m_devGpuBurn = 0;
 		// Mode-3 park sky re-anchor delta — see setSkyParkEyeDelta. 0 on the serial paths.
 		float m_skyParkEyeDelta[4] = {};
 		// G7: the player's grass-crush disc — see setPlayerCrush / bridge.h playerCrush. w = 0 by
@@ -491,6 +493,7 @@ namespace IPC {
 		// at seam bring-up and stamped into every render RPC. Defaults 0 so a client that never calls
 		// it can never be handed a half-drawn frame.
 		void setClientSyncsOnFence(std::uint32_t mode) { m_clientSyncsOnFence = mode; }
+		void setDevGpuBurn(std::uint32_t copies) { m_devGpuBurn = copies; }
 
 		// Host-drawn UI (tasks/forge-host-ui.md P1): the vec holding this kick's captured UI and its
 		// two byte counts. Stamped into the NEXT render RPC only, then cleared, so a frame that

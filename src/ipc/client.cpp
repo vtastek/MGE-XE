@@ -746,6 +746,7 @@ namespace IPC {
 		m_pgiEmitCount = m_pgiEmitBytes = m_pgiEmitMMCount = m_pgiEmitMMBytes = 0;
 		// Tier 1: whether the host may overlap frame N's GPU work past its reply (see bridge.h).
 		params.clientSyncsOnFence = m_clientSyncsOnFence;
+		params.devGpuBurn = m_devGpuBurn;
 		// Mode-3 park: the delta the sky payload was pre-cancelled by, for the reflect mirror plane.
 		std::memcpy(params.skyParkEyeDelta, m_skyParkEyeDelta, sizeof(params.skyParkEyeDelta));
 		// G7: the player's grass-crush disc. Needed because the player has NO skinned draws in first

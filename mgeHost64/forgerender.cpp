@@ -39087,6 +39087,12 @@ void destroyHostWindow(Renderer* R);
         }
     }
 
+    // TEST ONLY (tasks/stuck-24fps.md): the client's MGE_STALL_TEST asks for N copies of a 64 MB scratch buffer at the top
+    // of this frame's GPU work: a host GPU spike on cue, which is what the 24 fps lock needs. Never nonzero otherwise.
+    static uint32_t        g_devGpuBurn = 0;
+    static ID3D12Resource* g_burnBuf[2] = {};
+    void setDevGpuBurn(unsigned copies) { g_devGpuBurn = copies > 400u ? 400u : copies; }
+
     void setClientSyncsOnFence(unsigned mode) {
         // AND with our own half: no shared fence here means no value for the client to wait on, no
         // matter what it believes it imported — and mode 2 additionally needs the event, armed.
@@ -51712,6 +51718,25 @@ void destroyHostWindow(Renderer* R);
         if (g_live.pComputePool[g_live.recSlot]) { resetCmdPool(R, g_live.pComputePool[g_live.recSlot]); }
         g_aoAsyncFrame = false;
         beginCmd(g_live.pCmd);
+        if (g_devGpuBurn) {   // TEST ONLY (setDevGpuBurn): GPU time on cue, A -> B only (buffers promote from COMMON)
+            if (!g_burnBuf[0]) {
+                D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+                D3D12_RESOURCE_DESC rd = {};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                rd.Width = 64ull << 20; rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+                rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                for (int i = 0; i < 2; ++i) {
+                    if (FAILED(R->mDx.pDevice->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_burnBuf[i])))) { g_burnBuf[i] = nullptr; }
+                }
+                LOG::logline(">> [stall-test] host GPU burn buffers %s", g_burnBuf[0] && g_burnBuf[1] ? "ready (2 x 64 MB)" : "FAILED");
+            }
+            if (g_burnBuf[0] && g_burnBuf[1]) {
+                for (uint32_t i = 0; i < g_devGpuBurn; ++i) {
+                    g_live.pCmd->mDx.pCmdList->CopyBufferRegion(g_burnBuf[1], 0, g_burnBuf[0], 0, 64ull << 20);
+                }
+            }
+        }
         const double tRec0 = hostNowMs();   // start of CPU command recording
         g_lastSetupMs = tCull0 - tEntry;    // hot-reload check + cbuffers + per-draw memcpy loop
         g_lastCullMs  = tCull1 - tCull0;    // dlLiveCullAndBuild (CPU cull + ring fill + lazy loads)

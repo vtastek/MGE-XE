@@ -134,6 +134,9 @@ namespace ForgeRender {
     // semaphore, 2 = client CPU-waits frameEventHandle().
     void setClientSyncsOnFence(unsigned mode);
 
+    // TEST ONLY: N copies of a 64 MB scratch buffer added to this frame's GPU work (bridge.h devGpuBurn).
+    void setDevGpuBurn(unsigned copies);
+
     // (eyeNow - bakeEye) for this frame: the mode-3 park delta the client pre-cancelled the SKY
     // payload by. Zero on the serial paths. The reflect pass needs it to place its sky mirror plane
     // at the fire-time camera height — see bridge.h's skyParkEyeDelta. Call before renderScene.

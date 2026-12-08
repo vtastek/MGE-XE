@@ -44,6 +44,8 @@ bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput k
 #include <unordered_set>
 #include <vector>
 
+extern unsigned g_testHostBurn;   // TEST ONLY: MGE_STALL_TEST's host GPU burn (mged3d8device.cpp)
+
 namespace RenderProcess {
     void dropPendingCopy();   // 1.5-ahead parked copy (defined with g_pendingCopy); used by lazyInit
 }
@@ -1724,9 +1726,18 @@ namespace {
     VkImage          g_importImg[2] = {};        // imported host RTs (owned)
     VkDeviceMemory   g_importMem[2] = {};        // imported external memory (owned)
 
-    IDirect3DTexture9* g_mainTex = nullptr;      // DXVK D3D9 RT texture; copy dst + blit src
-    VkImage            g_dstImg = VK_NULL_HANDLE;   // its backing VkImage (borrowed)
-    VkImageLayout      g_dstLayout = VK_IMAGE_LAYOUT_GENERAL;  // DXVK's resting layout for g_mainTex
+    // The copy destinations: DXVK D3D9 RT textures the host frame is copied into and the composite
+    // samples. THREE since the copy thread (tasks/stuck-24fps.md): one the composite shows, one a copy
+    // may be writing, one free. The inline path (no copy timeline) uses [0] only.
+    constexpr unsigned kDstCount = 3;
+    IDirect3DTexture9* g_dstTex[kDstCount] = {};
+    VkImage            g_dstImg[kDstCount] = {};                 // backing VkImages (borrowed)
+    VkImageLayout      g_dstLayout[kDstCount] = {};              // DXVK's resting layouts
+    // When the composite last READ each one: an event query issued after its blit. A copy goes only
+    // into a texture whose last read has completed (WAR; the copy thread's submit may precede DXVK's
+    // submission of a blit still queued on DXVK's CS thread, so queue order alone does not cover it).
+    IDirect3DQuery9*   g_dstQuery[kDstCount] = {};
+    bool               g_dstQueryIssued[kDstCount] = {};
 
     VkCommandPool   g_cmdPool = VK_NULL_HANDLE;  // owned
     VkCommandBuffer g_cmd     = VK_NULL_HANDLE;
@@ -1746,6 +1757,11 @@ namespace {
     VkCommandBuffer g_copyCmd[2] = {};
     CopyKey         g_copyKey[2] = {};
     bool            g_copyPrerecord = true;
+    // The copy thread's pre-recorded buffers, one per (host RT slot, dst texture), and the copy
+    // timeline value each last signalled (a buffer is re-submitted only after that executed).
+    VkCommandBuffer g_tCmd[2][kDstCount] = {};
+    CopyKey         g_tKey[2][kDstCount] = {};
+    std::uint64_t   g_tCmdLast[2][kDstCount] = {};
     VkFence         g_fence   = VK_NULL_HANDLE;  // owned
     // The RT copy's COMPLETION, as a client-owned timeline semaphore: the copy signals g_copySeq and
     // returns without a CPU wait. The copy used to vkWaitForFences inline, which parked MW's main
@@ -1777,6 +1793,49 @@ namespace {
     std::mutex     g_copyRecMx;
     CopyRec        g_copyRec[2] = {};             // [0] = latest copy, [1] = the one before
     std::atomic<std::uint64_t> g_lastFinishedFence{0};
+
+    // THE COPY THREAD (tasks/stuck-24fps.md). Submitting the copy needs DXVK's LockSubmissionQueue,
+    // which first drains dxvk-submit — and that thread is presenting MW's previous frame and
+    // waiting for the compositor to hand back a swapchain image. On the main thread that made every
+    // play frame wait for the display: once windowed G-Sync dropped to its 24 Hz low-framerate state,
+    // the frames arrived at 24 Hz and held it there (menus, which skip the copy, ran free). So the
+    // lock + submit live here; the main thread posts a job and never waits on DXVK's queue drain.
+    //   job        = one host frame to copy: {fence, host RT slot, dst texture, render size}.
+    //   pending    = posted, not started. A newer post REPLACES it (the older frame is simply skipped).
+    //   inflight   = the thread holds it (possibly blocked in DXVK's lock). The kick that reuses its
+    //                host RT slot CANCELS it instead of waiting; the thread re-checks under g_jobMx
+    //                right before vkQueueSubmit, so a cancelled job never reads the slot.
+    //   newest     = the dst of the newest SUBMITTED copy; the composite shows it. Our submit is on
+    //                DXVK's queue ahead of any blit recorded after it, so RAW needs no wait.
+    // OFF by default (MGE_COPY_THREAD=1 turns it on): the lock wait was where the 24 fps stall
+    // SURFACED, not its cause. The cause was the GPU-side wait on the host's fence (see
+    // probeSharedFenceSemaphore); with the event handoff the inline lock costs ~0.1 ms in play.
+    struct CopyJob {
+        bool valid = false, cancelled = false;
+        std::uint64_t hostFence = 0, seq = 0;
+        std::uint32_t rtSlot = 0;
+        unsigned dst = 0;
+        UINT rw = 0, rh = 0;
+    };
+    bool                    g_copyThreaded = false;
+    // Normal teardown joins it (releaseAll). If that never ran, a joinable std::thread would std::terminate
+    // at unload, and joining under the loader lock can deadlock: detach, as TexIo does.
+    struct DetachingThread : std::thread {
+        using std::thread::operator=;
+        ~DetachingThread() { if (joinable()) { detach(); } }
+    };
+    DetachingThread         g_copyThread;
+    std::mutex              g_jobMx;
+    std::condition_variable g_jobCv;
+    bool                    g_jobStop = false;
+    CopyJob                 g_jobPending, g_jobInflight;   // under g_jobMx
+    std::uint64_t           g_jobSeq = 0;                   // under g_jobMx
+    int                     g_newestDst = -1;               // under g_jobMx
+    int                     g_displayDst = -1;              // main thread (the composite)
+    double                  g_copyBlitWaitMs = 3.0;         // MGE_COPY_WAIT_MS: the composite's wait cap
+    // [hb] accounting (copy= is the main thread's own cost now; these say what the thread did).
+    std::atomic<std::uint32_t> g_ctN{0}, g_ctReplaced{0}, g_ctCancelled{0}, g_ctNoDst{0}, g_ctLate{0};
+    std::atomic<std::uint64_t> g_ctLockUs{0}, g_ctLockMaxUs{0};
 
     // Tier 1 (tasks/forge-host-gpu-lane.md): the host's SHARED monotonic D3D12 frame fence,
     // imported here as a Vulkan TIMELINE semaphore. When the host stops CPU-blocking on its own
@@ -2114,7 +2173,7 @@ namespace {
     // Create the DXVK D3D9 RT texture (copy destination + StretchRect source) and capture
     // its backing VkImage + resting layout. Priming with ColorFill forces DXVK to settle
     // the image into a defined, content-preserving layout (so our copy isn't discarded).
-    bool createDstTexture() {
+    bool createDstTexture(unsigned i) {
         D3D9VkExtImageDesc d = {};
         d.Type               = D3DRTYPE_TEXTURE;
         d.Width              = g_w;
@@ -2133,23 +2192,26 @@ namespace {
 
         IDirect3DResource9* res = nullptr;
         if (FAILED(g_vki->CreateImage(&d, &res)) || !res) {
-            LOG::logline("!! [seam] ID3D9VkInteropDevice::CreateImage (dst RT) failed");
+            LOG::logline("!! [seam] ID3D9VkInteropDevice::CreateImage (dst RT %u) failed", i);
             return false;
         }
-        HRESULT hr = res->QueryInterface(__uuidof(IDirect3DTexture9), (void**)&g_mainTex);
+        HRESULT hr = res->QueryInterface(__uuidof(IDirect3DTexture9), (void**)&g_dstTex[i]);
         res->Release();
-        if (FAILED(hr) || !g_mainTex) {
-            LOG::logline("!! [seam] dst resource is not a Texture9");
+        if (FAILED(hr) || !g_dstTex[i]) {
+            LOG::logline("!! [seam] dst resource %u is not a Texture9", i);
             return false;
         }
 
-        // Prime the layout: ColorFill the surface so DXVK transitions+tracks a real layout.
+        // Prime the layout: ColorFill the surface so DXVK transitions+tracks a real layout. The same
+        // device makes the texture's read-completion query (see g_dstQuery).
         IDirect3DSurface9* surf = nullptr;
-        if (SUCCEEDED(g_mainTex->GetSurfaceLevel(0, &surf)) && surf) {
+        if (SUCCEEDED(g_dstTex[i]->GetSurfaceLevel(0, &surf)) && surf) {
             // g_vki's device is MW's device; reach it through the surface's device.
             IDirect3DDevice9* dev = nullptr;
             if (SUCCEEDED(surf->GetDevice(&dev)) && dev) {
                 dev->ColorFill(surf, nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+                if (FAILED(dev->CreateQuery(D3DQUERYTYPE_EVENT, &g_dstQuery[i]))) { g_dstQuery[i] = nullptr; }
+                g_dstQueryIssued[i] = false;
                 dev->Release();
             }
             surf->Release();
@@ -2157,20 +2219,21 @@ namespace {
         g_vki->FlushRenderingCommands();
 
         ID3D9VkInteropTexture* vkt = nullptr;
-        if (FAILED(g_mainTex->QueryInterface(__uuidof(ID3D9VkInteropTexture), (void**)&vkt)) || !vkt) {
-            LOG::logline("!! [seam] dst texture has no ID3D9VkInteropTexture");
+        if (FAILED(g_dstTex[i]->QueryInterface(__uuidof(ID3D9VkInteropTexture), (void**)&vkt)) || !vkt) {
+            LOG::logline("!! [seam] dst texture %u has no ID3D9VkInteropTexture", i);
             return false;
         }
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        hr = vkt->GetVulkanImageInfo(&g_dstImg, &layout, nullptr);
+        hr = vkt->GetVulkanImageInfo(&g_dstImg[i], &layout, nullptr);
         vkt->Release();
-        if (FAILED(hr) || g_dstImg == VK_NULL_HANDLE) {
-            LOG::logline("!! [seam] GetVulkanImageInfo (dst) failed");
+        if (FAILED(hr) || g_dstImg[i] == VK_NULL_HANDLE) {
+            LOG::logline("!! [seam] GetVulkanImageInfo (dst %u) failed", i);
             return false;
         }
         // Restore target must preserve contents; never transition back to UNDEFINED.
-        g_dstLayout = (layout == VK_IMAGE_LAYOUT_UNDEFINED) ? VK_IMAGE_LAYOUT_GENERAL : layout;
-        LOG::logline(">> [seam] dst DXVK texture VkImage=%p resting layout=%d", (void*)g_dstImg, (int)g_dstLayout);
+        g_dstLayout[i] = (layout == VK_IMAGE_LAYOUT_UNDEFINED) ? VK_IMAGE_LAYOUT_GENERAL : layout;
+        LOG::logline(">> [seam] dst DXVK texture %u VkImage=%p resting layout=%d query=%s", i, (void*)g_dstImg[i],
+                     (int)g_dstLayout[i], g_dstQuery[i] ? "yes" : "NO");
         return true;
     }
 
@@ -2250,20 +2313,263 @@ namespace {
     }
 
     // Before a kickoff: the copy that reads the RT slot the kicked frame will draw into (g_copyRec).
+    // Copy thread: a copy of an OLDER frame than F-1 that is not submitted yet is CANCELLED rather than
+    // waited for — it may sit behind DXVK's lock for a whole present, and its frame is superseded anyway.
     void waitCopyForSlotReuse() {
         if (!g_copySemOk || (g_seamProbe & 8u)) {   // MGE_SEAM_PROBE bit 3: measurement only
             return;
         }
+        const std::uint64_t f1 = g_lastFinishedFence.load();
+        if (g_copyThreaded && f1 != 0) {
+            std::lock_guard<std::mutex> lk(g_jobMx);
+            if (g_jobPending.valid && g_jobPending.hostFence != f1) {
+                g_jobPending.valid = false;
+                ++g_ctCancelled;
+            }
+            if (g_jobInflight.valid && !g_jobInflight.cancelled && g_jobInflight.hostFence != f1) {
+                g_jobInflight.cancelled = true;   // the thread re-checks this before its submit
+                ++g_ctCancelled;
+            }
+        }
         std::uint64_t v;
         {
             std::lock_guard<std::mutex> lk(g_copyRecMx);
-            const std::uint64_t f1 = g_lastFinishedFence.load();
             v = (f1 != 0 && g_copyRec[0].hostFence == f1) ? g_copyRec[1].value : g_copyRec[0].value;
         }
         waitCopyValue(v);
     }
 
+    // The copy's three commands into a (pre-recorded, re-used) buffer: dst resting -> TRANSFER_DST, the
+    // g_rw x g_rh sub-rect copy, dst back to its resting layout so DXVK's tracking stays valid.
+    void recordCopy(VkCommandBuffer cmd, const CopyKey& k) {
+        vk.ResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+        vk.BeginCommandBuffer(cmd, &bi);
+        const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        toDst.srcAccessMask       = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        toDst.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toDst.oldLayout           = k.layout;
+        toDst.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toDst.image               = k.dst;
+        toDst.subresourceRange    = range;
+        vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              0, 0, nullptr, 0, nullptr, 1, &toDst);
+        VkImageCopy region = {};
+        region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.extent         = { k.rw, k.rh, 1 };
+        vk.CmdCopyImage(cmd, k.src, VK_IMAGE_LAYOUT_GENERAL, k.dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        VkImageMemoryBarrier toRest = toDst;
+        toRest.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toRest.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        toRest.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toRest.newLayout     = k.layout;
+        vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              0, 0, nullptr, 0, nullptr, 1, &toRest);
+        vk.EndCommandBuffer(cmd);
+    }
+
+    void copyThreadMain() {
+        for (;;) {
+            CopyJob job;
+            {
+                std::unique_lock<std::mutex> lk(g_jobMx);
+                g_jobCv.wait(lk, [] { return g_jobStop || g_jobPending.valid; });
+                if (g_jobStop) {
+                    return;
+                }
+                job = g_jobPending;
+                g_jobPending.valid = false;
+                g_jobInflight = job;
+            }
+            const unsigned s = job.rtSlot & 1u, d = job.dst;
+            VkCommandBuffer cmd = g_tCmd[s][d];
+            // A buffer may not be re-submitted (or re-recorded) while its last submission is pending.
+            waitCopyValue(g_tCmdLast[s][d]);
+            const CopyKey key = { g_importImg[s], g_dstImg[d], g_dstLayout[d], job.rw, job.rh };
+            if (!(g_tKey[s][d] == key)) {
+                recordCopy(cmd, key);
+                g_tKey[s][d] = key;
+            }
+            // Event handoff (no imported host fence): hold the submit until the host's frame is done.
+            if (g_frameEventOk && job.hostFence != 0 && WaitForSingleObject(g_frameEvent[s], 2000) != WAIT_OBJECT_0) {
+                static unsigned s_evTimeouts = 0;
+                if (s_evTimeouts++ < 8) {
+                    LOG::logline("!! [copythread] frame event wait for fence %llu timed out — copying anyway",
+                                 (unsigned long long)job.hostFence);
+                }
+            }
+            const double t0 = nowMs();
+            g_vki->LockSubmissionQueue();   // drains dxvk-submit: may wait out MW's present here, not on main
+            const double lockMs = nowMs() - t0;
+            VkResult r = VK_SUCCESS;
+            bool cancelled;
+            {
+                std::lock_guard<std::mutex> lk(g_jobMx);
+                cancelled = g_jobInflight.cancelled;
+                if (!cancelled) {
+                    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+                    si.commandBufferCount = 1;
+                    si.pCommandBuffers    = &cmd;
+                    const std::uint64_t waitValue = job.hostFence;
+                    const std::uint64_t copyValue = g_copySeq + 1;
+                    VkTimelineSemaphoreSubmitInfo tsi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
+                    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                    if (g_frameSemOk && waitValue != 0) {   // GPU-side wait for the host's draw (Tier 1)
+                        tsi.waitSemaphoreValueCount = 1;
+                        tsi.pWaitSemaphoreValues    = &waitValue;
+                        si.waitSemaphoreCount       = 1;
+                        si.pWaitSemaphores          = &g_frameSem;
+                        si.pWaitDstStageMask        = &waitStage;
+                    }
+                    tsi.signalSemaphoreValueCount = 1;
+                    tsi.pSignalSemaphoreValues    = &copyValue;
+                    si.signalSemaphoreCount       = 1;
+                    si.pSignalSemaphores          = &g_copySem;
+                    si.pNext                      = &tsi;
+                    r = vk.QueueSubmit(g_queue, 1, &si, VK_NULL_HANDLE);
+                    if (r == VK_SUCCESS) {
+                        g_copySeq = copyValue;
+                        g_tCmdLast[s][d] = copyValue;
+                        {
+                            std::lock_guard<std::mutex> rk(g_copyRecMx);
+                            g_copyRec[1] = g_copyRec[0];
+                            g_copyRec[0] = { job.hostFence, copyValue };
+                        }
+                        g_copySubmitted.store(copyValue);
+                        g_newestDst = (int)d;
+                    }
+                }
+                g_jobInflight.valid = false;
+            }
+            g_vki->ReleaseSubmissionQueue();
+            g_jobCv.notify_all();
+
+            const std::uint64_t us = (std::uint64_t)(lockMs * 1000.0);
+            g_ctLockUs += us;
+            std::uint64_t mx = g_ctLockMaxUs.load();
+            while (us > mx && !g_ctLockMaxUs.compare_exchange_weak(mx, us)) {}
+            ++g_ctN;
+            if (r != VK_SUCCESS) {
+                static bool s_logged = false;
+                if (!s_logged) { s_logged = true; LOG::logline("!! [copythread] vkQueueSubmit failed (%d)", (int)r); }
+            }
+        }
+    }
+
+    void startCopyThread() {
+        {
+            std::lock_guard<std::mutex> lk(g_jobMx);
+            g_jobStop = false;
+            g_jobPending = CopyJob{};
+            g_jobInflight = CopyJob{};
+            g_newestDst = -1;
+        }
+        g_displayDst = -1;
+        for (unsigned s = 0; s < 2; ++s) {
+            for (unsigned d = 0; d < kDstCount; ++d) { g_tKey[s][d] = CopyKey{}; g_tCmdLast[s][d] = 0; }
+        }
+        g_copyThreaded = true;
+        g_copyThread = std::thread(copyThreadMain);
+    }
+
+    void stopCopyThread() {
+        if (!g_copyThread.joinable()) {
+            g_copyThreaded = false;
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_jobMx);
+            g_jobStop = true;
+        }
+        g_jobCv.notify_all();
+        g_copyThread.join();
+        g_copyThreaded = false;
+    }
+
+    // Until every posted copy is submitted or dropped (device reset, teardown).
+    void waitCopyThreadIdle() {
+        if (!g_copyThreaded) {
+            return;
+        }
+        std::unique_lock<std::mutex> lk(g_jobMx);
+        g_jobCv.wait(lk, [] { return !g_jobPending.valid && !g_jobInflight.valid; });
+    }
+
+    // Main thread: hand this host frame to the copy thread. Its dst is one no blit is still reading
+    // (the read query has completed) and that is neither shown nor being written. A post that finds
+    // one still pending replaces it (that older frame is skipped). Never blocks on DXVK.
+    bool postCopyJob(std::uint64_t hostFence, std::uint32_t rtSlot) {
+        if (g_seamProbe & 1u) {
+            return true;
+        }
+        if (g_copyFlush) {
+            g_vki->FlushRenderingCommands();
+        }
+        bool readDone[kDstCount];
+        for (unsigned i = 0; i < kDstCount; ++i) {
+            readDone[i] = !g_dstQueryIssued[i] || g_dstQuery[i]->GetData(nullptr, 0, 0) == S_OK;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_jobMx);
+            int target = -1;
+            if (g_jobPending.valid) {
+                target = (int)g_jobPending.dst;
+                ++g_ctReplaced;
+            } else {
+                for (unsigned i = 0; i < kDstCount && target < 0; ++i) {
+                    if ((int)i == g_newestDst || (int)i == g_displayDst || !readDone[i]
+                        || (g_jobInflight.valid && g_jobInflight.dst == i)) {
+                        continue;
+                    }
+                    target = (int)i;
+                }
+            }
+            if (target < 0) {
+                ++g_ctNoDst;
+                return true;   // every dst busy: this frame is skipped, the composite keeps the last one
+            }
+            CopyJob j;
+            j.valid = true;
+            j.hostFence = hostFence;
+            j.seq = ++g_jobSeq;
+            j.rtSlot = rtSlot;
+            j.dst = (unsigned)target;
+            j.rw = g_rw;
+            j.rh = g_rh;
+            g_jobPending = j;
+        }
+        g_jobCv.notify_all();
+        return true;
+    }
+
+    // The composite's source: the newest SUBMITTED copy. Waits up to g_copyBlitWaitMs for a posted copy to
+    // be submitted (normally ~0: the same frame as the inline path showed). Past that it shows the newest
+    // already submitted — one frame older, never torn — instead of waiting on DXVK's queue drain.
+    IDirect3DTexture9* compositeSource() {
+        if (!g_copyThreaded) {
+            return g_dstTex[0];
+        }
+        std::unique_lock<std::mutex> lk(g_jobMx);
+        auto idle = [] { return !g_jobPending.valid && !g_jobInflight.valid; };
+        if (!idle()) {
+            g_jobCv.wait_for(lk, std::chrono::microseconds((long long)(g_copyBlitWaitMs * 1000.0)), idle);
+            if (!idle()) {
+                ++g_ctLate;
+            }
+        }
+        if (g_newestDst < 0) {
+            return nullptr;
+        }
+        g_displayDst = g_newestDst;
+        return g_dstTex[g_displayDst];
+    }
+
     void releaseAll() {
+        stopCopyThread();   // before anything it uses goes away (it may hold DXVK's lock)
         if (g_dev) {
             if (g_frameSem && vk.DestroySemaphore) { vk.DestroySemaphore(g_dev, g_frameSem, nullptr); }
             g_frameSem = VK_NULL_HANDLE;
@@ -2277,14 +2583,21 @@ namespace {
             if (g_cmdPool)   { vk.DestroyCommandPool(g_dev, g_cmdPool, nullptr); g_cmdPool = VK_NULL_HANDLE; g_cmd = VK_NULL_HANDLE; }
             g_copyCmd[0] = g_copyCmd[1] = VK_NULL_HANDLE;   // freed with the pool
             g_copyKey[0] = g_copyKey[1] = CopyKey{};
+            for (unsigned s = 0; s < 2; ++s) {
+                for (unsigned d = 0; d < kDstCount; ++d) { g_tCmd[s][d] = VK_NULL_HANDLE; g_tKey[s][d] = CopyKey{}; }
+            }
             for (unsigned i = 0; i < 2; ++i) {
                 if (g_importImg[i]) { vk.DestroyImage(g_dev, g_importImg[i], nullptr); g_importImg[i] = VK_NULL_HANDLE; }
                 if (g_importMem[i]) { vk.FreeMemory(g_dev, g_importMem[i], nullptr); g_importMem[i] = VK_NULL_HANDLE; }
             }
         }
-        if (g_mainTex)     { g_mainTex->Release(); g_mainTex = nullptr; }
+        for (unsigned i = 0; i < kDstCount; ++i) {
+            if (g_dstQuery[i]) { g_dstQuery[i]->Release(); g_dstQuery[i] = nullptr; }
+            if (g_dstTex[i])   { g_dstTex[i]->Release();   g_dstTex[i] = nullptr; }
+            g_dstImg[i] = VK_NULL_HANDLE;
+            g_dstQueryIssued[i] = false;
+        }
         g_mainTexValid = false;
-        g_dstImg = VK_NULL_HANDLE;
         for (unsigned i = 0; i < 2; ++i) {
             if (g_hostHandle[i]) { CloseHandle(g_hostHandle[i]); g_hostHandle[i] = nullptr; }
             if (g_frameEvent[i]) { CloseHandle(g_frameEvent[i]); g_frameEvent[i] = nullptr; }
@@ -2493,7 +2806,7 @@ namespace {
             releaseAll();
             return;
         }
-        if (!createDstTexture()) {
+        if (!createDstTexture(0)) {
             releaseAll();
             return;
         }
@@ -2501,6 +2814,44 @@ namespace {
             LOG::logline("!! [seam] failed to create Vulkan copy infrastructure — seam disabled");
             releaseAll();
             return;
+        }
+        // The copy thread (g_copyThreaded) needs the copy timeline, the two further dst textures, every
+        // one with its read query, and its own command buffers; short of any of it, the inline path.
+        {
+            char v[8] = {};
+            // Opt-in (MGE_COPY_THREAD=1). Measured 12-07: no dt gain over inline, every composite came
+            // out late (one host frame of extra latency), and it did not stop the 24 fps lock on its own.
+            const bool want = GetEnvironmentVariableA("MGE_COPY_THREAD", v, sizeof(v)) > 0 && v[0] == '1';
+            if (GetEnvironmentVariableA("MGE_COPY_WAIT_MS", v, sizeof(v)) > 0) {
+                g_copyBlitWaitMs = std::max(0.0, std::atof(v));
+            }
+            bool ok = want && g_copySemOk && g_dstQuery[0] != nullptr;
+            for (unsigned i = 1; ok && i < kDstCount; ++i) {
+                ok = createDstTexture(i) && g_dstQuery[i] != nullptr;
+            }
+            if (ok) {
+                VkCommandBufferAllocateInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+                cbi.commandPool        = g_cmdPool;
+                cbi.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                cbi.commandBufferCount = 2 * kDstCount;
+                ok = vk.AllocateCommandBuffers(g_dev, &cbi, &g_tCmd[0][0]) == VK_SUCCESS;
+            }
+            if (ok) {
+                startCopyThread();
+            } else {
+                for (unsigned i = 1; i < kDstCount; ++i) {   // the inline path keeps [0] only
+                    if (g_dstQuery[i]) { g_dstQuery[i]->Release(); g_dstQuery[i] = nullptr; }
+                    if (g_dstTex[i])   { g_dstTex[i]->Release();   g_dstTex[i] = nullptr; }
+                    g_dstImg[i] = VK_NULL_HANDLE;
+                }
+            }
+            LOG::logline(">> [seam] RT copy %s", g_copyThreaded
+                         ? "on the COPY THREAD (main never waits on DXVK's queue drain), 3 dst textures"
+                         : want ? "INLINE (copy thread unavailable: no copy timeline / query / buffers)"
+                                : "INLINE (default; MGE_COPY_THREAD=1 = the copy thread)");
+            if (g_copyThreaded) {
+                LOG::logline(">> [seam] composite waits up to %.1f ms for this frame's copy (MGE_COPY_WAIT_MS)", g_copyBlitWaitMs);
+            }
         }
         // Tier 1: import the host's shared frame fence as a timeline semaphore, and tell the host
         // whether it worked. THIS CALL IS THE SAFETY INTERLOCK — the host only stops fence-waiting
@@ -2581,6 +2932,9 @@ namespace {
     // rtSlot (P3): which of the host's two shared RTs this frame rendered into (the finish reply's
     // rtSlot) — the image copied, and in event mode the event waited.
     bool copyHostRtToDst(std::uint64_t hostFenceValue, std::uint32_t rtSlot) {
+        if (g_copyThreaded) {
+            return postCopyJob(hostFenceValue, rtSlot);   // the copy thread does the lock + submit
+        }
         if (g_seamProbe & 1u) {
             return true;
         }
@@ -2632,44 +2986,45 @@ namespace {
             static unsigned s_bn = 0, s_bHost = 0, s_n = 0, s_hostDone = 0;
             static double   s_bW = 0.0, s_bPres = 0.0, s_bPace = 0.0, s_sum = 0.0, s_pres = 0.0;
             static double   s_bC = 0.0, s_bS = 0.0, s_bK = 0.0, s_sumC = 0.0, s_sumS = 0.0, s_sumK = 0.0;
+            static double   s_bF = 0.0, s_sumF = 0.0;   // the DXVK flush before all of it (2026-12-07: the unnamed ~29 ms?)
             static bool     s_in = false;
             static std::uint32_t s_enter = 0;
             const double w = lfW1 - lfW0;
             const bool hostDone = lfPendHost != 0 && lfHostNow >= lfPendHost;
             ++s_bn; s_bW += w; s_bPres += g_lfPresent; s_bPace += g_lfPace; if (hostDone) { ++s_bHost; }
-            s_bC += s_lfPrevCopy; s_bS += s_lfPrevSem; s_bK += s_lfPrevCmds;
+            s_bC += s_lfPrevCopy; s_bS += s_lfPrevSem; s_bK += s_lfPrevCmds; s_bF += tcFlush - tc0;
             if (s_bn >= 60) {
                 const double mw = s_bW / s_bn, mp = s_bPres / s_bn, mpace = s_bPace / s_bn;
-                const double mc = s_bC / s_bn, ms = s_bS / s_bn, mk = s_bK / s_bn;
+                const double mc = s_bC / s_bn, ms = s_bS / s_bn, mk = s_bK / s_bn, mf = s_bF / s_bn;
                 if (s_in) {
                     s_n += s_bn; s_sum += s_bW; s_pres += s_bPres; s_hostDone += s_bHost;
-                    s_sumC += s_bC; s_sumS += s_bS; s_sumK += s_bK;
+                    s_sumC += s_bC; s_sumS += s_bS; s_sumK += s_bK; s_sumF += s_bF;
                 }
                 if (!s_in && (mw >= 10.0 || mc >= 10.0)) {
                     char disp[96];
                     describeDisplay(disp, sizeof(disp));
                     LOG::logline("!! [lowfps] ENTER frame=%u: 60-frame mean copy wait %.1f ms, present %.1f ms, pace %.1f ms"
-                                 " | non-wait copy %.1f ms (sem %.1f wait %.1f cmds %.1f)"
+                                 " | non-wait copy %.1f ms (sem %.1f wait %.1f cmds %.1f) | DXVK flush %.1f ms"
                                  " | host done on %u/60 (%s) | host fence %llu / needs %llu | copy sem %llu / pending %llu | %s",
-                                 g_frame, mw, mp, mpace, mc, ms, mw, mk, s_bHost,
+                                 g_frame, mw, mp, mpace, mc, ms, mw, mk, mf, s_bHost,
                                  (s_bHost * 2u > s_bn) ? "stuck behind DXVK's queue" : "waiting on the host",
                                  (unsigned long long)lfHostNow, (unsigned long long)lfPendHost,
                                  (unsigned long long)lfCopyNow, (unsigned long long)lfPendCopy, disp);
                     s_in = true; s_enter = g_frame; s_n = 0; s_sum = 0.0; s_pres = 0.0; s_hostDone = 0;
-                    s_sumC = 0.0; s_sumS = 0.0; s_sumK = 0.0;
+                    s_sumC = 0.0; s_sumS = 0.0; s_sumK = 0.0; s_sumF = 0.0;
                 } else if (s_in && mw < 3.0 && mc < 3.0) {
                     char disp[96];
                     describeDisplay(disp, sizeof(disp));
                     LOG::logline("!! [lowfps] EXIT frame=%u after %u frames: mean copy wait %.1f ms, present %.1f ms,"
-                                 " non-wait copy %.1f ms (sem %.1f cmds %.1f),"
+                                 " non-wait copy %.1f ms (sem %.1f cmds %.1f), DXVK flush %.1f ms,"
                                  " host already done on %u/%u | now present %.1f ms | %s",
                                  g_frame, g_frame - s_enter, s_n ? s_sum / s_n : 0.0, s_n ? s_pres / s_n : 0.0,
-                                 s_n ? s_sumC / s_n : 0.0, s_n ? s_sumS / s_n : 0.0, s_n ? s_sumK / s_n : 0.0,
+                                 s_n ? s_sumC / s_n : 0.0, s_n ? s_sumS / s_n : 0.0, s_n ? s_sumK / s_n : 0.0, s_n ? s_sumF / s_n : 0.0,
                                  s_hostDone, s_n, mp, disp);
                     s_in = false;
                 }
                 s_bn = 0; s_bHost = 0; s_bW = 0.0; s_bPres = 0.0; s_bPace = 0.0;
-                s_bC = 0.0; s_bS = 0.0; s_bK = 0.0;
+                s_bC = 0.0; s_bS = 0.0; s_bK = 0.0; s_bF = 0.0;
             }
         }
         // Each Vulkan call of the record timed alone (one nowMs per call, ~free): the [rtcopy] spike line
@@ -2678,7 +3033,7 @@ namespace {
         // names changed (a resize, a re-init's new images), or g_cmd recorded now (MGE_COPY_PRERECORD=0).
         // A pre-recorded buffer is idle here: waitCopyRetired above waited for the LAST submitted copy,
         // so every earlier one, including this slot's, has executed.
-        const CopyKey key = { g_importImg[slot], g_dstImg, g_dstLayout, g_rw, g_rh };
+        const CopyKey key = { g_importImg[slot], g_dstImg[0], g_dstLayout[0], g_rw, g_rh };
         const bool reuse = g_copyPrerecord && g_copyKey[slot] == key;
         VkCommandBuffer cmd = g_copyPrerecord ? g_copyCmd[slot] : g_cmd;
         const double lfK0 = nowMs();
@@ -2697,11 +3052,11 @@ namespace {
             VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
             toDst.srcAccessMask       = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
             toDst.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-            toDst.oldLayout           = g_dstLayout;
+            toDst.oldLayout           = g_dstLayout[0];
             toDst.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             toDst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             toDst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toDst.image               = g_dstImg;
+            toDst.image               = g_dstImg[0];
             toDst.subresourceRange    = range;
             vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                   0, 0, nullptr, 0, nullptr, 1, &toDst);
@@ -2714,14 +3069,14 @@ namespace {
             // clear and is never sampled.
             region.extent         = { g_rw, g_rh, 1 };
             vk.CmdCopyImage(cmd, g_importImg[slot], VK_IMAGE_LAYOUT_GENERAL,
-                            g_dstImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                            g_dstImg[0], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
             // dst: TRANSFER_DST -> DXVK resting layout (so DXVK's tracking stays valid)
             VkImageMemoryBarrier toRest = toDst;
             toRest.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             toRest.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
             toRest.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toRest.newLayout     = g_dstLayout;
+            toRest.newLayout     = g_dstLayout[0];
             vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                   0, 0, nullptr, 0, nullptr, 1, &toRest);
             lfK3 = nowMs();
@@ -6238,6 +6593,52 @@ namespace {
         // more. The main view's froxel binning keeps an off-screen light off every pixel. The cap holds.
         const bool interior = !MWBridge::get()->IsExterior();
         std::uint32_t wouldCull = 0;
+        // [npc-torch-diag] (2026-12-07, uncommitted probe): an NPC's carried torch makes the room's shadows jitter
+        // while the NPC's own stays steady. Track ONE actor-owned light (the first seen, by source) and log per
+        // second: path, mean/max frame step, the largest step-to-step change (jerk), and frames whose position did
+        // not change at all (a stalled snapshot while the light is moving).
+        static const void* s_ntSrc = nullptr;
+        static bool   s_ntSeen = false, s_ntHave = false;
+        static float  s_ntPrev[3] = {}, s_ntPrevStep = 0.0f;
+        static float  s_ntPath = 0.0f, s_ntMax = 0.0f, s_ntJerk = 0.0f;
+        static unsigned s_ntFrames = 0, s_ntStalls = 0;
+        static double s_ntT0 = 0.0;
+        s_ntSeen = false;
+        for (const auto& pl : lights) {
+            if (!pl.carried && pl.ownerBase) {
+                const uint32_t ty = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(pl.ownerBase) + 0x4);
+                if ((ty == '_CPN' || ty == 'AERC') && (!s_ntSrc || s_ntSrc == pl.source)) {
+                    if (s_ntSrc != pl.source) { s_ntSrc = pl.source; s_ntHave = false; }
+                    s_ntSeen = true;
+                    const float* p = pl.worldPos;
+                    if (s_ntHave) {
+                        const float dx = p[0] - s_ntPrev[0], dy = p[1] - s_ntPrev[1], dz = p[2] - s_ntPrev[2];
+                        const float step = std::sqrt(dx * dx + dy * dy + dz * dz);
+                        s_ntPath += step;
+                        s_ntMax = std::max(s_ntMax, step);
+                        s_ntJerk = std::max(s_ntJerk, std::fabs(step - s_ntPrevStep));
+                        if (step == 0.0f) ++s_ntStalls;
+                        s_ntPrevStep = step;
+                    }
+                    std::memcpy(s_ntPrev, p, sizeof s_ntPrev);
+                    s_ntHave = true;
+                    ++s_ntFrames;
+                }
+            }
+        }
+        if (!s_ntSeen) { s_ntSrc = nullptr; s_ntHave = false; }
+        {
+            const double tn = nowMs();
+            if (s_ntT0 == 0.0) s_ntT0 = tn;
+            if (tn - s_ntT0 >= 1000.0) {
+                if (s_ntFrames) {
+                    LOG::logline(">> [npc-torch-diag] 1s: frames=%u path %.1f u mean step %.2f max %.2f | jerk %.2f | stalls %u | at (%.0f %.0f %.0f)",
+                                 s_ntFrames, s_ntPath, s_ntPath / std::max(1u, s_ntFrames), s_ntMax, s_ntJerk, s_ntStalls,
+                                 s_ntPrev[0], s_ntPrev[1], s_ntPrev[2]);
+                }
+                s_ntT0 = tn; s_ntFrames = s_ntStalls = 0; s_ntPath = s_ntMax = s_ntJerk = 0.0f;
+            }
+        }
         for (const auto& pl : lights) {
             // P2: resolve persistent identity BEFORE the frustum cull so a light that steps
             // off-screen keeps its id + lastPos updated (it can't recycle just for being culled).
@@ -6302,6 +6703,21 @@ namespace {
                         smoothOn = true;
                     }
                     std::memcpy(t.rawPrev, raw, sizeof t.rawPrev);
+                    if (pl.source == s_ntSrc) {   // [npc-torch-diag] the EMITTED position's stalls
+                        static double s_emPrev[3] = {};
+                        static unsigned s_emN = 0, s_emStall = 0;
+                        static double s_emT0 = 0.0;
+                        const double* e = smoothOn ? smoothEx : raw;
+                        ++s_emN;
+                        if (e[0] == s_emPrev[0] && e[1] == s_emPrev[1] && e[2] == s_emPrev[2]) ++s_emStall;
+                        std::memcpy(s_emPrev, e, sizeof s_emPrev);
+                        const double tn = nowMs();
+                        if (s_emT0 == 0.0) s_emT0 = tn;
+                        if (tn - s_emT0 >= 1000.0) {
+                            LOG::logline(">> [npc-torch-diag] emitted 1s: frames=%u stalls=%u", s_emN, s_emStall);
+                            s_emT0 = tn; s_emN = s_emStall = 0;
+                        }
+                    }
                 }
             }
 
@@ -6381,6 +6797,41 @@ namespace {
                     st[c] = (float)ex[c];
                 }
                 MGE::ExactPos::rel(w.posRadius, st, ex, MGE::ExactPos::on(MGE::ExactPos::kRigid));
+                // [carried-diag] (2026-12-07, uncommitted probe): the 1st-person carried candle's shadow
+                // swings. ONE line per second for the whole session: how far the light travelled in the
+                // body root's frame (arm motion), how far the root moved (walking), the largest single
+                // frame step, and the local position range.
+                {
+                    static float  s_prevL[3] = {};
+                    static double s_prevB[3] = {};
+                    static bool   s_have = false;
+                    static double s_t0 = 0.0;
+                    static unsigned s_frames = 0;
+                    static float  s_pathL = 0.0f, s_pathB = 0.0f, s_maxStep = 0.0f;
+                    static float  s_lo[3] = { 1e9f, 1e9f, 1e9f }, s_hi[3] = { -1e9f, -1e9f, -1e9f };
+                    if (s_have) {
+                        const float dL = std::sqrt((L[0] - s_prevL[0]) * (L[0] - s_prevL[0]) + (L[1] - s_prevL[1]) * (L[1] - s_prevL[1])
+                                                   + (L[2] - s_prevL[2]) * (L[2] - s_prevL[2]));
+                        const double b0 = g_playerBake[0] - s_prevB[0], b1 = g_playerBake[1] - s_prevB[1], b2 = g_playerBake[2] - s_prevB[2];
+                        s_pathL += dL;
+                        s_pathB += (float)std::sqrt(b0 * b0 + b1 * b1 + b2 * b2);
+                        s_maxStep = (std::max)(s_maxStep, dL);
+                    }
+                    for (int c = 0; c < 3; ++c) { s_lo[c] = (std::min)(s_lo[c], L[c]); s_hi[c] = (std::max)(s_hi[c], L[c]); }
+                    std::memcpy(s_prevL, L, sizeof s_prevL);
+                    std::memcpy(s_prevB, g_playerBake, sizeof s_prevB);
+                    s_have = true;
+                    ++s_frames;
+                    const double tNow = nowMs();
+                    if (s_t0 == 0.0) s_t0 = tNow;
+                    if (tNow - s_t0 >= 1000.0) {
+                        LOG::logline(">> [carried-diag] 1s: frames=%u light path in body frame %.1f u (max step %.1f) | body moved %.1f u | "
+                                     "local x %.0f..%.0f y %.0f..%.0f z %.0f..%.0f",
+                                     s_frames, s_pathL, s_maxStep, s_pathB, s_lo[0], s_hi[0], s_lo[1], s_hi[1], s_lo[2], s_hi[2]);
+                        s_t0 = tNow; s_frames = 0; s_pathL = s_pathB = s_maxStep = 0.0f;
+                        for (int c = 0; c < 3; ++c) { s_lo[c] = 1e9f; s_hi[c] = -1e9f; }
+                    }
+                }
             } else if (smoothOn) {
                 const float st[3] = { (float)smoothEx[0], (float)smoothEx[1], (float)smoothEx[2] };
                 MGE::ExactPos::rel(w.posRadius, st, smoothEx, MGE::ExactPos::on(MGE::ExactPos::kRigid));
@@ -7292,6 +7743,29 @@ namespace {
             if (!isMM && !e.d3dTexture && e.isPickRoot) { ++skip.proxy; continue; }   // collision proxy
             D3DXVECTOR3 c; float rad;
             cacheWorldBounds(e, c, rad);
+            // DIAGNOSTIC [pgi-int-far] (Narsis Guild of Mages: Commons, 2026-12-07): a part centred at the
+            // world ORIGIN (r 128) — no plugin or save ref sits there — stretched the shell fit 16 km tall,
+            // the voxel went 80 -> 896 u and the interior pool stayed 0 (no probe ambient). Name it, once.
+            {
+                const float hx = c.x - eye.x, hy = c.y - eye.y;
+                const bool atOrigin = std::fabs(c.x) < 2.0f && std::fabs(c.y) < 2.0f && std::fabs(c.z) < 2.0f;
+                if (atOrigin || hx * hx + hy * hy > kPgiEmitRange * kPgiEmitRange) {
+                    static std::unordered_set<std::uint32_t> s_farLogged;
+                    if (s_farLogged.size() < 64 && s_farLogged.insert(key).second) {
+                        char chain[384] = "(stale: not visited this frame)";
+                        if (e.lastFrame == cacheFrame) { MGE::GeometryCache::describeKey(key, chain, sizeof(chain)); }
+                        const float* w = e.worldTransformD3D;
+                        LOG::logline("!! [pgi-int-far] key=%08X c=(%.0f,%.0f,%.0f) r=%.0f modelC=(%.1f,%.1f,%.1f) modelR=%.1f"
+                                     " worldT=(%.1f,%.1f,%.1f) diag=(%.3f,%.3f,%.3f) age=%llu live=%d anim=%d mm=%d actor=%d clutter=%d"
+                                     " billboard=%d tex=%s | %s",
+                                     key, c.x, c.y, c.z, rad, e.boundsCenter[0], e.boundsCenter[1], e.boundsCenter[2], e.boundsRadius,
+                                     w[12], w[13], w[14], w[0], w[5], w[10],
+                                     (unsigned long long)(cacheFrame - e.lastFrame), (int)e.isLive, (int)e.animated, (int)isMM,
+                                     (int)e.isActorPart, (int)e.isClutter, (int)e.billboard,
+                                     e.textureName ? e.textureName : "(none)", chain);
+                    }
+                }
+            }
             for (int a = 0; a < 3; ++a) {
                 bmin[a] = std::min(bmin[a], (&c.x)[a] - rad);
                 bmax[a] = std::max(bmax[a], (&c.x)[a] + rad);
@@ -7438,6 +7912,7 @@ namespace RenderProcess {
         // extra waitProduce is belt-and-braces (idempotent no-op once collect has drained).
         collectDeferredFinish(device);
         waitProduce();
+        waitCopyThreadIdle();
         waitCopyRetired();
         LOG::logline(">> [seam] preDeviceReset: host frame drained, produce worker idle");
     }
@@ -7817,6 +8292,10 @@ namespace RenderProcess {
         if (g_seamProbe & 2u) {
             return 0.0;
         }
+        IDirect3DTexture9* const src = compositeSource();
+        if (!src) {
+            return 0.0;   // copy thread: nothing submitted yet (startup)
+        }
         static bool s_firstBlit = true;
         if (s_firstBlit) {
             s_firstBlit = false;
@@ -7834,7 +8313,7 @@ namespace RenderProcess {
         device->SetPixelShader(nullptr);
         device->SetVertexShader(nullptr);
         device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
-        device->SetTexture(0, g_mainTex);
+        device->SetTexture(0, src);
 
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
         device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
@@ -7893,6 +8372,11 @@ namespace RenderProcess {
         };
         device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(CV));
         g_compositedThisFrame = true;
+        if (g_copyThreaded && g_displayDst >= 0 && g_dstQuery[g_displayDst]) {
+            // Marks this read's completion: no copy goes into this dst until it has executed.
+            g_dstQuery[g_displayDst]->Issue(D3DISSUE_END);
+            g_dstQueryIssued[g_displayDst] = true;
+        }
 
         device->SetTexture(0, nullptr);
         if (sb) { sb->Apply(); sb->Release(); }
@@ -7967,6 +8451,18 @@ namespace RenderProcess {
                          g_hb.maxFeed, g_hb.maxDt,
                          g_hb.dt > 0.0 ? 1000.0 * g_hb.n / g_hb.dt : 0.0);
             FrameTrace::dump("mgeXE-trace.csv", "client");
+            if (g_copyThreaded) {
+                // The copy thread's side of the window. lock = its wait on DXVK's queue drain (MW's present
+                // included) — the wait the main thread used to pay; late = composites that went past the
+                // MGE_COPY_WAIT_MS cap and showed the previous copy; replaced / cancelled / noDst = host
+                // frames never copied (superseded by a newer post / by the kick reusing their RT slot /
+                // every dst still being read).
+                const std::uint32_t n = g_ctN.exchange(0);
+                const std::uint64_t lockUs = g_ctLockUs.exchange(0), maxUs = g_ctLockMaxUs.exchange(0);
+                LOG::logline(">> [copythread] %u copies: lock avg %.2f max %.2f ms | late %u | replaced %u cancelled %u noDst %u",
+                             n, n ? lockUs / 1000.0 / n : 0.0, maxUs / 1000.0, g_ctLate.exchange(0),
+                             g_ctReplaced.exchange(0), g_ctCancelled.exchange(0), g_ctNoDst.exchange(0));
+            }
             // white= is the count of captured-alpha DIPs in THIS window whose GPU texture had no
             // registered source name and drew as bindless slot 0 (host default white — an opaque
             // white quad). The [alpha-cap] log for it is capped at 20 per session, so only this
@@ -9887,6 +10383,7 @@ namespace RenderProcess {
             }
             g_client->setWeather(ww);
         }
+        g_client->setDevGpuBurn(::g_testHostBurn);   // TEST ONLY: MGE_STALL_TEST's host GPU burn; 0 outside it
 
         // Statics near/far handover (snapNearCells): the park's BUILD-time snapshot when this is a
         // parked fire, otherwise a fresh one — built and fired in the same frame, the two agree.

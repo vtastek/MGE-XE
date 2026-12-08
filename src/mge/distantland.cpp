@@ -309,6 +309,9 @@ void DistantLand::frameSetupEarly() {
     // Requires a valid composited frame to re-show, so a host death falls straight back to normal
     // rendering. Not gated on isLoadingBar: load screens ARE menus, but earlyForgeKickoff is
     // already false there (forgeEligibleNow), and menuFreeze implies it.
+    // TEST ONLY (mged3d8device.cpp, MGE_STALL_TEST's 5th field): take the menu-freeze path with no menu open
+    // — host not kicked, last frame re-shown, the 1-in-8 refresh — to stage the 24 fps trigger's menu half.
+    extern bool g_testFakeMenu;
     constexpr int kMenuRefreshEvery  = 8;   // world refresh cadence while a menu is open
     constexpr int kMenuClickRefresh  = 4;   // frames of normal rendering after a click (MW applies
                                             // the drop/pickup a frame or two after the release edge)
@@ -316,7 +319,7 @@ void DistantLand::frameSetupEarly() {
 
     const bool freezeEligible = earlyForgeKickoff
                              && (Configuration.MGEFlags & USE_MENU_CACHING)
-                             && mwBridge->IsMenu()
+                             && (mwBridge->IsMenu() || g_testFakeMenu)   // TEST: MGE_STALL_TEST menu_s
                              && RenderProcess::hasCompositeFrame()
                              // Host-drawn UI: a frozen world sends no kick, and the kick is what
                              // carries the UI to the host that presents it. The menu would freeze.
