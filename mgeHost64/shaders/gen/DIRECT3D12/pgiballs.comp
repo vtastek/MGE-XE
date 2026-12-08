@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1412 "FSL/shaders.list"
+#line 1417 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -3019,7 +3019,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 1957 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 1980 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 uint pgibHash(uint x)
 {
     x ^= x >> 16u; x *= 0x7FEB352Du; x ^= x >> 15u; x *= 0x846CA68Bu; x ^= x >> 16u;
@@ -3100,10 +3100,10 @@ bool pgibRejected(uint p, uint G)
 
 
 #define srt_g_seenL g_seenL
-#line 2036
+#line 2059
 groupshared uint g_seenL;
 #define srt_g_seenP g_seenP
-#line 2037
+#line 2060
 groupshared uint g_seenP;
 uint pgibSeenBy(float3 X, float rad, bool look, uint lane)
 {
@@ -3337,4 +3337,4 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
     }
     return;
 }
-#line 1413 "FSL/shaders.list"
+#line 1418 "FSL/shaders.list"

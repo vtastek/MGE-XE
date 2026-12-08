@@ -5153,6 +5153,11 @@ namespace {
            kGpuPhaseAlphaHero,     // the distant hero statics' blend (dlDrawHeroBlend)
            kGpuPhaseAlphaMM,       // the alpha-blended multimap draws (Route C)
            kGpuPhaseAddGroup,      // the additive group composite (knob addGroup), after ColorAlpha
+           // Inside PgiCap (12-08): its geometry (DL statics + emitters + the near set), the corner resolve, the gather.
+           // One begin/end per frame per index: with several lanes the last lane's overwrites (a near-act frame has one).
+           kGpuPhasePgiCapGeo,
+           kGpuPhasePgiCapResolve,
+           kGpuPhasePgiCapGather,
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5171,7 +5176,8 @@ namespace {
         "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
         "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
-        "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup"
+        "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup",
+        "PgiCapGeo", "PgiCapResolve", "PgiCapGather"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -7854,8 +7860,8 @@ namespace {
         // 7 the cube's mip 0, 8..11 its mips 1..4 (each instance binds its own gPgiCubeOut / gPgiCubeIn mip)
         Buffer*        cbv[kPgiSetN] = {};
         DescriptorSet* set = nullptr;         // PgiSrtData PerBatch, kPgiSetN instances (one per cbv)
-        Shader*        sPlace = nullptr; Shader* sGather = nullptr; Shader* sRelight = nullptr;
-        Pipeline*      pPlace = nullptr; Pipeline* pGather = nullptr; Pipeline* pRelight = nullptr;
+        Shader*        sPlace = nullptr; Shader* sGather = nullptr; Shader* sRelight = nullptr; Shader* sGatherPeek = nullptr;
+        Pipeline*      pPlace = nullptr; Pipeline* pGather = nullptr; Pipeline* pRelight = nullptr; Pipeline* pGatherPeek = nullptr;
         // ONE PROBE PER SIDE's SELECTION pass (pgisideres.comp, tasks/forge-gi-side-perf.md): its half-res record (two
         // RGBA32_UINT + one RGBA16F, rest SHADER_RESOURCE), how many times it ran (the lane waits for the first) and whether it ran
         // this frame. Optional: a failure leaves pgiSide on the volume.
@@ -42361,6 +42367,8 @@ void destroyHostWindow(Renderer* R);
             if (g_hizAdaptive && ss.hizTestOn) {
                 const float frac = rb[0] ? (float)rb[1] / (float)rb[0] : 0.0f;
                 g_hizSleep = (frac < g_hizAdaptiveMin) ? kHizSleepFrames : 0u;
+            { kGpuPhasePgiCapGeo, "pgi capture geo" }, { kGpuPhasePgiCapResolve, "pgi capture resolve" },
+            { kGpuPhasePgiCapGather, "pgi capture gather" },
             }
         }
         // H2a: the MIRROR lane's survivor count, and the parity check that is this step's whole
@@ -53363,7 +53371,7 @@ void destroyHostWindow(Renderer* R);
             // (dlReflectGeoCull, hoisted off record). Here we only RECORD the draws into the still-bound
             // pReflectColor/Depth, AFTER the sky (depth GEQUAL+write → occludes the reflected sky). Gated by
             // g_reflGeoReady (the cull ran + rings valid this frame).
-            if (!cap) { gpuPhaseBegin(kGpuPhaseReflGeo); }
+            gpuPhaseBegin(cap ? kGpuPhasePgiCapGeo : kGpuPhaseReflGeo);
             if ((cap ? g_pgiCapGeoReady : g_reflGeoReady) && !actOnly) { dlReflectRecordGeo(); }
             // Probe-GI near emitters (knob pgiEmitNear): after the DL statics and their layers, so
             // they overwrite any DL proxy under them. Rides the emission checkerboard (pgiEmis), so
@@ -53413,7 +53421,7 @@ void destroyHostWindow(Renderer* R);
                 ni.multiMapBytes = multiMapBytes;
                 reflRecordNear(ni);
             }
-            if (!cap) { gpuPhaseEnd(kGpuPhaseReflGeo); }
+            gpuPhaseEnd(cap ? kGpuPhasePgiCapGeo : kGpuPhaseReflGeo);
             if (probeFace && !g_capFace.pgi) { g_probeJobDrawn = (int32_t)g_probeJob; }   // read back after this submit
 
             static uint32_t s_reflDrawLog = 0;
@@ -53497,7 +53505,11 @@ void destroyHostWindow(Renderer* R);
                 }
                 cmdEndDebugMarker(g_live.pCmd);
                 // PROBE GI: this frame's face is resolved (mip 0 + depth) — into its G-buffer tile.
-                if (probeFace && g_capFace.pgi) { pgiGatherRecord(); }
+                if (probeFace && g_capFace.pgi) {
+                    if (cap) { gpuPhaseBegin(kGpuPhasePgiCapGather); }
+                    pgiGatherRecord();
+                    if (cap) { gpuPhaseEnd(kGpuPhasePgiCapGather); }
+                }
             }
             g_mvCap = false;
         };
@@ -53604,6 +53616,7 @@ void destroyHostWindow(Renderer* R);
         gpuPhaseBegin(kGpuPhaseColorSky);
 
         // --- P2: THE PHYSICAL SKY (skyhw.frag), BEFORE EVERYTHING ---------------------------------
+                if (cap) { gpuPhaseBegin(kGpuPhasePgiCapResolve); }
         // A fullscreen Hosek-Wilkie field with blend and depth OFF, into the target that was just
         // cleared. It is the BACKDROP: the opaque world's replace-blend draws over it, so it ends up
         // behind exactly as the dome did — but it covers the whole sphere, so there is no lower rim
@@ -53653,6 +53666,7 @@ void destroyHostWindow(Renderer* R);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetSky);
             const bool skyCoarse = g_skyVrs && g_live.vrsReady;
+                if (cap) { gpuPhaseEnd(kGpuPhasePgiCapResolve); }
             if (skyCoarse) { vrsBaseRate(D3D12_SHADING_RATE_2X2); }
             cmdDraw(g_live.pCmd, 3, 0);
             if (skyCoarse) { vrsBaseRate(D3D12_SHADING_RATE_1X1); }
@@ -76315,11 +76329,11 @@ namespace ForgeRender {
             if (*t) { removeResource(*t); *t = nullptr; }
         }
         g_pgi.sideResN = 0;
-        Pipeline** pp[11] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                             &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList };
-        Shader**   ss[11] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                             &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sVisGather, &g_pgi.sVisList };
-        for (int i = 0; i < 11; ++i) {
+        Pipeline** pp[12] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                             &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList, &g_pgi.pGatherPeek };
+        Shader**   ss[12] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                             &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sVisGather, &g_pgi.sVisList, &g_pgi.sGatherPeek };
+        for (int i = 0; i < 12; ++i) {
             if (*pp[i]) { removePipeline(R, *pp[i]); *pp[i] = nullptr; }
             if (*ss[i]) { removeShader(R, *ss[i]); *ss[i] = nullptr; }
         }
@@ -76380,14 +76394,14 @@ namespace ForgeRender {
             LOG::logline("!! [pgi] %s FAILED — probe GI disabled", what);
             pgiTeardown(R); g_pgi.failed = true; return false;
         };
-        const char* files[11] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
+        const char* files[12] = { "pgiplace.comp", "pgigather.comp", "pgirelight.comp", "pgiballs.comp", "pgisplat.comp",
                                   "pgipeeklit.comp", "pgiblame.comp", "pgicube.comp", "pgicubemip.comp",
-                                  "pgivisgather.comp", "pgivislist.comp" };
-        Shader**   ss[11] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
-                             &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sVisGather, &g_pgi.sVisList };
-        Pipeline** pp[11] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
-                             &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList };
-        for (int i = 0; i < 11; ++i) {
+                                  "pgivisgather.comp", "pgivislist.comp", "pgigatherpeek.comp" };
+        Shader**   ss[12] = { &g_pgi.sPlace, &g_pgi.sGather, &g_pgi.sRelight, &g_pgi.sBalls, &g_pgi.sSplat, &g_pgi.sPeekLit, &g_pgi.sBlame,
+                             &g_pgi.sCube, &g_pgi.sCubeMip, &g_pgi.sVisGather, &g_pgi.sVisList, &g_pgi.sGatherPeek };
+        Pipeline** pp[12] = { &g_pgi.pPlace, &g_pgi.pGather, &g_pgi.pRelight, &g_pgi.pBalls, &g_pgi.pSplat, &g_pgi.pPeekLit, &g_pgi.pBlame,
+                             &g_pgi.pCube, &g_pgi.pCubeMip, &g_pgi.pVisGather, &g_pgi.pVisList, &g_pgi.pGatherPeek };
+        for (int i = 0; i < 12; ++i) {
             ShaderLoadDesc sd = {}; sd.mComp.pFileName = files[i];
             addShader(R, &sd, ss[i]);
             if (!*ss[i]) { return fail(files[i]); }
@@ -79405,14 +79419,28 @@ namespace ForgeRender {
             pgiPeekState(false); np.hiFaces |= (uint8_t)(1u << f); np.dirty |= (uint8_t)(1u << f);
         }
         cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.7f, 0.3f, "PGI gather");
-        cmdBindPipeline(g_live.pCmd, g_pgi.pGather);
-        cmdBindDescriptorSet(g_live.pCmd, pgiGatherInst(), g_pgi.set);
-        cmdDispatch(g_live.pCmd, 1, 1, 1);
-        TextureBarrier tb[3] = {};   // the G-buffer, its emission lane (P2) and its split layers (pgiSplit)
-        tb[0].pTexture = g_pgi.gbuf; tb[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; tb[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-        tb[1] = tb[0]; tb[1].pTexture = g_pgi.gbufE;
-        tb[2] = tb[0]; tb[2].pTexture = g_pgi.gbuf2;
-        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 3, tb, 0, nullptr);
+        // The G-buffer tile: not for a near-content shot, which leaves it as it was (pgi.comp.fsl PGI_GATHER, place.x >= 2) —
+        // its whole 64-thread accumulation was spent on the peek writes alone (1.06 ms a frame at nearRes 256, 12-08).
+        if (!nearAct) {
+            cmdBindPipeline(g_live.pCmd, g_pgi.pGather);
+            cmdBindDescriptorSet(g_live.pCmd, pgiGatherInst(), g_pgi.set);
+            cmdDispatch(g_live.pCmd, 1, 1, 1);
+            TextureBarrier tb[3] = {};   // the G-buffer, its emission lane (P2) and its split layers (pgiSplit)
+            tb[0].pTexture = g_pgi.gbuf; tb[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; tb[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            tb[1] = tb[0]; tb[1].pTexture = g_pgi.gbufE;
+            tb[2] = tb[0]; tb[2].pTexture = g_pgi.gbuf2;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 3, tb, 0, nullptr);
+        }
+        // The raw face -> the peek atlas (capMisc.y), one thread per pixel (PGI_GATHERPEEK).
+        if (g_pgi.peekThis || worldHi || nearHi) {
+            const uint32_t gr = (g_capFace.res + 7u) / 8u;
+            cmdBindPipeline(g_live.pCmd, g_pgi.pGatherPeek);
+            cmdBindDescriptorSet(g_live.pCmd, pgiGatherInst(), g_pgi.set);
+            cmdDispatch(g_live.pCmd, gr, gr, 1);
+            TextureBarrier pb = {};
+            pb.pTexture = g_pgi.peek; pb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; pb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &pb, 0, nullptr);
+        }
         // PER-POINT VISIBILITY (knob pgiVis): the same face -> this probe's depth moments. Not a near-content shot (bodies stay
         // out of the GI's sight, as they stay out of its G-buffer) and not the world probe, which is in no voxel's list.
         if (pgiVisWanted() && !nearAct && !g_pgi.capWorld) {
@@ -81249,6 +81277,7 @@ namespace ForgeRender {
                             && g_pgi.flowVox == g_pgi.volVox && g_pgi.flowO[0] == g_pgi.volO[0] && g_pgi.flowO[1] == g_pgi.volO[1]
                             && g_pgi.flowO[2] == g_pgi.volO[2];
         mp[kPgiNearFloat + 6] = flowOn ? std::clamp(g_pgiFlowOff, 0.1f, 4.0f) : 0.0f;
+                             " | gpu cap %.3f ms (geo %.2f resolve %.2f gather %.2f)"
         if (flowOn) { mp[kPgiNearFloat + 4] = g_pgi.flowScale; }   // pgiFlowWindow never reaches the fine cascade
         mp[kPgiNearFloat + 7] = flowOn ? std::round(std::clamp(g_pgiFlowView, 0.0f, 2.0f)) : 0.0f;   // 1 = weight, 2 = the wall map at the lookup
         if (flowOn && g_pgiFlowEsc > 0.5f) { mp[kPgiNearFloat + 7] += (g_pgiFlowEsc > 2.5f) ? 12.0f : (g_pgiFlowEsc > 1.5f) ? 8.0f : 4.0f; }   // + 4 x pgiFlowEsc (skyamb.h.fsl pgiFlowWindow decodes it)
@@ -81256,6 +81285,8 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 9]  = std::max(64.0f, g_pgiNearReach);
         // INTERIORS only (user 2026-10-29: "the exterior balmora spheres were looking pretty good"): outdoors the
         // cubes' far hits are the town around a sphere, and the base under them is the world cube, not the SH.
+                             g_lastGpuPhaseMs[kGpuPhasePgiCap], g_lastGpuPhaseMs[kGpuPhasePgiCapGeo], g_lastGpuPhaseMs[kGpuPhasePgiCapResolve],
+                             g_lastGpuPhaseMs[kGpuPhasePgiCapGather],
         const bool hitFade = !g_dlExterior || g_pgiNearHitExt > 0.5f;
         mp[kPgiNearFloat + 10] = hitFade ? std::max(0.0f, g_pgiNearHitNear) : 0.0f;
         mp[kPgiNearFloat + 11] = hitFade ? std::max(0.0f, g_pgiNearHitFar) : 0.0f;   // 0 = the fade off

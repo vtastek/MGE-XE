@@ -1388,6 +1388,11 @@
 #include "pgi.comp.fsl"
 #end
 
+#comp pgigatherpeek.comp
+#define PGI_GATHERPEEK 1
+#include "pgi.comp.fsl"
+#end
+
 #comp pgirelight.comp
 #define PGI_RELIGHT 1
 #include "pgi.comp.fsl"

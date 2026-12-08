@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1519 "FSL/shaders.list"
+#line 1524 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -3019,21 +3019,21 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 969 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 992 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #define srt_g_ddgiRay g_ddgiRay
-#line 969
+#line 992
 groupshared float4 g_ddgiRay[ 64u ];
 #define srt_g_ddgiDir g_ddgiDir
-#line 970
+#line 993
 groupshared float4 g_ddgiDir[ 64u ];
 #define srt_g_ddgiLum g_ddgiLum
-#line 971
+#line 994
 groupshared float g_ddgiLum[ 64u ];
 #define srt_g_ddgiLumOld g_ddgiLumOld
-#line 972
+#line 995
 groupshared float g_ddgiLumOld[ 64u ];
 #define srt_g_ddgiPr g_ddgiPr
-#line 973
+#line 996
 groupshared float4 g_ddgiPr;
 
 
@@ -3187,4 +3187,4 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
     }
     return;
 }
-#line 1520 "FSL/shaders.list"
+#line 1525 "FSL/shaders.list"

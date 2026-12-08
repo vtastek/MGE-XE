@@ -328,6 +328,59 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     RETURN();
 }
 
+#elif defined(PGI_GATHERPEEK)
+// ─── GATHER, PEEK HALF: the just-resolved face's raw texels -> the peek atlas, one thread per pixel ──────
+// Split from PGI_GATHER (12-08). Per pixel exactly what the gather's loop did for it: the same depth, the same
+// near-content remap, the same merge; the host dispatches it wherever the gather kept a raw face (capMisc.y).
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint  res  = (uint)gPgiParams.capTile.z;
+    if (DispatchThreadID.x < res && DispatchThreadID.y < res) {
+        const float zn = gPgiParams.capTile.w, zf = gPgiParams.capMisc.x;
+        const float qn = zn * zf, qd = zf - zn;
+        const int2 p = int2(DispatchThreadID.xy);
+        float d = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
+        const bool body = gPgiParams.place.x > 1.5f && d > 0.5f;
+        if (gPgiParams.place.x > 1.5f) { d = saturate((d > 0.5f) ? 2.0f * d - 1.0f : 2.0f * d); }
+        const bool peek = gPgiParams.capMisc.y > 0.5f;   // the host dispatches this only then; kept as the gather had it
+        // PEEK (debug): the raw capture texel — sky, back face (magenta) or what was drawn — and its
+        // hit distance.
+        if (peek) {
+            const float3 pc = LoadTex2D(gPgiReflColor, NO_SAMPLER, p, 0).rgb;
+            float4 o4 = float4(pc, -1.0f);
+            if (d > 0.0f) {
+                const float px2 = ((float)p.x + 0.5f) / (float)res * 2.0f - 1.0f;
+                const float py2 = 1.0f - ((float)p.y + 0.5f) / (float)res * 2.0f;
+                o4.w = qn / (d * qd + zn) * sqrt(1.0f + px2 * px2 + py2 * py2);
+                // A back face: magenta for the raw view, and w = -2 so PGI_PEEKLIT knows it. The rewrite
+                // to (1, 0, 1) used to be the ONLY mark, and the lit pass tested for the sentinel's
+                // (4, 0, 4) — so every back face was relit as a magenta ALBEDO (the purple lanterns and
+                // windows in the mirror, and the lit peek's "magenta specks"; user 2026-10-17).
+                if (pc.r > PGI_BACK_SENTINEL && pc.b > PGI_BACK_SENTINEL) { o4 = float4(1.0f, 0.0f, 1.0f, -2.0f); }
+            }
+            // H2-A (place.x, place.y = the near probe's static row): 1 = this full shot is also its static
+            // face; 2 = a near-content shot, merged over that static face — the content wins where it hit
+            // (not a back face) nearer than the static surface, or where the static face saw sky; a body wins
+            // past a static too: a sphere between the probe and the player left a dark sliver of the player and
+            // no player (ibobalmoraweirdref, the black blob). 3 = the same
+            // shot for the content layer: the raw row keeps it unmerged, what a static hides from the probe included.
+            const int2 sp = int2((int)gPgiParams.capMisc.z, (int)gPgiParams.place.y) + p;
+            if (gPgiParams.place.x > 2.5f) {
+            } else if (gPgiParams.place.x > 1.5f) {
+                const float4 st = LoadRWTex2D(gPgiPeek, sp);
+                if (!(o4.w > 0.0f) || (!body && st.w > 0.0f && st.w <= o4.w)) { o4 = st; }
+            } else if (gPgiParams.place.x > 0.5f) {
+                Write2D(gPgiPeek, sp, o4);
+            }
+            Write2D(gPgiPeek, int2(gPgiParams.capMisc.zw) + p, o4);
+        }
+    }
+    RETURN();
+}
+
 #elif defined(PGI_GATHER)
 // ─── GATHER: the just-resolved face -> its 8x8 G-buffer tile ────────────────────────────────────
 ROOT_SIGNATURE(ComputeRootSignature)
@@ -346,7 +399,6 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     float  invZ = 0.0f;   // sum of 1 / view depth over the block's geometry pixels (the plane-exact hit distance below)
     float  dist = 0.0f;   // sum of ray lengths (the sight distance below)
     uint   nGeo = 0u, nSky = 0u, nBack = 0u, nAlb = 0u, nEm = 0u;
-    const bool peek = gPgiParams.capMisc.y > 0.5f;
     // P2 CHECKERBOARD (PGI_CAPTURE_EMIS): odd pixels hold the EMITTED radiance, even ones the albedo.
     const bool emisCap = gPgiParams.emis.x > 0.5f;
     // SPLIT (knob pgiSplit = fog.w, the ratio): a block whose view depths spread past it holds two surfaces —
@@ -378,39 +430,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             float d = LoadTex2D(gPgiReflDepth, NO_SAMPLER, p, 0).r;
             // A near-content shot (place.x >= 2) drew the bodies in the depth range's nearer half (reflRecordNear):
             // back to the plain depth.
-            const bool body = gPgiParams.place.x > 1.5f && d > 0.5f;
             if (gPgiParams.place.x > 1.5f) { d = saturate((d > 0.5f) ? 2.0f * d - 1.0f : 2.0f * d); }
-            // PEEK (debug): the raw capture texel — sky, back face (magenta) or what was drawn — and its
-            // hit distance.
-            if (peek) {
-                const float3 pc = LoadTex2D(gPgiReflColor, NO_SAMPLER, p, 0).rgb;
-                float4 o4 = float4(pc, -1.0f);
-                if (d > 0.0f) {
-                    const float px2 = ((float)p.x + 0.5f) / (float)res * 2.0f - 1.0f;
-                    const float py2 = 1.0f - ((float)p.y + 0.5f) / (float)res * 2.0f;
-                    o4.w = qn / (d * qd + zn) * sqrt(1.0f + px2 * px2 + py2 * py2);
-                    // A back face: magenta for the raw view, and w = -2 so PGI_PEEKLIT knows it. The rewrite
-                    // to (1, 0, 1) used to be the ONLY mark, and the lit pass tested for the sentinel's
-                    // (4, 0, 4) — so every back face was relit as a magenta ALBEDO (the purple lanterns and
-                    // windows in the mirror, and the lit peek's "magenta specks"; user 2026-10-17).
-                    if (pc.r > PGI_BACK_SENTINEL && pc.b > PGI_BACK_SENTINEL) { o4 = float4(1.0f, 0.0f, 1.0f, -2.0f); }
-                }
-                // H2-A (place.x, place.y = the near probe's static row): 1 = this full shot is also its static
-                // face; 2 = a near-content shot, merged over that static face — the content wins where it hit
-                // (not a back face) nearer than the static surface, or where the static face saw sky; a body wins
-                // past a static too: a sphere between the probe and the player left a dark sliver of the player and
-                // no player (ibobalmoraweirdref, the black blob). 3 = the same
-                // shot for the content layer: the raw row keeps it unmerged, what a static hides from the probe included.
-                const int2 sp = int2((int)gPgiParams.capMisc.z, (int)gPgiParams.place.y) + p;
-                if (gPgiParams.place.x > 2.5f) {
-                } else if (gPgiParams.place.x > 1.5f) {
-                    const float4 st = LoadRWTex2D(gPgiPeek, sp);
-                    if (!(o4.w > 0.0f) || (!body && st.w > 0.0f && st.w <= o4.w)) { o4 = st; }
-                } else if (gPgiParams.place.x > 0.5f) {
-                    Write2D(gPgiPeek, sp, o4);
-                }
-                Write2D(gPgiPeek, int2(gPgiParams.capMisc.zw) + p, o4);
-            }
+            // PEEK (the raw capture texel per pixel, the near probes' static / content merge): its own kernel,
+            // PGI_GATHERPEEK, one thread per pixel (12-08: here it rode the 64 threads' 32 x 32 blocks, and a near-content
+            // shot, which writes nothing else, paid the whole accumulation for it: 1.06 ms a frame at 256^2).
             // SKY: no geometry here. A dry-view capture draws the real sky (pgi captures did not, and the
             // relight's ambCol x SH-shape stand-in was ~0.6x the sky the renderer actually draws — the
             // field read ~23% under the probe oracle at the castle, 2026-10-12); its radiance is kept.
