@@ -7309,6 +7309,26 @@ namespace {
     // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff, u; debug): the selection pass (pgi.comp.fsl PGI_SIDERES) is handed the eye moved this far
     // to the right of each texel's line of sight. A record that changes with it depends on the view. Lane pgiVisEye.w.
     float g_pgiSelEyeOff  = 0.0f;
+    // THE SELECTION's LANE WORD (pgiVis1.w): pgiSelSoft's bits + one bit per selection/record knob. Built once here for the lane and
+    // for the side pass's variant choice. kPgiSelLaneDefault = the word at every knob's default; pgisideres.comp has it compiled in
+    // (shaders.list PGIS_SOFT_CONST, the two must match), so its knob branches fold away (tasks/forge-gi-gpu-efficiency.md 3.1:
+    // the selection was i-cache bound). Any other word, debug 5/6 or pgiSelEyeOff take pgisideres_var.comp, the runtime word.
+    constexpr uint32_t kPgiSelLaneDefault = 196594u;   // 18 + 32 + 64 + 128 + 256 + 512 + 1024 + 2048 + 4096 + 8192 + 16384 + 32768 + 131072
+    inline uint32_t pgiSelLaneWord() {
+        return (uint32_t)std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 31.0f)   // pgiSelSoft bits 1..16
+             | (g_pgiRecBehind > 0.5f ? 32u : 0u)            // pgiRecBehind (skyamb.h.fsl pgiSideFetch)
+             | (g_pgiReachEye > 0.5f ? 64u : 0u)             // pgiReachEye (pgisidesel.h.fsl reach)
+             | (g_pgiRecNearest > 0.5f ? 128u : 0u)          // pgiRecNearest (skyamb.h.fsl pgiSideFetch)
+             | (g_pgiClutterEyeHome > 0.5f ? 256u : 0u)      // pgiClutterEyeHome (pgisidesel.h.fsl)
+             | (g_pgiSelFaceN > 0.5f ? 512u : 0u)            // pgiSelFaceN (pgi.comp.fsl PGI_SIDERES)
+             | (g_pgiReachCell > 0.5f ? 1024u : 0u)          // pgiReachCell (pgisidesel.h.fsl reach)
+             | (g_pgiReachEyeHome > 0.5f ? 2048u : 0u)       // pgiReachEyeHome (pgisidesel.h.fsl home)
+             | (g_pgiReachEyeCheck > 0.5f ? 4096u : 0u)      // pgiReachEyeCheck (pgisidesel.h.fsl home)
+             | (g_pgiReachBlend > 0.5f ? 8192u : 0u)         // pgiReachBlend (pgisidesel.h.fsl reach)
+             | (g_pgiReachFree > 0.5f ? 16384u : 0u)         // pgiReachFree (pgisidesel.h.fsl pgiNearestOpen)
+             | (g_pgiSelFaceBlend > 0.5f ? 32768u : 0u)      // pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
+             | (g_pgiRecWide > 0.5f ? 131072u : 0u);         // pgiRecWide (skyamb.h.fsl pgiSideFetch)
+    }
     float g_pgiNudgeClear  = 16.0f;  // knob pgiNudgeClear: a probe nearer a FRONT surface than this moves off it (u; 0 = off)
     float g_pgiClearKeep   = 1.0f;    // knob pgiClearKeep: 1 = that move keeps the faces not looking at the surface, and the probe stays in the field
     // STEADY LIGHTS (user 2026-10-21, "steady mean"): the relight lights its hits with each light's running MEAN
@@ -7840,6 +7860,7 @@ namespace {
         // RGBA32_UINT + one RGBA16F, rest SHADER_RESOURCE), how many times it ran (the lane waits for the first) and whether it ran
         // this frame. Optional: a failure leaves pgiSide on the volume.
         Pipeline*      pSideRes = nullptr; Shader* sSideRes = nullptr;
+        Pipeline*      pSideResVar = nullptr; Shader* sSideResVar = nullptr;   // the runtime-lane-word twin (pgiSelLaneWord)
         Texture*       sideRes0 = nullptr; Texture* sideRes1 = nullptr; Texture* sideRes2 = nullptr; Texture* sideRes3 = nullptr;
         Texture*       sideResM = nullptr;
         uint32_t       sideResN = 0, sideResW = 0, sideResH = 0;
@@ -9816,6 +9837,11 @@ namespace {
     // firstInstance. (mirror, slot)-sorted for PSO batching, reach-filtered vs the active slots.
     struct DynMoverCaster { uint32_t slot; uint32_t matIdx; uint8_t mirror; float cRel[3]; float rad; };
     std::vector<DynMoverCaster> g_dynMoverCasters;
+    uint32_t g_flickSlotRe[32] = {}, g_flickSlotSkip[32] = {}, g_flickSlotCasters[32] = {};   // [shadow-flick] probe (uncommitted)
+    // [shadow-flick] why each slot went dirty: 1 caster first seen, 2 caster moved, 3 emissive hot, 4 texture, 5/6 other
+    // caster sites, 7 light live-move, 8 light moved flag, 9 light eps move, 10 radius, 11 carried
+    int      g_flickDirtySite = 0;
+    uint32_t g_flickWhy[32][12] = {};
     // The client's camera-relative shift eye (lighting[24..26]) — the SAME value buildDrawList/
     // buildLightList subtracted this frame, so rel + this = the client's absolute world. Used to
     // absolutize lastWorld records and de-absolutize them into the shadow window.
@@ -21162,7 +21188,7 @@ namespace {
             if (!sl.valid) { continue; }
             const float rr = std::min(2.0f, g_shadowRangeK) * sl.radius + wr;   // == the bake's gatherReach
             const float dx = cx - sl.absPos[0], dy = cy - sl.absPos[1], dz = cz - sl.absPos[2];
-            if (dx*dx + dy*dy + dz*dz <= rr * rr) { sl.dirty = true; }
+            if (dx*dx + dy*dy + dz*dz <= rr * rr) { sl.dirty = true; ++g_flickWhy[s][g_flickDirtySite]; }
         }
     }
 
@@ -21214,7 +21240,7 @@ namespace {
             float scMax = sc0 > sc1 ? sc0 : sc1; if (sc2 > scMax) { scMax = sc2; }
             const float wr = shm.localRadius * std::sqrt(scMax);
             if (shm.lastWorldFrame == 0) {
-                markSlotsDirtyNear(ncx, ncy, ncz, wr);   // first sighting: dirty only slots in reach
+                g_flickDirtySite = 1; markSlotsDirtyNear(ncx, ncy, ncz, wr);   // first sighting: dirty only slots in reach
             } else {
                 const float* ow = shm.lastWorld;   // stored ABSOLUTE (origin re-based below last call)
                 const float ocx = lc[0]*ow[0] + lc[1]*ow[4] + lc[2]*ow[8]  + ow[12];
@@ -21231,14 +21257,14 @@ namespace {
                     const bool swinging = shm.swingMover;
                     if (canSwing) { shm.swingMover = true; }
                     if (!swinging) {
-                        markSlotsDirtyNear(ncx, ncy, ncz, wr);   // shadow arrives at the new location
+                        g_flickDirtySite = 2; markSlotsDirtyNear(ncx, ncy, ncz, wr);   // shadow arrives at the new location
                         markSlotsDirtyNear(ocx, ocy, ocz, wr);   // and clears from the vacated one
                     }
                 } else if (shm.swingMover && g_renderFrame - shm.lastMoveFrame > kCasterSettleFrames) {
                     shm.swingMover = false;   // came to rest: back into the static gathers at its final pose
-                    markSlotsDirtyNear(ncx, ncy, ncz, wr);
+                    g_flickDirtySite = 2; markSlotsDirtyNear(ncx, ncy, ncz, wr);
                 }
-                if (emissiveHot != shm.emissiveHot) { markSlotsDirtyNear(ncx, ncy, ncz, wr); }
+                if (emissiveHot != shm.emissiveHot) { g_flickDirtySite = 3; markSlotsDirtyNear(ncx, ncy, ncz, wr); }
                 // THE TEXTURE ARRIVED (user 2026-11-23: a carved lantern "traps most light, not all ... feel like it mips
                 // related", fixed by touching the carve threshold): a streamed texture first draws with its LOD placeholder
                 // and switches to the full file in a fresh slot. The carve reads the texture at bake time, so a lantern baked
@@ -21248,7 +21274,7 @@ namespace {
                     const bool churn = g_renderFrame < shm.lastTexChangeFrame + 30u;
                     shm.lastTexChangeFrame = g_renderFrame;
                     if (emissiveHot && !churn) {
-                        markSlotsDirtyNear(ncx, ncy, ncz, wr);
+                        g_flickDirtySite = 4; markSlotsDirtyNear(ncx, ncy, ncz, wr);
                         static uint32_t s_texLogged = 0;
                         if (s_texLogged < 32u) {
                             ++s_texLogged;
@@ -21286,9 +21312,27 @@ namespace {
         shm.animated       = animated;
     }
 
+    // DETERMINISTIC CLOCK (test only; env MGE_DET_CLOCK = ms per host frame, unset = the wall clock). A replay's run-to-run
+    // differences came from the wall clock in the frame's logic (the GI fades' and blends' dt, exposure adaptation, the frame
+    // interval): two runs of ONE build gave different images, so two builds could only be compared to a noise floor. With it,
+    // hostNowMs() / hostSteadyNow() step by exactly that much per host frame (g_detTick, renderScene's entry) and stand still
+    // within a frame. CPU timings read 0 in this mode; the GPU timestamps are unaffected.
+    uint64_t g_detTick = 0;
+    inline double detClockStepMs() {
+        static const double v = []() { const char* e = std::getenv("MGE_DET_CLOCK"); return e ? std::max(0.0, std::atof(e)) : 0.0; }();
+        return v;
+    }
     inline double hostNowMs() {
+        if (detClockStepMs() > 0.0) { return 1.0e6 + (double)g_detTick * detClockStepMs(); }
         return std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    inline std::chrono::steady_clock::time_point hostSteadyNow() {
+        if (detClockStepMs() > 0.0) {
+            return std::chrono::steady_clock::time_point(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(hostNowMs())));
+        }
+        return std::chrono::steady_clock::now();
     }
 
     // Frame trace: hostNowMs() -> the QPC ms the client records in, so both processes share one axis.
@@ -29195,6 +29239,7 @@ namespace {
             //     the compacted CPU ring issues a few hundred indirect commands, the GPU one issues
             //     cullSubsetCount ~= 10,910 regardless of survivors.
             { "reflGpuCull",         &g_reflGpuCull         },
+            { "gpuStaticsCull",      &g_gpuStaticsCull      },   // 0 = the CPU statics cull (TEST: a fixed draw order; the GPU scatter's atomic rows reorder instances run to run)
             { "cullDrawCount",       &g_cullDrawCount       },
             { "cullScanWave",        &g_cullScanWave        },
             { "terrainMorph",        &g_terrainMorph        },
@@ -33784,7 +33829,7 @@ namespace {
     // Returns the bytes handed back (VB + IB).
     uint64_t reclaimArenaRetired() {
         if (g_arenaRetire.empty() || !g_live.pQueue) { return 0; }
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = hostSteadyNow();
         waitQueueIdle(g_live.pQueue);
         uint64_t vb = 0, ib = 0;
         for (const RetiredRange& r : g_arenaRetire) {
@@ -33795,7 +33840,7 @@ namespace {
         }
         const size_t n = g_arenaRetire.size();
         g_arenaRetire.clear();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double ms = std::chrono::duration<double, std::milli>(hostSteadyNow() - t0).count();
         LOG::logline("-- [arena] reclaimed %zu parked ranges before growing: VB %llu KB, IB %llu KB (queue-idle wait + release %.2f ms)",
                      n, (unsigned long long)(vb >> 10), (unsigned long long)(ib >> 10), ms);
         return vb + ib;
@@ -39408,7 +39453,7 @@ void destroyHostWindow(Renderer* R);
         const size_t N = (size_t)NX * NY * NZ;
         auto idx = [&](int x, int y, int z) { return (size_t)x + (size_t)NX * ((size_t)y + (size_t)NY * (size_t)z); };
         auto quit = [&]() { return J.abort.load(std::memory_order_relaxed); };   // a newer wall build (the warm hold)
-        const auto tCut0 = std::chrono::steady_clock::now();
+        const auto tCut0 = hostSteadyNow();
         J.occ = J.occRaw;   // the thin regions of an earlier cut (another knob value) do not carry over
         // 1. squared EDT, one axis at a time. PARALLEL (step 4): every line of a pass is independent; a work item is a slab of
         // lines with its own buffers, so the result is the serial one exactly.
@@ -39808,7 +39853,7 @@ void destroyHostWindow(Renderer* R);
         for (size_t i = 0; i < N; ++i) { J.nThread += (J.word[i] >> 16) & 1u; J.nInside += (!J.occ[i] && !J.outside[i]) ? 1u : 0u; }
         for (uint32_t r = 0; r < J.nRegions; ++r) { J.nOutsideR += outR[r]; }
         if (quit()) { return; }
-        const auto tGraph0 = std::chrono::steady_clock::now();
+        const auto tGraph0 = hostSteadyNow();
         J.msCut = std::chrono::duration<double, std::milli>(tGraph0 - tCut0).count();
         // 5. THE THREAD AS A GRAPH: nodes, feet, walk along it between every pair
         {
@@ -39869,11 +39914,11 @@ void destroyHostWindow(Renderer* R);
                 }
             }
         }
-        J.msGraph = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tGraph0).count();
+        J.msGraph = std::chrono::duration<double, std::milli>(hostSteadyNow() - tGraph0).count();
         if (quit()) { return; }
         // 6. probe reach
         {
-            const auto tR0 = std::chrono::steady_clock::now();
+            const auto tR0 = hostSteadyNow();
             const int Rt = PGI_WALL_RATIO, M = 6;
             // cs = THE CORNER STEP (pgiSideFit): probes at every cs-th corner, each owning the cs x cs x cs voxels round it; a cell's
             // 8 corner slots are its COARSE voxel's corners. cs 1 = every corner, the code as it was.
@@ -40099,7 +40144,7 @@ void destroyHostWindow(Renderer* R);
                 if (J.cornerStep == 1) { J.nProbesFine = J.nProbes; }
                 runReach(++J.cornerStep);
             }
-            J.msReach = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tR0).count();
+            J.msReach = std::chrono::duration<double, std::milli>(hostSteadyNow() - tR0).count();
         }
         if (quit()) { return; }
         // summary: the biggest regions and the portals
@@ -40402,13 +40447,15 @@ void destroyHostWindow(Renderer* R);
             g_thr.walked = walk && !g_thr.abort.load();
             g_thr.msWalk = 0.0;
             if (g_thr.walked) {
-                const auto t0 = std::chrono::steady_clock::now();
+                const auto t0 = hostSteadyNow();
                 pgiThreadWalk(g_thr);
-                g_thr.msWalk = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                g_thr.msWalk = std::chrono::duration<double, std::milli>(hostSteadyNow() - t0).count();
             }
             g_thr.tDone = hostNowMs();
             g_thr.done = true;
         });
+        // DETERMINISTIC CLOCK (test): the job lands on the next step, not on whichever frame the thread happened to finish by.
+        if (detClockStepMs() > 0.0) { g_thr.worker.join(); }
     }
     inline float pgiKernelR0() { return (!g_dlExterior && g_pgiDensKernel > 0.5f) ? g_pgiPoolR0In : pgiPoolR0(); }   // the splat's, apart from the merge's
     inline bool pgiCtxOn()  { return g_dlExterior || pgiIndoor(); }
@@ -42534,7 +42581,9 @@ void destroyHostWindow(Renderer* R);
         const uint32_t s = (uint32_t)((g_frameSerial + 1u) % kFrameSlots);
         g_lastGpuWaitMs = 0.0;
         settleSlot(R, s, /*block*/true);          // F-2: older, drained first
-        settleSlot(R, s ^ 1u, /*block*/false);    // F-1: only if already done
+        // F-1: only if already done. NOT under the deterministic clock (MGE_DET_CLOCK, test): whether F-1 had finished is GPU
+        // timing, and its readbacks (exposure, the ball pool, the GI stats) then reached this frame or the next by chance.
+        if (detClockStepMs() <= 0.0) { settleSlot(R, s ^ 1u, /*block*/false); }
         fbSlotReset(s);                           // F-2's FrameBuf copies are done with the ring
         g_fbBytesLast = g_fbBytesFrame;   g_fbBytesFrame = 0;
         g_fbCopiesLast = g_fbCopiesFrame; g_fbCopiesFrame = 0;
@@ -47720,6 +47769,7 @@ void destroyHostWindow(Renderer* R);
             }
             lightBlob = s_lightKill.data();
         }
+        ++g_detTick;                         // the deterministic clock's frame step (MGE_DET_CLOCK; test only)
         const double tEntry = hostNowMs();   // host-frame split: start of renderScene
 
         // GPU capture boundary. Frame N's capture CLOSES here, at the top of frame N+1, rather than
@@ -49853,7 +49903,7 @@ void destroyHostWindow(Renderer* R);
                         const float es2 = ow[8]*ow[8]+ow[9]*ow[9]+ow[10]*ow[10];
                         float esMax = es0 > es1 ? es0 : es1; if (es2 > esMax) { esMax = es2; }
                         hm.lastWorldFrame = 0;
-                        markSlotsDirtyNear(cx, cy, cz, hm.localRadius * std::sqrt(esMax));
+                        g_flickDirtySite = 5; markSlotsDirtyNear(cx, cy, cz, hm.localRadius * std::sqrt(esMax));
                     }
                     if (!hm.valid || hm.lastWorldFrame == 0) {
                         hm.inCasterList = false;   // record died → leave the index (re-added on sighting)
@@ -50377,6 +50427,12 @@ void destroyHostWindow(Renderer* R);
                 if (moved) {
                     if (carried) { sl.lastRenderFrame = 0; }
                     else         { sl.dirty = true; }
+                    // [shadow-flick] probe: which move test fired
+                    if (carried) ++g_flickWhy[s][11];
+                    else if (sl.liveMoveFrame != 0) ++g_flickWhy[s][7];
+                    else if (L.flags & IPC::kLightFlagMoved) ++g_flickWhy[s][8];
+                    else if (std::fabs(L.radius - sl.bakedRadius) > 1.0f) ++g_flickWhy[s][10];
+                    else ++g_flickWhy[s][9];
                 }
             }
 
@@ -50964,7 +51020,9 @@ void destroyHostWindow(Renderer* R);
                 // still land this frame. The skipped slot keeps lastRenderFrame → retried next
                 // frame. C4c: the pool TAIL is reserved for this frame's dyn-mover matrices.
                 if (usedMats + (uint32_t)gc.size() >
-                    kShadowWorldMatrices - (uint32_t)g_dynMoverCasters.size()) { continue; }
+                    kShadowWorldMatrices - (uint32_t)g_dynMoverCasters.size()) { ++g_flickSlotSkip[s]; continue; }   // [shadow-flick] probe
+                ++g_flickSlotRe[s];   // [shadow-flick] probe
+                g_flickSlotCasters[s] = (uint32_t)gc.size();
                 // This slot is now COMMITTED to bake this frame, so it is the one safe moment to change
                 // its tile resolution: shadowSlotBlock() feeds the bake viewport, the mask's slotTile,
                 // and the dyn tile from this same value, and all three are consumed later in this frame.
@@ -51350,6 +51408,52 @@ void destroyHostWindow(Renderer* R);
             // number the mask's cost model is unfalsifiable, so log it beside the phase it explains.
             g_lastShadowActive = (unsigned)__popcnt(activeBits);
             g_lastShadowDyn    = (unsigned)__popcnt(dynBits);
+            // [shadow-flick] (2026-12-07, uncommitted probe): 3rd-person rotation / walking backwards flickers every
+            // shadow but the player's. Per second: frame-to-frame TOGGLES of each slot mask (a slot blinking on/off
+            // reads as flicker), occlusion vetoes, static re-renders, and the rigid-LIVE mover count's range.
+            {
+                static uint32_t s_pa = 0, s_pd = 0, s_po = 0, s_frames = 0;
+                static uint32_t s_ta = 0, s_td = 0, s_to = 0, s_veto = 0, s_re = 0;
+                static size_t s_mvLo = ~size_t(0), s_mvHi = 0;
+                static double s_t0 = 0.0;
+                const uint32_t occB = g_lightOccludedBits;
+                if (s_frames) {
+                    s_ta += __popcnt(activeBits ^ s_pa);
+                    s_td += __popcnt(dynBits ^ s_pd);
+                    s_to += __popcnt(occB ^ s_po);
+                }
+                s_pa = activeBits; s_pd = dynBits; s_po = occB;
+                s_veto += g_lightOccVetoed;
+                s_re   += __popcnt(staticReBits);
+                s_mvLo = std::min(s_mvLo, g_dynMoverCasters.size());
+                s_mvHi = std::max(s_mvHi, g_dynMoverCasters.size());
+                ++s_frames;
+                const double tn = hostNowMs();
+                if (s_t0 == 0.0) { s_t0 = tn; }
+                if (tn - s_t0 >= 1000.0) {
+                    char per[1536] = {};
+                    size_t len = 0;
+                    for (uint32_t k = 0; k < 32 && len + 40 < sizeof per; ++k) {
+                        if (g_flickSlotRe[k] || g_flickSlotSkip[k]) {
+                            const ShadowSlot& fs = g_shadowSlots[k];
+                            const float bdx = fs.absPos[0] - fs.bakedPos[0], bdy = fs.absPos[1] - fs.bakedPos[1], bdz = fs.absPos[2] - fs.bakedPos[2];
+                            len += snprintf(per + len, sizeof per - len, " s%u:re%u/skip%u(c%u,r%.0f @%.0f,%.0f,%.0f spd%.1f drift%.3f) why", k, g_flickSlotRe[k],
+                                            g_flickSlotSkip[k], g_flickSlotCasters[k], fs.radius, fs.absPos[0], fs.absPos[1], fs.absPos[2],
+                                            fs.fSpeed, std::sqrt(bdx * bdx + bdy * bdy + bdz * bdz));
+                            for (int w = 0; w < 12 && len + 12 < sizeof per; ++w)
+                                if (g_flickWhy[k][w]) len += snprintf(per + len, sizeof per - len, " %d:%u", w, g_flickWhy[k][w]);
+                        }
+                        g_flickSlotRe[k] = g_flickSlotSkip[k] = 0;
+                        for (int w = 0; w < 12; ++w) g_flickWhy[k][w] = 0;
+                    }
+                    LOG::logline(">> [shadow-flick] 1s: frames=%u toggles active=%u dyn=%u occ=%u | vetoes=%u staticRe=%u | "
+                                 "rigid movers %zu..%zu | now active=%u dyn=%u |%s",
+                                 s_frames, s_ta, s_td, s_to, s_veto, s_re, s_mvLo, s_mvHi,
+                                 (unsigned)__popcnt(activeBits), (unsigned)__popcnt(dynBits), per);
+                    s_t0 = tn; s_frames = 0; s_ta = s_td = s_to = s_veto = s_re = 0;
+                    s_mvLo = ~size_t(0); s_mvHi = 0;
+                }
+            }
             reinterpret_cast<uint32_t*>(mp)[285] = dynBits;      // slotBits.y (C4b dyn tile valid THIS frame)
             reinterpret_cast<uint32_t*>(mp)[286] = flickerBits;  // slotBits.z (flicker-class slots → dir wobble)
             reinterpret_cast<uint32_t*>(mp)[287] = softBits;     // slotBits.w (low-res tile → skip the tap grid)
@@ -63681,7 +63785,7 @@ void destroyHostWindow(Renderer* R);
                 if (t.layerId[k] < 0 && t.frame >= t.layerFreeAt[k]) { l = k; break; }
             }
             if (l == L) { break; }
-            const auto t0 = std::chrono::steady_clock::now();
+            const auto t0 = hostSteadyNow();
             bool hasA = false, hasP = false;
             if (bA) {
                 uint32_t sz = 0;
@@ -63694,7 +63798,7 @@ void destroyHostWindow(Renderer* R);
                 if (!b) { b = Terrain::readLandCompanionFile(id, "_paramh_np.dds", &sz, 0); }
                 hasP = terrNearUploadMap(b, sz, *bP, l);
             }
-            t.loadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            t.loadMs += std::chrono::duration<double, std::milli>(hostSteadyNow() - t0).count();
             if (!hasA && !hasP) { t.ineligible.insert(id); continue; }   // try the next id this frame
             t.layerId[l] = (int32_t)id; t.layerLive[l] = 0; t.layerUpAt[l] = t.frame;
             t.layerHasA[l] = hasA ? 1 : 0; t.layerHasP[l] = hasP ? 1 : 0;
@@ -76058,6 +76162,139 @@ namespace ForgeRender {
                      kPgiDdgiCols * kPgiDdgiDistT, (kPgiDdgiN / kPgiDdgiCols) * kPgiDdgiDistT, kPgiDdgiRays, kPgiDdgiMaxList, mb);
     }
 
+    // PGI VERIFY (TEST ONLY; env MGE_PGI_VERIFY = every N frames, unset = off; tasks/forge-gi-gpu-efficiency.md). The 2026-12-08
+    // efficiency work changed two kernels' code, not their answers: the side selection (pgisideres.comp) and the balls (pgiballs.comp).
+    // This proves it on live inputs. On a verify frame the ORIGINAL kernels (shaders/FSL/verify.list: pgisideres_ref.comp /
+    // pgiballs_ref.comp, compiled from the committed sources, byte-identical to the committed binaries) run first on the same
+    // inputs; their outputs are copied to a readback buffer, then the current kernels run as always and theirs are copied beside.
+    // Three frames later (the frame has retired) the two are compared BIT FOR BIT and the count of differing texels / balls logged.
+    struct PgiVerify {
+        int every = -1;
+        Shader* sSide = nullptr; Pipeline* pSide = nullptr;
+        Shader* sBalls = nullptr; Pipeline* pBalls = nullptr;
+        ID3D12Resource* rb = nullptr;
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[5] = {};
+        UINT rows[5] = {};
+        UINT64 rowBytes[5] = {};
+        uint64_t sideBytes = 0, ballBase = 0;
+        bool armed = false, sideDone = false, ballsDone = false;
+        uint64_t frame = 0;
+        uint32_t ballN = 0;
+        uint64_t runs = 0, sideTexels = 0, sideDiff = 0, ballsSeen = 0, ballsDiff = 0;
+    } g_pgiVer;
+    // ...and MGE_PGI_REF=1 (TEST ONLY): run the ORIGINAL kernels INSTEAD of the current ones for the whole run, so a whole frame
+    // of the original code can be compared with one of the current code (under MGE_DET_CLOCK, where one build repeats bit for bit).
+    inline bool pgiRefMode() {
+        static const bool on = []() { const char* e = std::getenv("MGE_PGI_REF"); return e && std::atoi(e) != 0; }();
+        return on;
+    }
+    inline int pgiVerifyEvery() {
+        if (g_pgiVer.every < 0) { const char* e = std::getenv("MGE_PGI_VERIFY"); g_pgiVer.every = e ? std::max(0, std::atoi(e)) : 0; }
+        return g_pgiVer.every;
+    }
+    void pgiVerifyNativeBarrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+        D3D12_RESOURCE_BARRIER x = {};
+        x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        x.Transition.pResource = r;
+        x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        x.Transition.StateBefore = a;
+        x.Transition.StateAfter = b;
+        cl->ResourceBarrier(1, &x);
+    }
+    // The readback's layout: [side A: 5 targets][side B: 5 targets][balls A][balls B], made on the first verify frame.
+    bool pgiVerifyEnsure(ID3D12GraphicsCommandList* cl) {
+        if (g_pgiVer.rb) { return true; }
+        ID3D12Device* dev = nullptr;
+        if (FAILED(cl->GetDevice(IID_PPV_ARGS(&dev))) || !dev) { return false; }
+        Texture* t[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
+        uint64_t off = 0;
+        for (int k = 0; k < 5; ++k) {
+            if (!t[k]) { dev->Release(); return false; }
+            const D3D12_RESOURCE_DESC d = t[k]->mDx.pResource->GetDesc();
+            UINT64 total = 0;
+            dev->GetCopyableFootprints(&d, 0, 1, off, &g_pgiVer.fp[k], &g_pgiVer.rows[k], &g_pgiVer.rowBytes[k], &total);
+            off = (g_pgiVer.fp[k].Offset + total + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~(uint64_t)(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+        }
+        g_pgiVer.sideBytes = off;
+        g_pgiVer.ballBase = 2u * off;
+        D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC bd = {};
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = g_pgiVer.ballBase + 2u * kPgiBallLane; bd.Height = 1;
+        bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        const HRESULT hr = dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                        IID_PPV_ARGS(&g_pgiVer.rb));
+        dev->Release();
+        LOG::logline(">> [pgi-verify] every %d frames: readback %.1f MB %s", g_pgiVer.every, (double)bd.Width / (1024.0 * 1024.0),
+                     SUCCEEDED(hr) ? "ok" : "FAILED");
+        return SUCCEEDED(hr) && g_pgiVer.rb;
+    }
+    // Copy the 5 side targets (UAV now) into half h (0 = the original kernel's, 1 = the current one's).
+    void pgiVerifyCopySide(ID3D12GraphicsCommandList* cl, uint32_t h) {
+        Texture* t[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
+        for (int k = 0; k < 5; ++k) {
+            ID3D12Resource* r = t[k]->mDx.pResource;
+            pgiVerifyNativeBarrier(cl, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+            dst.pResource = g_pgiVer.rb; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst.PlacedFootprint = g_pgiVer.fp[k]; dst.PlacedFootprint.Offset += (uint64_t)h * g_pgiVer.sideBytes;
+            src.pResource = r; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
+            cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            pgiVerifyNativeBarrier(cl, r, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+    }
+    // Is this a verify frame (decided once per frame, at the first site that asks)?
+    bool pgiVerifyFrame(ID3D12GraphicsCommandList* cl) {
+        if (pgiVerifyEvery() <= 0 || !g_pgiVer.pSide || !g_pgiVer.pBalls) { return false; }
+        if (g_pgiVer.armed) { return g_pgiVer.frame == g_renderFrame; }
+        if ((g_renderFrame % (uint64_t)g_pgiVer.every) != 0u || !pgiVerifyEnsure(cl)) { return false; }
+        g_pgiVer.armed = true; g_pgiVer.frame = g_renderFrame;
+        g_pgiVer.sideDone = g_pgiVer.ballsDone = false; g_pgiVer.ballN = 0;
+        return true;
+    }
+    // Three frames on, the verify frame has retired (beginFrameSlot waits for F-2): compare and log.
+    void pgiVerifyCompare() {
+        if (!g_pgiVer.armed || g_renderFrame < g_pgiVer.frame + 3u) { return; }
+        g_pgiVer.armed = false;
+        if (!g_pgiVer.sideDone && !g_pgiVer.ballsDone) { return; }
+        uint8_t* m = nullptr;
+        D3D12_RANGE rr = { 0, (SIZE_T)(g_pgiVer.ballBase + 2u * kPgiBallLane) };
+        if (FAILED(g_pgiVer.rb->Map(0, &rr, (void**)&m)) || !m) { return; }
+        uint64_t tex = 0, dTex = 0;
+        if (g_pgiVer.sideDone) {
+            for (int k = 0; k < 5; ++k) {
+                const auto& f = g_pgiVer.fp[k];
+                const uint32_t bpt = (uint32_t)(g_pgiVer.rowBytes[k] / std::max(1u, (uint32_t)f.Footprint.Width));
+                for (UINT y = 0; y < g_pgiVer.rows[k]; ++y) {
+                    const uint8_t* a = m + f.Offset + (uint64_t)y * f.Footprint.RowPitch;
+                    const uint8_t* b = a + g_pgiVer.sideBytes;
+                    if (std::memcmp(a, b, (size_t)g_pgiVer.rowBytes[k]) == 0) { tex += f.Footprint.Width; continue; }
+                    for (UINT x = 0; x < f.Footprint.Width; ++x, ++tex) {
+                        if (std::memcmp(a + (uint64_t)x * bpt, b + (uint64_t)x * bpt, bpt) != 0) { ++dTex; }
+                    }
+                }
+            }
+        }
+        uint32_t dBall = 0;
+        if (g_pgiVer.ballsDone) {
+            const uint8_t* a = m + g_pgiVer.ballBase;
+            const uint8_t* b = a + kPgiBallLane;
+            for (uint32_t i = 0; i < g_pgiVer.ballN; ++i) {
+                if (std::memcmp(a + 32u * i, b + 32u * i, 32u) != 0) { ++dBall; }
+            }
+        }
+        D3D12_RANGE wr = { 0, 0 };
+        g_pgiVer.rb->Unmap(0, &wr);
+        ++g_pgiVer.runs;
+        g_pgiVer.sideTexels += tex; g_pgiVer.sideDiff += dTex;
+        g_pgiVer.ballsSeen += g_pgiVer.ballsDone ? g_pgiVer.ballN : 0u; g_pgiVer.ballsDiff += dBall;
+        LOG::logline(">> [pgi-verify] frame %llu: side %s %llu of %llu texels differ | balls %s %u of %u differ"
+                     " || total %llu runs: side %llu of %llu texels differ, balls %llu of %llu differ",
+                     (unsigned long long)g_pgiVer.frame, g_pgiVer.sideDone ? "ran" : "idle", (unsigned long long)dTex,
+                     (unsigned long long)tex, g_pgiVer.ballsDone ? "ran" : "idle", dBall, g_pgiVer.ballN,
+                     (unsigned long long)g_pgiVer.runs, (unsigned long long)g_pgiVer.sideDiff, (unsigned long long)g_pgiVer.sideTexels,
+                     (unsigned long long)g_pgiVer.ballsDiff, (unsigned long long)g_pgiVer.ballsSeen);
+    }
+
     void pgiTeardown(Renderer* R) {
         pgiWallTeardown(R);
         pgiVoxTeardown(R);
@@ -76066,6 +76303,14 @@ namespace ForgeRender {
         if (g_pgi.set) { removeDescriptorSet(R, g_pgi.set); g_pgi.set = nullptr; }
         if (g_pgi.pSideRes) { removePipeline(R, g_pgi.pSideRes); g_pgi.pSideRes = nullptr; }
         if (g_pgi.sSideRes) { removeShader(R, g_pgi.sSideRes); g_pgi.sSideRes = nullptr; }
+        if (g_pgi.pSideResVar) { removePipeline(R, g_pgi.pSideResVar); g_pgi.pSideResVar = nullptr; }
+        if (g_pgi.sSideResVar) { removeShader(R, g_pgi.sSideResVar); g_pgi.sSideResVar = nullptr; }
+        if (g_pgiVer.pSide) { removePipeline(R, g_pgiVer.pSide); g_pgiVer.pSide = nullptr; }
+        if (g_pgiVer.sSide) { removeShader(R, g_pgiVer.sSide); g_pgiVer.sSide = nullptr; }
+        if (g_pgiVer.pBalls) { removePipeline(R, g_pgiVer.pBalls); g_pgiVer.pBalls = nullptr; }
+        if (g_pgiVer.sBalls) { removeShader(R, g_pgiVer.sBalls); g_pgiVer.sBalls = nullptr; }
+        if (g_pgiVer.rb) { g_pgiVer.rb->Release(); g_pgiVer.rb = nullptr; }
+        g_pgiVer.armed = false;
         for (Texture** t : { &g_pgi.sideRes0, &g_pgi.sideRes1, &g_pgi.sideRes2, &g_pgi.sideRes3, &g_pgi.sideResM }) {
             if (*t) { removeResource(*t); *t = nullptr; }
         }
@@ -76159,6 +76404,29 @@ namespace ForgeRender {
                 PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
                 pd.mComputeDesc.pShaderProgram = g_pgi.sSideRes;
                 addPipeline(R, &pd, &g_pgi.pSideRes);
+            }
+            if (pgiVerifyEvery() > 0 || pgiRefMode()) {   // TEST ONLY (MGE_PGI_VERIFY / MGE_PGI_REF): the original kernels
+                const char* vf[2] = { "pgisideres_ref.comp", "pgiballs_ref.comp" };
+                Shader** vs[2] = { &g_pgiVer.sSide, &g_pgiVer.sBalls };
+                Pipeline** vp[2] = { &g_pgiVer.pSide, &g_pgiVer.pBalls };
+                for (int i = 0; i < 2; ++i) {
+                    ShaderLoadDesc vd = {}; vd.mComp.pFileName = vf[i];
+                    addShader(R, &vd, vs[i]);
+                    if (*vs[i]) {
+                        PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                        pd.mComputeDesc.pShaderProgram = *vs[i];
+                        addPipeline(R, &pd, vp[i]);
+                    }
+                }
+                LOG::logline(">> [pgi-verify] reference kernels: side %s, balls %s", g_pgiVer.pSide ? "ok" : "MISSING",
+                             g_pgiVer.pBalls ? "ok" : "MISSING");
+            }
+            ShaderLoadDesc sv = {}; sv.mComp.pFileName = "pgisideres_var.comp";
+            addShader(R, &sv, &g_pgi.sSideResVar);
+            if (g_pgi.sSideResVar) {
+                PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                pd.mComputeDesc.pShaderProgram = g_pgi.sSideResVar;
+                addPipeline(R, &pd, &g_pgi.pSideResVar);
             }
             g_pgi.sideResW = ((uint32_t)g_live.pLinearDepth->mWidth + 1u) / 2u;
             g_pgi.sideResH = ((uint32_t)g_live.pLinearDepth->mHeight + 1u) / 2u;
@@ -77353,7 +77621,7 @@ namespace ForgeRender {
         g_pgi.eyeZ = fcbvR[58];
         // Camera velocity for the look-ahead: smoothed over ~0.5 s; a jump (load, teleport) resets it.
         {
-            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double now = std::chrono::duration<double>(hostSteadyNow().time_since_epoch()).count();
             const double dt = now - g_pgi.eyeT;
             const float dx = ex - g_pgi.eye[0], dy = ey - g_pgi.eye[1];
             if (g_pgi.eyeT <= 0.0 || dt <= 0.0 || dt > 0.5 || dx * dx + dy * dy > 1024.0f * 1024.0f) {
@@ -77661,7 +77929,7 @@ namespace ForgeRender {
         if (g_pgiCover > 0.5f && g_pgi.blameRb && g_pgi.blameRb->pCpuMappedAddress && g_pgi.blameN[g_readSlot % kFrameSlots]) {
             g_pgi.blameN[g_readSlot % kFrameSlots] = false;
             const float* r = (const float*)((const uint8_t*)g_pgi.blameRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiBlameLane);
-            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double now = std::chrono::duration<double>(hostSteadyNow().time_since_epoch()).count();
             static uint32_t s_resets = ~0u;
             static double s_t0 = 0.0, s_last = 0.0;
             if (g_pgi.spaceResets != s_resets) { s_resets = g_pgi.spaceResets; s_t0 = now; s_last = 0.0; }
@@ -78356,8 +78624,8 @@ namespace ForgeRender {
             auto inTop = [&](int s) { for (uint32_t t = 0; t < kTop; ++t) { if (top[t] == s && s >= 0) { return true; } } return false; };
             auto held  = [&](int s) { for (const auto& np : g_pgi.nearP) { if (np.slot == s) { return true; } } return false; };
             // The handover fade's step (knob pgiNearFade; 0 = the old cut).
-            static auto s_nearT = std::chrono::steady_clock::now();
-            const auto nowNT = std::chrono::steady_clock::now();
+            static auto s_nearT = hostSteadyNow();
+            const auto nowNT = hostSteadyNow();
             const float ndt  = std::clamp(std::chrono::duration<float>(nowNT - s_nearT).count(), 0.0f, 0.1f);
             s_nearT = nowNT;
             const float rate = (g_pgiNearFade > 0.01f) ? ndt / g_pgiNearFade : 1.0f;
@@ -79597,9 +79865,9 @@ namespace ForgeRender {
         const float* src = (const float*)fbr(g_live.pLightCbv);
         float* dst = (float*)fbw(g_pgi.lightCbv);
         std::memcpy(dst, src, kLightCbvBytes);
-        static auto s_t0 = std::chrono::steady_clock::now();
+        static auto s_t0 = hostSteadyNow();
         static double s_prev = -1.0;
-        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_t0).count();
+        const double now = std::chrono::duration<double>(hostSteadyNow() - s_t0).count();
         const float dt = (s_prev < 0.0) ? 0.0f : (float)std::min(0.25, now - s_prev);
         s_prev = now;
         // ONE VALUE PER LIGHT (knob pgiLightHold; user 2026-11-28, "you can just use one value in probes ignoring the slight
@@ -79712,6 +79980,7 @@ namespace ForgeRender {
     }
     void pgiFrameRecord(const float* fcbvR) {
         if (!g_pgi.ready || !g_pgi.active) { return; }
+        pgiVerifyCompare();   // TEST (MGE_PGI_VERIFY): a retired verify frame's bit-for-bit comparison
         pgiSteadyLights(fcbvR);
         pgiGbufState(false);
         gpuPhaseBeginG(kGpuPhasePgi);   // place + relight + splat + balls; the capture's gather is not in it
@@ -79759,8 +80028,8 @@ namespace ForgeRender {
             // lamp turning on", user 2026-10-11). A probe with a new face is now relit every frame for
             // pgiFade s, blending toward its new value (alpha = 1 - e^(-dt/tau), tau = pgiFade/3); its
             // first face blends it in from nothing. State = 1 settled / 2 transition (+ face mask/128).
-            static auto s_fadeT = std::chrono::steady_clock::now();
-            const auto nowT = std::chrono::steady_clock::now();
+            static auto s_fadeT = hostSteadyNow();
+            const auto nowT = hostSteadyNow();
             const float dt = std::clamp(std::chrono::duration<float>(nowT - s_fadeT).count(), 0.0f, 0.1f);
             s_fadeT = nowT;
             const float alpha = (g_pgiFade > 0.01f && !reset && !warm) ? 1.0f - std::exp(-dt * 3.0f / g_pgiFade) : 1.0f;
@@ -80010,7 +80279,7 @@ namespace ForgeRender {
             // dirty faces relight and rebuild — a face shot at once, the relight one face at a time (all six every
             // pgiHiEvery frames) — each blended into the face it replaces (knob pgiNearBlend). A cube's first build
             // for its hold takes all six. The array goes UAV once for the frame's builds, and back after them.
-            const auto nowNB = std::chrono::steady_clock::now();
+            const auto nowNB = hostSteadyNow();
             bool nearUav = false;
             for (uint32_t j = 0; j < kPgiNear; ++j) {
                 auto& np = g_pgi.nearP[j];
@@ -80587,9 +80856,24 @@ namespace ForgeRender {
                 cmdResourceBarrier(cmd, 0, nullptr, 1, &sb, 0, nullptr);
             }
             gpuPhaseBeginG(kGpuPhasePgiBalls);
+            const bool verBalls = pgiVerifyFrame(cl);   // TEST (MGE_PGI_VERIFY): the original kernel first, its output kept aside
+            if (verBalls) {
+                cmdBindPipeline(cmd, g_pgiVer.pBalls);
+                cmdBindDescriptorSet(cmd, 3, g_pgi.set);
+                cmdDispatch(cmd, (nAll + 63u) / 64u, 1, 1);
+                pgiVerifyNativeBarrier(cl, g_pgi.ballBuf->mDx.pResource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cl->CopyBufferRegion(g_pgiVer.rb, g_pgiVer.ballBase, g_pgi.ballBuf->mDx.pResource, 0, kPgiBallLane);
+                pgiVerifyNativeBarrier(cl, g_pgi.ballBuf->mDx.pResource, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            if (pgiRefMode() && g_pgiVer.pBalls) {   // TEST (MGE_PGI_REF): the original kernel, one ball per thread
+                cmdBindPipeline(cmd, g_pgiVer.pBalls);
+                cmdBindDescriptorSet(cmd, 3, g_pgi.set);
+                cmdDispatch(cmd, (nAll + 63u) / 64u, 1, 1);
+            } else {
             cmdBindPipeline(cmd, g_pgi.pBalls);
             cmdBindDescriptorSet(cmd, 3, g_pgi.set);
-            cmdDispatch(cmd, (nAll + 63u) / 64u, 1, 1);
+            cmdDispatch(cmd, nAll, 1, 1);   // ONE GROUP PER BALL: its 32 lanes share the pool walk (pgi.comp.fsl pgibSeenBy)
+            }
             gpuPhaseEndG(kGpuPhasePgiBalls);
             if (shFlip) {
                 TextureBarrier sb = {};
@@ -80601,6 +80885,10 @@ namespace ForgeRender {
             cmdResourceBarrier(cmd, 1, &bb, 0, nullptr, 0, nullptr);
             cl->CopyBufferRegion(g_pgi.ballRb->mDx.pResource, (uint64_t)g_live.recSlot * kPgiBallLane,
                                  g_pgi.ballBuf->mDx.pResource, 0, kPgiBallLane);
+            if (verBalls) {
+                cl->CopyBufferRegion(g_pgiVer.rb, g_pgiVer.ballBase + kPgiBallLane, g_pgi.ballBuf->mDx.pResource, 0, kPgiBallLane);
+                g_pgiVer.ballsDone = true; g_pgiVer.ballN = nAll;
+            }
             bb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; bb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
             cmdResourceBarrier(cmd, 1, &bb, 0, nullptr, 0, nullptr);
             g_pgi.ballsOn = true;
@@ -80634,9 +80922,21 @@ namespace ForgeRender {
             cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
             cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI side selection");
             gpuPhaseBeginG(kGpuPhasePgiSide);
-            cmdBindPipeline(cmd, g_pgi.pSideRes);
+            // The default lane word, no debug 5/6, no eye offset: the variant with the word compiled in (kPgiSelLaneDefault).
+            const float sideDbg = std::floor(g_pgiVisDebug);
+            const bool sideConst = pgiSelLaneWord() == kPgiSelLaneDefault && g_pgiSelEyeOff == 0.0f && sideDbg != 5.0f && sideDbg != 6.0f;
+            const bool verSide = pgiVerifyFrame(cl);   // TEST (MGE_PGI_VERIFY): the original kernel first, its record kept aside
+            if (verSide) {
+                cmdBindPipeline(cmd, g_pgiVer.pSide);
+                cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
+                cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
+                pgiVerifyCopySide(cl, 0u);
+            }
+            cmdBindPipeline(cmd, (pgiRefMode() && g_pgiVer.pSide) ? g_pgiVer.pSide   // TEST (MGE_PGI_REF): the original kernel
+                                 : (sideConst || !g_pgi.pSideResVar) ? g_pgi.pSideRes : g_pgi.pSideResVar);
             cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
             cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
+            if (verSide) { pgiVerifyCopySide(cl, 1u); g_pgiVer.sideDone = true; }
             gpuPhaseEndG(kGpuPhasePgiSide);
             cmdEndDebugMarker(cmd);
             for (int k = 0; k < 5; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
@@ -80658,7 +80958,7 @@ namespace ForgeRender {
                 }
             }
             static double s_t = 0.0;
-            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double now = std::chrono::duration<double>(hostSteadyNow().time_since_epoch()).count();
             const double secs = s_t > 0.0 ? now - s_t : 0.0;
             s_t = now;
             const float* rb = g_pgi.placeRb ? (const float*)((const uint8_t*)g_pgi.placeRb->pCpuMappedAddress
@@ -81060,19 +81360,7 @@ namespace ForgeRender {
         mp[kPgiVisFloat + 14] = (float)g_pgi.gridOrg[1] / gStep;
         mp[kPgiVisFloat + 15] = (float)g_pgi.gridOrg[2] / gStep;
         mp[kPgiVisFloat + 6] = gStep;
-        mp[kPgiVisFloat + 7] = std::clamp(std::floor(g_pgiSelSoft + 0.5f), 0.0f, 31.0f)   // pgiVis1.w: pgiSelSoft bits
-                             + (g_pgiRecBehind > 0.5f ? 32.0f : 0.0f)                     // + 32: pgiRecBehind (skyamb.h.fsl pgiSideFetch)
-                             + (g_pgiReachEye > 0.5f ? 64.0f : 0.0f)                      // + 64: pgiReachEye (pgisidesel.h.fsl reach)
-                             + (g_pgiRecNearest > 0.5f ? 128.0f : 0.0f)                   // + 128: pgiRecNearest (skyamb.h.fsl pgiSideFetch)
-                             + (g_pgiClutterEyeHome > 0.5f ? 256.0f : 0.0f)               // + 256: pgiClutterEyeHome (pgisidesel.h.fsl)
-                             + (g_pgiSelFaceN > 0.5f ? 512.0f : 0.0f)                     // + 512: pgiSelFaceN (pgi.comp.fsl PGI_SIDERES)
-                             + (g_pgiReachCell > 0.5f ? 1024.0f : 0.0f)                   // + 1024: pgiReachCell (pgisidesel.h.fsl reach)
-                             + (g_pgiReachEyeHome > 0.5f ? 2048.0f : 0.0f)                // + 2048: pgiReachEyeHome (pgisidesel.h.fsl home)
-                             + (g_pgiReachEyeCheck > 0.5f ? 4096.0f : 0.0f)               // + 4096: pgiReachEyeCheck (pgisidesel.h.fsl home)
-                             + (g_pgiReachBlend > 0.5f ? 8192.0f : 0.0f)                  // + 8192: pgiReachBlend (pgisidesel.h.fsl reach)
-                             + (g_pgiSelFaceBlend > 0.5f ? 32768.0f : 0.0f)               // + 32768: pgiSelFaceBlend (pgi.comp.fsl PGI_SIDERES)
-                             + (g_pgiReachFree > 0.5f ? 16384.0f : 0.0f)                  // + 16384: pgiReachFree (pgisidesel.h.fsl pgiNearestOpen)
-                             + (g_pgiRecWide > 0.5f ? 131072.0f : 0.0f);                  // + 131072: pgiRecWide (skyamb.h.fsl pgiSideFetch)
+        mp[kPgiVisFloat + 7] = (float)pgiSelLaneWord();   // pgiVis1.w (exact in a float below 2^24)
         // THE DDGI PROBES' RECEIVERS (phase 2, skyamb.h.fsl pgiDdgiReceive): only once the probe buffer has rested SR (it
         // stays so through this frame's main pass: pgiVoxFrameRecord). The window is ddgiO, not ddgiGpuO: this frame's
         // record clears to it before any receiver draws, and the cleared probes (state 0) drop out of the lookup.
@@ -82526,7 +82814,7 @@ namespace ForgeRender {
                         const float rs1 = ow[4]*ow[4]+ow[5]*ow[5]+ow[6]*ow[6];
                         const float rs2 = ow[8]*ow[8]+ow[9]*ow[9]+ow[10]*ow[10];
                         float rsMax = rs0 > rs1 ? rs0 : rs1; if (rs2 > rsMax) { rsMax = rs2; }
-                        markSlotsDirtyNear(cx, cy, cz, rm.localRadius * std::sqrt(rsMax));
+                        g_flickDirtySite = 6; markSlotsDirtyNear(cx, cy, cz, rm.localRadius * std::sqrt(rsMax));
                     }
                     if (g_sceneExport) { sxDropSlot(hdr.slot); }
                     rm.lastWorldFrame = 0;   // drops it from the caster gather (see the == 0 skip)

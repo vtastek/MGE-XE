@@ -148,7 +148,6 @@ GroupShared(uint,  g_candBits[PGI_CAND_WORDS]);
 GroupShared(int,   g_candBox[6]);
 GroupShared(uint,  g_candHist[PGI_CAND_HB]);
 GroupShared(float, g_candLim);
-
 // The passes' per-probe early outs that do not depend on the voxel.
 bool pgiCandUsable(uint p, uint G)
 {
@@ -2029,13 +2028,20 @@ bool pgibRejected(uint p, uint G)
     const uint layer = p / (G * G), slot = p % (G * G);
     return LoadRWTex3D(gPgiSHOut, int3((int)(slot % G), (int)(slot / G), (int)(layer * 7u + 6u))).w > 0.5f;   // as pgiSplatWeight
 }
-uint pgibSeenBy(float3 X, float rad)
+// ONE GROUP PER BALL (tasks/forge-gi-gpu-efficiency.md 2.2; the trace: 16 warps, each thread walking the whole pool serially).
+// The answer is the nearest SEEING probe, ties to the lowest slot: which probes see does not depend on the running best, so
+// each lane takes every PGIB_LANES-th slot (its own nearest, ties lowest, as the serial walk), and the group keeps the least
+// distance, then the least slot at that distance. Every thread of the group calls it (barriers); look = false scans nothing.
+#define PGIB_LANES 32u
+GroupShared(uint, g_seenL);
+GroupShared(uint, g_seenP);
+uint pgibSeenBy(float3 X, float rad, bool look, uint lane)
 {
     const uint G = (uint)gPgiParams.grid.y;
-    const uint nP = 2u * G * G - 1u;   // the last slot is the world probe
+    const uint nP = look ? 2u * G * G - 1u : 0u;   // the last slot is the world probe
     uint best = 0u;
     float bestL = rad;
-    for (uint p = 0u; p < nP; ++p) {
+    for (uint p = lane; p < nP; p += PGIB_LANES) {
         const float4 pr = gPgiProbes[p];
         if (pr.w < 0.5f || pr.w > 2.5f) { continue; }
         const float3 d = X - pr.xyz;
@@ -2079,15 +2085,26 @@ uint pgibSeenBy(float3 X, float rad)
         bestL = L;
         best = p + 1u;
     }
-    return best;
+    if (lane == 0u) { g_seenL = 0xFFFFFFFFu; g_seenP = 0xFFFFFFFFu; }
+    GroupMemoryBarrier();
+    uint pv = 0u;
+    if (best != 0u) { AtomicMin(g_seenL, asuint(bestL), pv); }   // a distance >= 0: its bits order as the float does
+    GroupMemoryBarrier();
+    const uint minL = g_seenL;
+    if (best != 0u && asuint(bestL) == minL) { AtomicMin(g_seenP, best, pv); }
+    GroupMemoryBarrier();
+    return (minL == 0xFFFFFFFFu) ? 0u : g_seenP;
 }
 
 ROOT_SIGNATURE(ComputeRootSignature)
-NUM_THREADS(64, 1, 1)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+NUM_THREADS(32, 1, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
-    const uint i = DispatchThreadID.x;
+    // One group per ball (the host dispatches one per ball): every lane computes the same ball (all of it depends on i only, so the
+    // group stays uniform), the lanes share its sight test, lane 0 writes.
+    const uint i = GroupID.x;
+    const uint lane = GroupThreadID.x;
     const uint nCam = (uint)gPgiParams.balls.x, nSun = (uint)gPgiParams.balls.y;
     const uint nLight = (uint)gPgiParams.place.x, nBounce = (uint)gPgiParams.place.y;
     if (i >= nCam + nSun + nLight + nBounce) { return; }
@@ -2240,12 +2257,14 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         }
     }
     // MERGE BY SIGHT (vol2.z = 1; xy = the host's merge radius R0 + Rk x distance to the camera).
-    if (o0.w > 0.5f && gPgiParams.vol2.z > 0.5f) {
-        const float rad = gPgiParams.vol2.x + gPgiParams.vol2.y * length(o0.xyz - eye);
-        o1.w = (float)pgibSeenBy(o0.xyz, rad);
+    const bool look = o0.w > 0.5f && gPgiParams.vol2.z > 0.5f;
+    const float rad = gPgiParams.vol2.x + gPgiParams.vol2.y * length(o0.xyz - eye);
+    const uint seen = pgibSeenBy(o0.xyz, rad, look, lane);
+    if (look) { o1.w = (float)seen; }
+    if (lane == 0u) {
+        gPgiBallOut[2u * i]      = o0;
+        gPgiBallOut[2u * i + 1u] = o1;
     }
-    gPgiBallOut[2u * i]      = o0;
-    gPgiBallOut[2u * i + 1u] = o1;
     RETURN();
 }
 
@@ -2839,6 +2858,16 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 #define PGIS_NOC_N             (1u << 18u)
 #define PGIS_NOC_ON            (gPgiParams.capTile.w > 0.5f)
 #define PGIS_NOC_GEN           ((uint)gPgiParams.capTile.z)
+// THE LANE WORD (pgiVis1.w; host pgiSelLaneWord). pgisideres.comp compiles the default word in (PGIS_SOFT_CONST, shaders.list =
+// forgerender.cpp kPgiSelLaneDefault): every knob branch folds and the debug views (5/6, pgiSelEyeOff) drop out. The host takes
+// pgisideres_var.comp, the runtime word, whenever a knob or one of those differs (tasks/forge-gi-gpu-efficiency.md 3.1).
+#if defined(PGIS_SOFT_CONST)
+#define PGIS_SOFT_WORD         (PGIS_SOFT_CONST)
+#define PGIS_SIDE_DBG          0
+#else
+#define PGIS_SOFT_WORD         ((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f))
+#define PGIS_SIDE_DBG          1
+#endif
 #include "pgisidesel.h.fsl"
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
@@ -2863,7 +2892,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float3 eye = gPgiParams.capPos.xyz;
         // VIEW-DEPENDENCE PROBE (knob pgiSelEyeOff = pgiVisEye.w, u): the selection is handed the eye moved this far to the right of
         // the texel's line of sight (Z up). The surface is the same; a record that changes depends on the view.
-        if (gShadowParams.pgiVisEye.w != 0.0f) {
+        if (PGIS_SIDE_DBG && gShadowParams.pgiVisEye.w != 0.0f) {
             const float3 rt = cross(Prel, float3(0.0f, 0.0f, 1.0f));
             if (dot(rt, rt) > 1.0e-6f) { eye += normalize(rt) * gShadowParams.pgiVisEye.w; }
         }
@@ -2877,7 +2906,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // normal, from this texel's depth neighbours (the nearer pair per axis, so an edge takes the surface it belongs to), faces the
         // hall. Shading keeps N; a depth edge on both sides of an axis keeps N.
         float3 Nw = N;
-        if ((((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 512u) != 0u) {
+        if ((PGIS_SOFT_WORD & 512u) != 0u) {
             const int2 mxD = int2(dimsD) - int2(1, 1);
             float3 pn[4]; bool okN[4];
             const int2 offs[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
@@ -2904,7 +2933,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     // the face normal jumps at every polygon crease of a ragged wall and the walks' point jumped with it, so the
                     // selection stepped along the crease. Within 20 degrees of N the walks take N (continuous there), past 35 the face
                     // normal (the slab edge it was added for tilted ~45), smoothly between.
-                    if ((((uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f)) & 32768u) != 0u) {
+                    if ((PGIS_SOFT_WORD & 32768u) != 0u) {
                         float t = saturate((0.93969f - dot(ng, N)) * (1.0f / (0.93969f - 0.81915f)));
                         t = t * t * (3.0f - 2.0f * t);
                         Nw = normalize(lerp(N, ng, t));
@@ -2917,7 +2946,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // DEBUG 6 (pgiVisDebug): WHY THE SELECTION GAVE UP, per record texel, through the fetch's own matching (skyamb.h.fsl
         // pgiSideFetch): green = selected, white = off the grid, red = no open cell in reach, blue = every corner gated out,
         // yellow = no usable probe. A failed texel is written as a match (a = 1) carrying its colour.
-        if (gShadowParams.pgiVis1.y > 5.5f && gShadowParams.pgiVis1.y < 6.5f) {
+        if (PGIS_SIDE_DBG && gShadowParams.pgiVis1.y > 5.5f && gShadowParams.pgiVis1.y < 6.5f) {
             const float3 cw = (why == 0u) ? float3(0.0f, 1.0f, 0.0f) : (why == 1u) ? f3(1.0f)
                             : (why == 2u) ? float3(1.0f, 0.0f, 0.0f) : (why == 3u) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 1.0f, 0.0f);
             const float D = length(Prel);
@@ -2950,7 +2979,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             s3 = uint4(f32tof16(acc[6].x) | (f32tof16(acc[6].y) << 16u), f32tof16(acc[6].z), 0u, 0u);
             // DEBUG 5 (pgiVisDebug): THE SELECTION ITSELF. The record's first six coefficients carry the three heaviest picks
             // (slot + 1, weight) instead of SH; skyamb.h.fsl pgiSideFetch shows them as a checkerboard against white references.
-            if (gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
+            if (PGIS_SIDE_DBG && gShadowParams.pgiVis1.y > 4.5f && gShadowParams.pgiVis1.y < 5.5f) {
                 uint e3[3] = { 0u, 0u, 0u }; float w3[3] = { -1.0f, -1.0f, -1.0f };
                 for (uint i = 0u; i < 16u; ++i) {
                     const uint e = pk[i] & 0xFFFFu;

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1399 "FSL/shaders.list"
+#line 1400 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -3019,7 +3019,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 2842 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2871 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 #line 49 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 uint pgiSidePack(uint w)
@@ -3143,7 +3143,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
     why = 1u;
-    const uint soft = (uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f);
+    const uint soft =  ( 196594u ) ;
     const bool softHome = (soft & 2u) != 0u, softSide = (soft & 4u) != 0u, softAgree = (soft & 8u) != 0u;
     const float3 n = normalize(N);
     const float4 G0 =  gPgiShadow .pgiGrid0;
@@ -3368,10 +3368,13 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; vH[0] = vHc; }
         uint pH[8];
         UNROLL for (uint q = 0u; q < 8u; ++q) { pH[q] = pgiSidePack(HW[q]); }
-        UNROLL for (uint j = 0u; j < 8u; ++j) {
-            if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = vJ[j];
-            const uint pJ = pgiSidePack(W[j]);
+
+
+        LOOP for (uint j = 0u; j < 8u; ++j) {
+            float wcj = 0.0f; int3 vj = int3(0, 0, 0); uint Wj = 0u;
+            UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == j) { wcj = wc[k]; vj = vJ[k]; Wj = W[k]; } }
+            if (wcj <= 0.0f) { continue; }
+            const uint pJ = pgiSidePack(Wj);
             float shW = 0.0f, agW = 0.0f;
             UNROLL for (uint q = 0u; q < 8u; ++q) {
                 if (hw[q] <= 0.0f) { continue; }
@@ -3382,7 +3385,8 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             }
             if (shW > 0.0f) {
                 const float share = agW / shW;
-                wc[j] *= softAgree ? share : ((share >= 0.5f) ? 1.0f : 0.0f);
+                const float fj = softAgree ? share : ((share >= 0.5f) ? 1.0f : 0.0f);
+                UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == j) { wc[k] *= fj; } }
             }
         }
         if (!softHome) { hw[0] = 0.0f; HW[0] = 0u; }
@@ -3401,8 +3405,21 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     float wgtK[16]; uint slotK[16];
     float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
     UNROLL for (uint i = 0u; i < 16u; ++i) { wgtK[i] = 0.0f; slotK[i] = 0u; }
+
+
+
+
+
+
+    float triC[8];
     UNROLL for (uint i = 0u; i < 8u; ++i) {
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u))));
+        triC[i] = t3.x * t3.y * t3.z;
+    }
+    LOOP for (uint i = 0u; i < 8u; ++i) {
         const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        float triI = 0.0f;
+        UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == i) { triI = triC[k]; } }
         const int3 c = b + o;
 
 
@@ -3458,8 +3475,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             const uint sd = (rk == 0u) ? side : side2;
             const float gate = (known > 0.0f) ? ((rk == 0u) ? aMax : a2) / known : 0.0f;
             if (gate <= 0.0f) { continue; }
-            const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
-            const float tri = t3.x * t3.y * t3.z * gate;
+            const float tri = triI * gate;
             triIn += tri;
 
             const uint e =  gPgiGridMapIn[((uint)c.x + 32u * ((uint)c.y + 32u * (uint)c.z) + sd * ( 32u * 32u * 16u ))] ;
@@ -3479,7 +3495,8 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
                 const float op = saturate((sv.w / max(sv.y, 1.0e-3f)) /  gPgiShadow .ddgiR2.w);
                 wgt *= max(op * op, 1.0e-3f);
             }
-            wgtK[i + 8u * rk] = wgt; slotK[i + 8u * rk] = e;
+            const uint kk = i + 8u * rk;
+            UNROLL for (uint k = 0u; k < 16u; ++k) { if (k == kk) { wgtK[k] = wgt; slotK[k] = e; } }
             sumW += wgt * vy;
             triValid += tri * saturate(vy);
         }
@@ -3500,7 +3517,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     alpha = saturate(triValid / triIn);
     return alpha > 0.0f;
 }
-#line 2843 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2872 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
@@ -3524,7 +3541,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         float3 eye = gPgiParams.capPos.xyz;
 
 
-        if ( gPgiShadow .pgiVisEye.w != 0.0f) {
+        if ( 0  &&  gPgiShadow .pgiVisEye.w != 0.0f) {
             const float3 rt = cross(Prel, float3(0.0f, 0.0f, 1.0f));
             if (dot(rt, rt) > 1.0e-6f) { eye += normalize(rt) *  gPgiShadow .pgiVisEye.w; }
         }
@@ -3538,7 +3555,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
         float3 Nw = N;
-        if ((((uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f)) & 512u) != 0u) {
+        if (( ( 196594u )  & 512u) != 0u) {
             const int2 mxD = int2(dimsD) - int2(1, 1);
             float3 pn[4]; bool okN[4];
             const int2 offs[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
@@ -3565,7 +3582,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
-                    if ((((uint)(max( gPgiShadow .pgiVis1.w, 0.0f) + 0.5f)) & 32768u) != 0u) {
+                    if (( ( 196594u )  & 32768u) != 0u) {
                         float t = saturate((0.93969f - dot(ng, N)) * (1.0f / (0.93969f - 0.81915f)));
                         t = t * t * (3.0f - 2.0f * t);
                         Nw = normalize(lerp(N, ng, t));
@@ -3578,7 +3595,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
-        if ( gPgiShadow .pgiVis1.y > 5.5f &&  gPgiShadow .pgiVis1.y < 6.5f) {
+        if ( 0  &&  gPgiShadow .pgiVis1.y > 5.5f &&  gPgiShadow .pgiVis1.y < 6.5f) {
             const float3 cw = (why == 0u) ? float3(0.0f, 1.0f, 0.0f) : (why == 1u) ? f3(1.0f)
                             : (why == 2u) ? float3(1.0f, 0.0f, 0.0f) : (why == 3u) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 1.0f, 0.0f);
             const float D = length(Prel);
@@ -3611,7 +3628,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             s3 = uint4(f32tof16(acc[6].x) | (f32tof16(acc[6].y) << 16u), f32tof16(acc[6].z), 0u, 0u);
 
 
-            if ( gPgiShadow .pgiVis1.y > 4.5f &&  gPgiShadow .pgiVis1.y < 5.5f) {
+            if ( 0  &&  gPgiShadow .pgiVis1.y > 4.5f &&  gPgiShadow .pgiVis1.y < 5.5f) {
                 uint e3[3] = { 0u, 0u, 0u }; float w3[3] = { -1.0f, -1.0f, -1.0f };
                 for (uint i = 0u; i < 16u; ++i) {
                     const uint e = pk[i] & 0xFFFFu;
@@ -3635,4 +3652,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gPgiSideResMOut, h, m);
     return;
 }
-#line 1400 "FSL/shaders.list"
+#line 1401 "FSL/shaders.list"

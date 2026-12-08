@@ -167,7 +167,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
 {
     r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
     why = 1u;   // DEBUG 6 (pgiVisDebug): why it gave up. 1 = off the grid, 2 = no open cell in reach, 3 = every corner gated out, 4 = no usable probe; 0 = selected
-    const uint soft = (uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f);
+    const uint soft = PGIS_SOFT_WORD;   // the lane word, or the includer's compile-time default (pgi.comp.fsl PGI_SIDERES)
     const bool softHome = (soft & 2u) != 0u, softSide = (soft & 4u) != 0u, softAgree = (soft & 8u) != 0u;
     const float3 n = normalize(N);
     const float4 G0 = gShadowParams.pgiGrid0;
@@ -408,10 +408,13 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; vH[0] = vHc; }
         uint pH[8];
         UNROLL for (uint q = 0u; q < 8u; ++q) { pH[q] = pgiSidePack(HW[q]); }
-        UNROLL for (uint j = 0u; j < 8u; ++j) {
-            if (wc[j] <= 0.0f) { continue; }
-            const int3 vj = vJ[j];
-            const uint pJ = pgiSidePack(W[j]);
+        // A LOOP over the reach's cells (3.3, as the corners below): its body was 8 x 8 unrolled. Cell j's inputs come in, and its
+        // scaled weight goes out, through constant-index selects (registers, not local memory); the home cells stay unrolled.
+        LOOP for (uint j = 0u; j < 8u; ++j) {
+            float wcj = 0.0f; int3 vj = int3(0, 0, 0); uint Wj = 0u;
+            UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == j) { wcj = wc[k]; vj = vJ[k]; Wj = W[k]; } }
+            if (wcj <= 0.0f) { continue; }
+            const uint pJ = pgiSidePack(Wj);
             float shW = 0.0f, agW = 0.0f;
             UNROLL for (uint q = 0u; q < 8u; ++q) {   // unrolled: HW / hw / hcs indexed by a constant stay in registers
                 if (hw[q] <= 0.0f) { continue; }
@@ -422,7 +425,8 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             }
             if (shW > 0.0f) {
                 const float share = agW / shW;
-                wc[j] *= softAgree ? share : ((share >= 0.5f) ? 1.0f : 0.0f);
+                const float fj = softAgree ? share : ((share >= 0.5f) ? 1.0f : 0.0f);
+                UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == j) { wc[k] *= fj; } }
             }
         }
         if (!softHome) { hw[0] = 0.0f; HW[0] = 0u; }   // the hard home votes below as it did
@@ -441,8 +445,21 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     float wgtK[16]; uint slotK[16];
     float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
     UNROLL for (uint i = 0u; i < 16u; ++i) { wgtK[i] = 0.0f; slotK[i] = 0u; }
+    // THE CORNERS RUN AS A LOOP (tasks/forge-gi-gpu-efficiency.md 3.3; the trace: the selection stalled ~70% on NO INSTRUCTIONS).
+    // Unrolled, its 8 corners x (two 8-cell vote loops + two probe lookups) were ~130 copies of the same body. Inside, the vote loops
+    // stay unrolled (constant indices into wc / W / vJ / hw / HW / vH); the two results land in wgtK / slotK by a constant-index
+    // select (a dynamic index would put the arrays in local memory). The same sums in the same order.
+    // The corners' trilinear factors stay unrolled: with o a constant the compiler folds lerp(1 - al, al, o) to one side exactly,
+    // and the loop must see those same values.
+    float triC[8];
     UNROLL for (uint i = 0u; i < 8u; ++i) {
+        const float3 t3 = lerp(f3(1.0f) - al, al, float3(int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u))));
+        triC[i] = t3.x * t3.y * t3.z;
+    }
+    LOOP for (uint i = 0u; i < 8u; ++i) {
         const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        float triI = 0.0f;
+        UNROLL for (uint k = 0u; k < 8u; ++k) { if (k == i) { triI = triC[k]; } }
         const int3 c = b + o;
         // This corner's gate: of the cells round the point that know this node, the share that reach it, on the side most of
         // them reach; home adds a quarter cell's vote (and its side, when it reaches the node).
@@ -498,8 +515,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             const uint sd = (rk == 0u) ? side : side2;
             const float gate = (known > 0.0f) ? ((rk == 0u) ? aMax : a2) / known : 0.0f;
             if (gate <= 0.0f) { continue; }                              // round a wall, or no probe at that corner
-            const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
-            const float tri = t3.x * t3.y * t3.z * gate;
+            const float tri = triI * gate;
             triIn += tri;
             // No slot (yet, or the pool is full and it is far): its share goes to the volume, as a capturing probe's does.
             const uint e = PGIS_MAP((uint)c.x + PGI_GRID_X * ((uint)c.y + PGI_GRID_Y * (uint)c.z) + sd * (PGI_GRID_X * PGI_GRID_Y * PGI_GRID_Z));
@@ -519,7 +535,8 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
                 const float op = saturate((sv.w / max(sv.y, 1.0e-3f)) / gShadowParams.ddgiR2.w);
                 wgt *= max(op * op, 1.0e-3f);
             }
-            wgtK[i + 8u * rk] = wgt; slotK[i + 8u * rk] = e;
+            const uint kk = i + 8u * rk;
+            UNROLL for (uint k = 0u; k < 16u; ++k) { if (k == kk) { wgtK[k] = wgt; slotK[k] = e; } }
             sumW += wgt * vy;
             triValid += tri * saturate(vy);
         }

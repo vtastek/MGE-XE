@@ -1396,6 +1396,13 @@
 // ONE PROBE PER SIDE's selection, half res (tasks/forge-gi-side-perf.md step 1): the record the colour frags evaluate.
 #comp pgisideres.comp
 #define PGI_SIDERES 1
+#define PGIS_SOFT_CONST 196594u
+#include "pgi.comp.fsl"
+#end
+
+// ...its runtime-lane-word twin: a knob off its default, debug 5/6 or pgiSelEyeOff (forgerender.cpp pgiSelLaneWord).
+#comp pgisideres_var.comp
+#define PGI_SIDERES 1
 #include "pgi.comp.fsl"
 #end
 

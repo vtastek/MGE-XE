@@ -1,0 +1,542 @@
+// mgeHost64 — ONE PROBE PER SIDE: the SELECTION (tasks/forge-gi-side-perf.md step 1, 2026-11-25).
+//
+// Which probes light a surface point and with what weight: the soft reach gate from the 8 wall cells round the point, the
+// HOME cell stepped toward the eye with its compatibility filter, the per-corner side vote, validity. It was the whole cost
+// of skyamb.h.fsl's in-colour pgiSideLookup (~6 ms at 2560x1600, run once per DIRECTION: diffuse + the specular lookups),
+// while the SH fetch + evaluation was 0.2 ms. It now runs once per half-res texel in a compute pass (pgi.comp.fsl
+// PGI_SIDERES); the colour frags read the record and do only the evaluation (skyamb.h.fsl pgiSideFetch).
+//
+// The includer defines the resource access:
+//   PGIS_CELL(i)            uint   gPgiSideCell[i]            (the cut's side words)
+//   PGIS_MAP(i)             uint   gPgiGridMap[i]             (node + side -> probe slot + 1)
+//   PGIS_PROBE(p)           float4 gPgiVisProbes[p]           (abs position, w = state)
+//   PGIS_SH(cx, cy, plane)  float4 the probe SH atlas texel   (plane layer*7+6 .w = rejected, 14+layer .y = validity)
+// and gShadowParams (pgiGrid0, pgiVis0, pgiParams0).
+//
+// Output: up to 16 (slot + 1, weight) pairs, the weights already divided by the validity-weighted sum (so E = sum w x SH),
+// packed slot (16 bits) | f16 weight (16 bits): r0, r1 = each corner's (best) side, r2, r3 = each corner's second side (only
+// under pgiSelSoft bit 4, else 0); alpha = the validity-weighted share the probes take (the rest is the volume).
+// Returns false where no probe answers (alpha 0).
+//
+// SELECTION WITHOUT HARD EDGES (knob pgiSelSoft = pgiVis1.w, bits; 0 = as it was, bit for bit; tasks/forge-gi.md "SOFT SELECTION",
+// 2026-11-26). The clutter leaks and the arch block were sharp-edged shapes on the wall map's grid: every discrete switch below drew
+// one where it flipped. Each bit makes one switch continuous:
+//   2  HOME is the trilinear OPEN neighbourhood half a cell further off the surface along N (8 cells, weights summing to 1), not the
+//      one cell a walk lands in, and the eye is not used (the walk toward it was the view dependence). Its votes replace the quarter
+//      vote and the side override.
+//   4  each corner takes its two best-voted SIDES, each with its own gate (its votes / the votes that know the corner), not the
+//      argmax side alone. A side nobody votes for stays out: no light through the wall.
+//   8  a neighbour cell that disagrees with home keeps its share of agreement (home's weight that agrees / that shares a corner)
+//      instead of being zeroed.
+//  16  CLUTTER AS FLOOR: a surface of a draw that is not in the wall map (the caller's clutter flag, from the prepass normal's
+//      alpha) selects with an up normal, as the floor it stands on would (2026-11-28, the crate leak; below).
+// (bit 1 is the colour frags' record blend, skyamb.h.fsl pgiSideFetch.)
+#pragma once
+
+// THE NEAREST OPEN CELL, NO CAMERA (pgiReachFree = lane bit 16384, default on; user 2026-12-02, ibonarsissewersshapes: "lots of shapes
+// in ambient view", "they seem to be eye dependent"). Every walk toward the eye (pgiReachEye, the eye home of pgiReachEyeHome /
+// pgiReachEyeCheck / pgiClutterEyeHome) drew the coarse cells it clipped on its way, PROJECTED ALONG THE VIEW: sharp shapes that slid
+// with the camera (moving only the selection's eye 64 u moved them; all four off, they stood still). In their place: from pc (wall
+// cells) along the 26 directions, a cell at a time up to kMax, the first ring with an open inside cell in the hemisphere of nS
+// (the surface's side; a wall to cross is a cell at least, so the room's side comes first), the nearest of that ring.
+// IN THE EYE'S REGION (er = the eye cell's region tag, bits 24..30 of its word; 0 = none): one-cell walls put the cell behind the wall
+// as near as the room's, and the nearest alone took it (the sewer's blue blocks: the next space's probes). A visible surface is in
+// the room the eye stands in, or seen into another through a door; the region changes only where the eye walks through one, so it
+// draws no shape that moves with the view. No cell of that region in reach (a surface in another room): any region, as before.
+// AGREEMENT AS BITS (PERF 12-04: the soft home's agree filter was 0.72 of 0.97 ms of the selection, vein, 1280x800). A side word's 8
+// corners as a mask per side: byte s, bit o = corner o reaches side s (bits & 7 == 4 | s). Two cells AGREE when a corner they share
+// reaches the same side in both; the corners they share follow from their voxels' offset d (each axis -1, 0 or 1; otherwise none).
+uint pgiSidePack(uint w)
+{
+    uint m = 0u;
+    UNROLL for (uint o = 0u; o < 8u; ++o) {
+        const uint b = (w >> (3u * o)) & 7u;
+        if ((b & 4u) != 0u) { m |= 1u << ((b & 3u) * 8u + o); }
+    }
+    return m;
+}
+// The other cell's mask in this cell's corner frame: corner o here is corner o + d there (d = this voxel - that voxel). Each byte
+// shifts on its own: the lane masks clear what a shift carries across bytes.
+uint pgiSideShift(uint m, int3 d)
+{
+    m = (d.x > 0) ? ((m >> 1u) & 0x55555555u) : (d.x < 0) ? ((m << 1u) & 0xAAAAAAAAu) : m;
+    m = (d.y > 0) ? ((m >> 2u) & 0x33333333u) : (d.y < 0) ? ((m << 2u) & 0xCCCCCCCCu) : m;
+    m = (d.z > 0) ? ((m >> 4u) & 0x0F0F0F0Fu) : (d.z < 0) ? ((m << 4u) & 0xF0F0F0F0u) : m;
+    return m;
+}
+
+// SPLIT IN TWO (12-04, the world-space cache): the SCAN depends only on the cell c0, the hemisphere mask, er and kMax: it gives
+// the ring k that holds the first candidates and a mask of their directions (bit a = direction a passed). The PICK takes the
+// nearest of them to the exact point, in direction order with a strict compare: the same cell the one-loop search took.
+// The scan packs k in bits 27..31: kMax <= 31 (6 x the corner step, which forgerender caps at 4: 24).
+uint pgiNearestOpenScan(int3 c0, uint back, uint kMax, uint er)
+{
+    for (uint pass = 0u; pass < 2u; ++pass) {
+    if (pass == 1u && er == 0u) { break; }
+    const uint want = (pass == 0u) ? er : 0u;
+    uint dead = back;   // directions that met an outside cell (nothing past it is this room), and those behind the surface
+    for (uint k = 1u; k <= kMax; ++k) {
+        uint hit = 0u;
+        for (uint a = 0u; a < 27u; ++a) {
+            if (((dead >> a) & 1u) != 0u) { continue; }
+            const int3 d = int3((int)(a % 3u) - 1, (int)((a / 3u) % 3u) - 1, (int)(a / 9u) - 1);
+            const int3 sc = c0 + d * (int)k;
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { continue; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { dead |= 1u << a; continue; }
+            if (w == 0u) { continue; }
+            if (want != 0u && ((w >> 24u) & 127u) != want) { continue; }
+            hit |= 1u << a;
+        }
+        if (hit != 0u) { return (k << 27u) | hit; }
+    }
+    }
+    return 0u;
+}
+
+// THE SCAN'S WORLD-SPACE CACHE (knob pgiSelCache, 12-04: the eye-home search was 0.28 of vein's 1.23 ms selection, 0.55 of
+// galleryjump's 2.01, at 2048x1536). The includer defines PGIS_NOC_ON (bool), PGIS_NOC_GEN (uint: the side words' generation)
+// and the table PGIS_NOC (RWBuffer(uint4), PGIS_NOC_N entries, a power of 2). Entry: x = cell | kMax << 20 | er << 25, y = the
+// hemisphere mask, z = the scan, w = a check over all three and the generation (odd: an empty entry never passes). A stale
+// entry (another generation) or a torn one (two writers in one frame) fails the check and is a miss. Two slots per key.
+#ifdef PGIS_NOC_N
+uint pgiNocHash(uint a, uint b)
+{
+    uint h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u + (a << 6u) + (a >> 2u));
+    h ^= h >> 16u; h *= 0x85EBCA6Bu; h ^= h >> 13u; h *= 0xC2B2AE35u; h ^= h >> 16u;
+    return h;
+}
+uint pgiNocCheck(uint k1, uint k2, uint v) { return pgiNocHash(pgiNocHash(k1, k2 ^ PGIS_NOC_GEN), v) | 1u; }
+#endif
+
+bool pgiNearestOpen(float3 pc, float3 nS, uint kMax, uint er, out(int3) oc, out(uint) ow)
+{
+    oc = int3(0, 0, 0); ow = 0u;
+    const int3 c0 = int3(floor(pc));
+    // PERF (12-02): the hemisphere test does not depend on the ring or the pass: once, as a mask of the directions left out.
+    uint back = 1u << 13u;   // (0,0,0)
+    for (uint a0 = 0u; a0 < 27u; ++a0) {
+        const int3 d0 = int3((int)(a0 % 3u) - 1, (int)((a0 / 3u) % 3u) - 1, (int)(a0 / 9u) - 1);
+        if (a0 != 13u && dot(normalize(float3(d0)), nS) < -0.1f) { back |= 1u << a0; }
+    }
+    uint scan = 0u;
+    bool cached = false;
+#ifdef PGIS_NOC_N
+    uint k1 = 0u, slot = 0u;
+    const bool useC = PGIS_NOC_ON && all(c0 >= int3(0, 0, 0)) && c0.x < (int)PGI_SIDE_X && c0.y < (int)PGI_SIDE_X
+                   && c0.z < (int)PGI_SIDE_Z && kMax < 32u;
+    if (useC) {
+        k1 = ((uint)c0.x + PGI_SIDE_X * ((uint)c0.y + PGI_SIDE_X * (uint)c0.z)) | (kMax << 20u) | ((er & 127u) << 25u);
+        slot = pgiNocHash(k1, back) & (PGIS_NOC_N - 1u);
+        UNROLL for (uint t = 0u; t < 2u; ++t) {
+            const uint4 en = PGIS_NOC[slot ^ t];
+            if (!cached && en.x == k1 && en.y == back && en.w == pgiNocCheck(k1, back, en.z)) { scan = en.z; cached = true; }
+        }
+    }
+#endif
+    if (!cached) {
+        scan = pgiNearestOpenScan(c0, back, kMax, er);
+#ifdef PGIS_NOC_N
+        if (useC) {   // into the slot whose entry is not valid now (empty, stale, torn), else the first
+            const uint4 e1 = PGIS_NOC[slot ^ 1u];
+            const uint ws = (PGIS_NOC[slot].w != pgiNocCheck(PGIS_NOC[slot].x, PGIS_NOC[slot].y, PGIS_NOC[slot].z)) ? slot
+                          : (e1.w != pgiNocCheck(e1.x, e1.y, e1.z)) ? (slot ^ 1u) : slot;
+            PGIS_NOC[ws] = uint4(k1, back, scan, pgiNocCheck(k1, back, scan));
+        }
+#endif
+    }
+    if (scan == 0u) { return false; }
+    const uint k = scan >> 27u;
+    const uint hit = scan & 0x7FFFFFFu;
+    float best = 1.0e30f;
+    for (uint m = hit; m != 0u; m &= m - 1u) {   // the set bits, lowest first: the scan's direction order
+        const uint a = firstbitlow(m);
+        const int3 d = int3((int)(a % 3u) - 1, (int)((a / 3u) % 3u) - 1, (int)(a / 9u) - 1);
+        const int3 sc = c0 + d * (int)k;
+        const float3 dv = float3(sc) + 0.5f - pc;
+        const float dd = dot(dv, dv);
+        if (dd < best) { best = dd; oc = sc; }
+    }
+    ow = PGIS_CELL((uint)oc.x + PGI_SIDE_X * ((uint)oc.y + PGI_SIDE_X * (uint)oc.z));
+    return true;
+}
+
+// Nw = the normal the WALKS take (reach, home): the caller's face normal under pgiSelFaceN (lane bit 512), else N.
+bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutter, out(uint4) r0, out(uint4) r1, out(uint4) r2,
+                   out(uint4) r3, out(float) alpha, out(uint) why)
+{
+    r0 = uint4(0u, 0u, 0u, 0u); r1 = uint4(0u, 0u, 0u, 0u); r2 = r0; r3 = r0; alpha = 0.0f;
+    why = 1u;   // DEBUG 6 (pgiVisDebug): why it gave up. 1 = off the grid, 2 = no open cell in reach, 3 = every corner gated out, 4 = no usable probe; 0 = selected
+    const uint soft = (uint)(max(gShadowParams.pgiVis1.w, 0.0f) + 0.5f);
+    const bool softHome = (soft & 2u) != 0u, softSide = (soft & 4u) != 0u, softAgree = (soft & 8u) != 0u;
+    const float3 n = normalize(N);
+    const float4 G0 = gShadowParams.pgiGrid0;
+    const float S = G0.x;
+    if (S <= 0.0f) { return false; }
+    // THE CUT FITS (forgerender pgiSideFit): a coarse cut's nodes stand every pgiVis1.z voxels, so a node spans RATIO x step wall
+    // cells (step 1 = PGI_SIDE_RATIO, the cut as it was: x / 4 is x >> 2 on these non-negative cells).
+    const int Ri = (int)PGI_SIDE_RATIO * max(1, (int)(gShadowParams.pgiVis1.z + 0.5f));
+    const float Rf = (float)Ri;
+    // CLUTTER AS FLOOR (pgiSelSoft bit 16, user 2026-11-28: "maybe any clutter can assume being on the floor as being like floor in
+    // probe selection"). A CLUTTER surface (the caller's flag: the draw is not in the wall map — the client's referenceIsClutter
+    // items, containers, lights, furn* statics; actors; pieces under pgiWallMinR — carried by the prepass normal's alpha) selects as
+    // the floor it stands on would: with an UP normal for the offset, the reach, home's walk and soft home (the shading and the
+    // back-face weight keep n). The leak it fixes (ibovivectelvanniwaistworksall3): the crate faces the room's wall 8-28 u away, so
+    // it lies in the wall's solid cell and the walk along its n came out BEYOND the wall (the next room's probe, slot 2); up stays
+    // in the wall's column, as a floor beside a wall does, and the eye walk inside the own cell finds the room.
+    // Not a guess from the wall cells (5fe4cdcb: "the cell behind is open" also fired on THIN walls standing mid-cell, which then
+    // took the next room's probe); user: "we should have info about clutter vs statics, so walls should be safe via that
+    // classification". Multimap draws carry no mark yet (Meta has no spare bit): they read as shell.
+    const float3 nS = ((soft & 16u) != 0u && clutter) ? float3(0.0f, 0.0f, 1.0f) : normalize(Nw);
+    // Off the surface into the open cell in front of it: at least half a wall cell (S / 8).
+    const float3 Q = worldAbs + nS * max(gShadowParams.pgiVis0.y, 0.125f * S);
+    const float3 g = Q / S - G0.yzw;
+    const float3 base = floor(g);
+    const float3 dims = float3((float)PGI_GRID_X, (float)PGI_GRID_Y, (float)PGI_GRID_Z);
+    if (any(base < f3(0.0f)) || any(base >= dims - 1.0f)) { return false; }
+    // SOFT REACH: the 8 wall cells round the point (cell-centre trilinear); a surface sits in its own solid cell (the voxeliser
+    // is conservative), so when none of the 8 is open, step out along N a cell at a time, up to 3. Solid cells (word 0) do not
+    // vote; 0x80000000 = open but outside the building (votes for nothing).
+    uint W[8]; float wc[8];
+    int3 cb = int3(0, 0, 0);
+    float3 hF = f3(0.0f);   // the reach's point, in wall cells (centre-shifted), where it found open cells
+    float wOpen = 0.0f;
+    // TOWARD THE EYE when the normal finds nothing (pgiReachEye = lane bit 64, default on; user 2026-11-29, ibovivectelvannilastblotch1:
+    // "pillar is tight to the corner walls, some darkness"). In the slot between a pillar and the wall it stands in, the faces look
+    // sideways into solid (the pillar sits in the wall's conservative cells), so 3 cells along N stay solid and the pixel fell to the
+    // volume. The stretch from a visible point to the eye is open by definition, so up to 6 more cells along it find the room. View-
+    // dependent, but only where the normal found nothing at all.
+    const bool reachEye = (soft & 64u) != 0u;
+    const float3 ve = normalize(eye - worldAbs);
+    // ONE WALL CELL PER STEP (pgiReachCell = lane bit 1024, default on; 2026-12-01, ibovivectelvanniblotchtrectl). The steps were a
+    // quarter NODE, which is one wall cell only at corner step 1; at step 2 (the tower) a step is 2 cells, so the reach jumped a
+    // 2-cell slab in one step and came out in the room beyond. Now each step is one cell and the step count scales with the corner
+    // step, so the reach's length is unchanged (3 cells along N, 6 toward the eye, at step 1; 6 and 12 at step 2), and step 1 is
+    // bit-identical either way. 0 = quarter-node steps.
+    const uint mStep = ((soft & 1024u) != 0u) ? (uint)(Ri / (int)PGI_SIDE_RATIO) : 1u;
+    const float dk = ((soft & 1024u) != 0u) ? 1.0f / Rf : 0.25f;
+    const uint kN = 3u * mStep + 1u;
+    uint kHit = 0u;   // the reach step that found open cells (0 = the surface's own neighbourhood)
+    // THE POINT SLIDES TO THE NEXT STEP (pgiReachBlend = lane bit 8192, default on; 2026-12-01, ibovivectelvanniblotchtrectl's
+    // rectangles behind the plant): the reach stopped at the first step with ANY open cell and the gates divide its votes by their
+    // own sum, so a step that barely touched the room (one cell at a few % weight) voted as fully as a step deep in it; where the
+    // wall's conservative solid gets a cell thicker the hit step changes and the weights jumped in cell-shaped blocks. Now the point
+    // moves from the hit step toward the next one by (1 - the hit step's open share) and its 8 cells are read there: at a share of
+    // ~0 that is the next step (what the old reach found one cell further on), at 1 the hit step itself, so the weights move
+    // continuously as the surface does. (A first try carried both steps' 16 cells: +7 ms of pgi GPU time.) 0 = the first hit alone.
+    const bool reachBlend = (soft & 8192u) != 0u;
+    const bool reachFree = (soft & 16384u) != 0u;   // pgiNearestOpen in place of every eye walk
+    uint eyeReg = 0u;   // the eye cell's region tag (0 = the eye is in no open inside cell: any region)
+    if (reachFree) {
+        const int3 ec = int3(floor((eye / S - G0.yzw) * Rf));
+        if (all(ec >= int3(0, 0, 0)) && ec.x < (int)PGI_SIDE_X && ec.y < (int)PGI_SIDE_X && ec.z < (int)PGI_SIDE_Z) {
+            const uint ew = PGIS_CELL((uint)ec.x + PGI_SIDE_X * ((uint)ec.y + PGI_SIDE_X * (uint)ec.z));
+            if (ew != 0x80000000u) { eyeReg = (ew >> 24u) & 127u; }
+        }
+    }
+    const uint kMax = (reachEye && !reachFree) ? kN + 6u * mStep : kN;
+    for (uint k = 0u; k < kMax && wOpen <= 0.0f; ++k) {
+        kHit = k;
+        const float3 h = ((k < kN) ? g + nS * (dk * (float)k) : g + ve * (dk * (float)(k - kN + 1u))) * Rf - 0.5f;
+        hF = h;
+        cb = int3(floor(h));
+        float3 f = h - floor(h);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+            const int3 sc = cb + oj;
+            uint w = 0u;
+            if (all(sc >= int3(0, 0, 0)) && sc.x < (int)PGI_SIDE_X && sc.y < (int)PGI_SIDE_X && sc.z < (int)PGI_SIDE_Z) {
+                w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            }
+            const float3 t3 = lerp(f3(1.0f) - f, f, float3(oj));
+            W[j] = w;
+            wc[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
+            wOpen += wc[j];
+        }
+        if (reachBlend && wOpen > 0.0f && wOpen < 0.999f && k + 1u < kMax) {
+            const uint k1 = k + 1u;
+            const float3 h1 = ((k1 < kN) ? g + nS * (dk * (float)k1) : g + ve * (dk * (float)(k1 - kN + 1u))) * Rf - 0.5f;
+            const float3 hs = lerp(h, h1, 1.0f - wOpen);
+            const int3 cs = int3(floor(hs));
+            f = hs - floor(hs);
+            uint Ws[8]; float ws[8]; float wS = 0.0f;
+            UNROLL for (uint j = 0u; j < 8u; ++j) {
+                const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+                const int3 sc = cs + oj;
+                uint w = 0u;
+                if (all(sc >= int3(0, 0, 0)) && sc.x < (int)PGI_SIDE_X && sc.y < (int)PGI_SIDE_X && sc.z < (int)PGI_SIDE_Z) {
+                    w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+                }
+                const float3 t3 = lerp(f3(1.0f) - f, f, float3(oj));
+                Ws[j] = w;
+                ws[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
+                wS += ws[j];
+            }
+            if (wS > 0.0f) {   // else keep the hit step's cells
+                UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = Ws[j]; wc[j] = ws[j]; }
+                wOpen = wS; hF = hs; cb = cs;
+            }
+        }
+    }
+    // ...and the reach's own 8 cells keep to the eye's region where any of them is in it (the blocks stood with every eye walk off
+    // too: a cell across a one-cell wall voted with the room's).
+    if (reachFree && eyeReg != 0u && wOpen > 0.0f) {
+        float wIn = 0.0f;
+        UNROLL for (uint j = 0u; j < 8u; ++j) { if (wc[j] > 0.0f && ((W[j] >> 24u) & 127u) == eyeReg) { wIn += wc[j]; } }
+        if (wIn > 0.0f) {
+            UNROLL for (uint j = 0u; j < 8u; ++j) { if (((W[j] >> 24u) & 127u) != eyeReg) { wc[j] = 0.0f; } }
+            wOpen = wIn;
+        }
+    }
+    // ...the normal found nothing: the nearest open cell round the offset point instead of the eye's (6 cells, as the eye's stretch).
+    if (wOpen <= 0.0f && reachEye && reachFree) {
+        int3 oc; uint ow;
+        if (pgiNearestOpen(g * Rf, nS, 6u * mStep, eyeReg, oc, ow)) {
+            kHit = kN;
+            hF = float3(oc);   // the cell itself: weight 1 on corner 0
+            cb = oc;
+            UNROLL for (uint j = 0u; j < 8u; ++j) { W[j] = 0u; wc[j] = 0.0f; }
+            W[0] = ow; wc[0] = 1.0f; wOpen = 1.0f;
+        }
+    }
+    why = 2u;
+    if (wOpen <= 0.0f) { return false; }   // solid all the way, outside, or no probe in reach: the volume's
+    // HOME: the open cell this surface is seen from (2026-11-23, the fort's wall-base strip): step from the surface toward the
+    // eye, half a cell at a time, to the first open inside cell. See skyamb.h.fsl's history of pgiSideLookup.
+    // ALONG THE NORMAL FIRST (2026-11-26, ibovivectelvanniviewdependarti): stepping toward the eye made home VIEW-DEPENDENT. Where
+    // that walk crossed a frame standing off the wall (an arch's coarse cells) it came out in another cell, home's quarter vote moved
+    // to other corners, and the weights stepped along the frame's outline PROJECTED ALONG THE VIEW: a sharp light shape on the wall that
+    // slid as the camera turned. The record's N is the prepass's smooth vertex normal, so the walk along it is view-independent; the
+    // eye walk stays the fallback for a surface whose normal runs inside its own solid (the floor beside a wall, the original case).
+    uint homeW = 0u;
+    int3 hc = int3(0, 0, 0);
+    if (!softHome) {
+        const float3 g0 = worldAbs / S - G0.yzw;
+        UNROLL for (uint pass = 0u; pass < 2u; ++pass) {
+            if (homeW != 0u) { continue; }
+            const float3 dir = (pass == 0u) ? nS : normalize(eye - worldAbs);
+            for (uint k = 1u; k <= 8u && homeW == 0u; ++k) {
+                const int3 sc = int3(floor((g0 + dir * (0.125f * (float)k)) * Rf));
+                if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+                const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+                if (w == 0x80000000u) { break; }
+                if (w != 0u) { homeW = w; hc = sc; }
+            }
+        }
+    }
+    // SOFT HOME (pgiSelSoft bit 2): the 8 cells round the reach's point moved half a cell more along N, trilinear, the open inside
+    // ones weighted to sum 1. Off: home is the one cell the walk found (weight 1), or none.
+    uint HW[8]; float hw[8]; int3 hcs[8];
+    float hwSum = 0.0f;
+    UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
+    // CLUTTER'S HOME IS ON THE EYE'S SIDE (pgiSelSoft bits 2 + 16; user 2026-11-29, ibovivectelvannitapestery: "tapestries ... closely
+    // pressed to the wall and has patches of blue from the corridor behind the wall"). Clutter selects with an UP normal (bit 16), so soft
+    // home's 8 cells sat half a cell above the surface, ON the wall face: with the tight fit (voxel 80 u, wall cells 20 u) they straddled
+    // the thin wall and the corridor's open cells voted. The stretch from a visible point to the eye is open and in the room, so the first
+    // open inside cell along it is home (weight 1); the agree filter then drops the cells across the wall. View-dependent, clutter only.
+    // A SHELL SURFACE WHOSE REACH RAN THROUGH SOLID takes the same eye home (pgiReachEyeHome = lane bit 2048, default on; 2026-12-01,
+    // ibovivectelvannisquareleak: blue triangles on the ceiling and floor along a wall). With the face normal (pgiSelFaceN) a ceiling
+    // or floor pixel beside a wall walks straight down / up inside the wall's conservative solid column; the reach's 8 cells there
+    // straddle the wall and the room BEHIND it (r11) votes, and soft home, half a cell on from that point, sits behind the wall too, so
+    // the agree filter kept it. Only where the reach needed more than its first step (kHit > 0): a surface with open cells round it
+    // keeps the view-free home.
+    // AND WHERE THE REACH DISAGREES WITH THE EYE (pgiReachEyeCheck = lane bit 4096, default on; 2026-12-01, ibovivectelvanniblotchtrectl:
+    // the band where the stairs meet the ceiling). A chamfer on the hall wall's top faces up and out; its offset point crosses the
+    // 1-cell ceiling slab and the reach's FIRST step (kHit 0) lands in the stair space above. So for every shell surface the eye walk's
+    // cell is found too, and when the reach's cells that share a corner with it disagree on every shared corner for more than half the
+    // reach's weight, home is the eye's. Where they agree (nearly everywhere: the eye walk ends in the same room) nothing changes and
+    // the selection stays view-free.
+    const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;   // bit 256 = knob pgiClutterEyeHome
+    const bool shellAny = (soft & 2048u) != 0u && !clutter;
+    bool eyeHome = false;
+    if (softHome && (clutterEye || shellAny)) {
+        const float3 g0 = worldAbs / S - G0.yzw;
+        uint eW = 0u; int3 eC = int3(0, 0, 0);
+        if (reachFree) { pgiNearestOpen(g0 * Rf, nS, 6u, eyeReg, eC, eW); }   // the surface itself, not the offset point
+        for (uint k = 1u; k <= 24u && eW == 0u && !reachFree; ++k) {
+            const int3 sc = int3(floor((g0 + ve * (0.0625f * (float)k)) * Rf));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { eW = w; eC = sc; }
+        }
+        bool useEye = clutterEye || kHit > 0u;
+        if (!useEye && eW != 0u && (soft & 4096u) != 0u) {
+            const int3 vh = eC / Ri;
+            const uint pE = pgiSidePack(eW);
+            float dis = 0.0f;
+            UNROLL for (uint j = 0u; j < 8u; ++j) {
+                if (wc[j] <= 0.0f) { continue; }
+                const int3 dl = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri - vh;
+                if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }   // no corner shared
+                if ((pgiSidePack(W[j]) & pgiSideShift(pE, dl)) == 0u) { dis += wc[j]; }
+            }
+            useEye = dis > 0.5f * wOpen;
+        }
+        if (useEye && eW != 0u) { HW[0] = eW; hcs[0] = eC; hw[0] = 1.0f; hwSum = 1.0f; eyeHome = true; }
+    }
+    if (softHome && !eyeHome) {
+        const float3 hh = hF + nS * 0.5f;
+
+        const int3 hb = int3(floor(hh));
+        const float3 hf = hh - floor(hh);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            const int3 oj = int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u));
+            const int3 sc = hb + oj;
+            uint w = 0u;
+            if (all(sc >= int3(0, 0, 0)) && sc.x < (int)PGI_SIDE_X && sc.y < (int)PGI_SIDE_X && sc.z < (int)PGI_SIDE_Z) {
+                w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            }
+            const float3 t3 = lerp(f3(1.0f) - hf, hf, float3(oj));
+            HW[j] = w; hcs[j] = sc;
+            hw[j] = (w != 0u && w != 0x80000000u) ? t3.x * t3.y * t3.z : 0.0f;
+            hwSum += hw[j];
+        }
+        if (hwSum > 0.0f) { UNROLL for (uint j = 0u; j < 8u; ++j) { hw[j] /= hwSum; } }
+    }
+    // PERF (12-02, gpu pgi 6-9 ms): each cell's voxel (cell / Ri, an integer division) once, not in every loop below that reads it.
+    int3 vJ[8], vH[8];
+    UNROLL for (uint j = 0u; j < 8u; ++j) {
+        vJ[j] = (cb + int3((int)(j & 1u), (int)((j >> 1u) & 1u), (int)(j >> 2u))) / Ri;
+        vH[j] = hcs[j] / Ri;
+    }
+    const int3 vHc = hc / Ri;
+    // Which of the 8 cells may vote: those that AGREE with home (same side, both in reach) on a corner they share.
+    if ((softHome || softAgree) && (softHome ? hwSum > 0.0f : homeW != 0u)) {
+        // The weighted form (bits 2 / 8): a cell's agreement = the home weight that agrees with it on a shared corner / the home
+        // weight that shares a corner with it. Bit 8 keeps that share; without it a cell keeps all or nothing (majority).
+        if (!softHome) { HW[0] = homeW; hw[0] = 1.0f; hcs[0] = hc; vH[0] = vHc; }
+        uint pH[8];
+        UNROLL for (uint q = 0u; q < 8u; ++q) { pH[q] = pgiSidePack(HW[q]); }
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            if (wc[j] <= 0.0f) { continue; }
+            const int3 vj = vJ[j];
+            const uint pJ = pgiSidePack(W[j]);
+            float shW = 0.0f, agW = 0.0f;
+            UNROLL for (uint q = 0u; q < 8u; ++q) {   // unrolled: HW / hw / hcs indexed by a constant stay in registers
+                if (hw[q] <= 0.0f) { continue; }
+                const int3 dl = vj - vH[q];
+                if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }   // no corner shared
+                const bool agreeH = (pJ & pgiSideShift(pH[q], dl)) != 0u;
+                shW += hw[q]; agW += agreeH ? hw[q] : 0.0f;
+            }
+            if (shW > 0.0f) {
+                const float share = agW / shW;
+                wc[j] *= softAgree ? share : ((share >= 0.5f) ? 1.0f : 0.0f);
+            }
+        }
+        if (!softHome) { hw[0] = 0.0f; HW[0] = 0u; }   // the hard home votes below as it did
+    } else if (homeW != 0u) {
+        const uint pHc = pgiSidePack(homeW);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            if (wc[j] <= 0.0f) { continue; }
+            const int3 dl = vJ[j] - vHc;
+            if (any(dl < int3(-1, -1, -1)) || any(dl > int3(1, 1, 1))) { continue; }   // no corner shared: keeps its vote
+            if ((pgiSidePack(W[j]) & pgiSideShift(pHc, dl)) == 0u) { wc[j] = 0.0f; }
+        }
+    }
+    const float3 al = g - base;
+    const int3 b = int3(base);
+    const uint uG = (uint)gShadowParams.pgiParams0.w;
+    float wgtK[16]; uint slotK[16];
+    float sumW = 0.0f, triIn = 0.0f, triValid = 0.0f;
+    UNROLL for (uint i = 0u; i < 16u; ++i) { wgtK[i] = 0.0f; slotK[i] = 0u; }
+    UNROLL for (uint i = 0u; i < 8u; ++i) {
+        const int3 o = int3((int)(i & 1u), (int)((i >> 1u) & 1u), (int)(i >> 2u));
+        const int3 c = b + o;
+        // This corner's gate: of the cells round the point that know this node, the share that reach it, on the side most of
+        // them reach; home adds a quarter cell's vote (and its side, when it reaches the node).
+        float known = 0.0f;
+        float4 agree = f4(0.0f);
+        UNROLL for (uint j = 0u; j < 8u; ++j) {
+            if (wc[j] <= 0.0f) { continue; }
+            const int3 d = c - vJ[j];
+            if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
+            const uint bits = (W[j] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
+            known += wc[j];
+            if ((bits & 4u) != 0u) {
+                const uint s = bits & 3u;
+                agree += float4(s == 0u ? wc[j] : 0.0f, s == 1u ? wc[j] : 0.0f, s == 2u ? wc[j] : 0.0f, s == 3u ? wc[j] : 0.0f);
+            }
+        }
+        // SOFT HOME (bit 2): home's cells vote as the reach's do, with their weights (summing to 1): no override.
+        if (softHome) {
+            UNROLL for (uint q = 0u; q < 8u; ++q) {
+                if (hw[q] <= 0.0f) { continue; }
+                const int3 d = c - vH[q];
+                if (any(d < int3(0, 0, 0)) || any(d > int3(1, 1, 1))) { continue; }
+                const uint bits = (HW[q] >> (3u * (uint)(d.x + 2 * d.y + 4 * d.z))) & 7u;
+                known += hw[q];
+                if ((bits & 4u) != 0u) {
+                    const uint s = bits & 3u;
+                    agree += float4(s == 0u ? hw[q] : 0.0f, s == 1u ? hw[q] : 0.0f, s == 2u ? hw[q] : 0.0f, s == 3u ? hw[q] : 0.0f);
+                }
+            }
+        }
+        float aMax = max(max(agree.x, agree.y), max(agree.z, agree.w));
+        uint side = (aMax == agree.x) ? 0u : (aMax == agree.y) ? 1u : (aMax == agree.z) ? 2u : 3u;
+        const int3 dh = c - vHc;
+        if (homeW != 0u && all(dh >= int3(0, 0, 0)) && all(dh <= int3(1, 1, 1))) {
+            const uint hb = (homeW >> (3u * (uint)(dh.x + 2 * dh.y + 4 * dh.z))) & 7u;
+            if ((hb & 4u) != 0u) {
+                side = hb & 3u;
+                aMax = dot(agree, float4(side == 0u ? 1.0f : 0.0f, side == 1u ? 1.0f : 0.0f, side == 2u ? 1.0f : 0.0f,
+                                         side == 3u ? 1.0f : 0.0f)) + 0.25f;
+            }
+            known += 0.25f;
+        }
+        // SIDES BLEND (bit 4): the second-best voted side takes its own share (its votes / known) beside the best one's.
+        uint side2 = 4u; float a2 = 0.0f;
+        if (softSide) {
+            UNROLL for (uint s = 0u; s < 4u; ++s) {
+                const float as = (s == 0u) ? agree.x : (s == 1u) ? agree.y : (s == 2u) ? agree.z : agree.w;
+                if (s != side && as > a2) { a2 = as; side2 = s; }
+            }
+        }
+        UNROLL for (uint rk = 0u; rk < 2u; ++rk) {
+            if (rk == 1u && side2 > 3u) { continue; }
+            const uint sd = (rk == 0u) ? side : side2;
+            const float gate = (known > 0.0f) ? ((rk == 0u) ? aMax : a2) / known : 0.0f;
+            if (gate <= 0.0f) { continue; }                              // round a wall, or no probe at that corner
+            const float3 t3 = lerp(f3(1.0f) - al, al, float3(o));
+            const float tri = t3.x * t3.y * t3.z * gate;
+            triIn += tri;
+            // No slot (yet, or the pool is full and it is far): its share goes to the volume, as a capturing probe's does.
+            const uint e = PGIS_MAP((uint)c.x + PGI_GRID_X * ((uint)c.y + PGI_GRID_Y * (uint)c.z) + sd * (PGI_GRID_X * PGI_GRID_Y * PGI_GRID_Z));
+            if (e == 0u) { continue; }
+            const uint p = e - 1u;
+            const float4 pr = PGIS_PROBE(p);
+            if (pr.w < 0.5f || pr.w > 2.5f) { continue; }               // still capturing
+            const uint layer = p / (uG * uG), slot = p % (uG * uG), cx = slot % uG, cy = slot / uG;
+            if (PGIS_SH(cx, cy, layer * 7u + 6u).w > 0.5f) { continue; } // inside geometry (classified off)
+            const float vy = PGIS_SH(cx, cy, 14u + layer).y;
+            const float bf = 0.5f + 0.5f * dot(normalize(pr.xyz - worldAbs), n);
+            float wgt = (bf * bf + 0.2f) * tri;
+            // OPENNESS (knob pgiSelOpen = ddgiR2.w, u; 0 = off): a probe that sees only what is a few units round it (wedged between a
+            // pot and a wall) hands its share to its neighbours. pgi.comp.fsl's gather stores the mean distance it sees in plane 16 + layer .w.
+            if (gShadowParams.ddgiR2.w > 0.0f) {
+                const float4 sv = PGIS_SH(cx, cy, 16u + layer);
+                const float op = saturate((sv.w / max(sv.y, 1.0e-3f)) / gShadowParams.ddgiR2.w);
+                wgt *= max(op * op, 1.0e-3f);
+            }
+            wgtK[i + 8u * rk] = wgt; slotK[i + 8u * rk] = e;
+            sumW += wgt * vy;
+            triValid += tri * saturate(vy);
+        }
+    }
+    why = (triIn < 1.0e-6f) ? 3u : 4u;
+    if (sumW < 1.0e-9f || triIn < 1.0e-6f) { return false; }
+    why = 0u;
+    const float inv = 1.0f / sumW;
+    uint pk[16];
+    UNROLL for (uint i = 0u; i < 16u; ++i) {
+        pk[i] = (slotK[i] != 0u) ? ((slotK[i] & 0xFFFFu) | (f32tof16(wgtK[i] * inv) << 16u)) : 0u;
+    }
+    r0 = uint4(pk[0], pk[1], pk[2], pk[3]);
+    r1 = uint4(pk[4], pk[5], pk[6], pk[7]);
+    r2 = uint4(pk[8], pk[9], pk[10], pk[11]);
+    r3 = uint4(pk[12], pk[13], pk[14], pk[15]);
+    // The share the probes take: their VALIDITY-weighted share (2026-11-24, Vivec's view-dependent wall rectangles).
+    alpha = saturate(triValid / triIn);
+    return alpha > 0.0f;
+}

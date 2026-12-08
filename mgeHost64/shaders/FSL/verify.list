@@ -1,0 +1,17 @@
+// TEST ONLY (knob pgiVerify; tasks/forge-gi-gpu-efficiency.md): the probe-GI kernels exactly as committed at the start of the
+// 2026-12-08 efficiency work (pgiref.comp.fsl / pgisideselref.h.fsl = git HEAD's pgi.comp.fsl / pgisidesel.h.fsl), run beside
+// the current ones on the same frame so their outputs can be compared bit for bit. Compiled on its own (not shaders.list).
+#include "../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+
+#rootsig compute.rootsig
+#end
+
+#comp pgisideres_ref.comp
+#define PGI_SIDERES 1
+#include "pgiref.comp.fsl"
+#end
+
+#comp pgiballs_ref.comp
+#define PGI_BALLS 1
+#include "pgiref.comp.fsl"
+#end
