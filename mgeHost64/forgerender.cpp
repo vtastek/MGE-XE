@@ -7253,6 +7253,7 @@ namespace {
     // margin, and recaptured; up to pgiNudgeTries times, each move at most pgiNudgeMax. A ball still
     // rejected after that stops vouching for its surroundings (new balls past pgiNudgeKeep join beside it).
     float g_pgiNudge      = 1.0f;     // knob pgiNudge (0 = off, the A/B)
+    float g_pgiNudgeSide  = 1.0f;     // knob pgiNudgeSide: a grid side probe's nudge stays on its own side of the node (pgiSideHolds; 0 = through any back face, the A/B)
     float g_pgiNudgeMargin = 24.0f;   // knob pgiNudgeMargin (u past the back face)
     // NUDGE TO OPEN SPACE (knob pgiNudgeOpen; user 2026-11-26, the Telvanni pocket's giant pot): a rejected probe goes to the most open
     // wall-map cell 1-3 cells away in any of 26 directions (largest clearance; the nearer step on a tie) instead of through the nearest
@@ -7632,6 +7633,7 @@ namespace {
     float g_pgiVisRK      = 1.25f;  // knob pgiVisRK: ...its multiple
     float g_pgiVisRVox    = 0.5f;   // knob pgiVisRVox: ...plus this share of a voxel, so a big voxel's corners are reached
     float g_pgiVisFull    = 0.3f;   // knob pgiVisFull: the summed weight that counts as fully covered; less hands over to the volume
+    float g_pgiSideDumpAt = 0.0f;   // knob pgiSideDumpAt (debug): at this frame copy the side selection record (5 targets) to hdrdump\sideres.bin
     float g_pgiVisDebug   = 0.0f;   // knob pgiVisDebug: the ambient shows 1 list length + seen share, 2 the nearest probe's verdict
     // THE PROBE GRID (DDGI's placement, tasks/forge-gi.md "Probe grid"): indoors, with pgiVis on, a ball asks for its cage's grid
     // nodes on its open side instead of becoming a probe itself, and a point blends its 8 nodes (skyamb.h.fsl pgiGridLookup).
@@ -7948,6 +7950,7 @@ namespace {
         int32_t        sideO[3] = {};
         float          sideVox = 0.0f;
         std::vector<uint8_t> openClr;         // pgiNudgeOpen: the cut's clearance per wall cell (window sideO x sideVox, tenths of a cell)
+        std::vector<uint32_t> sideWordCpu;    // the cut's side words as uploaded (gPgiSideCell): the nudge keeps a side probe on its side
         int32_t        sideStep = 1;          // THE CUT FITS (pgiSideFit): its probes stand every sideStep voxels (nodes sideO + k x step)
         uint32_t       sideBuild = 0xFFFFFFFFu;   // ...the wall build (wallBuilds) the published cut was made from (the warm hold waits for the latest)
         bool           wallStale = false;     // pgiWallRecord: a wall-map rebuild is due (the list or the window changed; it may still be waiting its 30 frames)
@@ -28908,6 +28911,7 @@ namespace {
             { "pgiSeenRej",          &g_pgiSeenRej          },
             { "pgiEventAlways",      &g_pgiEventAlways      },
             { "pgiNudge",            &g_pgiNudge            },
+            { "pgiNudgeSide",        &g_pgiNudgeSide        },
             { "pgiNudgeMargin",      &g_pgiNudgeMargin      },
             { "pgiNudgeOpen",        &g_pgiNudgeOpen        },
             { "pgiSelOpen",          &g_pgiSelOpen          },
@@ -28991,6 +28995,7 @@ namespace {
             { "pgiVisRVox",          &g_pgiVisRVox          },
             { "pgiVisFull",          &g_pgiVisFull          },
             { "pgiVisDebug",         &g_pgiVisDebug         },
+            { "pgiSideDumpAt",       &g_pgiSideDumpAt       },
             { "pgiReachSeed",        &g_pgiReachSeed        },
             { "pgiSideRes",          &g_pgiSideRes          },
             { "pgiReachK",           &g_pgiReachK           },
@@ -33149,6 +33154,7 @@ namespace {
           t.sliderF("  near shots: an object with its own cube reflects that instead (the next level; 0 = the world cube)", &g_pgiCapReflNear, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI BLAME the crosshair (1 = rank the probes lighting the point under it: log [pgi-blame], worst = MAGENTA ball, next four ORANGE; view with DEBUG 33)", &g_pgiBlame, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI NUDGE (1 = a probe inside geometry, red, is moved through its nearest back face and recaptured)", &g_pgiNudge, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Probe GI NUDGE STAYS ON ITS SIDE (1 = a side probe's nudge never lands across a wall on another side of its node; 0 = any back face)", &g_pgiNudgeSide, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Probe GI nudge margin past the back face (u)", &g_pgiNudgeMargin, 0.0f, 128.0f, 4.0f, "%.0f");
           t.sliderF("Probe GI clearance: move off a surface nearer than (u; 0 = off)", &g_pgiNudgeClear, 0.0f, 64.0f, 16.0f, "%.0f");
           t.sliderF("Probe GI clearance: the move keeps its good faces (0/1)", &g_pgiClearKeep, 0.0f, 1.0f, 1.0f, "%.0f");
@@ -37368,9 +37374,14 @@ namespace {
         }
         std::snprintf(path, sizeof(path), "%s\\pool.csv", g_giCapDir);
         if (FILE* f = std::fopen(path, "w")) {
-            std::fprintf(f, "i,x,y,z\n");
+            // slot = the probe slot it owns (the side record's entries are slot + 1); p0 = where it was born, before any nudge.
+            std::fprintf(f, "i,x,y,z,slot,type,hits,faces,done,rej,nudges,p0x,p0y,p0z,grid,side,nx,ny,nz\n");
             for (size_t i = 0; i < g_pgi.pool.size(); ++i) {
-                std::fprintf(f, "%u,%.2f,%.2f,%.2f\n", (uint32_t)i, (double)g_pgi.pool[i].p[0], (double)g_pgi.pool[i].p[1], (double)g_pgi.pool[i].p[2]);
+                const PgiBall& b = g_pgi.pool[i];
+                std::fprintf(f, "%u,%.2f,%.2f,%.2f,%d,%u,%u,%02x,%d,%d,%u,%.2f,%.2f,%.2f,%d,%u,%.3f,%.3f,%.3f\n", (uint32_t)i,
+                             (double)b.p[0], (double)b.p[1], (double)b.p[2], b.slot, (unsigned)b.type, (unsigned)b.hits, (unsigned)b.faces,
+                             b.done ? 1 : 0, b.rej ? 1 : 0, (unsigned)b.nudges, (double)b.p0[0], (double)b.p0[1], (double)b.p0[2],
+                             b.grid ? 1 : 0, (unsigned)b.side, (double)b.n[0], (double)b.n[1], (double)b.n[2]);
             }
             std::fclose(f);
         }
@@ -40333,6 +40344,7 @@ void destroyHostWindow(Renderer* R);
                     g_pgi.sideO[0] = g_thr.cutO[0]; g_pgi.sideO[1] = g_thr.cutO[1]; g_pgi.sideO[2] = g_thr.cutO[2];
                     g_pgi.sideVox = g_thr.cutVox;
                     g_pgi.openClr = g_thr.clr;   // pgiNudgeOpen's clearance, on the same window as the side words
+                    g_pgi.sideWordCpu = g_thr.sideWord;   // pgiSideHolds: where a side probe may stand
                     g_pgi.sideStep = std::max(1, g_thr.cornerStep);
                     g_pgi.sideBuild = g_pgi.threadBuild;   // the wall build this cut read (pgiThreadStep latched it at the readback)
                     g_pgi.sideLive = !g_pgi.sideProbes.empty();
@@ -40483,6 +40495,118 @@ void destroyHostWindow(Renderer* R);
     // what the probe is inside, so nothing nearer can be out of it. Score = the cut's clearance there; a tie keeps the nearer step.
     // NOT "better than where it stands": the thing it is inside is not in the wall map (the pot stood in the pocket's most open
     // cell). false = no cut, p off the window, or no open cell far enough.
+    // A SIDE PROBE STAYS ON ITS SIDE (user 2026-12-08, ibovivectelvannileakatnorm: orange patches on a blue room's wall and floor).
+    // A grid side probe stands for ONE side of its node: the open cells whose walk reaches that node on that side (the cut's side
+    // words). The nudge moved such a probe through its nearest back face, and when the seed sat against a thin wall that face led
+    // into the next room: side 1 of node (2442, 418, -22), seeded on the blue room's side, went 40 u into the candle-lit room behind
+    // the wall, and every face of the blue room that selects that side lit orange with it alone. Not a side probe (or no cut on this
+    // window, or knob pgiNudgeSide 0): no constraint.
+    // The rule is EVIDENCE OF THE OTHER SIDE, not membership (12-08, ibofortancylismoreleak): the fort's fine cut (24 u cells) puts
+    // most legitimate moves (a few cells up off a sill) into cells the node's walk never reached; refusing those left probes
+    // bouncing between two rejected spots and whole corners black. So a move is refused only where the destination is an open
+    // inside cell that (a) the node's walk reaches on ANOTHER side, (b) lies in another REGION (open space, bits 24..30) than the
+    // probe's seed cell p0, or (c) is NOT A SHORT WALK from where the probe stands: both ends open inside cells and no path through
+    // open inside cells within the Manhattan distance + 4 cells (the norm case: the blue and the candle-lit room are one region
+    // through a door, and the warm cell is unreached by the node, but 2 cells away in a straight line and far round by any walk).
+    // Outside cells at either end say nothing, and move as before; a solid destination is judged by its nearest open neighbour
+    // (pgiSideCross).
+    // Returns 0 = may stand there, 1 = the node's other side, 2 = another region, 3 = through a wall (no short walk).
+    inline uint32_t pgiSideWordAt(int x, int y, int z) {
+        if (x < 0 || y < 0 || z < 0 || x >= PGI_WALL_X || y >= PGI_WALL_X || z >= PGI_WALL_Z) { return 0u; }
+        return g_pgi.sideWordCpu[(size_t)x + (size_t)PGI_WALL_X * ((size_t)y + (size_t)PGI_WALL_X * (size_t)z)];
+    }
+    inline bool pgiSideCheckOn(const PgiBall& b) {
+        return g_pgiNudgeSide > 0.5f && b.grid && pgiSideOn() && g_pgi.sideLive && g_pgi.sideVox > 0.0f
+            && g_pgi.sideWordCpu.size() == (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z;
+    }
+    inline void pgiSideCellOf(const float p[3], int c[3]) {
+        const float cell = g_pgi.sideVox / (float)PGI_WALL_RATIO;
+        for (int a = 0; a < 3; ++a) { c[a] = (int)std::floor((p[a] - (float)g_pgi.sideO[a] * g_pgi.sideVox) / cell); }
+    }
+    inline int pgiSideCrossCell(const PgiBall& b, int x, int y, int z) {
+        if (!pgiSideCheckOn(b)) { return 0; }
+        const uint32_t w = pgiSideWordAt(x, y, z);
+        if (w == 0u || w == 0x80000000u) { return 0; }           // solid or outside: no evidence either way (as before)
+        const int cs = std::max(1, g_pgi.sideStep), Rc = PGI_WALL_RATIO * cs;
+        const int cell[3] = { x, y, z };
+        int o = 0; bool corner = true;
+        for (int a = 0; a < 3 && corner; ++a) {
+            const int i = b.node[a] - g_pgi.sideO[a];             // the node, in cut voxels (a multiple of cs)
+            const int d = i / cs - cell[a] / Rc;                    // 0 or 1: the node is this voxel's low or high corner
+            corner = i >= 0 && d >= 0 && d <= 1;
+            o += d << a;
+        }
+        if (corner) {
+            const uint32_t bits = (w >> (3 * o)) & 7u;
+            if ((bits & 4u) != 0u && (bits & 3u) != (uint32_t)b.side) { return 1; }
+        }
+        int s[3]; pgiSideCellOf(b.p0, s);
+        const uint32_t ws = pgiSideWordAt(s[0], s[1], s[2]);
+        const uint32_t rS = (ws != 0u && ws != 0x80000000u) ? ((ws >> 24) & 127u) : 0u, rD = (w >> 24) & 127u;
+        if (rS != 0u && rD != 0u && rS != rD) { return 2; }
+        return 0;
+    }
+    inline bool pgiSideOpenIn(int x, int y, int z) {
+        const uint32_t w = pgiSideWordAt(x, y, z);
+        return w != 0u && w != 0x80000000u;
+    }
+    // (c): is t a short walk from f through open inside cells (6-neighbour, at most |f - t|_1 + 4 steps)? Both ends must be open
+    // inside cells, else true (no evidence). A BFS in the box round the two, a few hundred cells at most.
+    inline bool pgiSideShortWalk(const int f[3], const int t[3]) {
+        if (!pgiSideOpenIn(f[0], f[1], f[2]) || !pgiSideOpenIn(t[0], t[1], t[2])) { return true; }
+        const int man = std::abs(t[0] - f[0]) + std::abs(t[1] - f[1]) + std::abs(t[2] - f[2]);
+        if (man == 0) { return true; }
+        const int L = man + 4, M = 2;
+        int lo[3], n[3];
+        for (int a = 0; a < 3; ++a) { lo[a] = std::min(f[a], t[a]) - M; n[a] = std::abs(t[a] - f[a]) + 2 * M + 1; }
+        if (n[0] * n[1] * n[2] > 32768) { return true; }   // a long move: no judgement (the nudge's moves are a cell or two)
+        std::vector<int8_t> dist((size_t)n[0] * n[1] * n[2], (int8_t)-1);
+        auto li = [&](int x, int y, int z) { return (size_t)(x - lo[0]) + (size_t)n[0] * ((size_t)(y - lo[1]) + (size_t)n[1] * (size_t)(z - lo[2])); };
+        std::vector<std::array<int, 3>> q, nq;
+        q.push_back({ f[0], f[1], f[2] }); dist[li(f[0], f[1], f[2])] = 0;
+        static const int dv[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+        for (int step = 1; step <= L && !q.empty(); ++step) {
+            nq.clear();
+            for (const auto& c : q) {
+                for (const auto& d : dv) {
+                    const int x = c[0] + d[0], y = c[1] + d[1], z = c[2] + d[2];
+                    if (x < lo[0] || y < lo[1] || z < lo[2] || x >= lo[0] + n[0] || y >= lo[1] + n[1] || z >= lo[2] + n[2]) { continue; }
+                    int8_t& dd = dist[li(x, y, z)];
+                    if (dd >= 0 || !pgiSideOpenIn(x, y, z)) { continue; }
+                    if (x == t[0] && y == t[1] && z == t[2]) { return true; }
+                    dd = (int8_t)std::min(step, 127);
+                    nq.push_back({ x, y, z });
+                }
+            }
+            std::swap(q, nq);
+        }
+        return false;
+    }
+    inline bool pgiSideHoldsCell(const PgiBall& b, int x, int y, int z) { return pgiSideCrossCell(b, x, y, z) == 0; }
+    // A move of side probe b from `from` to p: 0 = allowed, else the reason (above).
+    inline int pgiSideCross(const PgiBall& b, const float from[3], const float p[3]) {
+        if (!pgiSideCheckOn(b)) { return 0; }
+        int c[3], f[3]; pgiSideCellOf(p, c); pgiSideCellOf(from, f);
+        // A SOLID destination cell is judged by its open neighbour nearest p (12-08, ibovivectelvanniwaistworksleak): probes seeded
+        // in the 44 u cavity between the blue room's and the candle room's back-to-back walls stepped 46 u into the candle room's
+        // wall cell, past its face (x 2488 of a cell spanning 2464..2508), and lit the blue room's floor orange; a solid cell said
+        // nothing, so the move stood. The open neighbour across the nearer face is the space the probe actually sees.
+        if (pgiSideWordAt(c[0], c[1], c[2]) == 0u) {
+            const float cell = g_pgi.sideVox / (float)PGI_WALL_RATIO;
+            int bc[3] = { c[0], c[1], c[2] }; float bd = 1.0e30f;
+            for (int a = 0; a < 3; ++a) for (int sg = -1; sg <= 1; sg += 2) {
+                int n[3] = { c[0], c[1], c[2] }; n[a] += sg;
+                if (!pgiSideOpenIn(n[0], n[1], n[2])) { continue; }
+                const float lo = (float)g_pgi.sideO[a] * g_pgi.sideVox + (float)c[a] * cell;   // the cell's low face on axis a
+                const float d = sg < 0 ? p[a] - lo : lo + cell - p[a];                       // p to the shared face
+                if (d < bd) { bd = d; bc[0] = n[0]; bc[1] = n[1]; bc[2] = n[2]; }
+            }
+            c[0] = bc[0]; c[1] = bc[1]; c[2] = bc[2];
+        }
+        const int r = pgiSideCrossCell(b, c[0], c[1], c[2]);
+        if (r != 0) { return r; }
+        return pgiSideShortWalk(f, c) ? 0 : 3;
+    }
     inline bool pgiNudgeOpenDest(const PgiBall& b, float minD, float out[3]) {
         const std::vector<uint8_t>& C = g_pgi.openClr;
         if (C.size() != (size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z || g_pgi.sideVox <= 0.0f) { return false; }
@@ -40507,12 +40631,45 @@ void destroyHostWindow(Renderer* R);
                 for (int a = 0; a < 3 && box; ++a) { box = std::fabs(q[a] - b.p0[a]) <= m || !b.grid; }
                 const float ex = q[0] - b.p[0], ey = q[1] - b.p[1], ez = q[2] - b.p[2];
                 if (!box || ex * ex + ey * ey + ez * ez < minD * minD) { continue; }
+                if (!pgiSideHoldsCell(b, x, y, z)) { continue; }   // a side probe lands on its own side
                 const int v = (int)at(x, y, z);
                 if (v > best || (v == best && bs > 0 && s < bs)) { best = v; bs = s; bp[0] = q[0]; bp[1] = q[1]; bp[2] = q[2]; }
             }
         }
         if (bs == 0) { return false; }
         out[0] = bp[0]; out[1] = bp[1]; out[2] = bp[2];
+        return true;
+    }
+    // THE BACK-FACE NUDGE, ON ITS SIDE: through the nearest back face (dir = e0.xyz) past it by mv, as always, where that keeps a side
+    // probe on its own side (pgiSideHolds); else the most open cell of its side reachable through open cells (pgiNudgeOpenDest's walk,
+    // which never steps through a wall); else no move, and the caller gives up on it (classified off: the selection skips it and the
+    // corner's share goes to its other probes and the volume, as with pgiNudge 0). true = moved.
+    inline bool pgiNudgeOnSide(PgiBall& b, const float* dir, float mv, uint32_t slot) {
+        const float pOld[3] = { b.p[0], b.p[1], b.p[2] };
+        b.p[0] += dir[0] * mv; b.p[1] += dir[1] * mv; b.p[2] += dir[2] * mv;
+        pgiGridClamp(b);
+        const int why = pgiSideCross(b, pOld, b.p);
+        if (why == 0) { return true; }
+        const float across[3] = { b.p[0], b.p[1], b.p[2] };
+        b.p[0] = pOld[0]; b.p[1] = pOld[1]; b.p[2] = pOld[2];
+        float q[3];
+        const bool open = pgiNudgeOpenDest(b, mv, q);
+        static uint32_t s_logs = 0;
+        if (s_logs < 32u) {
+            ++s_logs;
+            LOG::logline(">> [pgi-nudge] side: slot %u (node %d %d %d side %u) from (%.0f,%.0f,%.0f): the back face leads to (%.0f,%.0f,%.0f), "
+                         "%s; %s (%.0f,%.0f,%.0f)", slot, b.node[0], b.node[1], b.node[2], (unsigned)b.side,
+                         (double)pOld[0], (double)pOld[1], (double)pOld[2], (double)across[0], (double)across[1], (double)across[2],
+                         why == 1 ? "the node's other side" : why == 2 ? "another region" : "through a wall (no short walk)",
+                         open ? "to its side's open cell" : "no open cell of its side in reach, given up at",
+                         (double)(open ? q[0] : pOld[0]), (double)(open ? q[1] : pOld[1]), (double)(open ? q[2] : pOld[2]));
+        }
+        if (!open) {   // nowhere on its side: the budget is spent (the next verdicts give up at once, no search each time)
+            b.nudges = (uint8_t)std::max<int>(b.nudges, (int)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f));
+            return false;
+        }
+        b.p[0] = q[0]; b.p[1] = q[1]; b.p[2] = q[2];
+        pgiGridClamp(b);
         return true;
     }
     // THE WARM HOLD's pick (tasks/forge-gi-warm.md step 4): 0 = NEAR, within pgiWarmNearR of the eye; 1 = COARSE, a cut node whose
@@ -42210,6 +42367,8 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseAlphaSkinT, "alpha skin trans" },
             { kGpuPhaseAlphaHero, "alpha hero" }, { kGpuPhaseAlphaMM, "alpha multimap" },
             { kGpuPhaseAddGroup, "add group" },
+            { kGpuPhasePgiCapGeo, "pgi capture geo" }, { kGpuPhasePgiCapResolve, "pgi capture resolve" },
+            { kGpuPhasePgiCapGather, "pgi capture gather" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -42367,8 +42526,6 @@ void destroyHostWindow(Renderer* R);
             if (g_hizAdaptive && ss.hizTestOn) {
                 const float frac = rb[0] ? (float)rb[1] / (float)rb[0] : 0.0f;
                 g_hizSleep = (frac < g_hizAdaptiveMin) ? kHizSleepFrames : 0u;
-            { kGpuPhasePgiCapGeo, "pgi capture geo" }, { kGpuPhasePgiCapResolve, "pgi capture resolve" },
-            { kGpuPhasePgiCapGather, "pgi capture gather" },
             }
         }
         // H2a: the MIRROR lane's survivor count, and the parity check that is this step's whole
@@ -53455,6 +53612,7 @@ void destroyHostWindow(Renderer* R);
             // then per level a UAV barrier (current==new lowers to a true D3D12 UAV barrier) and a
             // 2x2 box average, back to SR at the end.
             if (g_live.reflectMipReady) {
+                if (cap) { gpuPhaseBegin(kGpuPhasePgiCapResolve); }
                 cmdBeginDebugMarker(g_live.pCmd, 0.4f, 0.7f, 1.0f, "REFLECT MIPS (pReflectColor -> 6-level box pyramid)");
                 {
                     // W5: the resolved-depth target travels with the pyramid — same SR -> UAV bracket,
@@ -53504,6 +53662,7 @@ void destroyHostWindow(Renderer* R);
                     cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
                 }
                 cmdEndDebugMarker(g_live.pCmd);
+                if (cap) { gpuPhaseEnd(kGpuPhasePgiCapResolve); }
                 // PROBE GI: this frame's face is resolved (mip 0 + depth) — into its G-buffer tile.
                 if (probeFace && g_capFace.pgi) {
                     if (cap) { gpuPhaseBegin(kGpuPhasePgiCapGather); }
@@ -53616,7 +53775,6 @@ void destroyHostWindow(Renderer* R);
         gpuPhaseBegin(kGpuPhaseColorSky);
 
         // --- P2: THE PHYSICAL SKY (skyhw.frag), BEFORE EVERYTHING ---------------------------------
-                if (cap) { gpuPhaseBegin(kGpuPhasePgiCapResolve); }
         // A fullscreen Hosek-Wilkie field with blend and depth OFF, into the target that was just
         // cleared. It is the BACKDROP: the opaque world's replace-blend draws over it, so it ends up
         // behind exactly as the dome did — but it covers the whole sphere, so there is no lower rim
@@ -53666,7 +53824,6 @@ void destroyHostWindow(Renderer* R);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetSky);
             const bool skyCoarse = g_skyVrs && g_live.vrsReady;
-                if (cap) { gpuPhaseEnd(kGpuPhasePgiCapResolve); }
             if (skyCoarse) { vrsBaseRate(D3D12_SHADING_RATE_2X2); }
             cmdDraw(g_live.pCmd, 3, 0);
             if (skyCoarse) { vrsBaseRate(D3D12_SHADING_RATE_1X1); }
@@ -76192,6 +76349,7 @@ namespace ForgeRender {
         UINT64 rowBytes[5] = {};
         uint64_t sideBytes = 0, ballBase = 0;
         bool armed = false, sideDone = false, ballsDone = false;
+        bool dumpArmed = false; uint64_t dumpFrame = 0;   // knob pgiSideDumpAt: one record copied into half 1 for a file
         uint64_t frame = 0;
         uint32_t ballN = 0;
         uint64_t runs = 0, sideTexels = 0, sideDiff = 0, ballsSeen = 0, ballsDiff = 0;
@@ -76266,7 +76424,36 @@ namespace ForgeRender {
         return true;
     }
     // Three frames on, the verify frame has retired (beginFrameSlot waits for F-2): compare and log.
+    // DEBUG (pgiSideDumpAt): the record copied into half 1, written as hdrdump\sideres.bin: "PGISID01", frame, then per target
+    // (sideRes0..3 RGBA32_UINT, sideResM RGBA32F) width, height, bytes per texel and the tight rows.
+    void pgiSideDumpWrite() {
+        if (!g_pgiVer.dumpArmed || g_renderFrame < g_pgiVer.dumpFrame + 3u) { return; }
+        g_pgiVer.dumpArmed = false;
+        uint8_t* m = nullptr;
+        D3D12_RANGE rr = { 0, (SIZE_T)(2u * g_pgiVer.sideBytes) };
+        if (FAILED(g_pgiVer.rb->Map(0, &rr, (void**)&m)) || !m) { return; }
+        CreateDirectoryA("hdrdump", nullptr);
+        if (FILE* f = std::fopen("hdrdump\\sideres.bin", "wb")) {
+            std::fwrite("PGISID01", 1, 8, f);
+            const uint32_t fr = (uint32_t)g_pgiVer.dumpFrame;
+            std::fwrite(&fr, 4, 1, f);
+            for (int k = 0; k < 5; ++k) {
+                const auto& fp = g_pgiVer.fp[k];
+                const uint32_t w = fp.Footprint.Width, h = g_pgiVer.rows[k];
+                const uint32_t bpt = (uint32_t)(g_pgiVer.rowBytes[k] / std::max(1u, w));
+                std::fwrite(&w, 4, 1, f); std::fwrite(&h, 4, 1, f); std::fwrite(&bpt, 4, 1, f);
+                for (uint32_t y = 0; y < h; ++y) {
+                    std::fwrite(m + g_pgiVer.sideBytes + fp.Offset + (uint64_t)y * fp.Footprint.RowPitch, 1, (size_t)g_pgiVer.rowBytes[k], f);
+                }
+            }
+            std::fclose(f);
+        }
+        D3D12_RANGE wr = { 0, 0 };
+        g_pgiVer.rb->Unmap(0, &wr);
+        LOG::logline(">> [pgi] side record of frame %llu -> hdrdump\\sideres.bin", (unsigned long long)g_pgiVer.dumpFrame);
+    }
     void pgiVerifyCompare() {
+        pgiSideDumpWrite();
         if (!g_pgiVer.armed || g_renderFrame < g_pgiVer.frame + 3u) { return; }
         g_pgiVer.armed = false;
         if (!g_pgiVer.sideDone && !g_pgiVer.ballsDone) { return; }
@@ -77874,10 +78061,15 @@ namespace ForgeRender {
                 // its normal. Same budget and fresh capture as a nudge.
                 if (e1[3] > 1.5f) {
                     b.rej = false;
+                    const float pOld[3] = { b.p[0], b.p[1], b.p[2] };
                     if (g_pgiNudge > 0.5f && e0[3] > 0.0f && b.clears < (uint8_t)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f)) {
                         b.p[0] += e0[0] * e0[3]; b.p[1] += e0[1] * e0[3]; b.p[2] += e0[2] * e0[3];
                         pgiGridClamp(b);
                         ++b.clears;
+                        if (pgiSideCross(b, pOld, b.p) != 0) {   // off the surface but onto another side of the node: stay (the budget is spent)
+                            b.p[0] = pOld[0]; b.p[1] = pOld[1]; b.p[2] = pOld[2];
+                            continue;
+                        }
                         if (g_pgiClearKeep > 0.5f) {
                             // KEEP WHAT STILL HOLDS: the move is a few units off a surface, so only the faces looking at
                             // it are wrong. Discarding all six threw away a nearly done probe (25 probes per 300
@@ -77915,9 +78107,7 @@ namespace ForgeRender {
                     g_pgi.slotClear[k] = true;
                     ++g_pgi.nudged;
                 } else if (g_pgiNudge > 0.5f && e0[3] > 0.0f && b.nudges < (uint8_t)std::clamp(g_pgiNudgeTries, 0.0f, 8.0f)
-                    && mv <= std::max(8.0f, g_pgiNudgeMax)) {
-                    b.p[0] += e0[0] * mv; b.p[1] += e0[1] * mv; b.p[2] += e0[2] * mv;
-                    pgiGridClamp(b);
+                    && mv <= std::max(8.0f, g_pgiNudgeMax) && pgiNudgeOnSide(b, e0, mv, k)) {
                     ++b.nudges;
                     b.rej = false; b.faces = 0; b.done = false; b.trans = 0.0f; b.clearHeld = false;
                     g_pgi.slotClear[k] = true;   // the old probe's field goes; the new spot is captured afresh
@@ -80965,6 +81155,10 @@ namespace ForgeRender {
             cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
             cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
             if (verSide) { pgiVerifyCopySide(cl, 1u); g_pgiVer.sideDone = true; }
+            else if (g_pgiSideDumpAt > 0.0f && !g_pgiVer.dumpArmed && g_renderFrame >= (uint64_t)g_pgiSideDumpAt && !g_pgiVer.armed
+                     && pgiVerifyEnsure(cl)) {   // DEBUG (pgiSideDumpAt): this frame's record, read back 3 frames on
+                pgiVerifyCopySide(cl, 1u); g_pgiVer.dumpArmed = true; g_pgiVer.dumpFrame = g_renderFrame; g_pgiSideDumpAt = 0.0f;
+            }
             gpuPhaseEndG(kGpuPhasePgiSide);
             cmdEndDebugMarker(cmd);
             for (int k = 0; k < 5; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
@@ -81083,6 +81277,7 @@ namespace ForgeRender {
                 uint32_t nRej = 0;
                 for (const PgiBall& b : g_pgi.pool) { if (b.rej) { ++nRej; } }
                 LOG::logline(">> [pgi] balls: pool %zu (camera %u, sun %u, zenith %u, light %u, bounce %u) | rejected %u, nudged %u (clearance %u) gave up %u | joined %u merged %u evicted %u (cumulative) | sun map %s | gpu pgi %.3f ms (relight %.2f flow %.2f balls %.2f wall %.2f vox %.2f side %.2f ddgi %.2f place %.2f vislist %.2f splat %.2f)"
+                             " | gpu cap %.3f ms (geo %.2f resolve %.2f gather %.2f)"
                              " | world faces %02x pend %02x shots %u (sky %u) light events %u at (%.0f,%.0f,%.0f) | hi-res faces %02x cube builds %u %s",
                              g_pgi.pool.size(), byType[1], byType[2], byType[3], byType[4], byType[5], nRej, g_pgi.nudged, g_pgi.nudgeClear, g_pgi.nudgeGaveUp, g_pgi.ballIn, g_pgi.ballMerged,
                              g_pgi.ballEvicted, g_pgiSunVPValid ? "yes" : "no", (double)g_lastGpuPhaseMs[kGpuPhasePgi],
@@ -81090,6 +81285,8 @@ namespace ForgeRender {
                              g_lastGpuPhaseMs[kGpuPhasePgiWall], g_lastGpuPhaseMs[kGpuPhasePgiVox], g_lastGpuPhaseMs[kGpuPhasePgiSide],
                              g_lastGpuPhaseMs[kGpuPhaseDdgi], g_lastGpuPhaseMs[kGpuPhasePgiPlace], g_lastGpuPhaseMs[kGpuPhasePgiVisList],
                              g_lastGpuPhaseMs[kGpuPhasePgiSplat],
+                             g_lastGpuPhaseMs[kGpuPhasePgiCap], g_lastGpuPhaseMs[kGpuPhasePgiCapGeo], g_lastGpuPhaseMs[kGpuPhasePgiCapResolve],
+                             g_lastGpuPhaseMs[kGpuPhasePgiCapGather],
                              (unsigned)g_pgi.worldFaces, (unsigned)g_pgi.worldPend, g_pgi.worldShots, g_pgi.worldSkyShots, g_pgi.resets,
                              (double)g_pgi.worldP[0], (double)g_pgi.worldP[1], (double)g_pgi.worldP[2],
                              (unsigned)g_pgi.worldHiFaces, g_pgi.cubeBuilds,
@@ -81277,7 +81474,6 @@ namespace ForgeRender {
                             && g_pgi.flowVox == g_pgi.volVox && g_pgi.flowO[0] == g_pgi.volO[0] && g_pgi.flowO[1] == g_pgi.volO[1]
                             && g_pgi.flowO[2] == g_pgi.volO[2];
         mp[kPgiNearFloat + 6] = flowOn ? std::clamp(g_pgiFlowOff, 0.1f, 4.0f) : 0.0f;
-                             " | gpu cap %.3f ms (geo %.2f resolve %.2f gather %.2f)"
         if (flowOn) { mp[kPgiNearFloat + 4] = g_pgi.flowScale; }   // pgiFlowWindow never reaches the fine cascade
         mp[kPgiNearFloat + 7] = flowOn ? std::round(std::clamp(g_pgiFlowView, 0.0f, 2.0f)) : 0.0f;   // 1 = weight, 2 = the wall map at the lookup
         if (flowOn && g_pgiFlowEsc > 0.5f) { mp[kPgiNearFloat + 7] += (g_pgiFlowEsc > 2.5f) ? 12.0f : (g_pgiFlowEsc > 1.5f) ? 8.0f : 4.0f; }   // + 4 x pgiFlowEsc (skyamb.h.fsl pgiFlowWindow decodes it)
@@ -81285,8 +81481,6 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 9]  = std::max(64.0f, g_pgiNearReach);
         // INTERIORS only (user 2026-10-29: "the exterior balmora spheres were looking pretty good"): outdoors the
         // cubes' far hits are the town around a sphere, and the base under them is the world cube, not the SH.
-                             g_lastGpuPhaseMs[kGpuPhasePgiCap], g_lastGpuPhaseMs[kGpuPhasePgiCapGeo], g_lastGpuPhaseMs[kGpuPhasePgiCapResolve],
-                             g_lastGpuPhaseMs[kGpuPhasePgiCapGather],
         const bool hitFade = !g_dlExterior || g_pgiNearHitExt > 0.5f;
         mp[kPgiNearFloat + 10] = hitFade ? std::max(0.0f, g_pgiNearHitNear) : 0.0f;
         mp[kPgiNearFloat + 11] = hitFade ? std::max(0.0f, g_pgiNearHitFar) : 0.0f;   // 0 = the fade off
