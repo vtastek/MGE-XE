@@ -1638,6 +1638,15 @@ namespace {
     // The g_frame value of a load's first produced build: first sights then load their FULL file, no
     // placeholder (see texBookkeepingRelease's neighbour comment, "FIRST FRAME AFTER A LOAD").
     std::uint32_t                             g_texSyncFrame = 0xFFFFFFFFu;
+    // ...and the WINDOW after it. MW keeps revealing objects for several frames after a load, and a texture
+    // first seen there took a DL placeholder and streamed at g_texStreamBudgetMB per frame: on the session's
+    // first load (nothing resident yet) ~70 textures / ~390 MB, ~25 frames of visibly low-res surfaces (user,
+    // 12-14: "only the very first game load"). Later loads find their textures kept, so their queue is near empty.
+    // Inside the window first sights read the full file; those frames run late instead of blurry.
+    constexpr std::uint32_t                   kTexSyncWindowFrames = 60;
+    inline bool texSyncWindow() {
+        return g_texSyncFrame != 0xFFFFFFFFu && g_frame - g_texSyncFrame < kTexSyncWindowFrames;
+    }
     std::uint64_t                             g_texPlaceholders = 0;  // session totals
     std::uint64_t                             g_texDeferredData = 0;
     std::uint64_t                             g_texStreamed = 0;
@@ -3758,7 +3767,7 @@ namespace {
             std::lock_guard<std::mutex> lk(g_texResidencyMx);
             std::uint32_t known = 0;
             if (lookup(&known)) { return known; }
-            deferAllowed = g_texStreamBudgetMB != 0 && g_frame != g_texSyncFrame;
+            deferAllowed = g_texStreamBudgetMB != 0 && !texSyncWindow();
         }
         FirstSightBytes r;
         if (supplied && supplied->done.load(std::memory_order_acquire) && supplied->deferAllowed == deferAllowed
@@ -4593,7 +4602,7 @@ namespace {
         bool deferAllowed;
         {
             std::lock_guard<std::mutex> lk(g_texResidencyMx);
-            deferAllowed = g_texStreamBudgetMB != 0 && g_frame != g_texSyncFrame;
+            deferAllowed = g_texStreamBudgetMB != 0 && !texSyncWindow();
         }
         if (g_texIo.on()) {
             constexpr std::size_t kPrefetchReadAhead = 16;
@@ -4884,8 +4893,8 @@ namespace {
     // the issues"). First-sight streaming shows a DL placeholder and ships the full file over the next
     // frames — right mid-play, wrong on the first frame of a new place, where it reads as several
     // frames of low-res on arrival. On the load's first produced build, first sights take the full
-    // file at once: that one frame is late (hidden by the load), every later frame is sharp.
-    // (g_texSyncFrame is declared with the streaming globals; set in checkCellEpochAndPurge.)
+    // file at once, and so do the kTexSyncWindowFrames after it (texSyncWindow): those frames run late, every
+    // later frame is sharp. (g_texSyncFrame is declared with the streaming globals; set in checkCellEpochAndPurge.)
 
     void evictStaleTextures() {
         static bool s_envRead = false;
@@ -9065,7 +9074,15 @@ namespace RenderProcess {
         // this function runs only on PRODUCED frames and a load produces none, so reading the flag
         // here would never catch it up. g_sawLoadingBar is sticky — consumed, not sampled — so the
         // purge fires on the first produced frame after the load however long that takes.
-        const bool reloaded = g_sawLoadingBar;
+        //
+        // ONCE PER LOADING-BAR EPISODE. A load normally produces no frames while the bar is up, so the flag meets
+        // one produced frame. But a modal box MW raises INSIDE a load (a missing-texture warning, 12-14) keeps the
+        // bar up while MW renders frames: the flag was set again every frame, every frame purged the scene as a
+        // fresh reload, and the host's GI warm hold restarted on each "new space" and skipped every Present, so the
+        // screen froze and the box never showed. Re-armed only by a produced frame that saw no bar.
+        static bool s_reloadArmed = true;
+        const bool reloaded = g_sawLoadingBar && s_reloadArmed;
+        s_reloadArmed = !g_sawLoadingBar;
         g_sawLoadingBar = false;
         if (interiorCell != s_lastInteriorCell || teleport || reloaded) {
             ++g_cellEpoch;
