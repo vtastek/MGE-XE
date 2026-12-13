@@ -107,6 +107,15 @@ extern "C" void (*gHookResourceBarrierOverride)(Cmd* pCmd, UINT NumBarriers, con
 // descriptor and query heaps, Forge's direct committed upload buffers, the driver) = local - blocks,
 // printed as "outside allocator". Heap-allocated and never freed: releases can run during teardown.
 extern "C" void (*gHookAllocationTrack)(const char* pName, uint64_t bytes, int kind, int sign);
+// STREAMED TEXTURES GET THEIR OWN MEMORY (committed, not placed in a shared D3D12MA block). The
+// 12-14 cell-hop soak (353 hops, 180 cells): pressure eviction dropped live allocations by up to 1.3 GB
+// but local VRAM barely moved — a freed texture's bytes stayed in its block as slack (120-1310 MB)
+// while any neighbour in that block lived, so the host sat at 102-112% of budget and paged. Own memory
+// hands every eviction straight back to the driver. Below 256 KB the 64 KB committed alignment wastes
+// more than block slack costs, so the small ones stay placed.
+static TextureCreationFlags streamedTexFlags(uint64_t ddsBytes) {
+    return ddsBytes >= (256u << 10) ? TEXTURE_CREATION_FLAG_OWN_MEMORY_BIT : TEXTURE_CREATION_FLAG_NONE;
+}
 namespace vramledger {
 struct Entry {
     int64_t bytes = 0, count = 0;
@@ -62371,6 +62380,7 @@ void destroyHostWindow(Renderer* R);
             td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
             td.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
             td.pName = dataTex ? "mwParamTexture" : "mwTexture";
+            td.mFlags = streamedTexFlags(hdr.byteLen);
             TextureLoadDesc tld = {};
             tld.ppTexture = &tex;
             tld.pDesc = &td;
@@ -62598,6 +62608,7 @@ void destroyHostWindow(Renderer* R);
             td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
             td.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
             td.pName = e.dataTex ? "mwParamTexture" : "mwTexture";
+            td.mFlags = streamedTexFlags(e.len);
             TextureLoadDesc tld = {};
             tld.ppTexture = &tex;
             tld.pDesc = &td;

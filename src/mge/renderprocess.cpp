@@ -4662,6 +4662,9 @@ namespace {
     // THIS frame's texture flush, which the host takes after this frame's geometry releases.
     constexpr std::uint32_t kTexEvictPeriodFrames = 30;
     constexpr std::uint32_t kMaxTexEvictPerPass   = 128;
+    // VRAM pressure (evictStaleTextures): age floor 120 frames (~2 s), at most 256 MB of DDS per 30-frame pass.
+    constexpr std::uint32_t kPressureAgeFrames    = 120;
+    constexpr std::uint64_t kPressureBytesPerPass = 256ull << 20;
 
     // A part may still NAME a slot just released, in a SlotInfo whose fast path would hand it back
     // unchecked — and the slot is about to be reused for another texture. Forget the cached value, so
@@ -4965,12 +4968,30 @@ namespace {
                 return;
             }
             const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
+            // UNDER PRESSURE: OLDEST FIRST, ONLY AS MUCH AS NEEDED (12-14 cell-hop soak: hopping every 4 s kept
+            // several cells' textures inside the 600-frame age, 24% of heartbeats over budget). The age floor
+            // drops to kPressureAgeFrames, but candidates go least-recently-drawn first and a pass stops at
+            // kPressureBytesPerPass, so what was drawn 2 s ago (behind the camera: emission is frustum-limited)
+            // goes only when everything older is already gone. vramUseFrac refreshes every 30 host frames, so
+            // the loop corrects itself and pressure exits below 0.85.
+            const std::uint32_t ageFloor = s_pressure ? std::min(g_texEvictAgeFrames, kPressureAgeFrames)
+                                                      : g_texEvictAgeFrames;
+            static std::vector<std::uint32_t> s_cand;
+            s_cand.clear();
             for (std::uint32_t s = 1; s < g_nextTexSlot && s < cap; ++s) {
                 if (g_slotName[s].empty()) { continue; }   // already free
-                if (g_frame - g_slotLastUsed[s] < g_texEvictAgeFrames) { continue; }
+                if (g_frame - g_slotLastUsed[s] < ageFloor) { continue; }
                 if (s_ref[s]) { ++heldStale; continue; }     // a live part still names it
                 if (!s_pressure && g_gridTexPins.count(g_slotName[s])) { ++heldStale; continue; }   // grid prefetch set
-                if (released >= kMaxTexEvictPerPass) { continue; }   // next pass
+                s_cand.push_back(s);
+            }
+            if (s_pressure) {
+                std::sort(s_cand.begin(), s_cand.end(),
+                          [](std::uint32_t a, std::uint32_t b) { return g_slotLastUsed[a] < g_slotLastUsed[b]; });
+            }
+            for (std::uint32_t s : s_cand) {
+                if (released >= kMaxTexEvictPerPass) { break; }   // next pass
+                if (s_pressure && bytes >= kPressureBytesPerPass) { break; }
                 const std::uint32_t cold = coldBit(s);   // before the age resets below
                 g_texSlot.erase(g_slotName[s]);
                 g_slotName[s].clear();
