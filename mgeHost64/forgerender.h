@@ -136,6 +136,8 @@ namespace ForgeRender {
 
     // TEST ONLY: N copies of a 64 MB scratch buffer added to this frame's GPU work (bridge.h devGpuBurn).
     void setDevGpuBurn(unsigned copies);
+    // P3.1: render the next frame into the shared RT (no zero-copy), the UI only on the presented copy.
+    void setKeepFrame(unsigned mode);   // 0 / 1 (no UI in the shared RT) / 2 (with the UI)
 
     // (eyeNow - bakeEye) for this frame: the mode-3 park delta the client pre-cancelled the SKY
     // payload by. Zero on the serial paths. The reflect pass needs it to place its sky mirror plane

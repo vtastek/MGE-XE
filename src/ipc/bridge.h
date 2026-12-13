@@ -766,6 +766,12 @@ namespace IPC {
         // pad (bits 0-15) names one (0 = the whole screen); D3D clips each draw to its viewport, the race menu's head among
         // them. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t uiRectBytes;
+
+        // P3.1: nonzero = render this frame into the shared render target, not the swapchain image (hostZeroCopy). 1 = the
+        // UI drawn only on the presented copy (a clean world for MW's save picture); 2 = the UI in it too (MGE's
+        // screenshot with UI).
+        // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        IN std::uint32_t keepFrame;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

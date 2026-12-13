@@ -65,12 +65,16 @@ namespace IPC {
         // float, not bool — see the layout note above: bool differs in size/padding across the
         // x86/x64 wire, and this struct is shared BY LAYOUT.
         float terrainOwned;
+
+        // 1 = this frame was rendered into the SHARED render target (not the takeover's swapchain image), the UI not in
+        // it; 2 = with the UI in it. The client copies it into MW's back buffer when that is read (save, screenshot).
+        float frameKept;
     };
 
     // 9 GPU + 4 CPU + gpuWait + total + terrainOwned. Update the count when appending a field: the
     // point is that a stray double/pointer (or padding from one) can never slip in unnoticed,
     // because this struct is interpreted by two differently-sized processes.
-    static_assert(sizeof(HostFrameTimings) == 16 * sizeof(float),
+    static_assert(sizeof(HostFrameTimings) == 17 * sizeof(float),
                   "HostFrameTimings must stay tightly packed floats - it crosses the x86/x64 wire");
 
 }

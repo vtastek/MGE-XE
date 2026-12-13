@@ -85,6 +85,7 @@ namespace IPC {
 		FogMapWire m_fogMaps[kFogMapMax] = {};
 		VecId m_uiList = InvalidVector;
 		std::uint32_t m_uiVertBytes = 0, m_uiIdxBytes = 0, m_uiRectBytes = 0;
+		std::uint32_t m_keepFrame = 0;
 		VecId m_pgiEmitList = InvalidVector, m_pgiEmitMMList = InvalidVector;
 		std::uint32_t m_pgiEmitCount = 0, m_pgiEmitBytes = 0, m_pgiEmitMMCount = 0, m_pgiEmitMMBytes = 0;
 		// Tier 1 overlap consent — see setClientSyncsOnFence. 0 = host must keep fence-waiting,
@@ -497,6 +498,7 @@ namespace IPC {
 		// it can never be handed a half-drawn frame.
 		void setClientSyncsOnFence(std::uint32_t mode) { m_clientSyncsOnFence = mode; }
 		void setDevGpuBurn(std::uint32_t copies) { m_devGpuBurn = copies; }
+		void setNextKeepFrame(std::uint32_t mode) { m_keepFrame = mode; }   // P3.1 (bridge.h keepFrame: 0/1/2)
 
 		// Host-drawn UI (tasks/forge-host-ui.md P1): the vec holding this kick's captured UI and its
 		// two byte counts. Stamped into the NEXT render RPC only, then cleared, so a frame that

@@ -2368,6 +2368,12 @@ namespace {
     // (kFrameSlots + image). Frames with a dump near are left on pRT, which the dump reads later.
     bool         g_hostZeroCopy = true;
     bool         g_hostZcFrame = false;      // this frame records into swapchain image g_hostZcIdx
+    // P3.1: the client asked for this frame in the shared RT (a menu is open, a screenshot, every 8th frame), so it can
+    // serve MW's back-buffer reads (save picture, screenshot) with a recent frame. g_frameKept = it went there.
+    uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
+    bool         g_frameKept = false;
+    bool         g_frameKeptUi = false;      // ...with the UI drawn into the shared RT (MGE's screenshot with UI)
+    int32_t      g_lastKeptSlot = -1;        // pRTs[] slot of the newest kept frame: a UI-only frame's background
     uint32_t     g_hostZcIdx = 0;
     bool         g_hostZcSetsReady = false;  // the APL set instances for the swapchain images exist
     uint32_t     g_aplSetIdx = 0;            // the APL instance the dispatch binds this frame
@@ -39310,9 +39316,19 @@ void destroyHostWindow(Renderer* R);
             cb[1].pRenderTarget = g_live.pRT; cb[1].mCurrentState = RESOURCE_STATE_COMMON;  cb[1].mNewState = RESOURCE_STATE_COPY_SOURCE;
             cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
             cmd->mDx.pCmdList->CopyResource(rt->pTexture->mDx.pResource, g_live.pRT->pTexture->mDx.pResource);
-            cb[0].mCurrentState = RESOURCE_STATE_COPY_DEST;   cb[0].mNewState = RESOURCE_STATE_PRESENT;
+            // P3.1: a kept frame's UI goes on this copy only (the shared RT stays the clean world).
+            const bool uiHere = g_frameKept && !g_frameKeptUi;
+            cb[0].mCurrentState = RESOURCE_STATE_COPY_DEST;
+            cb[0].mNewState = uiHere ? RESOURCE_STATE_RENDER_TARGET : RESOURCE_STATE_PRESENT;
             cb[1].mCurrentState = RESOURCE_STATE_COPY_SOURCE; cb[1].mNewState = RESOURCE_STATE_COMMON;
             cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
+            if (uiHere) {
+                drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, false);
+                RenderTargetBarrier pb = {};
+                pb.pRenderTarget = rt;
+                pb.mCurrentState = RESOURCE_STATE_RENDER_TARGET; pb.mNewState = RESOURCE_STATE_PRESENT;
+                cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &pb);
+            }
         } else {
             b.mCurrentState = RESOURCE_STATE_PRESENT;
             b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
@@ -39337,7 +39353,7 @@ void destroyHostWindow(Renderer* R);
         sub.ppCmds = &cmd;
         sub.pSignalFence = fence;
         sub.mSubmitDone = true;
-        queueSubmit(g_live.pQueue, &sub);
+        frameSubmit(&sub);   // P3.1: a kept frame's UI is drawn here, and the UI VB/IB are FrameBufs
         g_hostWndSubmitted[s] = true;
         QueuePresentDesc pres = {};
         pres.pSwapChain = g_pHostSwapChain;
@@ -39380,12 +39396,29 @@ void destroyHostWindow(Renderer* R);
         if (g_hostWndSubmitted[s]) { waitForFences(R, 1, &fence); }
         resetCmdPool(R, pool);
         beginCmd(cmd);
+        // The background: the newest kept world frame (P3.1), as MW leaves its last frame under the saving / loading
+        // bar; black before any (startup). Loading screens and the main menu draw their own full-screen picture over it.
+        RenderTarget* bg = (g_lastKeptSlot >= 0 && g_lastKeptSlot < (int32_t)kFrameSlots) ? g_live.pRTs[g_lastKeptSlot] : nullptr;
+        if (bg && (bg->mWidth != rt->mWidth || bg->mHeight != rt->mHeight || bg->mFormat != rt->mFormat)) { bg = nullptr; }
+        if (bg) {
+            RenderTargetBarrier cb[2] = {};
+            cb[0].pRenderTarget = rt; cb[0].mCurrentState = RESOURCE_STATE_PRESENT; cb[0].mNewState = RESOURCE_STATE_COPY_DEST;
+            cb[1].pRenderTarget = bg; cb[1].mCurrentState = RESOURCE_STATE_COMMON;  cb[1].mNewState = RESOURCE_STATE_COPY_SOURCE;
+            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
+            cmd->mDx.pCmdList->CopyResource(rt->pTexture->mDx.pResource, bg->pTexture->mDx.pResource);
+            cb[0].mCurrentState = RESOURCE_STATE_COPY_DEST;   cb[0].mNewState = RESOURCE_STATE_RENDER_TARGET;
+            cb[1].mCurrentState = RESOURCE_STATE_COPY_SOURCE; cb[1].mNewState = RESOURCE_STATE_COMMON;
+            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
+        } else {
+            RenderTargetBarrier b0 = {};
+            b0.pRenderTarget = rt;
+            b0.mCurrentState = RESOURCE_STATE_PRESENT;
+            b0.mNewState     = RESOURCE_STATE_RENDER_TARGET;
+            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b0);
+        }
         RenderTargetBarrier b = {};
         b.pRenderTarget = rt;
-        b.mCurrentState = RESOURCE_STATE_PRESENT;
-        b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
-        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, true);
+        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, bg == nullptr);
         b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
         b.mNewState     = RESOURCE_STATE_PRESENT;
         cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
@@ -39713,6 +39746,7 @@ void destroyHostWindow(Renderer* R);
     static uint32_t        g_devGpuBurn = 0;
     static ID3D12Resource* g_burnBuf[2] = {};
     void setDevGpuBurn(unsigned copies) { g_devGpuBurn = copies > 400u ? 400u : copies; }
+    void setKeepFrame(unsigned mode) { g_keepFrameReq = mode > 2u ? 2u : mode; }
 
     void setClientSyncsOnFence(unsigned mode) {
         // AND with our own half: no shared fence here means no value for the client to wait on, no
@@ -43287,6 +43321,9 @@ void destroyHostWindow(Renderer* R);
             || (g_dumpAtFrame > 0.0f && (float)g_renderFrame + 4.0f >= g_dumpAtFrame)) {
             return;   // the dump reads pRT after the frame retires; a swapchain image is reused by then
         }
+        if (g_keepFrameReq) {
+            return;   // P3.1: the client wants this frame in the shared RT (MW may read its back buffer)
+        }
         uint32_t idx = UINT32_MAX;
         acquireNextImage(g_live.pRenderer, g_pHostSwapChain, nullptr, nullptr, &idx);
         if (idx >= g_pHostSwapChain->mImageCount || idx >= kHostWndRing) { return; }
@@ -43326,6 +43363,9 @@ void destroyHostWindow(Renderer* R);
         g_live.hFrameEvent = g_live.hFrameEvents[s];
         g_aplSetIdx        = s;
         hostZeroCopyAcquire();
+        g_frameKept = g_hostPresent && !g_hostZcFrame;   // in the shared RT, the UI drawn only on the presented copy
+        g_frameKeptUi = g_frameKept && g_keepFrameReq == 2u;
+        if (g_frameKept) { g_lastKeptSlot = (int32_t)g_live.recSlot; }
     }
 
     // Every frame retired and drained, oldest first. For the between-frames paths that use the
@@ -59100,7 +59140,9 @@ void destroyHostWindow(Renderer* R);
                 cmdBindRenderTargets(g_live.pCmd, nullptr);
             }
 
-            drawHostUi();
+            // P3.1: a kept frame (in the shared RT under the host present) gets its UI on the PRESENTED copy instead
+            // (presentHostWindow), so the shared RT is the clean world MW's save picture wants.
+            if (!(g_frameKept && g_hostWindowReady) || g_frameKeptUi) { drawHostUi(); }
             drawDevUI();
         };
 
@@ -61253,6 +61295,7 @@ void destroyHostWindow(Renderer* R);
         // the land here" — both are slotAt() < 0 — so the tripwire stays a diagnostic and keeps its
         // hands off ownership. See the note on g_terrainEyeCellMissing for the guard that can work.
         out.terrainOwned   = (g_terrainReady && g_drawTerrain) ? 1.0f : 0.0f;
+        out.frameKept      = g_frameKept ? (g_frameKeptUi ? 2.0f : 1.0f) : 0.0f;
     }
 
     unsigned lastDrawn() { return g_lastDrawn; }

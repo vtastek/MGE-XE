@@ -1632,6 +1632,41 @@ HRESULT _stdcall MGEProxyDevice::SetTexture(DWORD a, IDirect3DBaseTexture8* b) {
     return ProxyDevice::SetTexture(a, b);
 }
 
+// P3.1: a copy OUT of the back buffer is MW reading the picture (the save game's picture, its screenshot). Under the
+// takeover nothing draws there, so the host's newest kept frame is put there first.
+HRESULT _stdcall MGEProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, UINT c, IDirect3DSurface8* d, const POINT* e) {
+    if (a && RenderProcess::forgeOwnsFrame() && (RenderProcess::seamProbe() & 4u)) {
+        IDirect3DSurface9* back = nullptr;
+        if (SUCCEEDED(realDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && back) {
+            IDirect3DSurface9* srcReal = static_cast<ProxySurface*>(a)->realSurface;
+            const bool fromBack = srcReal == back;
+            if (fromBack) { RenderProcess::fillBackBufferFromHost(realDevice); }
+            else {
+                // MW's SAVE PICTURE: it renders the world into its own 128x128 X8R8G8B8 target and copies that out (the
+                // save file's screenshot record). Under the takeover that render is MW's own; the host's frame replaces it.
+                D3DSURFACE_DESC sd = {};
+                if (SUCCEEDED(srcReal->GetDesc(&sd)) && sd.Width == 128 && sd.Height == 128 && sd.Format == D3DFMT_X8R8G8B8
+                    && (sd.Usage & D3DUSAGE_RENDERTARGET)) {
+                    RenderProcess::fillSurfaceFromHost(realDevice, srcReal, false, true);
+                }
+            }
+            back->Release();
+            // [readback] which surfaces MW copies out of (the save picture is not the back buffer: find its target).
+            static unsigned s_n = 0;
+            if (s_n++ < 48) {
+                D3DSURFACE_DESC sd = {}, dd = {};
+                static_cast<ProxySurface*>(a)->realSurface->GetDesc(&sd);
+                if (d) { static_cast<ProxySurface*>(d)->realSurface->GetDesc(&dd); }
+                LOG::logline(">> [readback] CopyRects %s %ux%u fmt=%u usage=0x%X pool=%u -> %ux%u fmt=%u usage=0x%X pool=%u rects=%u%s",
+                             fromBack ? "BACKBUFFER" : "surface", sd.Width, sd.Height, (unsigned)sd.Format, (unsigned)sd.Usage,
+                             (unsigned)sd.Pool, dd.Width, dd.Height, (unsigned)dd.Format, (unsigned)dd.Usage, (unsigned)dd.Pool, c,
+                             rendertargetNormal ? "" : " (offscreen RT bound)");
+            }
+        }
+    }
+    return ProxyDevice::CopyRects(a, b, c, d, e);
+}
+
 // The viewport, for the host-drawn UI (P3.5): MW draws the race menu's 3D head into a small viewport on the back buffer.
 HRESULT _stdcall MGEProxyDevice::SetViewport(const D3DVIEWPORT8* a) {
     if (a) { RenderProcess::noteUiViewport(a->X, a->Y, a->Width, a->Height, a->MinZ, a->MaxZ); }

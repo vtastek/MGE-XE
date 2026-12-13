@@ -1215,6 +1215,15 @@ namespace {
             g_client->setNextUiList(g_uiVec->id(), vb, ib, rb);
         }
     }
+    // P3.1 MW'S BACK-BUFFER READS (save picture, screenshot) UNDER THE TAKEOVER. The back buffer is never drawn there, so
+    // a read returned black. The host keeps some frames in the shared RT (keepFrame: a menu is open, every 8th frame),
+    // without the UI; the newest one is copied into MW's back buffer right before MW (or MGE) reads it.
+    std::atomic<bool> g_keepFrameWant{ false };
+    struct KeptFrame { bool valid = false; std::uint64_t fence = 0; std::uint32_t rtSlot = 0; std::uint32_t frame = 0; };
+    KeptFrame g_lastKept;     // no UI: MW's save picture
+    KeptFrame g_lastKeptUi;   // with the UI: MGE's screenshot with UI (requested, keepFrame 2)
+    bool g_keepUiWant = false;
+    std::uint32_t g_keepUiReqFrame = 0;
     // A world kick since MW's last Present (P3.5): a Present without one is a frame with no world behind it.
     std::atomic<bool> g_worldKickSincePresent{ false };
     // At the kick: the UI MW drew last frame goes out with this frame's world.
@@ -8268,6 +8277,10 @@ namespace RenderProcess {
             markMainPhase(MP_FINISH_COPY);   // main is now blocked on the host IPC finish
             r.ok = g_client->renderSceneFinish(&r.hostMs, &hostT, &frameFence, &rtSlot);
         }
+        if (r.ok && hostT.frameKept > 0.5f) {
+            KeptFrame& k = hostT.frameKept > 1.5f ? g_lastKeptUi : g_lastKept;
+            k.valid = true; k.fence = frameFence; k.rtSlot = rtSlot; k.frame = g_frame;
+        }
         if (r.ok) {
             g_lastFinishedFence.store(frameFence);   // F-1 for the next kickoff's slot guard
         }
@@ -10480,6 +10493,8 @@ namespace RenderProcess {
             g_client->setWeather(ww);
         }
         g_client->setDevGpuBurn(::g_testHostBurn);   // TEST ONLY: MGE_STALL_TEST's host GPU burn; 0 outside it
+        g_client->setNextKeepFrame(!(g_seamProbe & 4u) ? 0u
+                                   : g_keepUiWant ? 2u : g_keepFrameWant.load(std::memory_order_relaxed) ? 1u : 0u);   // P3.1
 
         // Statics near/far handover (snapNearCells): the park's BUILD-time snapshot when this is a
         // parked fire, otherwise a fresh one — built and fired in the same frame, the two agree.
@@ -12032,6 +12047,12 @@ namespace RenderProcess {
         // the main menu before a game. MW's own Present is skipped in takeover mode, so without this the screen held
         // the last world frame until the game loaded. Ship this frame's UI now and have the host present it over
         // black. Blocking, on main, after settling every in-flight world RPC (a load is not a hot path).
+        {
+            static std::uint32_t s_keepTick = 0;
+            auto* mwb = MWBridge::get();
+            const bool menu = mwb && mwb->IsLoaded() && mwb->IsMenu();
+            g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
+        }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
         if (kicked || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
         collectDeferredFinish(nullptr);
@@ -12047,6 +12068,65 @@ namespace RenderProcess {
 
 
     unsigned seamProbe() { return g_seamProbe; }
+
+    bool keptUiReady() {
+        if (!forgeOwnsFrame() || !(g_seamProbe & 4u)) { return true; }   // not the takeover: the back buffer has it
+        if (!g_keepUiWant) { g_keepUiWant = true; g_keepUiReqFrame = g_frame; return false; }
+        if (g_lastKeptUi.valid && g_lastKeptUi.frame > g_keepUiReqFrame + 1u) { return true; }
+        if (g_frame - g_keepUiReqFrame > 30u) {   // never came (host not presenting?): take what there is
+            LOG::logline("!! [readback] no frame with UI came back in 30 frames: the screenshot uses the newest kept frame");
+            return true;
+        }
+        return false;
+    }
+
+    bool fillBackBufferFromHost(IDirect3DDevice9* dev, bool withUi) {
+        return fillSurfaceFromHost(dev, nullptr, withUi, false);
+    }
+
+    bool fillSurfaceFromHost(IDirect3DDevice9* dev, IDirect3DSurface9* target, bool withUi, bool squareCrop) {
+        if (!dev || !forgeOwnsFrame() || !(g_seamProbe & 4u)) { return false; }
+        collectDeferredFinish(nullptr);   // every in-flight world RPC settled; the kept frame's fence is reachable
+        const KeptFrame kf = (withUi && g_lastKeptUi.valid) ? g_lastKeptUi : g_lastKept;
+        if (withUi) { g_keepUiWant = false; }
+        if (!kf.valid) {
+            LOG::logline("!! [readback] MW read its back buffer but the host has kept no frame yet: black");
+            return false;
+        }
+        // The copy path the composite used (probe bit 0 skips it in takeover mode): host slot -> g_dstTex.
+        const unsigned probe = g_seamProbe;
+        const bool noWait = g_menuCopyNoWait;
+        const unsigned skip = g_unpinSkipLeft;
+        g_seamProbe &= ~1u; g_menuCopyNoWait = false; g_unpinSkipLeft = 0;
+        const bool copied = copyHostRtToDst(kf.fence, kf.rtSlot);
+        g_seamProbe = probe; g_menuCopyNoWait = noWait; g_unpinSkipLeft = skip;
+        IDirect3DTexture9* src = copied ? compositeSource() : nullptr;
+        IDirect3DSurface9* s0 = nullptr;
+        IDirect3DSurface9* bb = nullptr;
+        bool ok = false;
+        if (target) { bb = target; bb->AddRef(); }
+        if (src && SUCCEEDED(src->GetSurfaceLevel(0, &s0)) && (bb || SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)))) {
+            RECT crop = {};
+            const RECT* srcRect = nullptr;
+            D3DSURFACE_DESC sd = {};
+            if (squareCrop && SUCCEEDED(s0->GetDesc(&sd)) && sd.Width > sd.Height) {
+                // The save picture is square: the centre square of the frame, not the whole view squashed.
+                crop.left = (LONG)((sd.Width - sd.Height) / 2); crop.right = crop.left + (LONG)sd.Height;
+                crop.top = 0; crop.bottom = (LONG)sd.Height;
+                srcRect = &crop;
+            }
+            ok = SUCCEEDED(dev->StretchRect(s0, srcRect, bb, nullptr, D3DTEXF_LINEAR));
+        }
+        if (s0) { s0->Release(); }
+        if (bb) { bb->Release(); }
+        static std::uint32_t s_n = 0;
+        if (s_n++ < 32) {
+            LOG::logline(">> [readback] %s read served from the host frame kept %u frames ago (slot %u, %s): %s",
+                         target ? "save-picture" : "back-buffer", g_frame - kf.frame, kf.rtSlot,
+                         (withUi && g_lastKeptUi.valid) ? "with UI" : "no UI", ok ? "filled" : "FAILED");
+        }
+        return ok;
+    }
 
     bool compositedThisFrame() { return g_compositedThisFrame; }
     void clearCompositedThisFrame() { g_compositedThisFrame = false; }

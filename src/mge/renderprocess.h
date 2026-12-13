@@ -202,6 +202,14 @@ namespace RenderProcess {
     // D3DTSS_ADDRESSU/V as MW set them on stages 0-1 (FragmentState does not carry them): the map's tiles
     // CLAMP, and a wrapped tile bleeds its opposite edge into a line along the tile border.
     void noteUiTexAddress(unsigned stage, bool v, unsigned mode);
+    // P3.1: under the takeover MW's back buffer is never drawn. Fill it with the host's newest kept frame (the world,
+    // no UI) right before something reads it: MW's save picture / screenshot (CopyRects), MGE's screenshot.
+    bool fillBackBufferFromHost(IDirect3DDevice9* dev, bool withUi = false);
+    // The same into any render-target surface: MW's save picture (its own 128x128 target), centre-cropped to a square.
+    bool fillSurfaceFromHost(IDirect3DDevice9* dev, IDirect3DSurface9* target, bool withUi, bool squareCrop);
+    // MGE's screenshot WITH UI under the takeover: asks the host for a frame with its UI in the shared RT (keepFrame 2)
+    // and says when one has come back. True at once outside the takeover.
+    bool keptUiReady();
     // D3DTS_TEXTURE0/1 as MW set them: applied to a UI draw's UVs when that stage's D3DTSS_TEXTURETRANSFORMFLAGS is on.
     void noteUiTexMatrix(unsigned stage, const D3DMATRIX* m);
     // D3D viewport as MW set it: a UI-stage 3D draw into a sub-rectangle (the race menu's head) is remapped from that

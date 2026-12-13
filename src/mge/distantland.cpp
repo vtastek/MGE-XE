@@ -1564,6 +1564,8 @@ void DistantLand::requestCapture(std::function<void(IDirect3DSurface9*)> handler
 
 void DistantLand::checkCaptureScreenshot(bool isUIDrawn) {
     if (bool(captureScreenHandler) && captureScreenWithUI == isUIDrawn) {
+        // Takeover (P3.1): a screenshot WITH UI waits for a host frame that has the UI in it (a frame or two).
+        if (captureScreenWithUI && !RenderProcess::keptUiReady()) { return; }
         IDirect3DSurface9* surface = captureScreenshot();
         captureScreenHandler(surface);
         if (surface) {
@@ -1577,6 +1579,9 @@ void DistantLand::checkCaptureScreenshot(bool isUIDrawn) {
 IDirect3DSurface9* DistantLand::captureScreenshot() {
     IDirect3DTexture9* t;
     IDirect3DSurface9* s;
+
+    // Takeover (P3.1): the back buffer is never drawn; put the host's newest kept frame there first.
+    RenderProcess::fillBackBufferFromHost(device, captureScreenWithUI);
 
     // Resolve multisampled back buffer
     t = PostShaders::borrowBuffer(0);

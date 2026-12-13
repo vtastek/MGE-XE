@@ -27,6 +27,7 @@ public:
     HRESULT _stdcall DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, const void* e, D3DFORMAT f, const void* g, UINT h);
     HRESULT _stdcall SetVertexShader(DWORD a);
     HRESULT _stdcall SetViewport(const D3DVIEWPORT8* a);
+    HRESULT _stdcall CopyRects(IDirect3DSurface8* a, const RECT* b, UINT c, IDirect3DSurface8* d, const POINT* e);
     HRESULT _stdcall SetStreamSource(UINT a, IDirect3DVertexBuffer8* b, UINT c);
     HRESULT _stdcall SetIndices(IDirect3DIndexBuffer8* a, UINT b);
 };

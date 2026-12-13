@@ -774,6 +774,7 @@ namespace IPC {
 		params.clientSyncsOnFence = m_clientSyncsOnFence;
 		params.devGpuBurn = m_devGpuBurn;
 		params.uiOnly = 0;   // shared memory persists: a UI-only frame's flag must not ride a world kick
+		params.keepFrame = m_keepFrame;
 		// Mode-3 park: the delta the sky payload was pre-cancelled by, for the reflect mirror plane.
 		std::memcpy(params.skyParkEyeDelta, m_skyParkEyeDelta, sizeof(params.skyParkEyeDelta));
 		// G7: the player's grass-crush disc. Needed because the player has NO skinned draws in first
