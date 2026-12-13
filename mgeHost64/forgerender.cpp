@@ -52667,7 +52667,12 @@ void destroyHostWindow(Renderer* R);
             //              one frame late re-opening.
             const bool dryTerrain = waterParams
                                  && !reflWaterVisible(&fcbvR[56], waterLevelAbs, underwater);
-            const bool dryScreen  = !underwater && g_aplSplitRan
+            // ⚠ EXTERIOR ONLY, like the terrain arm's keep("interior"). Indoors the lattice counted 0 water samples
+            // with the water filling the screen (out of bounds in a shack, 2026-12-14), so the gate stayed shut the
+            // whole visit and the mirror never re-rendered: it kept the EXTERIOR it last drew (sky + distant land on
+            // interior water after a door) or nothing (black, after a direct load). An interior mirror is the near
+            // scene only, so keeping it open there costs little.
+            const bool dryScreen  = !underwater && g_dlExterior && g_aplSplitRan
                                  && g_reflDryFrames >= (uint32_t)std::max(1.0f, g_reflWaterGateHold);
             // The probe oracle re-aims the mirror away from the water entirely, so its frames need the
             // pass whether or not any water is on screen.
