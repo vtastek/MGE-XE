@@ -80,12 +80,17 @@ namespace IPC {
         // This renderScene from entry to submit, MINUS its settle wait for a free frame slot: how long the host needs between
         // a fire and the GPU having that frame queued.
         float hostLeadMs;
+
+        // VRAM PRESSURE (tasks/forge-host-ui.md "OBS"): local-segment CurrentUsage / Budget from DXGI, refreshed every
+        // 30 host frames (1.0 = at budget; the driver pages above it). < 0 = no reading. The client evicts named-but-unused
+        // textures while this is high.
+        float vramUseFrac;
     };
 
-    // 9 GPU + 4 CPU + gpuWait + total + terrainOwned + frameKept + 3 pacing. Update the count when appending a field: the
+    // 9 GPU + 4 CPU + gpuWait + total + terrainOwned + frameKept + 3 pacing + vramUseFrac. Update the count when appending a field: the
     // point is that a stray double/pointer (or padding from one) can never slip in unnoticed,
     // because this struct is interpreted by two differently-sized processes.
-    static_assert(sizeof(HostFrameTimings) == 20 * sizeof(float),
+    static_assert(sizeof(HostFrameTimings) == 21 * sizeof(float),
                   "HostFrameTimings must stay tightly packed floats - it crosses the x86/x64 wire");
 
 }

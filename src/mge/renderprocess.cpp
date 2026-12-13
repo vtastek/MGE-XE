@@ -754,6 +754,10 @@ namespace {
         // part pin its textures only while that cell is in Morrowind's ACTIVE grid.
         std::int32_t  cellX = 0, cellY = 0;
         bool          cellKnown = false;
+        // Its shadow caster SAMPLES the base texture: alpha-tested (cutout), or emissive (shadowcaster.frag's per-texel
+        // carve of fixture glass). The host's persistent caster record reads the slot (lastTexAlpha) without the client
+        // re-stamping it, so VRAM-pressure eviction never lifts this part's pin.
+        bool          casterSamples = false;
     };
     std::unordered_map<std::uint32_t, SlotInfo> g_keySlot;
     std::uint32_t g_texEpoch = 0;            // bumped on bindless-slot LRU recycle
@@ -4906,6 +4910,25 @@ namespace {
         }
         s_lastPass = g_frame;
 
+        // VRAM PRESSURE (host-reported usage / DXGI budget; tasks/forge-host-ui.md "OBS"). Over budget the driver pages and
+        // cheap passes collapse 20-50x (OBS recording took ~0.5 GB of the budget: 106-111%, linearize 0.16 -> 3.4 ms). While
+        // pressed, a live part no longer pins a texture nothing has drawn for g_texEvictAgeFrames: it re-resolves by name
+        // when it draws again (low-mip placeholder, then the full file streams in). Parts whose shadow caster samples the texture (alpha
+        // test, emissive carve) keep their pin, and the age rule still decides what is unused. Hysteresis
+        // 0.92 on / 0.85 off.
+        static bool s_pressure = false;
+        {
+            const float f = g_lastHostTimings.vramUseFrac;
+            const bool was = s_pressure;
+            if (!s_pressure && f >= 0.92f) { s_pressure = true; }
+            else if (s_pressure && f < 0.85f) { s_pressure = false; }
+            if (s_pressure != was) {
+                LOG::logline("%s [tex-evict] VRAM pressure %s (use %.0f%% of budget): live parts %s unused textures",
+                             s_pressure ? "!!" : ">>", s_pressure ? "ON" : "off", f * 100.0f,
+                             s_pressure ? "no longer pin" : "pin again");
+            }
+        }
+
         // WHO PINS A TEXTURE: a live part inside Morrowind's ACTIVE grid (the 3x3 around the central
         // cell). The geometry cache keeps a 5x5 (cellGridGone, radius 2) as hysteresis for its own
         // meshes; letting that outer ring pin textures held 50-66 high-res resident against 5-22
@@ -4921,8 +4944,9 @@ namespace {
         s_ref.assign(IPC::kMaxTextures, 0u);
         for (const auto& kv : g_keySlot) {
             const SlotInfo& si = kv.second;
-            const bool pins = interior || !si.cellKnown
-                || (std::abs(si.cellX - gx) <= kActiveGridRadius && std::abs(si.cellY - gy) <= kActiveGridRadius);
+            const bool pins = (interior || !si.cellKnown
+                || (std::abs(si.cellX - gx) <= kActiveGridRadius && std::abs(si.cellY - gy) <= kActiveGridRadius))
+                && (!s_pressure || si.casterSamples);
             if (!pins) { continue; }
             // Flip slots are >= 0x8000 and never evicted, so the bound drops them too.
             const std::uint32_t held[3] = { si.baseSlot, si.ovSlot, si.paramSlot };
@@ -4945,7 +4969,7 @@ namespace {
                 if (g_slotName[s].empty()) { continue; }   // already free
                 if (g_frame - g_slotLastUsed[s] < g_texEvictAgeFrames) { continue; }
                 if (s_ref[s]) { ++heldStale; continue; }     // a live part still names it
-                if (g_gridTexPins.count(g_slotName[s])) { ++heldStale; continue; }   // grid prefetch set
+                if (!s_pressure && g_gridTexPins.count(g_slotName[s])) { ++heldStale; continue; }   // grid prefetch set
                 if (released >= kMaxTexEvictPerPass) { continue; }   // next pass
                 const std::uint32_t cold = coldBit(s);   // before the age resets below
                 g_texSlot.erase(g_slotName[s]);
@@ -4965,7 +4989,8 @@ namespace {
         if (released) { forgetReleasedSlots(s_gone); }
         if (released) {
             LOG::logline("-- [tex-evict] released %u slots (%.1f MB of DDS); %u stale slots held by"
-                         " live parts", released, (double)bytes / (1024.0 * 1024.0), heldStale);
+                         " live parts%s", released, (double)bytes / (1024.0 * 1024.0), heldStale,
+                         s_pressure ? " [VRAM pressure]" : "");
         }
     }
 
@@ -5174,6 +5199,8 @@ namespace {
         si.cellX = (std::int32_t)std::floor(e.worldTransformD3D[12] / 8192.0f);
         si.cellY = (std::int32_t)std::floor(e.worldTransformD3D[13] / 8192.0f);
         si.cellKnown = true;
+        si.casterSamples = e.alphaTest
+            || std::max(e.matEmissive[0], std::max(e.matEmissive[1], e.matEmissive[2])) > 0.01f;
     }
 
     std::uint32_t resolveCachedSlot(const char* name, const char*& namePtr,

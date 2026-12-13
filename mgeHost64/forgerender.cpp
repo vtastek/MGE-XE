@@ -298,6 +298,16 @@ static uint64_t vramNow(Renderer* R)
     return info.CurrentUsage;
 }
 
+// Local-segment usage / budget (1.0 = at the DXGI budget; the driver pages above it). < 0 = no reading.
+static float vramUseFrac(Renderer* R)
+{
+    IDXGIAdapter3* ad = forgeVramAdapter(R);
+    if (!ad) { return -1.0f; }
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (FAILED(ad->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) || info.Budget == 0) { return -1.0f; }
+    return (float)((double)info.CurrentUsage / (double)info.Budget);
+}
+
 // Signed, because an upload batch that retires more than it creates is real and must not clamp.
 std::int64_t g_vramTexBytes = 0;   // summed across uploadTextures calls
 std::int64_t g_vramGeoBytes = 0;   // summed across uploadGeometry calls
@@ -61511,6 +61521,11 @@ void destroyHostWindow(Renderer* R);
         out.gpuIdleQpcMod  = (g_paceIdleQpc > 0.0 && g_paceGpuEmaMs > 0.0) ? (float)std::fmod(g_paceIdleQpc, 65536.0) : -1.0f;
         out.gpuFrameEmaMs  = (float)g_paceGpuEmaMs;
         out.hostLeadMs     = (float)g_paceHostLeadMs;
+        // The client's texture-pressure eviction reads this; a DXGI query is cheap but not free, so every 30th frame.
+        static float s_vramFrac = -1.0f;
+        static unsigned s_vramN = 0;
+        if (s_vramN++ % 30u == 0u) { s_vramFrac = vramUseFrac(g_live.pRenderer); }
+        out.vramUseFrac    = s_vramFrac;
     }
 
     unsigned lastDrawn() { return g_lastDrawn; }
