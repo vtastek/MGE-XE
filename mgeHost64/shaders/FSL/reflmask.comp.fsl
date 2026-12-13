@@ -1,0 +1,62 @@
+// REFLECTION WATER MASK, step 1 of 3: which view azimuths hold water this frame (reflmask.srt.h).
+//
+// A pixel can show the water surface when the opaque scene behind it lies BELOW the water plane, plus a
+// margin for the swell and the local sim, which lift the mesh — near the eye only (liftParams). Nothing drawn (far depth) and pointing
+// down is the sea at the horizon, which the water mesh draws to. Conservative by construction:
+// anything opaque the prepass missed reads as far depth.
+//
+// No clear: a bin is "water" when it holds THIS frame's stamp, so every writer stores the same
+// value and the race is benign.
+#include "reflmask.srt.h"
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint2 p = DispatchThreadID.xy;
+    if (p.x >= (uint)gRmParams.screenParams.x || p.y >= (uint)gRmParams.screenParams.y) { return; }
+
+    const float  d   = LoadTex2D(gRmDepth, NO_SAMPLER, int2(p), 0).r;
+    const float2 uv  = (float2(p) + 0.5f) * gRmParams.screenParams.zw;
+    const float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
+
+    float3 dir;
+    bool   water;
+    if (d > 0.0f) {
+        const float4 hp = mul(gRmParams.invViewProj, float4(ndc, d, 1.0f));
+        dir   = hp.xyz / hp.w - gRmParams.eyeWater.xyz;
+        // The mesh only rises off the level where it is displaced (the swell rings and the sim window, near
+        // the eye); beyond that it is the flat snapped plane, and low ground above it is dry.
+        const float cheb = max(abs(dir.x), abs(dir.y));
+        const float lift = (cheb <= gRmParams.liftParams.x) ? gRmParams.maskParams.x : gRmParams.liftParams.y;
+        water = (dir.z + gRmParams.eyeWater.z) < (gRmParams.eyeWater.w + lift);
+    } else {
+        const float4 hpA = mul(gRmParams.invViewProj, float4(ndc, 0.25f, 1.0f));
+        const float4 hpB = mul(gRmParams.invViewProj, float4(ndc, 0.75f, 1.0f));
+        dir   = hpA.xyz / hpA.w - hpB.xyz / hpB.w;
+        water = dir.z < 0.0f;
+    }
+    // Past the sea dome's radius water.frag melts its whole reflection away (wSea = 1 exactly), so that
+    // water is no reader. Measured on the plane RAISED by the margin, whose hit is never farther than the
+    // displaced mesh's, and against R plus the fade's own origin offset.
+    if (water && gRmParams.seaParams.x > 0.0f && dir.z < 0.0f) {
+        const float rise = gRmParams.eyeWater.z - (gRmParams.eyeWater.w + gRmParams.maskParams.x);
+        if (rise > 0.0f) {
+            const float hit = rise * length(dir) / (-dir.z);
+            if (hit >= gRmParams.seaParams.x + gRmParams.seaParams.y) { water = false; }
+        }
+    }
+    if (!water) { return; }
+
+    const uint  stamp = asuint(gRmParams.maskParams.w);
+    const float phi   = atan2(dir.y, dir.x);                               // [-pi, pi]
+    const uint  b     = min((uint)((phi + 3.14159265f) * ((float)REFLMASK_BINS / 6.28318531f)),
+                            REFLMASK_BINS - 1u);
+    gRmBins[b] = stamp;
+    // Looking steeply down, a facet tap can tilt PAST the nadir and land on the opposite azimuth.
+    if (dir.z < -gRmParams.maskParams.y * length(dir)) {
+        gRmBins[(b + REFLMASK_BINS / 2u) % REFLMASK_BINS] = stamp;
+    }
+    RETURN();
+}

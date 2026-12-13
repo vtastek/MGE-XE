@@ -1,0 +1,45 @@
+// mgeHost64 — THE SEA'S SKY TABLE (skydome.h.fsl "THE SEA'S SKY, COOKED ONCE PER FRAME").
+//
+// Fullscreen over the kSeaTabN^2 table pair, paired with shadowatlasview.vert, drawn once per frame with
+// the MAIN view's PerFrame set just before the water surface:
+//   SV_Target0 = seaFacetReflect(dir): rgb = the facet-averaged reflected sky (Fresnel divided out),
+//                a = its effective Fresnel. a > 0 for every real entry, so water.frag reads a = 0 (an
+//                unbound slot) as "no table" and keeps the analytic path.
+//   SV_Target1 = seaDeepColumn(dir): rgb = the open column's in-scatter.
+//   SV_Target2 = apSkyMatchSky(dir): rgb = the hazed sky the air fog melts the sea into (apSkyMatch's Lsky).
+// Same includes as water.frag up to skydome.h.fsl, so both evaluate one definition.
+
+#include "opaque.srt.h"
+#include "tonemap.h.fsl"
+#include "linearize.h.fsl"
+#include "scenecolor.h.fsl"
+#include "fog.h.fsl"
+#include "skydome.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Uv,       TEXCOORD0);
+};
+
+STRUCT(PSOut)
+{
+    DATA(float4, Reflect, SV_Target0);
+    DATA(float4, Column,  SV_Target1);
+    DATA(float4, AirSky,  SV_Target2);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+PSOut PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    PSOut Out;
+    const float2 c   = (In.Position.xy - 0.5f) / (kSeaTabN - 1.0f);   // texel i -> grid point i / (N - 1)
+    const float3 dir = seaTabDir(saturate(c));
+    float Feff = 0.0f;
+    const float3 refl = seaFacetReflect(dir, Feff);
+    Out.Reflect = float4(refl, max(Feff, 1.0e-6f));
+    Out.Column  = float4(seaDeepColumn(dir), 1.0f);
+    Out.AirSky  = float4(apSkyMatchSky(dir), 1.0f);   // apSkyMatch's Lsky (main view: no eye offset)
+    RETURN(Out);
+}

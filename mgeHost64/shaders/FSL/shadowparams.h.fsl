@@ -1189,11 +1189,17 @@ STRUCT(ShadowMaskParams)
     // melting into the far-sea colour, as a fraction of the dome radius (apFog0.w); it ends AT the radius, where
     // the land's fade ends too, so land and sea are one colour exactly where an outline could form.
     // y = the open sea's far-field slope alpha (host seaFarAlpha: Cox-Munk for MW's wind + the normal map's
-    // resolved variance), what the far-sea target reflects with. zw reserved.
+    // resolved variance), what the far-sea target reflects with. z = knob seaMeltSky, the scale on the slope the
+    // far-sea target reflects the mirror's sky with (0 = the clear-sky facet model); w = that sky's weight, faded
+    // by the host while the mirror pass runs / is skipped (skydome.h.fsl seaSkyMeltReflect).
     // Appended last.
     DATA(float4,   apFog2,           None);
     // NIF FOG_MAP texture effects (ipc/fogmapwire.h; alpha.frag's fog-map branch): per effect i, rows 2i (u) and
     // 2i+1 (v) of its world projection, uv = dot(row.xyz, WorldPos) + row.w on the CAMERA-RELATIVE WorldPos (the
     // client folds the build eye into .w). Rewritten every frame; unused rows are 0. Appended last.
     DATA(float4,   fogMapRow[8],     None);
+    // THE SEABED MELTS ITSELF (skydome.h.fsl apSeabedMelts, knob seabedSeaMelt): x = 1: a fragment seen through water melts
+    // toward apDomeTarget on the sea's schedule (apSeaDomeFade) and water.frag stops fading it through kDst; 0 = off. yzw reserved.
+    // Appended last.
+    DATA(float4,   apFog3,           None);
 };

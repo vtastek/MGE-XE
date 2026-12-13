@@ -831,6 +831,29 @@ BEGIN_SRT_NO_AB(SrtData)
 #else
         DECL_TEXTURE(PerFrame, Tex2D(float4), gAddGroup)
 #endif
+        // THE SEA'S SKY TABLE (seaskytab.frag; skydome.h.fsl "COOKED ONCE PER FRAME"): seaFacetReflect (rgb +
+        // Feff in a) and seaDeepColumn over the lower hemisphere, for the MAIN view. Bound ONLY into the main
+        // pPerFrameSet; unbound reads a = 0 -> water.frag keeps the analytic path. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSeaSkyRefl)
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSeaSkyCol)
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSeaSkyAir)
+        // TERRAIN MATERIAL CACHE (tasks/forge-terrain.md T6). The view-independent half of terrain.frag
+        // (blended albedo x VCLR x macro + height AO, the height gradient, the blended _paramh material
+        // + PBR coverage), rendered ONCE per cell into a tier layer and read by far terrain instead of
+        // the blend. Three tiers by distance (0: 256^2, 1: 128^2, 2: 64^2 per cell), full mips.
+        //   A RGBA8_SRGB  rgb = albedo (physAlbedo x VCLR x macro), a = height-AO visibility
+        //   B RG16F       xy  = dH/duv (the cdblur gradient, blended)
+        //   C RGBA8       rgb = _paramh material (metal, rough, spec), a = PBR coverage
+        // gTCacheGrid: world grid (ly*spanX+lx) -> ((tier+1) << 24) | layer, 0 = not cached.
+        DECL_ARRAY_TEXTURES(PerFrame, Tex2DArray(float4), gTCacheA, 3)
+        DECL_ARRAY_TEXTURES(PerFrame, Tex2DArray(float4), gTCacheB, 3)
+        DECL_ARRAY_TEXTURES(PerFrame, Tex2DArray(float4), gTCacheC, 3)
+        DECL_BUFFER(PerFrame, Buffer(uint), gTCacheGrid)
+        // THE MIRROR'S SKY, STREAKED (skymip.srt.h): the mirror pass's sky snapshot at half size, smeared
+        // VERTICALLY by the sea's slope, main-screen layout. The far-fog melt's sea reflects it (skydome.h.fsl
+        // seaSkyMeltReflect). Bound ONLY into the main pPerFrameSet; read only while gShadowParams.apFog2.zw > 0.
+        // Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gSkyStreak)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has
@@ -871,6 +894,9 @@ BEGIN_SRT_NO_AB(SrtData)
         // MAX_TEXTURES + MAX_STATICS_BUCKETS. sampleBase() routes here on the slot's flag bit, so
         // every world path (opaque/alpha/depth/shadow/multimap) picks it up from that one decode.
         DECL_ARRAY_TEXTURES(Persistent, Tex2DArray(float4), gFlipArrays, MAX_FLIP_BUCKETS)
+        // The mirror's water mask (reflmask.srt.h): prefix count of the water azimuth bins, plus the
+        // pad at [N+1]. Appended LAST so every offset above is unchanged; only reflmaskfill reads it.
+        DECL_BUFFER(Persistent, Buffer(uint), gReflMaskPrefix)
     END_SRT_SET(Persistent)
     BEGIN_SRT_SET(PerBatch)
         DECL_CBUFFER(PerBatch, CBUFFER(BatchData), gBatch)

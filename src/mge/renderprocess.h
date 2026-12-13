@@ -190,6 +190,23 @@ namespace RenderProcess {
     // appended to this frame's UI list. proj = the projection MW set (not tracked in RenderedState).
     void captureUiDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
                        const D3DMATRIX* proj);
+    // The other draw calls MW's UI uses (P3.5: main menu, loading screens, cursor, videos): DrawPrimitive from the
+    // bound stream, and the user-pointer DrawPrimitiveUP / DrawIndexedPrimitiveUP. Lists, strips and fans; XYZ or XYZRHW.
+    void captureUiDrawPrim(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
+                           D3DPRIMITIVETYPE prim, UINT startVertex, UINT primCount);
+    void captureUiDrawUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
+                         D3DPRIMITIVETYPE prim, UINT primCount, const void* verts, UINT stride);
+    void captureUiDrawIndexedUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
+                                const D3DMATRIX* proj, D3DPRIMITIVETYPE prim, UINT minIndex, UINT numVerts,
+                                UINT primCount, const void* idx, bool is16, const void* verts, UINT stride);
+    // D3DTSS_ADDRESSU/V as MW set them on stages 0-1 (FragmentState does not carry them): the map's tiles
+    // CLAMP, and a wrapped tile bleeds its opposite edge into a line along the tile border.
+    void noteUiTexAddress(unsigned stage, bool v, unsigned mode);
+    // D3DTS_TEXTURE0/1 as MW set them: applied to a UI draw's UVs when that stage's D3DTSS_TEXTURETRANSFORMFLAGS is on.
+    void noteUiTexMatrix(unsigned stage, const D3DMATRIX* m);
+    // D3D viewport as MW set it: a UI-stage 3D draw into a sub-rectangle (the race menu's head) is remapped from that
+    // rectangle to the full screen the host UI draws in.
+    void noteUiViewport(unsigned x, unsigned y, unsigned w, unsigned h, float minZ, float maxZ);
     // At MW's Present: this frame's UI list becomes the one the NEXT kick ships.
     void endUiFrame();
 
@@ -218,6 +235,13 @@ namespace RenderProcess {
     // freezing would leave the world blank. Also false after a host death / failed finish, which is
     // what releases the freeze back to normal rendering.
     bool hasCompositeFrame();
+
+    // A MENU NEVER WAITS FOR THE WORLD (renderprocess.cpp, at copyHostRtToDst). While on, a host frame's
+    // RT copy whose GPU work is not finished is OWED rather than waited for: the composite keeps the
+    // previous frame and each blit/Present retries without blocking. menuCopyOwed() = one is pending; the
+    // menu freeze kicks no new world frame until it lands. DistantLand sets it while a menu is frozen.
+    void setMenuCopyNoWait(bool on);
+    bool menuCopyOwed();
 
     // GPU time of the last host frame the client finished (the host's own timing, one frame behind).
     // The menu freeze reads it to stop its timed world refresh when the world is expensive.

@@ -444,6 +444,12 @@ static int forgeEcoQoSState()
 // the same shape as HizSrtData's, which is fine: aoblur/sunblur already prove two different
 // headers can share a compute frequency, and the bind cache is keyed on the descriptor HANDLE).
 #include "shaders/FSL/reflectmip.srt.h"
+// Mirror water mask (ReflMaskSrtData, Persistent): mark + scan kernels; the fill reads the prefix
+// through opaque.srt.h's gReflMaskPrefix. Shares the merged ComputeRootSignature.
+#include "shaders/FSL/reflmask.srt.h"
+// The main view's sky snapshot as a blurred pyramid (SkyMipSrtData, Persistent): the far-fog melt's sea
+// reflects it (skydome.h.fsl seaSkyMeltReflect). Shares the merged ComputeRootSignature.
+#include "shaders/FSL/skymip.srt.h"
 // P1 point-light shadows: screen-space mask SRT (ShadowMaskSrtData, PerBatch frequency). Shares
 // the merged ComputeRootSignature. See [[project_forge_point_lights]] / tasks/todo.md.
 #include "shaders/FSL/shadowmask.srt.h"
@@ -2369,9 +2375,12 @@ namespace {
     // into IPC shared memory, valid for the duration of renderScene) and the one pipeline that draws
     // it into pRT after the resolve. Built on first use.
     const void*  g_uiBlob = nullptr;
-    unsigned     g_uiVertBytes = 0, g_uiIdxBytes = 0;
+    unsigned     g_uiVertBytes = 0, g_uiIdxBytes = 0, g_uiRectBytes = 0;   // rects: uint16 x,y,w,h after the indices
     Shader*      g_pUiShader = nullptr;
     Pipeline*    g_pUiPipeline = nullptr;
+    Pipeline*    g_pUiPipelineDepth = nullptr;   // kUiDepth + kUiPadZWrite: the race menu's 3D head (LEQUAL + write)
+    Pipeline*    g_pUiPipelineDepthTest = nullptr;   // kUiDepth alone: MW's plain UI quads (test, never write)
+    RenderTarget* g_pUiDepth = nullptr;          // the UI pass's own depth (D32, standard Z, cleared to 1 per pass)
     Buffer*      g_pUiVB = nullptr;
     Buffer*      g_pUiIB = nullptr;
     bool         g_uiPathFailed = false;
@@ -3799,6 +3808,18 @@ namespace {
         uint32_t       froxelNearNumWords  = 0;        // this frame's near grid words to clear
         uint32_t       froxelNearLightCount = 0;       // this frame's near light count (assign thread count)
         bool           froxelMaskNearInShaderState = false;  // true once transitioned to PIXEL SRV this frame
+        // MIRROR clustered forward: a third grid for the water reflection's land + statics (pPerFrameSetReflectGeo's
+        // gFroxelMask). The SAME uploaded distant lights in the SAME order as the main grid, projected by the
+        // mirror viewProj into the mirror target. Without it every mirror pixel walked all <=128 lights: the
+        // light loop was ~39% of ReflGeo (docks trace, 12-10). Exact: a light is left out of a froxel only when
+        // no point of that froxel is within its reach, which is the loop's own `continue`; order is unchanged.
+        Buffer*        pFroxelMaskRefl      = nullptr;  // GPU_ONLY RW|SRV, froxelBufWords
+        Buffer*        pFroxelParamsCbvRefl = nullptr;  // mirror FroxelParams
+        DescriptorSet* pFroxelSetRefl       = nullptr;  // FroxelSrtData PerBatch (mirror params + mirror maskRW)
+        bool           froxelReflActive     = false;    // set per-frame in dlReflectGeoCull
+        uint32_t       froxelReflNumWords   = 0;
+        uint32_t       froxelReflLightCount = 0;
+        bool           froxelMaskReflInShaderState = false;
         // NiUVController takeover: the per-frame UV-animation table (gUVAnim in the PerFrame set) —
         // float4[kMaxUVAnim] of (du, dv, setIndex, 0), persistent-mapped, filled by uvAnimIdFor as
         // draws stamp ids. Entry 0 stays zero (id 0 = no animation). Bound into EVERY SrtData
@@ -3883,6 +3904,15 @@ namespace {
         Pipeline*      pGiFieldPipeline = nullptr;
         bool           giReady = false;
         bool           giFailed = false;
+        // The sea's sky table (seaSkyTableUpdate; skydome.h.fsl "COOKED ONCE PER FRAME"): 256^2 RGBA32F x2,
+        // seaFacetReflect + seaDeepColumn over the lower hemisphere, cooked each water frame. Built lazily.
+        RenderTarget*  pSeaSkyRefl = nullptr;
+        RenderTarget*  pSeaSkyCol = nullptr;
+        RenderTarget*  pSeaSkyAir = nullptr;
+        Shader*        pSeaSkyShader = nullptr;
+        Pipeline*      pSeaSkyPipeline = nullptr;
+        bool           seaSkyReady = false;
+        bool           seaSkyFailed = false;
         // Blended skinned parts (ghosts, mane/hair cards): skinned.vert + alpha.frag, composited in
         // the alpha stage with REAL alpha instead of opaque.frag's forced 1.0. Depth GEQUAL test /
         // never write, same rule the AT1 colour PSOs follow. Cull honours the part's DRAW_BOTH flag.
@@ -4351,6 +4381,30 @@ namespace {
         Pipeline*      pReflectMipPipelinePgi = nullptr;   // null at 1 sample: the plain first pass is already exact
         Pipeline*      pReflectMipPipelineFirst = nullptr;
         Pipeline*      pReflectMipPipeline = nullptr;
+        // MIRROR WATER MASK (reflmask.srt.h, knob reflMask): mark water azimuths -> scan -> near-depth
+        // fill of the mirror texels no water pixel can read, so the mirror pass early-Z rejects them.
+        Shader*        pReflMaskShader = nullptr;          // reflmask.comp
+        Shader*        pReflMaskScanShader = nullptr;      // reflmaskscan.comp
+        Shader*        pReflMaskFillShader = nullptr;      // shadowatlasview.vert + reflmaskfill.frag
+        Pipeline*      pReflMaskPipeline = nullptr;
+        Pipeline*      pReflMaskScanPipeline = nullptr;
+        Pipeline*      pReflMaskFillPipeline = nullptr;    // depth ALWAYS + write, colour mask 0, mirror MSAA
+        DescriptorSet* pReflMaskSet = nullptr;             // ReflMaskSrtData Persistent
+        Buffer*        pReflMaskCbv = nullptr;             // gRmParams (FrameBuf)
+        Buffer*        pReflMaskBins = nullptr;            // REFLMASK_BINS stamps (RW)
+        Buffer*        pReflMaskPrefix = nullptr;          // prefix count + pad (RW / SRV in the fill)
+        bool           reflMaskPrefixInSR = false;         // resting state of pReflMaskPrefix
+        bool           reflMaskReady = false;
+        // The mirror's sky, streaked (skymip.srt.h): pReflectSkyColor at half size, then a vertical Gaussian.
+        Texture*       pSkyMips = nullptr;                 // half of pReflectSkyColor
+        Texture*       pSkyStreak = nullptr;               // same size, the melt's source (gSkyStreak)
+        Buffer*        pSkyMipCbv = nullptr;               // gSkyMipParams (FrameBuf)
+        DescriptorSet* pSkyMipSet = nullptr;               // SkyMipSrtData Persistent: 0 half, 1 streak
+        Shader*        pSkyMipShaderFirst = nullptr;       // skymipfirst.comp (pReflectSkyColor -> half)
+        Shader*        pSkyStreakShader = nullptr;         // skystreak.comp (half -> streak)
+        Pipeline*      pSkyMipPipelineFirst = nullptr;
+        Pipeline*      pSkyStreakPipeline = nullptr;
+        bool           skyMipReady = false;
 
         // ---- R2 actor-wake wave sims (ripplesim.srt.h) ----------------------------------------
         // Two grids, two bands, one code path. See the RippleGrid definition above for why both
@@ -5312,6 +5366,10 @@ namespace {
     // reflection's mirror and clip planes ride waterMirrorZ/waterTrueLevel and do not move; neither
     // does waterLevelRel, which is MW's raw level for the water-cut feature.
     float g_waterMeshBias = 0.0f;
+    // The snap is a NEAR-camera dodge: water.vert hands it back between these eye distances (u), so the far sea
+    // sits at the level (knobs waterSnapNear / waterSnapFar; 12-11 rainy beach: shallow seabed poked through).
+    float g_waterSnapNear = 2048.0f;
+    float g_waterSnapFar  = 8192.0f;
 
     inline float waterMeshZ(float waterLevelAbs, bool underwater) {
         return waterLevelAbs + (underwater ? kWaterMeshSnap : -kWaterMeshSnap) + g_waterMeshBias;
@@ -8645,6 +8703,7 @@ namespace {
     constexpr uint32_t kContactFloat          = kShadowOrgFloat + 4;    // contactVP (16) + contactParams (4): contact shadows
     constexpr uint32_t kApFog2Float           = kContactFloat + 20;     // apFog2: the sea's own sky-dome fade start
     constexpr uint32_t kFogMapRowFloat        = kApFog2Float + 4;       // fogMapRow[8]: NIF fog-map projections (u, v per effect)
+    constexpr uint32_t kApFog3Float           = kFogMapRowFloat + 32;   // apFog3: x = 1: the seabed melts on the sea's schedule (knob seabedSeaMelt)
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -8746,6 +8805,8 @@ namespace {
     static_assert((kContactFloat + 20) * sizeof(float) <= kShadowParamsBytes, "contactVP + contactParams must fit inside the ShadowMaskParams CBV");
     static_assert((kApFog2Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog2 must fit inside the ShadowMaskParams CBV");
     static_assert(offsetof(ShadowMaskParams, fogMapRow) == kFogMapRowFloat * sizeof(float), "kFogMapRowFloat does not land on fogMapRow");
+    static_assert(offsetof(ShadowMaskParams, apFog3) == kApFog3Float * sizeof(float), "kApFog3Float does not land on apFog3");
+    static_assert((kApFog3Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog3 must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
                   "fogMapRow must fit inside the ShadowMaskParams CBV");
     static_assert((kDdgiRecvFloat + 12) * sizeof(float) <= kShadowParamsBytes,
@@ -9855,6 +9916,7 @@ namespace {
     // buildLightList subtracted this frame, so rel + this = the client's absolute world. Used to
     // absolutize lastWorld records and de-absolutize them into the shadow window.
     float g_eyeAbsShadow[3] = {};
+    constexpr uint32_t kMaxForgeMarkers = 16;   // world markers (g_forgeMarkers): sized here, the line VB needs it
 
     // Bindless base-map texture array size (must match MAX_TEXTURES in opaque.srt.h).
     constexpr uint32_t kMaxTextures = MAX_TEXTURES;
@@ -15148,8 +15210,9 @@ namespace {
             dvb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             dvb.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
             // + probe-GI cages (pgiDebug): 3 rings x 8 segments x 2 verts per probe.
+            // + world markers: two 12-edge boxes (column + ground box) = 48 verts each.
             dvb.mDesc.mSize = ((uint64_t)IPC::kMaxPointLights * 24 + (uint64_t)kMaxShadowLights * 384
-                               + (uint64_t)kPgiN * 48) * 7 * sizeof(float);
+                               + (uint64_t)kPgiN * 48 + (uint64_t)kMaxForgeMarkers * 48) * 7 * sizeof(float);
             dvb.mDesc.pName = "debugLineVB";
             dvb.pData = nullptr;
             dvb.ppBuffer = &g_live.pDebugLineVB;
@@ -15629,6 +15692,40 @@ namespace {
                 sag.mDepthStencilFormat = savDf;
             } else {
                 std::printf("[forge] addShader(skyhw) FAILED — physical sky disabled\n");
+            }
+            // --- MIRROR WATER MASK FILL (reflmaskfill.frag; reflmask.srt.h) ---------------------------
+            // The same fullscreen triangle, writing NEAR depth (SV_Depth = 1, reverse-Z) wherever no water
+            // pixel can read the mirror, and discarding where one can. Depth ALWAYS + write, colour mask
+            // 0: it touches nothing but the depth the mirror's own draws are about to test against.
+            {
+                ShaderLoadDesc rmfDesc = {};
+                rmfDesc.mVert.pFileName = "shadowatlasview.vert";
+                rmfDesc.mFrag.pFileName = "reflmaskfill.frag";
+                addShader(R, &rmfDesc, &g_live.pReflMaskFillShader);
+                if (g_live.pReflMaskFillShader) {
+                    BlendStateDesc rmfBlend = {};
+                    rmfBlend.mIndependentBlend = false;
+                    rmfBlend.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                    rmfBlend.mSrcFactors[0] = BC_ONE; rmfBlend.mDstFactors[0] = BC_ZERO; rmfBlend.mBlendModes[0] = BM_ADD;
+                    rmfBlend.mSrcAlphaFactors[0] = BC_ONE; rmfBlend.mDstAlphaFactors[0] = BC_ZERO;
+                    rmfBlend.mBlendAlphaModes[0] = BM_ADD;
+                    rmfBlend.mColorWriteMasks[0] = (ColorMask)0;
+                    DepthStateDesc rmfDepth = {};
+                    rmfDepth.mDepthTest = true; rmfDepth.mDepthWrite = true; rmfDepth.mDepthFunc = CMP_ALWAYS;
+                    DepthStateDesc* savRmDepth = sag.pDepthState;
+                    const TinyImageFormat savRmDf = sag.mDepthStencilFormat;
+                    sag.pShaderProgram = g_live.pReflMaskFillShader;
+                    sag.pBlendState = &rmfBlend;
+                    sag.pDepthState = &rmfDepth;
+                    sag.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                    addPipeline(R, &savPd, &g_live.pReflMaskFillPipeline);
+                    sag.pDepthState = savRmDepth;
+                    sag.mDepthStencilFormat = savRmDf;
+                    sag.pBlendState = nullptr;
+                }
+                if (!g_live.pReflMaskFillPipeline) {
+                    std::printf("[forge] reflmaskfill pipeline FAILED — mirror water mask disabled\n");
+                }
             }
             // ...and its composite into the MSAA target: waterfill-Z's state (z = 0, GEQUAL, scene
             // depth bound, no write), so only samples nothing drew on take the sky.
@@ -16629,6 +16726,83 @@ namespace {
                 sp.mCount = 1; sp.ppTextures = &g_live.pSkyColor;
                 updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &sp);
             }
+            // THE MIRROR'S SKY, STREAKED (skymip.srt.h; the far-fog melt's sea reflects it, skydome.h.fsl
+            // seaSkyMeltReflect): pReflectSkyColor at half size, then a vertical Gaussian into pSkyStreak.
+            // NON-FATAL: without it apFog2.z stays 0 and the melt keeps the clear-sky facet model.
+            if (g_live.pReflectSkyColor && !g_live.pSkyMips) {
+                const uint32_t w0 = std::max(1u, (uint32_t)g_live.pReflectSkyColor->mWidth / 2u);
+                const uint32_t h0 = std::max(1u, (uint32_t)g_live.pReflectSkyColor->mHeight / 2u);
+                TextureDesc md = {};
+                md.mWidth = w0; md.mHeight = h0; md.mDepth = 1; md.mArraySize = 1;
+                md.mMipLevels = 1; md.mSampleCount = SAMPLE_COUNT_1;
+                md.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;   // typed UAV load legal (reflectMips' reason)
+                md.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+                md.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+                md.pName = "skyHalf";
+                TextureLoadDesc mld = {};
+                mld.ppTexture = &g_live.pSkyMips;
+                mld.pDesc = &md;
+                addResource(&mld, nullptr);
+                TextureDesc sd2 = md;
+                sd2.pName = "skyStreak";
+                TextureLoadDesc sld = {};
+                sld.ppTexture = &g_live.pSkyStreak;
+                sld.pDesc = &sd2;
+                addResource(&sld, nullptr);
+                BufferLoadDesc cb = {};
+                cb.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                cb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                cb.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                cb.mDesc.mSize = 256;                         // >= sizeof(SkyMipParams) (16B)
+                cb.mDesc.pName = "skyMipCbv";
+                cb.pData = nullptr;
+                cb.ppBuffer = &g_live.pSkyMipCbv;
+                addFrameBuf(&cb);
+                waitForAllResourceLoads();
+                const char* names[2] = { "skymipfirst.comp", "skystreak.comp" };
+                Shader**    shs[2]   = { &g_live.pSkyMipShaderFirst, &g_live.pSkyStreakShader };
+                Pipeline**  pps[2]   = { &g_live.pSkyMipPipelineFirst, &g_live.pSkyStreakPipeline };
+                for (int i = 0; i < 2; ++i) {
+                    ShaderLoadDesc ld = {};
+                    ld.mComp.pFileName = names[i];
+                    addShader(R, &ld, shs[i]);
+                    if (*shs[i]) {
+                        PipelineDesc pd = {};
+                        pd.mType = PIPELINE_TYPE_COMPUTE;
+                        pd.mComputeDesc.pShaderProgram = *shs[i];
+                        addPipeline(R, &pd, pps[i]);
+                    }
+                }
+                if (g_live.pSkyMips && g_live.pSkyStreak && g_live.pSkyMipCbv && g_live.pSkyMipPipelineFirst
+                    && g_live.pSkyStreakPipeline) {
+                    DescriptorSetDesc sdd = SRT_SET_DESC(SkyMipSrtData, Persistent, 2, 0);
+                    addDescriptorSet(R, &sdd, &g_live.pSkyMipSet);
+                }
+                if (g_live.pSkyMipSet) {
+                    // Both instances carry every slot (reflectMipSet's rule); each kernel reads its own.
+                    for (uint32_t m = 0; m < 2; ++m) {
+                        DescriptorData d[5] = {};
+                        d[0].mIndex = SRT_RES_IDX(SkyMipSrtData, Persistent, gSkyMipParams);
+                        d[0].mCount = 1; d[0].ppBuffers = &g_live.pSkyMipCbv;
+                        d[1].mIndex = SRT_RES_IDX(SkyMipSrtData, Persistent, gSkyMipSnap);
+                        d[1].mCount = 1; d[1].ppTextures = &g_live.pReflectSkyColor;
+                        d[2].mIndex = SRT_RES_IDX(SkyMipSrtData, Persistent, gSkyMipSrc);
+                        d[2].mCount = 1; d[2].ppTextures = &g_live.pSkyMips;
+                        d[3].mIndex = SRT_RES_IDX(SkyMipSrtData, Persistent, gSkyMipDst);
+                        d[3].mCount = 1; d[3].ppTextures = &g_live.pSkyMips;
+                        d[4].mIndex = SRT_RES_IDX(SkyMipSrtData, Persistent, gSkyStreakDst);
+                        d[4].mCount = 1; d[4].ppTextures = &g_live.pSkyStreak;
+                        updateDescriptorSet(R, m, g_live.pSkyMipSet, 5, d);
+                    }
+                    DescriptorData gp = {};
+                    gp.mIndex = SRT_RES_IDX(SrtData, PerFrame, gSkyStreak);
+                    gp.mCount = 1; gp.ppTextures = &g_live.pSkyStreak;
+                    updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &gp);
+                    g_live.skyMipReady = true;
+                }
+                LOG::logline("%s [skymip] mirror sky streak %s (%ux%u)", g_live.skyMipReady ? ">>" : "!!",
+                             g_live.skyMipReady ? "ready" : "FAILED (melt keeps the clear-sky model)", w0, h0);
+            }
             std::printf("[forge][water] build: mesh=%d vol=%d ready=%d\n",
                         (int)meshOk, (int)volOk, (int)g_live.waterReady);
         }
@@ -17014,6 +17188,14 @@ namespace {
                 if (g_live.pFroxelMaskNear) {
                     p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFroxelMaskNear);
                     p[rn].mCount = 1; p[rn].ppBuffers = &g_live.pFroxelMaskNear;
+                    ++rn;
+                }
+                // MIRROR clustered forward: the reflection's own grid (pFroxelMaskRefl, built in the reflect phase
+                // from dlReflectGeoCull's params). REAL for the water's set; the capture lanes get it too through
+                // updateMirrorGeoSets but keep froxelDims.x = 0 (pgiCapCull), so they never read it.
+                if (g_live.pFroxelMaskRefl) {
+                    p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFroxelMask);
+                    p[rn].mCount = 1; p[rn].ppBuffers = &g_live.pFroxelMaskRefl;
                     ++rn;
                 }
                 // SH2: REAL. The mirror redraws terrain, statics and the near scene with the SAME
@@ -17520,6 +17702,81 @@ namespace {
                 }
                 g_live.reflectMipReady = g_live.pReflectMips && g_live.pReflectMipSet
                                       && g_live.pReflectMipPipelineFirst && g_live.pReflectMipPipeline;
+                // MIRROR WATER MASK (reflmask.srt.h, knob reflMask): the two kernels, their buffers and
+                // set, and the prefix bound into the opaque Persistent table for reflmaskfill.
+                {
+                    ShaderLoadDesc a = {}; a.mComp.pFileName = "reflmask.comp";
+                    addShader(R, &a, &g_live.pReflMaskShader);
+                    ShaderLoadDesc b = {}; b.mComp.pFileName = "reflmaskscan.comp";
+                    addShader(R, &b, &g_live.pReflMaskScanShader);
+                    if (g_live.pReflMaskShader) {
+                        PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                        pd.mComputeDesc.pShaderProgram = g_live.pReflMaskShader;
+                        addPipeline(R, &pd, &g_live.pReflMaskPipeline);
+                    }
+                    if (g_live.pReflMaskScanShader) {
+                        PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                        pd.mComputeDesc.pShaderProgram = g_live.pReflMaskScanShader;
+                        addPipeline(R, &pd, &g_live.pReflMaskScanPipeline);
+                    }
+                    auto rmBuf = [&](uint64_t n, DescriptorType dt, const char* nm, Buffer** out) {
+                        BufferLoadDesc bd = {};
+                        bd.mDesc.mDescriptors  = dt;
+                        bd.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+                        bd.mDesc.mFormat       = TinyImageFormat_R32_UINT;
+                        bd.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
+                        bd.mDesc.mFirstElement = 0;
+                        bd.mDesc.mElementCount = (uint32_t)n;
+                        bd.mDesc.mStructStride = sizeof(uint32_t);
+                        bd.mDesc.mSize         = n * sizeof(uint32_t);
+                        bd.mDesc.pName         = nm;
+                        bd.ppBuffer            = out;
+                        addResource(&bd, nullptr);
+                    };
+                    rmBuf(REFLMASK_BINS, DESCRIPTOR_TYPE_RW_BUFFER, "reflMaskBins", &g_live.pReflMaskBins);
+                    rmBuf(REFLMASK_BINS + 2u, (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_BUFFER),
+                          "reflMaskPrefix", &g_live.pReflMaskPrefix);
+                    g_live.reflMaskPrefixInSR = false;
+                    BufferLoadDesc cb = {};
+                    cb.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                    cb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                    cb.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                    cb.mDesc.mSize = 256;                         // >= sizeof(ReflMaskParams) (112B)
+                    cb.mDesc.pName = "reflMaskCbv";
+                    cb.pData = nullptr;
+                    cb.ppBuffer = &g_live.pReflMaskCbv;
+                    addFrameBuf(&cb);
+                    waitForAllResourceLoads();
+                    if (g_live.pReflMaskPipeline && g_live.pReflMaskScanPipeline && g_live.pReflMaskBins
+                        && g_live.pReflMaskPrefix && g_live.pReflMaskCbv && g_live.pLinearDepth) {
+                        DescriptorSetDesc sd = SRT_SET_DESC(ReflMaskSrtData, Persistent, 1, 0);
+                        addDescriptorSet(R, &sd, &g_live.pReflMaskSet);
+                    }
+                    if (g_live.pReflMaskSet) {
+                        DescriptorData d[4] = {};
+                        d[0].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmParams);
+                        d[0].mCount = 1; d[0].ppBuffers = &g_live.pReflMaskCbv;
+                        d[1].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmDepth);
+                        d[1].mCount = 1; d[1].ppTextures = &g_live.pLinearDepth;
+                        d[2].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmBins);
+                        d[2].mCount = 1; d[2].ppBuffers = &g_live.pReflMaskBins;
+                        d[3].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmPrefix);
+                        d[3].mCount = 1; d[3].ppBuffers = &g_live.pReflMaskPrefix;
+                        updateDescriptorSet(R, 0, g_live.pReflMaskSet, 4, d);
+                    }
+                    if (g_live.pReflMaskPrefix && g_live.pPersistentSet) {
+                        DescriptorData pd = {};
+                        pd.mIndex = SRT_RES_IDX(SrtData, Persistent, gReflMaskPrefix);
+                        pd.mCount = 1; pd.ppBuffers = &g_live.pReflMaskPrefix;
+                        updateDescriptorSet(R, 0, g_live.pPersistentSet, 1, &pd);
+                    }
+                    g_live.reflMaskReady = g_live.pReflMaskSet && g_live.pReflMaskFillPipeline
+                                        && g_live.pPersistentSet;
+                    LOG::logline(">> [reflmask] %s (mark %d, scan %d, fill %d)",
+                                 g_live.reflMaskReady ? "ready" : "DISABLED",
+                                 (int)(g_live.pReflMaskPipeline != nullptr), (int)(g_live.pReflMaskScanPipeline != nullptr),
+                                 (int)(g_live.pReflMaskFillPipeline != nullptr));
+                }
                 // PROBE GI's capture view: the resolve's first pass alone, into its own mip 0 + depth (what
                 // the gather reads). Same pipelines, its own one-instance set.
                 if (g_live.reflectMipReady && g_live.pCapColor && g_live.pCapDepth) {
@@ -21905,6 +22162,14 @@ namespace {
     // The HDR scene also moved on distant foliage (8-bit output identical). Kept as a knob.
     bool  g_staticsPrepass = false;
     bool  g_staticsPrepassRecorded = false;   // set by staticsRecordDepth when it issued the draw
+    // LATE Z for the distant statics (knob staticsLateZ, 2026-12-10, docks: statics = 11 ms of a 30 ms frame, their colour
+    // shader now carries PBR + the probe-GI lookup): the depth + coverage half runs INSIDE the colour pass, immediately
+    // before the statics colour draw (colour writes masked off), and the colour draw takes the EQUAL twin. Unlike
+    // staticsPrepass, nothing between the prepass and the colour pass (GTAO, the shadow mask, VRS, Hi-Z) sees the statics
+    // depth, so every reader gets exactly what it got before and each statics pixel is shaded once instead of per layer.
+    bool  g_staticsLateZRecorded = false;   // set where the late-Z depth half was issued this frame (heartbeat)
+    bool  g_staticsLateZ = true;
+    bool  g_staticsLateZMirror = false;   // dlReflectRecordGeo: its depth half ran (the colour draw takes the EQ twin)    // byte-identical (docks + commons replays), dl -3.6 / mirror geo -1.6 ms on the docks
     // Which VRS binds a frame actually issued (Linux 1660S: VRS passes flapped 2 -> 1 between identical
     // runs, +0.5 ms GPU). Bits: 1 rate image built, 2 terrain, 4 statics, 8 water; why water was not:
     // 16 the water pass ran, 32 it was flagged underwater, 64 a water debug view. Cur is filled
@@ -23745,7 +24010,16 @@ namespace {
     // uniformly bright sky blooms to itself and adds no haze because blur(const) == const. 0 is an
     // exact identity — verification step 3 is exactly that claim, and it is a real regression test on
     // the param upload, the extra descriptor and the SRT append.
-    float    g_bloomStrength = 0.5f;
+    //
+    // ⚠ 0.03, THE PHYSICAL SCATTER FRACTION (user 2026-12-11: "a well exposed scene shouldn't show bloom
+    // like this ... still physical, still no threshold but a better curve"). k is the share of EVERY
+    // pixel's energy the glare kernel moves; a lens or an eye keeps ~96-99% in the pixel and scatters
+    // ~1-4% into a long, weak tail. 0.5 sent half of everything into the near octaves, so an ordinary
+    // 3:1 diffuse edge grew a halo (~k*w*3, visible) — "bloom on well exposed diffuse". At 0.03 the same
+    // edge lifts ~0.3% (invisible) while a 100:1 glint still glows 10-30% one octave out. Same kernel,
+    // same energy conservation, honest fraction. Emissives that are display-pinned (E = 1/m) sit at a
+    // white wall's value and no physical k separates them — that is the emissive/fire follow-up.
+    float    g_bloomStrength = 0.03f;
     // THRESHOLD, in post-exposure scene-referred units. **SHIPS AT 0 — thresholdless**, per the
     // decision this step was built to. The knob exists so the question can be asked in a running
     // game, not because a non-zero answer is expected: a threshold is what a bloom needs when the
@@ -27659,6 +27933,37 @@ namespace {
     bool  g_useFroxel       = true;              // clustered forward A/B: OFF forces the brute gLights loop
                                                  // (SAME lights) so the froxel image can be diffed vs brute
     bool  g_nearLightsOff   = false;             // knob nearLightsOff (test): 1 = no near point lights (lanterns off)
+    float g_froxelReflPad   = 1.01f;             // knob froxelReflPad: the mirror grid's binning reach scale (test: huge = every light everywhere)
+    // knob froxelRefl: the MIRROR's own froxel grid. OFF by default (= the brute loop, the shipped image): it still
+    // DROPS lamps in the mirror (12-10, docks, raw reflection view froxelRefl 0 vs 1: 1372 px darker, never brighter;
+    // a 2x reach pad and a tiles-only grid both still miss; reach x1000 = every light everywhere matches byte for
+    // byte). Cause not found — whole lamp footprints go missing, which points at the light INDEX, not the geometry.
+    bool  g_useFroxelRefl   = false;
+    bool  g_seaSkyTab       = true;              // knob seaSkyTab: the sea's sky table (off = water evaluates the sky per pixel; live A/B)
+    // TERRAIN MATERIAL CACHE (tasks/forge-terrain.md T6; terrainCacheUpdate)
+    bool  g_terrainCache       = false;   // knob terrainCache: far terrain reads the material cache (A/B)
+    float    g_reflAreaProbe  = 0.0f;     // knob reflAreaProbe: MEASUREMENT ONLY, clip the mirror pass above this fraction
+    float    g_reflBandProbe  = 0.0f;     // knob reflBandProbe: MEASUREMENT ONLY, keep just this fraction of rows below the horizon
+    bool     g_reflMask       = true;     // knob reflMask: near-depth the mirror texels no water pixel can read (A/B;
+                                          // 12-11: EXR byte-identical on/off over land/docks/sea/island, land reflect 4.4 -> 3.6 ms)
+    float    g_reflMaskPad    = 96.0f;    // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
+    float    g_reflMaskZ      = 96.0f;    // knob reflMaskZ: near the eye (the displaced rings), scene below water level +
+                                          // this counts as water. The swell peaks at A*sum(swSwellAmp) ~ 2*swSwellAmp(30)
+                                          // x body amp (<= 1) x swVertGain (1); 96 leaves the sim's crests slack.
+                                          // Measured on land: 96 and 16 cull the same, 256 kept most of the mirror.
+    float    g_reflMaskSteep  = 0.7071f;  // knob reflMaskSteep: sin(depression) past which the opposite azimuth is marked too
+    uint32_t g_reflMaskStamp  = 0u;       // this frame's bin stamp when the mask is armed (0 = not armed)
+    float    g_seaMeltSky     = 1.0f;     // knob seaMeltSky: the far-fog melt's sea reflects the drawn sky (clouds),
+                                          // with the sea's slope x this (lobe spread + streak); 0 = the clear-sky model
+    float    g_seaMeltFade    = 0.0f;     // that sky's weight, ramped over ~0.5 s with the mirror running / skipped
+    bool     g_seabedSeaMelt  = true;     // knob seabedSeaMelt: seabed seen through water melts on the SEA's dome schedule
+                                          // itself, and the surface stops fading it twice (skydome.h apSeabedMelts); A/B
+    bool     g_seabedCull     = true;     // knob seabedCull: default land the water column hides is not drawn (A/B)
+    float    g_seabedCullT    = 1.0e-3f;  // knob seabedCullT: the column transmittance below which it counts as hidden
+    float    g_seabedDefaultT = 1.0f;     // published each frame by the water fog lanes (1 = not hidden / no water)
+    float g_terrainCacheR      = 3.0f;    // knob terrainCacheR: cache radius in CELLS (8192 u); inside it the full shader
+    float g_terrainCacheBand   = 0.25f;   // knob terrainCacheBand: blend band as a fraction of R
+    float g_terrainCacheBuilds = 4.0f;    // knob terrainCacheBuilds: cells built per frame (<= 8)
     bool  g_useFroxelNear   = true;              // NEAR clustered forward A/B: OFF forces the near brute loop
                                                  // (opaque/multimap frags) so the near froxel image diffs vs brute
     bool  g_dlLightNearDedup = true;             // Phase E handoff dedup: drop baked lights the NEAR path owns
@@ -27696,6 +28001,17 @@ namespace {
                                         // range), dimmer outer ring = 2·radius (atlas far / fade edge).
                                         // Colour-matched to the light's box (same debugIdColor). Shares the
                                         // debug-line pass/VB; independent of g_debugLightBoxes.
+    // FORGE MARKERS (2026-12-12, user: a slow spot met on a voyage "would be hard to find" again). The panel
+    // button drops one at the camera (absolute world position, the client's eye); they persist in
+    // forge_markers.txt beside the exe ("x y z" per line) and draw as a tall magenta column on the depth-OFF
+    // debug-line pass, so one shows through land and fog from anywhere. Lines only: no cost to the frame
+    // beyond a few hundred vertices, and none at all with no markers.
+    bool  g_forgeMarkers = true;
+    bool  g_markerDropReq = false;
+    bool  g_markerClearReq = false;
+    bool  g_markersLoaded = false;
+    uint32_t g_markerCount = 0;
+    float g_markerPos[kMaxForgeMarkers][3] = {};
     bool  g_shadowSkinnedCasters = true;
     // SUN Phase C: actors (skinned parts) cast into the sun moments atlas.
     bool     g_sunActorCasters = true;
@@ -28389,6 +28705,20 @@ namespace {
             { "sunPcfMinRadius",    &g_sunPcfMinRadius    },   // PCF floor radius, texels (the panel's slider)
             { "sunDiscStepDeg",     &g_sunDiscStepDeg     },   // aimed sun light moves in steps of this (0 = continuous)
             { "sunStaticsCullNone", &g_sunStaticsCullNone },
+            { "froxelReflPad",      &g_froxelReflPad      },
+            { "terrainCacheR",      &g_terrainCacheR      },   // T6 cache radius, cells
+            { "terrainCacheBand",   &g_terrainCacheBand   },   // T6 blend band, fraction of R
+            { "seabedCullT",        &g_seabedCullT        },
+            { "reflAreaProbe",      &g_reflAreaProbe      },   // column transmittance under which default land is hidden
+            { "reflMaskPad",        &g_reflMaskPad        },
+            { "reflBandProbe",      &g_reflBandProbe      },
+            { "reflMaskZ",          &g_reflMaskZ          },
+            { "reflMaskSteep",      &g_reflMaskSteep      },
+            { "seaMeltSky",         &g_seaMeltSky         },   // far-sea melt: cloud blur scale (0 = clear-sky model)
+            { "waterMeshBias",      &g_waterMeshBias      },   // diagnostic: lift the drawn water lattice (u)
+            { "waterSnapNear",      &g_waterSnapNear      },   // the mesh snap is whole inside this eye distance (u)
+            { "waterSnapFar",       &g_waterSnapFar       },   // ...and gone beyond this one
+            { "terrainCacheBuilds", &g_terrainCacheBuilds },   // T6 cells built per frame
             { "dumpBurst",          &g_dumpBurst          },
             { "dumpBurstX",         &g_dumpBurstX         },
             { "dumpBurstY",         &g_dumpBurstY         },
@@ -29270,6 +29600,14 @@ namespace {
             { "skyDeferred",         &g_skyDeferred         },
             { "waterRefractRegion",  &g_waterRefractRegion  },
             { "nearLightsOff",       &g_nearLightsOff       },   // test: no near point lights
+            { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
+            { "waterReflOnly",       &g_waterReflOnly       },   // debug view: the raw mirror RT on the water
+            { "seaSkyTab",           &g_seaSkyTab           },   // the sea sky table A/B (0 = per-pixel sky)
+            { "terrainCache",        &g_terrainCache        },
+            { "seabedCull",          &g_seabedCull          },
+            { "seabedSeaMelt",       &g_seabedSeaMelt       },   // seabed melts on the sea's schedule (0 = the surface fades it)
+            { "forgeMarkers",        &g_forgeMarkers        },   // draw the dropped world markers (forge_markers.txt)
+            { "reflMask",            &g_reflMask            },   // mirror water mask A/B (0 = mirror draws everywhere)   // T6 far-terrain material cache A/B (0 = full shader everywhere)
             { "drawDistLights",      &g_drawDistLights      },   // baked lamps on distant land (G7 has none)
             { "terrainLean",         &g_terrainLean         },
             { "terrainVrs",          &g_terrainVrs          },
@@ -29484,6 +29822,7 @@ namespace {
             { "grassSsCutout",       &g_grassSsCutout       },
             { "grassSsShade",        &g_grassSsShade        },
             { "staticsPrepass",      &g_staticsPrepass      },
+            { "staticsLateZ",        &g_staticsLateZ        },
             { "grassShadows",        &g_grassShadows        },
             { "grassNearCut",        &g_grassNearCut        },
             // 0 = ignore the authored red channel and treat every subset as foliage (stock's
@@ -30916,6 +31255,11 @@ namespace {
 
         // -- Tab: Draw / A/B (the on/off subsystem toggles — the top-level measurement controls) --
         { TabBuilder t; t.panel = g_uiPanel; t.name = "Draw / A/B"; t.defaultOpen = true;
+          t.checkbox("Terrain: far material cache (T6, off = full shader everywhere)", &g_terrainCache);
+          t.checkbox("Terrain: skip default seabed the water hides (off = draw it, A/B)", &g_seabedCull);
+          t.sliderF("Terrain cache: radius in cells (full shader inside)", &g_terrainCacheR, 1.0f, 12.0f, 0.5f);
+          t.sliderF("Terrain cache: blend band (fraction of radius)", &g_terrainCacheBand, 0.0f, 1.0f, 0.05f);
+          t.sliderF("Terrain cache: cells built per frame", &g_terrainCacheBuilds, 1.0f, 8.0f, 1.0f);
           t.checkbox("Dist lights: enable (numpad- live A/B)", &g_drawDistLights);
           t.checkbox("Dist lights: fixture gobos (cage shadow)", &g_distGobo);
           t.checkbox("Near lights: fixture gobos when unslotted", &g_nearGobo);
@@ -31029,6 +31373,9 @@ namespace {
           t.checkbox("Draw: reflect land+statics", &g_drawReflectGeo);
           t.checkbox("Draw: reflect near scene (interiors + shoreline)", &g_drawReflectNear);
           t.checkbox("Reflect: horizon scissor", &g_reflHorizonScissor);
+          t.checkbox("Reflect: water mask (mirror skips texels no water reads; off = A/B)", &g_reflMask);
+          t.sliderF("Far sea melt: cloud roughness (x sea slope; 0 = clear-sky model)", &g_seaMeltSky, 0.0f, 2.0f, 0.05f);
+          t.checkbox("Far shore: seabed melts with the sea (off = dark shoreline dashes, A/B)", &g_seabedSeaMelt);
           // ─── H1/H2: THE MIRROR'S OCCLUSION CULL (tasks/forge-heightfield-occlusion.md) ────────
           // ⚠ THESE ARE ON THE PANEL BECAUSE THE REMAINING ACCEPTANCE TEST NEEDS A LIVE TOGGLE.
           // They ship default-off behind MGE_HOST_KNOBS, which is set at STARTUP — so with env
@@ -32318,6 +32665,7 @@ namespace {
         // -- Tab: Water (surface, waves, ripples, wakes, local sim, caustics, shore; F7 = the water A/B)
         { TabBuilder t; t.panel = g_uiPanel; t.name = "Water";
           t.checkbox("Water: reflection only (raw RT, undistorted)", &g_waterReflOnly);
+          t.checkbox("Water: sea sky table (off = per-pixel sky, A/B)", &g_seaSkyTab);
           t.checkbox("Water: refraction only", &g_waterRefrOnly);
           // W22f: the destination probe. BLACK = the blend's destination and the refrFlat tap agree,
           // so the distortion residual cancels exactly and a ghost must come from somewhere else.
@@ -33208,6 +33556,10 @@ namespace {
           t.checkbox("Shadow: fixture-only gate (drop window/ambient fill)", &g_shadowFixtureGate);
           t.sliderF("Shadow: fixture emissive-vouch box (0 = name only)", &g_shadowFixtureEmissiveBox, 0.0f, 64.0f, 1.0f);
           t.sliderF("Shadow: fixture priority boost (light/torch/furn)", &g_shadowFixtureBoost, 1.0f, 8.0f, 0.25f);
+          t.checkbox("Debug: world markers (magenta columns, forge_markers.txt)", &g_forgeMarkers);
+          t.button("Debug: DROP a world marker at the camera (persists; logs [marker])",
+                   [](void*) { g_markerDropReq = true; });
+          t.button("Debug: CLEAR all world markers", [](void*) { g_markerClearReq = true; });
           t.checkbox("Debug: light-origin boxes (id-coloured)", &g_debugLightBoxes);
           t.checkbox("Debug: shadow range spheres (rangeK inner / 2r outer)", &g_debugRangeSpheres);
           t.checkbox("Shadow: skip ambient/sun fill (linear-atten)", &g_shadowSkipLinearLights);
@@ -33369,7 +33721,7 @@ namespace {
     // order with one alpha-blended pipeline into the DELIVERED image (display-referred, like the dev
     // UI below it: MW authored its UI for the back buffer, so it never sees exposure or the curve).
     bool buildHostUiPath(Renderer* R) {
-        if (g_pUiPipeline && g_pUiVB && g_pUiIB) { return true; }
+        if (g_pUiPipeline && g_pUiPipelineDepth && g_pUiPipelineDepthTest && g_pUiDepth && g_pUiVB && g_pUiIB) { return true; }
         if (g_uiPathFailed || !g_live.pRT) { return false; }
         if (!g_pUiShader) {
             ShaderLoadDesc sd = {};
@@ -33378,12 +33730,28 @@ namespace {
             addShader(R, &sd, &g_pUiShader);
             if (!g_pUiShader) { g_uiPathFailed = true; LOG::logline("!! [hostui] addShader(ui) FAILED"); return false; }
         }
-        if (!g_pUiPipeline) {
+        if (!g_pUiDepth) {
+            RenderTargetDesc dd = {};
+            dd.mWidth = g_live.pRT->mWidth;
+            dd.mHeight = g_live.pRT->mHeight;
+            dd.mDepth = 1; dd.mArraySize = 1; dd.mMipLevels = 1;
+            dd.mSampleCount = SAMPLE_COUNT_1;
+            dd.mFormat = TinyImageFormat_D32_SFLOAT;
+            dd.mStartState = RESOURCE_STATE_DEPTH_WRITE;
+            dd.mClearValue.depth = 1.0f;   // standard Z: MW's own UI projection, not the world's reverse-Z
+            dd.mClearValue.stencil = 0;
+            dd.pName = "hostUiDepth";
+            addRenderTarget(R, &dd, &g_pUiDepth);
+            if (!g_pUiDepth) { g_uiPathFailed = true; LOG::logline("!! [hostui] depth target FAILED"); return false; }
+        }
+        if (!g_pUiPipeline || !g_pUiPipelineDepth || !g_pUiPipelineDepthTest) {
+            if (g_pUiPipeline) { removePipeline(R, g_pUiPipeline); g_pUiPipeline = nullptr; }
+            if (g_pUiPipelineDepth) { removePipeline(R, g_pUiPipelineDepth); g_pUiPipelineDepth = nullptr; }
             VertexLayout vl = {};
             vl.mBindingCount = 1;
             vl.mBindings[0].mStride = sizeof(IPC::UiVertexWire);
             vl.mBindings[0].mRate   = VERTEX_BINDING_RATE_VERTEX;
-            vl.mAttribCount = 4;
+            vl.mAttribCount = 6;
             vl.mAttribs[0].mSemantic = SEMANTIC_POSITION;  vl.mAttribs[0].mFormat = TinyImageFormat_R32G32B32A32_SFLOAT;
             vl.mAttribs[0].mLocation = 0; vl.mAttribs[0].mOffset = 0;
             vl.mAttribs[1].mSemantic = SEMANTIC_COLOR;     vl.mAttribs[1].mFormat = TinyImageFormat_B8G8R8A8_UNORM;
@@ -33392,6 +33760,11 @@ namespace {
             vl.mAttribs[2].mLocation = 2; vl.mAttribs[2].mOffset = 20;
             vl.mAttribs[3].mSemantic = SEMANTIC_TEXCOORD1; vl.mAttribs[3].mFormat = TinyImageFormat_R32_UINT;
             vl.mAttribs[3].mLocation = 3; vl.mAttribs[3].mOffset = 28;
+            // Texture stage 1 (the map's fog of war): its UV and slot/ops (geomwire.h kUi1*).
+            vl.mAttribs[4].mSemantic = SEMANTIC_TEXCOORD2; vl.mAttribs[4].mFormat = TinyImageFormat_R32G32_SFLOAT;
+            vl.mAttribs[4].mLocation = 4; vl.mAttribs[4].mOffset = 32;
+            vl.mAttribs[5].mSemantic = SEMANTIC_TEXCOORD3; vl.mAttribs[5].mFormat = TinyImageFormat_R32_UINT;
+            vl.mAttribs[5].mLocation = 5; vl.mAttribs[5].mOffset = 40;
             DepthStateDesc ds = {};
             RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE;
             BlendStateDesc bs = {};
@@ -33406,7 +33779,9 @@ namespace {
             g.mRenderTargetCount = 1;
             g.pColorFormats = &g_live.pRT->mFormat;
             g.mSampleCount = SAMPLE_COUNT_1;
-            g.mDepthStencilFormat = TinyImageFormat_UNDEFINED;
+            // Both pipelines carry the UI depth target's format (one bind for the whole pass): the plain one neither
+            // tests nor writes it, the depth one is MW's ZENABLE (LEQUAL, write).
+            g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
             g.pDepthState = &ds;
             g.pVertexLayout = &vl;
             g.pRasterizerState = &rs;
@@ -33414,6 +33789,18 @@ namespace {
             g.pShaderProgram = g_pUiShader;
             addPipeline(R, &pd, &g_pUiPipeline);
             if (!g_pUiPipeline) { g_uiPathFailed = true; LOG::logline("!! [hostui] addPipeline(ui) FAILED"); return false; }
+            DepthStateDesc dsz = {};
+            dsz.mDepthTest = true;
+            dsz.mDepthWrite = true;
+            dsz.mDepthFunc = CMP_LEQUAL;
+            g.pDepthState = &dsz;
+            addPipeline(R, &pd, &g_pUiPipelineDepth);
+            if (!g_pUiPipelineDepth) { g_uiPathFailed = true; LOG::logline("!! [hostui] addPipeline(ui depth) FAILED"); return false; }
+            DepthStateDesc dst = dsz;
+            dst.mDepthWrite = false;
+            g.pDepthState = &dst;
+            addPipeline(R, &pd, &g_pUiPipelineDepthTest);
+            if (!g_pUiPipelineDepthTest) { g_uiPathFailed = true; LOG::logline("!! [hostui] addPipeline(ui depth test) FAILED"); return false; }
         }
         if (!g_pUiVB) {
             BufferLoadDesc vb = {};
@@ -33439,34 +33826,98 @@ namespace {
         return true;
     }
 
-    void drawHostUi() {
+    // The UI list into `rt` (BGRA8, MW's size), LOAD (over the world) or CLEAR to black (a UI-only frame).
+    void drawHostUiInto(Cmd* cmd, RenderTarget* rt, uint32_t w, uint32_t h, bool clearBlack) {
         g_lastUiVerts = g_lastUiIdx = 0;
-        if (!g_uiBlob || g_uiVertBytes < sizeof(IPC::UiVertexWire) || g_uiIdxBytes < 3 * sizeof(uint16_t)) { return; }
-        if (!buildHostUiPath(g_live.pRenderer)) { return; }
+        const bool haveList = g_uiBlob && g_uiVertBytes >= sizeof(IPC::UiVertexWire) && g_uiIdxBytes >= 3 * sizeof(uint16_t);
+        if (!haveList && !clearBlack) { return; }
+        if (haveList && !buildHostUiPath(g_live.pRenderer)) { if (!clearBlack) { return; } }
+        BindRenderTargetsDesc bind = {};
+        bind.mRenderTargetCount = 1;
+        bind.mRenderTargets[0] = { rt, clearBlack ? LOAD_ACTION_CLEAR : LOAD_ACTION_LOAD };
+        if (g_pUiDepth && g_pUiDepth->mWidth == w && g_pUiDepth->mHeight == h) {
+            bind.mDepthStencil = { g_pUiDepth, LOAD_ACTION_CLEAR };   // a fresh depth per UI pass
+        }
+        if (clearBlack) {
+            bind.mRenderTargets[0].mClearValue = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+            bind.mRenderTargets[0].mOverrideClearValue = 1;
+        }
+        if (!haveList || !g_pUiPipeline) {   // nothing to draw: the clear alone
+            cmdBindRenderTargets(cmd, &bind);
+            cmdBindRenderTargets(cmd, nullptr);
+            return;
+        }
         const uint32_t nv = std::min<uint32_t>(g_uiVertBytes / (uint32_t)sizeof(IPC::UiVertexWire), IPC::kMaxUiVerts);
         uint32_t ni = std::min<uint32_t>(g_uiIdxBytes / (uint32_t)sizeof(uint16_t), IPC::kMaxUiIndices);
         ni -= ni % 3;
-        if (!nv || !ni) { return; }
+        if (!nv || !ni) {
+            if (clearBlack) { cmdBindRenderTargets(cmd, &bind); cmdBindRenderTargets(cmd, nullptr); }
+            return;
+        }
         const uint8_t* blob = (const uint8_t*)g_uiBlob;
         std::memcpy(fbwRange(g_pUiVB, 0, (uint64_t)nv * sizeof(IPC::UiVertexWire)), blob, (size_t)nv * sizeof(IPC::UiVertexWire));
         std::memcpy(fbwRange(g_pUiIB, 0, (uint64_t)ni * sizeof(uint16_t)), blob + g_uiVertBytes, (size_t)ni * sizeof(uint16_t));
-        cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.9f, 0.4f, "HOST UI");
-        BindRenderTargetsDesc bind = {};
-        bind.mRenderTargetCount = 1;
-        bind.mRenderTargets[0] = { g_live.pRT, LOAD_ACTION_LOAD };
-        cmdBindRenderTargets(g_live.pCmd, &bind);
-        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.outWidth, (float)g_live.outHeight, 0.0f, 1.0f);
-        cmdSetScissor(g_live.pCmd, 0, 0, g_live.outWidth, g_live.outHeight);
-        cmdBindPipeline(g_live.pCmd, g_pUiPipeline);
-        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
-        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+        cmdBeginDebugMarker(cmd, 0.9f, 0.9f, 0.4f, "HOST UI");
+        cmdBindRenderTargets(cmd, &bind);
+        cmdSetViewport(cmd, 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f);
+        cmdSetScissor(cmd, 0, 0, w, h);
         uint32_t stride = (uint32_t)sizeof(IPC::UiVertexWire);
-        cmdBindVertexBuffer(g_live.pCmd, 1, &g_pUiVB, &stride, nullptr);
-        cmdBindIndexBuffer(g_live.pCmd, g_pUiIB, INDEX_TYPE_UINT16, 0);
-        cmdDrawIndexed(g_live.pCmd, ni, 0, 0);
-        cmdBindRenderTargets(g_live.pCmd, nullptr);
-        cmdEndDebugMarker(g_live.pCmd);
+        // Runs of triangles in MW's order, by (depth mode, clip rect): no depth / test only (MW's plain UI quads) / test +
+        // write (the race menu's head), each clipped to its draw's viewport as D3D clips it.
+        const bool depthBound = bind.mDepthStencil.pDepthStencil != nullptr;
+        const IPC::UiVertexWire* uv = (const IPC::UiVertexWire*)blob;
+        const uint16_t* ui = (const uint16_t*)(blob + g_uiVertBytes);
+        const uint16_t* rects = (const uint16_t*)(blob + g_uiVertBytes + g_uiIdxBytes);
+        const uint32_t nRects = g_uiRectBytes / 8u;
+        auto triKey = [&](uint32_t t) -> uint32_t {
+            const uint16_t i0 = ui[t * 3];
+            if (i0 >= nv) { return 0u; }
+            const uint32_t m = uv[i0].texMode, p = uv[i0].pad;
+            const uint32_t depth = (!depthBound || !(m & IPC::kUiDepth)) ? 0u : ((p & IPC::kUiPadZWrite) ? 2u : 1u);
+            uint32_t rect = p & IPC::kUiPadRectMask;
+            if (rect > nRects) { rect = 0; }
+            return depth | (rect << 2);
+        };
+        const uint32_t nTri = ni / 3;
+        Pipeline* bound = nullptr;
+        uint32_t boundRect = UINT32_MAX;
+        uint32_t runStart = 0;
+        for (uint32_t t = 1; t <= nTri; ++t) {
+            const uint32_t key = triKey(runStart);
+            if (t < nTri && triKey(t) == key) { continue; }
+            const uint32_t dm = key & 3u, rect = key >> 2;
+            if (rect != boundRect) {
+                if (rect == 0) { cmdSetScissor(cmd, 0, 0, w, h); }
+                else {
+                    const uint16_t* r = rects + (size_t)(rect - 1) * 4;
+                    const uint32_t x0 = std::min<uint32_t>(r[0], w), y0 = std::min<uint32_t>(r[1], h);
+                    cmdSetScissor(cmd, x0, y0, std::min<uint32_t>(r[2], w - x0), std::min<uint32_t>(r[3], h - y0));
+                }
+                boundRect = rect;
+            }
+            Pipeline* want = dm == 2u ? g_pUiPipelineDepth : dm == 1u ? g_pUiPipelineDepthTest : g_pUiPipeline;
+            if (want != bound) {
+                cmdBindPipeline(cmd, want);
+                cmdBindDescriptorSet(cmd, 0, g_live.pPerFrameSet);
+                cmdBindDescriptorSet(cmd, 0, g_live.pPersistentSet);
+                cmdBindVertexBuffer(cmd, 1, &g_pUiVB, &stride, nullptr);
+                cmdBindIndexBuffer(cmd, g_pUiIB, INDEX_TYPE_UINT16, 0);
+                bound = want;
+            }
+            cmdDrawIndexed(cmd, (t - runStart) * 3, runStart * 3, 0);
+            runStart = t;
+        }
+        cmdBindRenderTargets(cmd, nullptr);
+        cmdEndDebugMarker(cmd);
         g_lastUiVerts = nv; g_lastUiIdx = ni;
+    }
+
+    void drawHostUi() {
+        if (!g_uiBlob || g_uiVertBytes < sizeof(IPC::UiVertexWire) || g_uiIdxBytes < 3 * sizeof(uint16_t)) {
+            g_lastUiVerts = g_lastUiIdx = 0;
+            return;
+        }
+        drawHostUiInto(g_live.pCmd, g_live.pRT, g_live.outWidth, g_live.outHeight, false);
     }
 
     void drawDevUI() {
@@ -35464,7 +35915,7 @@ namespace {
     }
 
     // gBatch.worlds[15] for the water pass (water.vert/water.frag read it; layout in water.vert.fsl).
-    void swWriteWaterLanes(uint8_t* wbuf, float eyeAbsX, float eyeAbsY, float eyeAbove, bool exterior) {
+    void swWriteWaterLanes(uint8_t* wbuf, float eyeAbsX, float eyeAbsY, float eyeAbove, bool exterior, bool underwater) {
         float w[16] = {};
         const bool on = g_waterSim && g_sw.ready && g_sw.cleared;
         w[0] = g_sw.originX - eyeAbsX;
@@ -35495,6 +35946,11 @@ namespace {
         q[5] = std::max(g_swGeoFadeHi, g_swGeoFadeLo + 1.0f);
         q[6] = std::max(g_swDispRelax, 0.0f);                    // the sim's D relax (far-field match)
         q[8] = g_waterBodyView;                                  // water.frag BODY VIEW (0 off)
+        // The camera-avoidance snap (waterMeshZ) is handed back with distance (water.vert, end): far water
+        // sits at the level, so shallow seabed just under it cannot poke through the sunk far lattice.
+        q[9]  = underwater ? -kWaterMeshSnap : kWaterMeshSnap;
+        q[10] = g_waterSnapNear;
+        q[11] = std::max(g_waterSnapFar, g_waterSnapNear + 1.0f);
         std::memcpy(wbuf + 17 * 64, q, 64);
     }
 
@@ -36052,6 +36508,47 @@ namespace {
             }
             if (!g_live.pFroxelMaskNear || !g_live.pFroxelParamsCbvNear || !g_live.pFroxelSetNear) {
                 std::printf("[forge][froxel] NEAR grid alloc FAILED — near clustering disabled\n");
+            }
+        }
+
+        // (6) MIRROR froxel grid (see pFroxelMaskRefl). Same layout + pipelines; non-fatal — on failure the
+        // reflection brute-loops as before. Bound into pPerFrameSetReflectGeo by froxelReflBindSet().
+        {
+            BufferLoadDesc mbr = {};
+            mbr.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_BUFFER);
+            mbr.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+            mbr.mDesc.mStructStride = sizeof(uint32_t);
+            mbr.mDesc.mElementCount = g_live.froxelBufWords;
+            mbr.mDesc.mSize         = (uint64_t)g_live.froxelBufWords * sizeof(uint32_t);
+            mbr.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
+            mbr.mDesc.pName         = "froxelMaskRefl";
+            mbr.ppBuffer            = &g_live.pFroxelMaskRefl;
+            addResource(&mbr, nullptr);
+
+            BufferLoadDesc pbr = {};
+            pbr.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            pbr.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+            pbr.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            pbr.mDesc.mSize        = kFroxelParamsBytes;
+            pbr.mDesc.pName        = "froxelParamsRefl";
+            pbr.ppBuffer           = &g_live.pFroxelParamsCbvRefl;
+            addFrameBuf(&pbr);
+
+            waitForAllResourceLoads();
+            if (g_live.pFroxelMaskRefl && g_live.pFroxelParamsCbvRefl) {
+                DescriptorSetDesc fsetR = SRT_SET_DESC(FroxelSrtData, PerBatch, 1, 0);
+                addDescriptorSet(R, &fsetR, &g_live.pFroxelSetRefl);
+                if (g_live.pFroxelSetRefl) {
+                    DescriptorData dr[2] = {};
+                    dr[0].mIndex    = SRT_RES_IDX(FroxelSrtData, PerBatch, gFroxelParams);
+                    dr[0].ppBuffers = &g_live.pFroxelParamsCbvRefl;
+                    dr[1].mIndex    = SRT_RES_IDX(FroxelSrtData, PerBatch, gFroxelMaskRW);
+                    dr[1].mCount    = 1; dr[1].ppBuffers = &g_live.pFroxelMaskRefl;
+                    updateDescriptorSet(R, 0, g_live.pFroxelSetRefl, 2, dr);
+                }
+            }
+            if (!g_live.pFroxelMaskRefl || !g_live.pFroxelParamsCbvRefl || !g_live.pFroxelSetRefl) {
+                std::printf("[forge][froxel] MIRROR grid alloc FAILED — the reflection brute-loops\n");
             }
         }
 
@@ -38851,6 +39348,67 @@ void destroyHostWindow(Renderer* R);
         // reuses it, kHostWndRing frames from now.
     }
 
+    // ─── A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): loading screens, the load menu, anything MW draws with no
+    // world frame behind it. MW's loading loop presents UI only; with the host owning the present, those frames
+    // reached nobody and the screen held the last world frame until the game loaded. Black + MW's UI list, straight
+    // into a swapchain image on the overlay ring (presentHostWindow's), so the world frame's command list and pRT
+    // are never touched. The queue is drained first: g_pUiVB is single-buffered and a world frame may still read it.
+    // Not a hot path (loading), so the drain is the simple, safe choice.
+    bool renderUiOnly() {
+        if (!g_hostPresent) { return false; }
+        if (!g_hostPresentTried || !g_hostWindowReady || !g_pHostSwapChain) {
+            presentHostWindow();   // first use brings the swapchain up (it presents pRT once; harmless)
+            if (!g_hostWindowReady || !g_pHostSwapChain) { return false; }
+        }
+        Renderer* R = g_live.pRenderer;
+        waitQueueIdle(g_live.pQueue);
+        // g_pUiVB/IB are FrameBufs: the CPU writes a shadow and only frameSubmit copies it to the GPU buffer. A plain
+        // queueSubmit drew whatever the last WORLD frame left there (nothing, on the main menu: the black screen).
+        // The queue is idle, so this slot's upload ring and its copy commands can restart here (no growth over a load).
+        fbSlotReset(g_live.recSlot);
+        g_hostZcFrame = false;
+        const uint32_t s = g_hostWndSlot;
+        g_hostWndSlot = (g_hostWndSlot + 1u) % kHostWndRing;
+        CmdPool* pool  = g_pHostWndPool[s];
+        Cmd*     cmd   = g_pHostWndCmd[s];
+        Fence*   fence = g_pHostWndFence[s];
+        uint32_t idx = 0;
+        acquireNextImage(R, g_pHostSwapChain, nullptr, fence, &idx);
+        if (idx >= g_pHostSwapChain->mImageCount) { return false; }
+        RenderTarget* rt = g_pHostSwapChain->ppRenderTargets[idx];
+        if (!rt) { return false; }
+        if (g_hostWndSubmitted[s]) { waitForFences(R, 1, &fence); }
+        resetCmdPool(R, pool);
+        beginCmd(cmd);
+        RenderTargetBarrier b = {};
+        b.pRenderTarget = rt;
+        b.mCurrentState = RESOURCE_STATE_PRESENT;
+        b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
+        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, true);
+        b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
+        b.mNewState     = RESOURCE_STATE_PRESENT;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
+        endCmd(cmd);
+        QueueSubmitDesc sub = {};
+        sub.mCmdCount = 1;
+        sub.ppCmds = &cmd;
+        sub.pSignalFence = fence;
+        sub.mSubmitDone = true;
+        frameSubmit(&sub);   // the UI VB/IB shadow copies go first (FrameBuf), then the draw
+        g_hostWndSubmitted[s] = true;
+        QueuePresentDesc pres = {};
+        pres.pSwapChain = g_pHostSwapChain;
+        pres.mIndex = (uint8_t)idx;
+        pres.mSubmitDone = true;
+        queuePresent(g_live.pQueue, &pres);
+        static uint32_t s_n = 0;
+        if (s_n++ % 120 == 0) {
+            LOG::logline(">> [hostui] UI-only frame #%u: %u verts, %u indices", s_n, g_lastUiVerts, g_lastUiIdx);
+        }
+        return true;
+    }
+
     void destroyHostWindow(Renderer* R) {
         g_hostZcSetsReady = false;   // the APL instances name images that are about to go
         g_hostZcFrame = false;
@@ -39120,10 +39678,11 @@ void destroyHostWindow(Renderer* R);
     // proven is that the pair (cur, next) changing does NOT step the medium. Printing the row at the
     // instant the pair flips puts the two sides of the discontinuity next to each other in the log,
     // where a step is a diff and not an impression.
-    void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes) {
+    void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes, unsigned rectBytes) {
         g_uiBlob = blob;
         g_uiVertBytes = blob ? vertBytes : 0u;
         g_uiIdxBytes  = blob ? idxBytes  : 0u;
+        g_uiRectBytes = blob ? rectBytes : 0u;
     }
 
     void setPgiEmitters(const void* blob, unsigned count, unsigned bytes,
@@ -42093,6 +42652,11 @@ void destroyHostWindow(Renderer* R);
     void terrainRecordDepth(Cmd* cmd);   // host-owned terrain, depth-only — the Z-prepass entry
     void renderSunShadow();   // SUN shadow: DL statics → MSM moments map (forge-sun-shadows.md Phase A)
     void giFieldUpdate();     // GI field producer (tasks/forge-gi.md v2)
+    void seaSkyTableUpdate(); // the sea's sky table, cooked once per water frame (skydome.h.fsl)
+    void skyStreakBuild();    // the mirror sky's vertical streak, for the far-fog melt (skymip.srt.h)
+    void  terrainCacheUpdate();              // T6: far terrain's material cache, built before the colour pass
+    float terrainCacheRadiusWorld();         // ...its radius for terrainTex.z (0 = off)
+    void  terrainCacheTeardown(Renderer* R);
     void bakeWaterBodies();   // water body classification (scene-walk-v2 port), CPU, at terrain init
     void waterBodiesEnsure(); // ...its upload + PerFrame bind, on first water draw
     void blurSunMoments();    // SUN shadow: separable Gaussian over the moments — what makes MSM soft
@@ -43420,6 +43984,8 @@ void destroyHostWindow(Renderer* R);
                                                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
                 cl->ResourceBarrier(2, post);
             }
+            // The sea's sky table, outside the colour pass (re-bound at (3) below): the surface reads it.
+            seaSkyTableUpdate();
 
             // (2) Build worlds[0..5] (camera-relative, eye-snapped per level), worlds[6]=packed params,
             // worlds[7]=invVP. The absolute eye for snapping = gFrameData.lodEye (fcbv float 56..58),
@@ -43501,7 +44067,7 @@ void destroyHostWindow(Renderer* R);
                 std::memcpy(wbuf + 6 * 64, p, 64);
                 // eyeAbs so the R2 block can make MW's absolute ripple centres eye-relative.
                 writeWaveScales(wbuf, eyeAbsX, eyeAbsY);
-                swWriteWaterLanes(wbuf, eyeAbsX, eyeAbsY, eyeAbsZ - waterLevelAbs, g_dlExterior);
+                swWriteWaterLanes(wbuf, eyeAbsX, eyeAbsY, eyeAbsZ - waterLevelAbs, g_dlExterior, underwater);
             }
             // worlds[7] = invViewProj of the SAME rzViewProj (incl. half-pixel) the GTAO block inverts;
             // uploaded RAW (the frag does mul(invVP, ndc), identical convention to gtao.comp).
@@ -44176,13 +44742,17 @@ void destroyHostWindow(Renderer* R);
                     ub.UAV.pResource = nullptr;
                     cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.6f, 0.9f, "BENT SMOOTH (pAOBlur.rgb)");
                     g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    // One group = 64 texels along the filter axis (bentsmooth.comp: the line's taps are
+                    // staged in groupshared), so H is (w/64, h) and V is (w, h/64).
+                    const uint32_t bsLineX = (g_live.width  + 63u) / 64u;
+                    const uint32_t bsLineY = (g_live.height + 63u) / 64u;
                     cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[0]);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
-                    cmdDispatch(g_live.pCmd, gx, gy, 1);
+                    cmdDispatch(g_live.pCmd, bsLineX, g_live.height, 1);
                     g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
                     cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[1]);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
-                    cmdDispatch(g_live.pCmd, gx, gy, 1);
+                    cmdDispatch(g_live.pCmd, g_live.width, bsLineY, 1);
                     g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
                     cmdEndDebugMarker(g_live.pCmd);
                 }
@@ -47086,7 +47656,7 @@ void destroyHostWindow(Renderer* R);
                          g_grassPrepassRecorded ? "EQ" : (g_grassPrepass ? "GEQUAL(prepass unavailable)"
                                                                         : "GEQUAL(off)"),
                          g_lastGpuPhaseMs[kGpuPhaseStaticsDepth],
-                         g_staticsPrepassRecorded ? "stEQ" : (g_staticsPrepass ? "stGEQUAL(prepass unavailable)"
+                         g_staticsPrepassRecorded ? "stEQ" : g_staticsLateZRecorded ? "stLateEQ" : (g_staticsPrepass ? "stGEQUAL(prepass unavailable)"
                                                                               : "stGEQUAL(off)"),
                          // vrs=BTSW: rate image Built, Terrain / Statics / Water bound ('-' = not this frame)
                          (g_vrsMaskLast & 1u) ? 'B' : '-', (g_vrsMaskLast & 2u) ? 'T' : '-',
@@ -47242,7 +47812,7 @@ void destroyHostWindow(Renderer* R);
                 const double mean = g_stallWinSum / (double)g_stallWinN;
                 LOG::logline(">> [forge-hb] gpu stall latch: frames=%u frame min=%.2f MEAN=%.2f max=%.2f"
                              " | excursion: mean-min=%.2f (%.0f%% of mean) max-min=%.2f"
-                             " | over(+10%%)=%u (%.0f%%) | worst spreads: %s",
+                             " | over(+10%%)=%u (%.0f%%) | eye=(%.0f, %.0f, %.0f) | worst spreads: %s",
                              g_stallWinN,
                              g_stallWinMin[kGpuPhaseFrame], mean, g_stallWinMax[kGpuPhaseFrame],
                              mean - g_stallWinMin[kGpuPhaseFrame],
@@ -47250,6 +47820,7 @@ void destroyHostWindow(Renderer* R);
                              g_stallWinMax[kGpuPhaseFrame] - g_stallWinMin[kGpuPhaseFrame],
                              g_stallWinOver,
                              (g_stallWinN > 0) ? (100.0 * (double)g_stallWinOver / (double)g_stallWinN) : 0.0,
+                             g_eyeAbsShadow[0], g_eyeAbsShadow[1], g_eyeAbsShadow[2],   // where (forge_markers.txt)
                              buf);
                 // ===== THE COST MODEL, WITH THE STALL TAKEN OUT =================================
                 // Every number in `gpu split:` above is one sampled frame, and roughly half the
@@ -51469,8 +52040,9 @@ void destroyHostWindow(Renderer* R);
             // Terrain albedo sampling: the gradient arm and its LOD bias (see g_terrainTexGrad).
             mp[kTerrainTexFloat + 0] = g_terrainTexGrad ? 1.0f : 0.0f;
             mp[kTerrainTexFloat + 1] = std::clamp(g_terrainTexBias, 0.0f, 4.0f);
-            mp[kTerrainTexFloat + 2] = 0.0f;
-            mp[kTerrainTexFloat + 3] = 0.0f;
+            // .zw = the TERRAIN MATERIAL CACHE (T6): radius in world units (0 = off) and the blend band.
+            mp[kTerrainTexFloat + 2] = terrainCacheRadiusWorld();
+            mp[kTerrainTexFloat + 3] = std::clamp(g_terrainCacheBand, 0.0f, 2.0f);
             // PARALLAX (tasks/forge-parallax.md). Published unconditionally like every block above:
             // the frags read them on every frame they have a `_paramh` in view, and a lane written
             // only on some frames is the stale-cbuffer trap this file has been bitten by before.
@@ -51843,6 +52415,89 @@ void destroyHostWindow(Renderer* R);
             // pass whether or not any water is on screen.
             g_reflWaterGateOff = waterParams && g_reflWaterGate && (dryTerrain || dryScreen)
                               && !probeOracleActive();
+            // THE MIRROR SKY STREAK (skymip.srt.h), pre-record for the same reason as the mask below (the
+            // FrameBuf copy rides chunk A). FADE: the melt's weight on it ramps to 1 over ~0.5 s while the
+            // water mirror will run this frame (reflectOn's own terms, the W-gate included) and back to 0 while
+            // it will not — its snapshot is then stale (user: "surely a little fade can be hidden there").
+            {
+                static double s_fadeT = 0.0;
+                const double  now = hostNowMs();
+                const float   dt  = (s_fadeT > 0.0) ? (float)std::min(now - s_fadeT, 250.0) * 0.001f : 0.0f;
+                s_fadeT = now;
+                const bool fresh = g_live.skyMipReady && g_seaMeltSky > 0.0f && g_drawReflect && g_live.reflectReady
+                                && waterEnabled && waterParams && !underwater && !g_reflWaterGateOff
+                                && g_fogSkyStrength > 0.0f;
+                g_seaMeltFade = fresh ? std::min(1.0f, g_seaMeltFade + dt * 2.0f)
+                                      : std::max(0.0f, g_seaMeltFade - dt * 2.0f);
+            }
+            // WIDTH: the melt's lobe taps sit sigma of elevation apart (skydome.h.fsl seaSkyMeltReflect); a
+            // Gaussian of 0.6 x that spacing joins them into one streak. px per radian at the screen centre from
+            // the frame's own matrix (the DOF block's method); a streak texel spans renderH / its height px.
+            if (g_live.skyMipReady && g_live.pSkyMipCbv && g_seaMeltSky > 0.0f && g_live.height) {
+                float pxPerRad = 0.0f;
+                float iv[16];
+                if (invert4x4(rzViewProj, iv)) {
+                    float eye[3] = { 0.0f, 0.0f, 0.0f };
+                    if (std::fabs(iv[11]) > 1.0e-12f) { eye[0] = iv[8] / iv[11]; eye[1] = iv[9] / iv[11]; eye[2] = iv[10] / iv[11]; }
+                    auto unproj = [&](float x, float y, float o[3]) {
+                        const float c[4] = { x, y, 1.0f, 1.0f };
+                        float q[4] = {};
+                        for (int j = 0; j < 4; ++j) { for (int i = 0; i < 4; ++i) { q[j] += c[i] * iv[i * 4 + j]; } }
+                        const float w = (std::fabs(q[3]) > 1.0e-12f) ? q[3] : 1.0e-12f;
+                        o[0] = q[0] / w - eye[0]; o[1] = q[1] / w - eye[1]; o[2] = q[2] / w - eye[2];
+                    };
+                    float a[3], b[3];
+                    unproj(0.0f, 0.0f, a);
+                    unproj(0.0f, 1.0f, b);
+                    const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+                    if (la > 1.0e-9f) {
+                        const float along = (b[0] * a[0] + b[1] * a[1] + b[2] * a[2]) / la;
+                        const float bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+                        const float across = std::sqrt(std::max(bb - along * along, 0.0f));
+                        if (along > 1.0e-9f && across > 1.0e-9f) { pxPerRad = 0.5f * (float)g_live.height / (across / along); }
+                    }
+                }
+                // knob seaMeltSky scales sigma here AND in the melt's taps (skydome.h.fsl), so the two stay matched.
+                const float sigma = std::min(std::atan(seaFarAlpha() * 0.70710678f), 0.9069f) * g_seaMeltSky;
+                const float texPerPx = (float)g_live.pSkyStreak->mHeight / (float)g_live.height;
+                float* sp = (float*)fbw(g_live.pSkyMipCbv);
+                sp[0] = std::max(0.5f, 0.6f * sigma * pxPerRad * texPerPx);
+                sp[1] = (float)g_live.pSkyStreak->mWidth;
+                sp[2] = (float)g_live.pSkyStreak->mHeight;
+                sp[3] = pxPerRad;
+                static float s_loggedMelt = -1.0f;
+                if (s_loggedMelt != g_seaMeltSky) {
+                    s_loggedMelt = g_seaMeltSky;
+                    LOG::logline(">> [skymip] melt lobe: sea alpha %.3f, sigma %.4f rad (x%.2f), %.0f px/rad, streak sigma %.1f texels",
+                                 seaFarAlpha(), sigma, g_seaMeltSky, pxPerRad, sp[0]);
+                }
+            }
+            // MIRROR WATER MASK constants (reflmask.srt.h). Written HERE, pre-record, because the
+            // FrameBuf copy that carries them to the GPU rides chunk A, and the mirror pass that
+            // dispatches the kernels records in chunk B. Frame space = the frame cbuffer's (eyePos at
+            // floats 36..38), the same space rzViewProj reconstructs into.
+            g_reflMaskStamp = 0u;
+            if (g_reflMask && g_live.reflMaskReady && waterParams && !underwater && !g_reflWaterGateOff
+                && g_live.width && g_live.height) {
+                float invVP[16];
+                if (invert4x4(rzViewProj, invVP)) {
+                    const uint32_t stamp = (g_renderFrame + 1u) ? (g_renderFrame + 1u) : 1u;
+                    float* rp = (float*)fbw(g_live.pReflMaskCbv);
+                    std::memcpy(rp, invVP, 16 * sizeof(float));
+                    rp[16] = (float)g_live.width;  rp[17] = (float)g_live.height;
+                    rp[18] = 1.0f / (float)g_live.width; rp[19] = 1.0f / (float)g_live.height;
+                    rp[20] = fcbvR[36]; rp[21] = fcbvR[37]; rp[22] = fcbvR[38];
+                    rp[23] = waterLevelAbs - eyeAbsZ + fcbvR[38];   // the water level in frame space
+                    rp[24] = g_reflMaskZ; rp[25] = g_reflMaskSteep; rp[26] = g_reflMaskPad;
+                    std::memcpy(&rp[27], &stamp, sizeof(uint32_t));
+                    // The displaced rings end at g_swGeoFadeHi (Chebyshev, water.vert); the sim window is
+                    // inside them. Beyond, the mesh is the flat level +- the snap, plus its bias.
+                    rp[32] = std::max(g_swGeoFadeHi, g_swGeoFadeLo + 1.0f) + 256.0f;
+                    rp[33] = kWaterMeshSnap + std::fabs(g_waterMeshBias) + 4.0f;
+                    rp[34] = 0.0f; rp[35] = 0.0f;
+                    g_reflMaskStamp = stamp;
+                }
+            }
             // ...and its SELECTION frame latches this frame's camera here, where rzViewProj and the
             // camera-relative origin are both this frame's; the post-submit hook reads the depth.
             if (g_probeOracleAt > 0.0f && !g_probeSelected && !g_probeDone
@@ -51909,6 +52564,7 @@ void destroyHostWindow(Renderer* R);
             } else {
                 g_reflGeoReady = false;
                 g_reflFrameReady = false;
+                g_live.froxelReflActive = false;
             }
             pgiCapCull(R, fcbvR);   // ...and probe GI's capture view, after the water's
         }
@@ -52027,6 +52683,7 @@ void destroyHostWindow(Renderer* R);
         // rather than misdraw, which is the failure mode hardest to catch in a minimized harness.
         g_grassPrepassRecorded = false;
         g_staticsPrepassRecorded = false;   // same latch rule as grass
+        g_staticsLateZRecorded = false;
         g_vrsMaskLast = g_vrsMaskCur; g_vrsMaskCur = 0;
         auto gpuPhaseBegin = [&](uint32_t i) {
             cpuPhaseT0[i] = hostNowMs();
@@ -52467,8 +53124,26 @@ void destroyHostWindow(Renderer* R);
             // normal = +Z and water.frag drops the ripple and wake terms with it, so there is no
             // surface left to refract through — a caustic that survived it would be the pattern
             // proving itself fake.
+            // ⚠ OUT OF REACH (2026-12-12, user: "caustics have nothing to cast on from this height"). The
+            // consumer (waterfog.h) fades a caustic to EXACTLY zero at dFar of 3D eye distance, and every
+            // submerged fragment is at least the eye's height above the water plane away. So with the eye
+            // above the water by more than dFar no fragment can receive any caustic, whatever the world:
+            // a bound, not a scene case. Measured 0.4-0.5 ms (and its ~3x frame-start excursions) on the
+            // empty sea save, eye 10.5k above the water. Same dFar expression as the shader, from the same
+            // frame cbuffer lanes (lodParams.w = [51], eye z = [58]); dFar 0 = unbounded = never out of reach.
+            bool causticInReach = true;
+            if (waterParams) {
+                const float* fcv = (g_live.pFrameCbv && fbr(g_live.pFrameCbv))
+                                       ? (const float*)fbr(g_live.pFrameCbv) : nullptr;
+                if (fcv) {
+                    const float dFar     = std::max(0.0f, g_causticDistFrac) * std::max(0.0f, g_waterDistortFrac)
+                                         * std::max(fcv[51], 4096.0f);
+                    const float eyeAbove = fcv[58] - waterTrueLevel(waterParams[0]);
+                    causticInReach = !(dFar > 0.0f && eyeAbove > dFar);
+                }
+            }
             const bool causticGate = g_live.causticReady && g_causticOn && g_causticStrength > 0.0f
-                                   && !g_waterFlatTest;
+                                   && !g_waterFlatTest && causticInReach;
             // The STATIC (calm-water) layer, on the same surface slope gain the strength lane
             // published from. At gain 0 the generator would spend its 0.19 ms building a field of
             // zeros for a consumer that is already skipping it — and skipping it here is what makes
@@ -53127,6 +53802,32 @@ void destroyHostWindow(Renderer* R);
         }
 
         gpuPhaseBegin(kGpuPhaseReflect);
+        // MIRROR clustered forward: build the reflection's froxel light-mask (params written by dlReflectGeoCull,
+        // pre-record) before any mirror draw reads it. Same two dispatches as the main grid's, own set + buffers.
+        {
+            auto froxBarrierR = [&](ResourceState from, ResourceState to) {
+                BufferBarrier bb = {}; bb.pBuffer = g_live.pFroxelMaskRefl; bb.mCurrentState = from; bb.mNewState = to;
+                cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
+            };
+            if (g_live.froxelReflActive && g_live.pFroxelAssignPipeline && g_live.froxelReflNumWords > 0) {
+                cmdBeginDebugMarker(g_live.pCmd, 0.2f, 0.7f, 0.9f, "FROXEL light assign (mirror)");
+                if (g_live.froxelMaskReflInShaderState) { froxBarrierR(RESOURCE_STATE_SHADER_RESOURCE, RESOURCE_STATE_UNORDERED_ACCESS); }
+                cmdBindPipeline(g_live.pCmd, g_live.pFroxelClearPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pFroxelSetRefl);
+                cmdDispatch(g_live.pCmd, (g_live.froxelReflNumWords + 63u) / 64u, 1, 1);
+                froxBarrierR(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS);   // clear -> assign
+                cmdBindPipeline(g_live.pCmd, g_live.pFroxelAssignPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pFroxelSetRefl);
+                cmdDispatch(g_live.pCmd, (g_live.froxelReflLightCount + 63u) / 64u, 1, 1);
+                froxBarrierR(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_SHADER_RESOURCE);
+                cmdEndDebugMarker(g_live.pCmd);
+                g_live.froxelMaskReflInShaderState = true;
+            } else if (g_live.pFroxelMaskRefl && !g_live.froxelMaskReflInShaderState) {
+                // Inactive, still in the UAV creation state: SHADER_RESOURCE so the set's SRV binding is valid.
+                froxBarrierR(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_SHADER_RESOURCE);
+                g_live.froxelMaskReflInShaderState = true;
+            }
+        }
         // ===================== WT2: REFLECTION PASS (sky-only, Stage 1) =====================
         // Render the mirrored scene into pReflectColor (1024²) BEFORE the main colour pass, so the
         // water frag can sample it. Stage 1 = SKY ONLY: mirror world geometry about the water plane
@@ -53295,6 +53996,39 @@ void destroyHostWindow(Renderer* R);
                 }
             }
 
+            // MIRROR WATER MASK (knob reflMask; reflmask.srt.h): which view azimuths show water this
+            // frame, as a prefix count the fill below reads. The water's own view only — a probe face
+            // and a capture view have no water pixels to serve, and underwater every pixel is water.
+            const bool rmOn = !cap && !probeFace && !underwaterR && g_reflMaskStamp != 0u
+                           && g_live.reflMaskReady && *MV.skyBatch;
+            if (rmOn) {
+                cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.8f, 1.0f, "Mirror water mask");
+                if (g_live.reflMaskPrefixInSR) {
+                    BufferBarrier pb = {}; pb.pBuffer = g_live.pReflMaskPrefix;
+                    pb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; pb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(g_live.pCmd, 1, &pb, 0, nullptr, 0, nullptr);
+                    g_live.reflMaskPrefixInSR = false;
+                }
+                cmdBindPipeline(g_live.pCmd, g_live.pReflMaskPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
+                cmdDispatch(g_live.pCmd, (g_live.width + 7u) / 8u, (g_live.height + 7u) / 8u, 1);
+                {
+                    BufferBarrier bb = {}; bb.pBuffer = g_live.pReflMaskBins;
+                    bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
+                }
+                cmdBindPipeline(g_live.pCmd, g_live.pReflMaskScanPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
+                cmdDispatch(g_live.pCmd, 1, 1, 1);
+                {
+                    BufferBarrier pb = {}; pb.pBuffer = g_live.pReflMaskPrefix;
+                    pb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; pb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                    cmdResourceBarrier(g_live.pCmd, 1, &pb, 0, nullptr, 0, nullptr);
+                    g_live.reflMaskPrefixInSR = true;
+                }
+                cmdEndDebugMarker(g_live.pCmd);
+            }
+
             // Into the pass: pReflectColor SHADER_RESOURCE -> RENDER_TARGET, and (W4c) pReflectDepth
             // SHADER_RESOURCE -> DEPTH_WRITE. The depth used to sit in DEPTH_WRITE permanently; it
             // now rests readable because water.frag samples it, so BOTH resting states are flipped
@@ -53354,7 +54088,13 @@ void destroyHostWindow(Renderer* R);
                     reflScissorTop = (uint32_t)topPx;
                 }
             }
-            const uint32_t reflScissorH = (reflScissorTop < reflVp) ? (reflVp - reflScissorTop) : 1u;
+            if (g_reflAreaProbe > 0.0f && !probeFace) {   // MEASUREMENT knob: does ReflGeo scale with area?
+                reflScissorTop = std::max(reflScissorTop, (uint32_t)(std::min(g_reflAreaProbe, 0.99f) * (float)reflVp));
+            }
+            uint32_t reflScissorH = (reflScissorTop < reflVp) ? (reflVp - reflScissorTop) : 1u;
+            if (g_reflBandProbe > 0.0f && !probeFace) {   // MEASUREMENT knob: the cost of the horizon band alone
+                reflScissorH = std::max(1u, std::min(reflScissorH, (uint32_t)(g_reflBandProbe * (float)reflVp)));
+            }
             cmdSetScissor(g_live.pCmd, 0, reflScissorTop, reflVp, reflScissorH);
 
             // Sky draw (mirror): fill the reflect sky buffers + replay the shapes. Cull NONE in the
@@ -53521,6 +54261,34 @@ void destroyHostWindow(Renderer* R);
                 // touch scissor state, but the viewport call above pairs with it and leaving the two
                 // out of step is the kind of thing that only shows up as a clipped mirror later.
                 cmdSetScissor(g_live.pCmd, 0, reflScissorTop, reflVp, reflScissorH);
+            }
+
+            // THE MIRROR'S SKY, STREAKED for the far-fog melt (skymip.srt.h; skydome.h.fsl seaSkyMeltReflect),
+            // from the snapshot just taken. The water mirror only: a capture or probe face is another view.
+            if (!cap && !probeFace && g_live.pReflectSkyColor && g_fogSkyStrength > 0.0f) {
+                cmdBindRenderTargets(g_live.pCmd, nullptr);
+                skyStreakBuild();
+                BindRenderTargetsDesc rsb = {};
+                rsb.mRenderTargetCount = 1;
+                rsb.mRenderTargets[0] = { *MV.color, LOAD_ACTION_LOAD };
+                rsb.mDepthStencil = { *MV.depth, LOAD_ACTION_LOAD };
+                cmdBindRenderTargets(g_live.pCmd, &rsb);
+                cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)reflVp, (float)reflVp, 0.0f, 1.0f);
+                cmdSetScissor(g_live.pCmd, 0, reflScissorTop, reflVp, reflScissorH);
+            }
+            // ...and the mask's near-depth fill, AFTER the sky and its snapshot (so the mirror's sky stays whole
+            // for the melt above) and before every mirrored draw: each texel no water pixel can read becomes
+            // depth 1 (reverse-Z near), so the reflected geometry early-Z rejects there. The sets are the sky
+            // mirror's: gSkyView carries the mirror's invViewProj, whose azimuths are the main view's.
+            if (rmOn) {
+                cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.8f, 1.0f, "Mirror water mask fill");
+                cmdBindPipeline(g_live.pCmd, g_live.pReflMaskFillPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, *MV.set);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, *MV.skyBatch);
+                cmdDraw(g_live.pCmd, 3, 0);
+                cmdEndDebugMarker(g_live.pCmd);
             }
 
             // ---- WV2 (real reflection): reflected LAND + STATICS over the reflected sky --------------
@@ -53753,6 +54521,8 @@ void destroyHostWindow(Renderer* R);
             }
             g_live.pCmd->mDx.pCmdList->ResourceBarrier(nrb, rb);
         }
+        // T6: build any far-terrain cache layers this frame needs BEFORE the colour pass reads them.
+        terrainCacheUpdate();
         gpuPhaseBegin(kGpuPhaseColor);
         // ===================== COLOUR PASS (early-Z: CMP_EQUAL, no depth write) =====================
         BindRenderTargetsDesc bind = {};
@@ -54490,8 +55260,49 @@ void destroyHostWindow(Renderer* R);
         const bool pgiCages = ((int)g_pgiDebug & 33) && g_pgi.ready && g_pgi.active;   // 1 columns, 32 the ball pool
         const bool pgiPeek  = ((int)g_pgiDebug & 8) && g_pgi.ready && g_pgi.active && g_pgi.peekInSR;
         const bool pgiView  = (((int)g_pgiDebug & (4 | 64)) && g_pgi.ready && g_pgi.active && g_pgi.gbufInSR) || pgiPeek;
-        if ((g_debugLightBoxes || g_debugRangeSpheres || pgiCages || pgiView) && g_live.pDebugLinePipeline
-            && g_live.pDebugLineVB) {
+        // World markers: load once, then service the panel's drop / clear here (render thread, after the
+        // client's eye for this frame is known), rewriting forge_markers.txt whole each time.
+        {
+            if (!g_markersLoaded) {
+                g_markersLoaded = true;
+                if (FILE* f = std::fopen("forge_markers.txt", "r")) {
+                    float x, y, z;
+                    while (g_markerCount < kMaxForgeMarkers && std::fscanf(f, "%f %f %f", &x, &y, &z) == 3) {
+                        g_markerPos[g_markerCount][0] = x; g_markerPos[g_markerCount][1] = y;
+                        g_markerPos[g_markerCount][2] = z; ++g_markerCount;
+                    }
+                    std::fclose(f);
+                    LOG::logline(">> [marker] loaded %u from forge_markers.txt", g_markerCount);
+                }
+            }
+            bool rewrite = false;
+            if (g_markerClearReq) { g_markerClearReq = false; g_markerCount = 0; rewrite = true;
+                                    LOG::logline(">> [marker] cleared"); }
+            if (g_markerDropReq) {
+                g_markerDropReq = false;
+                // Full: the oldest goes, so the newest drop is always kept.
+                if (g_markerCount == kMaxForgeMarkers) {
+                    std::memmove(g_markerPos[0], g_markerPos[1], sizeof(g_markerPos[0]) * (kMaxForgeMarkers - 1));
+                    --g_markerCount;
+                }
+                for (int k = 0; k < 3; ++k) { g_markerPos[g_markerCount][k] = g_eyeAbsShadow[k]; }
+                ++g_markerCount;
+                rewrite = true;
+                LOG::logline(">> [marker] dropped #%u at (%.0f, %.0f, %.0f)", g_markerCount,
+                             g_eyeAbsShadow[0], g_eyeAbsShadow[1], g_eyeAbsShadow[2]);
+            }
+            if (rewrite) {
+                if (FILE* f = std::fopen("forge_markers.txt", "w")) {
+                    for (uint32_t i = 0; i < g_markerCount; ++i) {
+                        std::fprintf(f, "%.1f %.1f %.1f\n", g_markerPos[i][0], g_markerPos[i][1], g_markerPos[i][2]);
+                    }
+                    std::fclose(f);
+                }
+            }
+        }
+        const bool drawMarkers = g_forgeMarkers && g_markerCount > 0;
+        if ((g_debugLightBoxes || g_debugRangeSpheres || pgiCages || pgiView || drawMarkers)
+            && g_live.pDebugLinePipeline && g_live.pDebugLineVB) {
             struct DbgV { float p[3]; float c[4]; };
             DbgV* dv = (DbgV*)fbw(g_live.pDebugLineVB);
             uint32_t vcount = 0;
@@ -54578,6 +55389,37 @@ void destroyHostWindow(Renderer* R);
                     emitCage(cx, cy, cz, g_shadowRangeK * sl.radius, cr * 0.4f, cg * 0.4f, cb * 0.4f);
                     const float lreach = g_shadowRangeK * std::min(std::max(g_lightReachFrac, 0.05f), 1.0f);
                     emitCage(cx, cy, cz, lreach * sl.radius, cr, cg, cb);
+                }
+            }
+
+            if (drawMarkers) {
+                // Each marker: a 512u-wide column from 2048u below the drop point to 32768u above it (seen
+                // from cells away over the horizon), and a 128u box at the drop point itself. Eye-relative,
+                // like every other vertex on this pass. HDR 1.5: brighter than that, AgX washes the magenta to pale pink.
+                static const int edges[12][2] = { {0,1},{2,3},{4,5},{6,7}, {0,2},{1,3},{4,6},{5,7},
+                                                  {0,4},{1,5},{2,6},{3,7} };
+                auto emitBox = [&](const float lo[3], const float hi[3]) {
+                    for (int e = 0; e < 12; ++e) {
+                        for (int k = 0; k < 2; ++k) {
+                            const int c = edges[e][k];
+                            DbgV& d = dv[vcount++];
+                            d.p[0] = (c & 1) ? hi[0] : lo[0];
+                            d.p[1] = (c & 2) ? hi[1] : lo[1];
+                            d.p[2] = (c & 4) ? hi[2] : lo[2];
+                            d.c[0] = 1.5f; d.c[1] = 0.0f; d.c[2] = 1.5f; d.c[3] = 1.0f;
+                        }
+                    }
+                };
+                for (uint32_t i = 0; i < g_markerCount; ++i) {
+                    const float r[3] = { g_markerPos[i][0] - g_eyeAbsShadow[0],
+                                         g_markerPos[i][1] - g_eyeAbsShadow[1],
+                                         g_markerPos[i][2] - g_eyeAbsShadow[2] };
+                    const float cLo[3] = { r[0] - 256.0f, r[1] - 256.0f, r[2] - 2048.0f };
+                    const float cHi[3] = { r[0] + 256.0f, r[1] + 256.0f, r[2] + 32768.0f };
+                    const float bLo[3] = { r[0] - 64.0f,  r[1] - 64.0f,  r[2] - 64.0f };
+                    const float bHi[3] = { r[0] + 64.0f,  r[1] + 64.0f,  r[2] + 64.0f };
+                    emitBox(cLo, cHi);
+                    emitBox(bLo, bHi);
                 }
             }
 
@@ -61922,6 +62764,12 @@ void destroyHostWindow(Renderer* R);
     Pipeline* g_pStaticsPipelineEQ       = nullptr;
     Shader*   g_pStaticsShaderNoPbrEQ    = nullptr;
     Pipeline* g_pStaticsPipelineNoPbrEQ  = nullptr;
+    // staticsLateZ: the same depth + coverage half on the COLOUR pass's target set (scene colour, writes masked off).
+    Shader*   g_pStaticsDepthShaderC     = nullptr;   // statics_depth.frag (never the _n build: no normal target here)
+    Pipeline* g_pStaticsDepthColorPipeline = nullptr;
+    // ...and the WATER MIRROR's pair (opposite winding; the mirror always takes the PBR-off build).
+    Pipeline* g_pStaticsDepthColorPipelineCW = nullptr;
+    Pipeline* g_pStaticsPipelineNoPbrEQCW    = nullptr;
     Shader*   g_pStaticsBlendShader   = nullptr; // Phase 4 hero blend: statics_heroblend.vert + statics_blend.frag
     Pipeline* g_pStaticsBlendPipeline = nullptr; // SRCALPHA/INVSRCALPHA, depth GEQUAL test / no write, cull NONE
     // GitD lit-window multi-map layers: DESTCOLOR/ZERO (multiply), depth EQUAL test / no write.
@@ -64057,7 +64905,9 @@ void destroyHostWindow(Renderer* R);
         // it into the grid would clobber whatever real cell lives at the origin.
         const uint32_t cells       = Terrain::cellCount();
         const uint32_t defaultSlot = Terrain::defaultSlot();
-        const uint32_t realCells   = (defaultSlot < cells) ? (cells - 1u) : cells;
+        // Slots [0, defaultSlot) are the real records; past the default slot come the T7 coastal band
+        // cells (their own heights, cellX/cellY set), which own their grid positions like real ones.
+        const uint32_t realCells   = (defaultSlot < cells) ? defaultSlot : cells;
         const uint64_t hBytes = (uint64_t)cells * Terrain::kHeightStrideUints * 4ull;
         const uint64_t cBytes = (uint64_t)cells * Terrain::kColorStrideUints  * 4ull;
 
@@ -64253,10 +65103,11 @@ void destroyHostWindow(Renderer* R);
             const uint32_t fill = (defaultSlot < cells) ? (defaultSlot + 1u) : 0u;
             std::vector<uint32_t> grid((size_t)g_terrainGridSpanX * g_terrainGridSpanY, fill);
             const Terrain::LandCell* ca = Terrain::cells();
-            for (uint32_t s = 0; s < realCells; ++s) {
-                const uint32_t lx = (uint32_t)(ca[s].cellX - g_terrainGridMinX);
-                const uint32_t ly = (uint32_t)(ca[s].cellY - g_terrainGridMinY);
-                grid[(size_t)ly * g_terrainGridSpanX + lx] = s + 1u;
+            for (uint32_t s = 0; s < cells; ++s) {
+                if (s == defaultSlot) { continue; }   // the shared sheet has no position of its own
+                const int32_t gx = ca[s].cellX - g_terrainGridMinX, gy = ca[s].cellY - g_terrainGridMinY;
+                if (gx < 0 || gy < 0 || (uint32_t)gx >= g_terrainGridSpanX || (uint32_t)gy >= g_terrainGridSpanY) { continue; }
+                grid[(size_t)gy * g_terrainGridSpanX + (uint32_t)gx] = s + 1u;
             }
             upload(g_pTerrainCellGrid, grid.data(), gBytes);
         }
@@ -64359,7 +65210,8 @@ void destroyHostWindow(Renderer* R);
         g_terrainCullReal = realCells;
 
         const float half = 0.5f * Terrain::kCellSize;
-        for (uint32_t s = 0; s < realCells; ++s) {
+        for (uint32_t s = 0; s < cells; ++s) {
+            if (s == defaultSlot) { continue; }   // band cells (past it) are drawn like real ones, own bounds
             const Terrain::LandCell& c = cellArr[s];
             TerrainCellCull t = {};
             const float zLo = (float)c.minHeight * Terrain::kHeightScale;
@@ -64381,7 +65233,7 @@ void destroyHostWindow(Renderer* R);
         // Default land: one entry per still-unclaimed position. The sphere is exact — a flat sheet
         // has zero height range, so the radius is the cell's half-diagonal and nothing more.
         if (defaultSlot < cells) {
-            const float zFlat = -256.0f * Terrain::kHeightScale;   // ESM::Land::DEFAULT_HEIGHT
+            const float zFlat = (float)Terrain::kSeabedDeep;   // T7: deep, not MW's -2048
             const float rFlat = std::sqrt(2.0f * half * half);
             for (uint32_t ly = 0; ly < g_terrainGridSpanY; ++ly) {
                 for (uint32_t lx = 0; lx < g_terrainGridSpanX; ++lx) {
@@ -64394,7 +65246,7 @@ void destroyHostWindow(Renderer* R);
                     t.cy = (float)t.gy * Terrain::kCellSize + half;
                     t.cz = zFlat;
                     t.r  = rFlat;
-                    t.zLo = zFlat;   // a flat sheet at -2048: its floor IS its height
+                    t.zLo = zFlat;   // a flat sheet: its floor IS its height
                     t.slot = defaultSlot;
                     gridToCull[g] = (uint32_t)g_terrainCull.size() + 1u;
                     g_terrainCull.push_back(t);
@@ -65199,10 +66051,17 @@ void destroyHostWindow(Renderer* R);
             return false;
         };
 
+        const bool skipDefault = g_seabedCull && g_waterFogOn && !g_waterFogUnder && g_seabedDefaultT < g_seabedCullT;
+        const uint32_t defaultSlotCull = Terrain::defaultSlot();   // only the deep sheet; the band slopes to the coast
         uint32_t nInRange = 0, nNearCut = 0;   // cull funnel, for the one-shot diagnostic below
         uint32_t rows     = 0;                 // INSTANCE ROWS, not cells — see kTerrainMaxRows
         for (uint32_t s = 0; s < (uint32_t)g_terrainCull.size(); ++s) {
             const TerrainCellCull& t = g_terrainCull[s];
+            // DEFAULT SEABED THE WATER HIDES (g_seabedDefaultT, published with the water fog lanes): from
+            // above the surface no ray reaches the default sheet through less water than its depth, so
+            // when even that path leaves less than seabedCullT of it, the main view does not draw it.
+            // Island: colour 8.12 -> 4.68 ms, frame -3.8 ms, frame within 2% of the drawn one bar 174 px.
+            if (primary && skipDefault && t.slot == defaultSlotCull) { continue; }
             const float dx = t.cx - eye[0], dy = t.cy - eye[1], dz = t.cz - eye[2];
             const float d2 = dx * dx + dy * dy + dz * dz;
             if (d2 > maxView2) { continue; }
@@ -65443,8 +66302,11 @@ void destroyHostWindow(Renderer* R);
         // into colour (see g_pTerrainPipelineEQ). The mirror (reflect-geo) and override (Z-prepass,
         // sun cascade) paths are untouched — neither has a prepass of its own to match against.
         // ...and the debug variant of that pair whenever something only it can show is asked for.
+        // ...and while SPECVIS runs: its block is compiled into terrain_dbg only (terrain.frag.fsl). The predicate is
+        // aoFlags bit 8's (the FrameData fill), so the variant that reads the flag is the one bound whenever it is set.
         const bool dbgVar = g_pTerrainPipelineDbg
-                         && (g_debugMode != 0u || g_terrainCut >= 1.0f || !g_terrainLean || svViewMode() != 0u);
+                         && (g_debugMode != 0u || g_terrainCut >= 1.0f || !g_terrainLean || svViewMode() != 0u
+                             || (g_specVis && g_live.specVisReady && g_live.specVisInSR));
         // ...otherwise the leanest FEATURE variant whose compiled-out features are all off now.
         const bool noPbr  = !g_pbrTerrain;
         const bool lite   = noPbr && g_skyAOStrength <= 0.0f && g_terrainMacroAmp <= 0.0f
@@ -65992,6 +66854,38 @@ void destroyHostWindow(Renderer* R);
             eg.pRasterizerState = &rs;
             if (g_pStaticsShaderEQ)    { eg.pShaderProgram = g_pStaticsShaderEQ;    addPipeline(R, &epd, &g_pStaticsPipelineEQ); }
             if (g_pStaticsShaderNoPbrEQ) { eg.pShaderProgram = g_pStaticsShaderNoPbrEQ; addPipeline(R, &epd, &g_pStaticsPipelineNoPbrEQ); }
+            // staticsLateZ: the depth half on the colour pass's targets — pd's own depth state (GEQUAL + write), the
+            // scene colour bound but masked off (the shader writes no SV_Target).
+            {
+                ShaderLoadDesc cd = {};
+                cd.mVert.pFileName = "statics.vert";
+                cd.mFrag.pFileName = "statics_depth.frag";
+                addShader(R, &cd, &g_pStaticsDepthShaderC);
+                if (g_pStaticsDepthShaderC) {
+                    BlendStateDesc bsOff = {};
+                    bsOff.mSrcFactors[0] = BC_ONE; bsOff.mDstFactors[0] = BC_ZERO;
+                    bsOff.mSrcAlphaFactors[0] = BC_ONE; bsOff.mDstAlphaFactors[0] = BC_ZERO;
+                    bsOff.mBlendModes[0] = BM_ADD; bsOff.mBlendAlphaModes[0] = BM_ADD;
+                    bsOff.mColorWriteMasks[0] = COLOR_MASK_NONE;
+                    bsOff.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                    bsOff.mIndependentBlend = false;
+                    PipelineDesc cpd = pd;
+                    GraphicsPipelineDesc& cg = cpd.mGraphicsDesc;
+                    cg.pBlendState = &bsOff;
+                    cg.pRasterizerState = &rs;
+                    cg.pShaderProgram = g_pStaticsDepthShaderC;
+                    addPipeline(R, &cpd, &g_pStaticsDepthColorPipeline);
+                    cg.pRasterizerState = &rsCW;
+                    addPipeline(R, &cpd, &g_pStaticsDepthColorPipelineCW);
+                }
+                if (g_pStaticsShaderNoPbrEQ) {
+                    eg.pRasterizerState = &rsCW;
+                    eg.pShaderProgram = g_pStaticsShaderNoPbrEQ;
+                    addPipeline(R, &epd, &g_pStaticsPipelineNoPbrEQCW);
+                    eg.pRasterizerState = &rs;
+                }
+                std::printf("[forge][dl] statics late-Z depth half: %s\n", g_pStaticsDepthColorPipeline ? "ok" : "FAILED");
+            }
             std::printf("[forge][dl] statics Z-prepass pair: depth=%s eq=%s nopbr_eq=%s\n",
                         g_pStaticsDepthPipeline ? "ok" : "FAILED", g_pStaticsPipelineEQ ? "ok" : "FAILED",
                         g_pStaticsPipelineNoPbrEQ ? "ok" : "FAILED");
@@ -69087,7 +69981,7 @@ void destroyHostWindow(Renderer* R);
             // Replay the live cull result — the EXACT in-game DL record (land visible-set + statics
             // execute-indirect over the rings). It binds its own pipelines + descriptor sets.
             // No Z-prepass here: the statics must not take the CMP_EQUAL pipeline.
-            g_staticsPrepassRecorded = false;
+            g_staticsPrepassRecorded = false; g_staticsLateZRecorded = false;
             dlLiveRecord();
 
             // WV1 water LAST (after sky+land+statics) so the whole opaque frame is its refraction +
@@ -72504,8 +73398,6 @@ namespace ForgeRender {
         if (vrsOn || vrsStat) { vrsBind(vrsOn); }
         if (vrsOn)   { g_vrsMaskCur |= 2u; }
         if (vrsStat) { g_vrsMaskCur |= 4u; }
-        terrainRecord(g_live.pCmd, g_terrainMain, g_live.pPerFrameSet, /*mirror*/false);
-        if (vrsOn != vrsStat) { vrsBind(vrsStat); }
 
         // Phase C: bind the baked DISTANT light set for BOTH distant land + statics frags (falls back
         // to the near set if the baked set failed to build). They loop these camera-relative lights.
@@ -72516,10 +73408,41 @@ namespace ForgeRender {
         // pGpuInstOut this frame) when g_gpuStaticsCull; else the CPU cull's rings. The CPU cull still
         // runs either way (fills g_liveLastInst for the parity check + the reflect path).
         const bool gpuDraw = g_gpuStaticsCull && g_live.gpuStaticsReady && g_live.gpuArgsInDrawState;
-        if (g_drawDLStatics && g_staticsLiveOk && (gpuDraw || g_liveLastSubsets > 0)) {
+        const bool staticsDraw = g_drawDLStatics && g_staticsLiveOk && (gpuDraw || g_liveLastSubsets > 0);
+        // staticsLateZ: the statics' depth + coverage half, in the colour pass, on exactly the set the statics colour
+        // draw below issues (same VB/IB/instances/args, same statics.vert); that draw then runs at CMP_EQUAL. The
+        // conditions are staticsRecordDepth's (live CCW facing, the GPU cull's args) plus no debug view.
+        // ...and BEFORE THE TERRAIN's colour draw: terrain shades at EQUAL against its prepass depth, so every ground
+        // sample a static will cover now fails early instead of being shaded and then overwritten (dl -2.2 ms on the
+        // docks). Same image (docks 600/1500, GPU cull on and off): the statics overwrote exactly those samples, ties
+        // still go to the statics (drawn later), and nothing between the prepass and here reads this depth.
+        const bool lateZ = staticsDraw && g_staticsLateZ && gpuDraw && !g_staticsPrepassRecorded && g_pStaticsDepthColorPipeline
+                        && staticsEqPipeline() && g_staticsFacing == 0u && !g_dlStaticsFrontCW && g_debugMode == 0u
+                        && !vrsOn && !vrsStat;   // one shading rate for both halves: their coverage must match
+        g_staticsLateZRecorded = lateZ;
+        {
+            if (lateZ) {
+                cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.6f, 0.5f, "DISTANT STATICS (late Z)");
+                cmdBindPipeline(g_live.pCmd, g_pStaticsDepthColorPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, distLightsSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+                Buffer*  dvbs[2]     = { g_pStaticsVB, g_live.pGpuInstOut };
+                uint32_t dstrides[2] = { 20, kStaticsInstStride };
+                cmdBindVertexBuffer(g_live.pCmd, 2, dvbs, dstrides, nullptr);
+                cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
+                cullLaneExecute(g_live.pGpuArgs);
+                cmdEndDebugMarker(g_live.pCmd);
+            }
+        }
+        terrainRecord(g_live.pCmd, g_terrainMain, g_live.pPerFrameSet, /*mirror*/false);
+        if (vrsOn != vrsStat) { vrsBind(vrsStat); }
+
+        if (staticsDraw) {
             // staticsPrepass: CMP_EQUAL against the depth staticsRecordDepth wrote, when it did.
-            cmdBindPipeline(g_live.pCmd, (gpuDraw && g_staticsPrepassRecorded) ? staticsEqPipeline()
-                                                                                 : dlPickStaticsPipeline(/*mirror*/false));
+            cmdBindPipeline(g_live.pCmd, (gpuDraw && (g_staticsPrepassRecorded || lateZ)) ? staticsEqPipeline()
+                                                                                           : dlPickStaticsPipeline(/*mirror*/false));
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, distLightsSet);   // Phase C: baked distant lights
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
@@ -74670,8 +75593,29 @@ namespace ForgeRender {
                                              4 * sizeof(float))) {
                 m2[kApFog2Float + 0] = std::max(0.0f, std::min(g_apSeaDomeStart, 0.99f));
                 m2[kApFog2Float + 1] = seaFarAlpha();   // the sea's far-field slope (Cox-Munk)
-                m2[kApFog2Float + 2] = 0.0f;
-                m2[kApFog2Float + 3] = 0.0f;
+                // The melt's cloud blur (skydome.h.fsl seaSkyMeltReflect); 0 = no pyramid, the clear-sky model.
+                m2[kApFog2Float + 2] = g_live.skyMipReady ? std::max(0.0f, g_seaMeltSky) : 0.0f;
+                m2[kApFog2Float + 3] = g_live.skyMipReady ? g_seaMeltFade : 0.0f;   // the mirror sky's faded weight
+            }
+            if (float* m3 = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kApFog3Float * sizeof(float),
+                                             4 * sizeof(float))) {
+                m3[kApFog3Float + 0] = g_seabedSeaMelt ? 1.0f : 0.0f;   // seabed melts on the sea's schedule (skydome.h apSeabedMelts)
+                m3[kApFog3Float + 1] = 0.0f;
+                m3[kApFog3Float + 2] = 0.0f;
+                m3[kApFog3Float + 3] = 0.0f;
+            }
+            // ...and the sea dome's radius to the mirror water mask (reflmask.srt.h seaParams), from the lane
+            // just written so the two cannot disagree: water past R melts its reflection away entirely
+            // (water.frag wSea = 1), so it reads nothing from the mirror. Same frame: this runs before
+            // chunk A's FrameBuf copy, as the mask's own constants do.
+            if (g_live.pReflMaskCbv) {
+                if (float* rb = (float*)fbwRange(g_live.pReflMaskCbv, 28 * sizeof(float), 4 * sizeof(float))) {
+                    const float* fz = (const float*)fbr(g_live.pFrameCbv);
+                    rb[28] = (mp[kApFogFloat + 0] > 0.5f) ? mp[kApFogFloat + 3] : 0.0f;
+                    rb[29] = fz ? std::fabs(fz[69]) : 0.0f;   // skyZenith.y, the fade's ray origin offset
+                    rb[30] = 0.0f;
+                    rb[31] = 0.0f;
+                }
             }
         };
         if (!g_live.atmosApReady || g_apOn < 0.5f || !rzViewProj
@@ -75533,6 +76477,40 @@ namespace ForgeRender {
                 mp[kWaterFogColFloat + 3] *= absorb;
             }
 
+            // ─── DEFAULT SEABED, HIDDEN BY THE COLUMN (2026-12-11) ───────────────────────────────
+            // What reaches the eye of MW's default sheet (LAND-less cells, flat at -2048) is its lit
+            // colour times waterFogComposite's ONE coefficient (waterfog.h.fsl):
+            //     c = (1 - volS) * exp(-k_view * len) + volS * exp(-min(sigma_t) * L)
+            // and seen from above the surface no ray reaches the sheet through less water than its
+            // DEPTH, so c at len = L = depth bounds every pixel of it. Published for the terrain cull
+            // (terrainCullAndBuild, knob seabedCull): below the cut, the sheet is not drawn at all and
+            // the water's own no-seabed path (the shelf's) supplies the pixel. Brightest channel = the
+            // smallest sigma_t, so no channel is cut early.
+            {
+                const float depth = g_waterFogZ - (float)Terrain::kSeabedDeep;
+                const float sMin  = std::min(mp[kWaterFogExtFloat + 0], std::min(mp[kWaterFogExtFloat + 1], mp[kWaterFogExtFloat + 2]));
+                const float volS  = std::max(0.0f, std::min(mp[kWaterFogExtFloat + 3], 1.0f));
+                // ...times the light that reached it: submergedColumn's K = lerp(light, K_d, volS),
+                // faded in by the light-absorb strength. The sun's path is >= depth (it slants) and the
+                // ambient's is depth * kWaterDiffuse >= depth, so exp(-K_min * depth) bounds both.
+                // (Point lights are not dimmed by the column; a torch on the -2048 sheet would be lost.)
+                float kMin = 1.0e30f;
+                for (int i = 0; i < 3; ++i) {
+                    kMin = std::min(kMin, mp[kWaterFogLightFloat + i] + volS * (mp[kWaterFogKdFloat + i] - mp[kWaterFogLightFloat + i]));
+                }
+                const float lStr   = std::max(0.0f, std::min(mp[kWaterFogLightFloat + 3], 1.0f));
+                const float tLight = 1.0f + lStr * (std::exp(-std::max(kMin, 0.0f) * depth) - 1.0f);
+                const float tView  = (1.0f - volS) * std::exp(-mp[kWaterFogColFloat + 3] * depth) + volS * std::exp(-sMin * depth);
+                g_seabedDefaultT = (depth > 0.0f) ? tView * tLight : 1.0f;
+                static float s_loggedT = -1.0f;
+                if (std::fabs(g_seabedDefaultT - s_loggedT) > 0.25f * std::max(s_loggedT, 1e-6f)) {
+                    s_loggedT = g_seabedDefaultT;
+                    LOG::logline("-- [seabed] default sheet %.0f u under the surface: view x light transmittance %.3e "
+                                 "(cut %.3e -> %s)", depth, g_seabedDefaultT, g_seabedCullT,
+                                 g_seabedDefaultT < g_seabedCullT ? "HIDDEN, not drawn" : "drawn");
+                }
+            }
+
             mp[kWaterFogPhaseFloat + 0] = g_waterPhaseFwdG;
             mp[kWaterFogPhaseFloat + 1] = std::max(g_waterPhaseFwdGain, 0.0f);
             mp[kWaterFogPhaseFloat + 2] = g_waterPhaseBackG;
@@ -75799,6 +76777,554 @@ namespace ForgeRender {
         cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
         cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
         cmdEndDebugMarker(g_live.pCmd);
+    }
+
+    // THE MIRROR'S SKY, STREAKED (skymip.srt.h): pReflectSkyColor -> half size ([1,3,3,1] tent) -> a vertical
+    // Gaussian (width from gSkyMipParams, written pre-record). Called by the water mirror right after its sky
+    // snapshot, outside any render pass.
+    void skyStreakBuild() {
+        if (!g_live.skyMipReady || !(g_seaMeltSky > 0.0f)) { return; }
+        cmdBeginDebugMarker(g_live.pCmd, 0.4f, 0.7f, 1.0f, "SKY STREAK (mirror sky -> half -> vertical smear)");
+        TextureBarrier tb[2] = {};
+        tb[0].pTexture = g_live.pSkyMips;
+        tb[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+        tb[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        tb[1].pTexture = g_live.pSkyStreak;
+        tb[1].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+        tb[1].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
+        const uint32_t w = g_live.pSkyStreak->mWidth, h = g_live.pSkyStreak->mHeight;
+        cmdBindPipeline(g_live.pCmd, g_live.pSkyMipPipelineFirst);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pSkyMipSet);
+        cmdDispatch(g_live.pCmd, (w + 7u) / 8u, (h + 7u) / 8u, 1);
+        TextureBarrier ub = {};
+        ub.pTexture = g_live.pSkyMips;
+        ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+        ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &ub, 0, nullptr);
+        cmdBindPipeline(g_live.pCmd, g_live.pSkyStreakPipeline);
+        cmdBindDescriptorSet(g_live.pCmd, 1, g_live.pSkyMipSet);
+        cmdDispatch(g_live.pCmd, (w + 7u) / 8u, (h + 7u) / 8u, 1);
+        for (TextureBarrier& b : tb) { b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b.mNewState = RESOURCE_STATE_SHADER_RESOURCE; }
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
+        cmdEndDebugMarker(g_live.pCmd);
+    }
+
+    // THE SEA'S SKY TABLE (skydome.h.fsl "THE SEA'S SKY, COOKED ONCE PER FRAME"; user 2026-12-10: "water by
+    // itself is not a realtime cost sink. many things about it can be calculated once"). seaFacetReflect and
+    // seaDeepColumn depend on the view direction alone, so seaskytab.frag tabulates both (256^2 each,
+    // RGBA32F: no storage error on top of the bilinear) with the MAIN view's PerFrame set, and water.frag
+    // reads one tap of each instead of evaluating them per pixel. Called by the water pass outside any render
+    // pass, after the refraction copy. A failure leaves the slots unbound: water.frag reads a = 0 and falls
+    // back to the analytic path, so nothing breaks.
+    void seaSkyTableUpdate() {
+        if (g_live.seaSkyFailed) { return; }
+        Renderer* R = g_live.pRenderer;
+        const uint32_t N = 256;   // MUST match kSeaTabN (skydome.h.fsl)
+        if (!g_live.seaSkyReady) {
+            RenderTargetDesc d = {};
+            d.mWidth = N; d.mHeight = N; d.mDepth = 1; d.mArraySize = 1; d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1; d.mSampleQuality = 0;
+            d.mFormat = TinyImageFormat_R32G32B32A32_SFLOAT;
+            d.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "seaSkyRefl";
+            addRenderTarget(R, &d, &g_live.pSeaSkyRefl);
+            d.pName = "seaSkyCol";
+            addRenderTarget(R, &d, &g_live.pSeaSkyCol);
+            d.pName = "seaSkyAir";
+            addRenderTarget(R, &d, &g_live.pSeaSkyAir);
+            ShaderLoadDesc sd = {};
+            sd.mVert.pFileName = "shadowatlasview.vert";
+            sd.mFrag.pFileName = "seaskytab.frag";
+            addShader(R, &sd, &g_live.pSeaSkyShader);
+            if (g_live.pSeaSkyRefl && g_live.pSeaSkyCol && g_live.pSeaSkyAir && g_live.pSeaSkyShader) {
+                TinyImageFormat fmts[3] = { TinyImageFormat_R32G32B32A32_SFLOAT, TinyImageFormat_R32G32B32A32_SFLOAT,
+                                            TinyImageFormat_R32G32B32A32_SFLOAT };
+                BlendStateDesc b = {};
+                b.mColorWriteMasks[0] = COLOR_MASK_ALL;
+                b.mColorWriteMasks[1] = COLOR_MASK_ALL;
+                b.mColorWriteMasks[2] = COLOR_MASK_ALL;
+                b.mRenderTargetMask = (BlendStateTargets)(BLEND_STATE_TARGET_0 | BLEND_STATE_TARGET_1 | BLEND_STATE_TARGET_2);
+                for (int t = 0; t < 3; ++t) {
+                    b.mSrcFactors[t] = BC_ONE;      b.mDstFactors[t] = BC_ZERO;
+                    b.mSrcAlphaFactors[t] = BC_ONE; b.mDstAlphaFactors[t] = BC_ZERO;
+                }
+                b.mIndependentBlend = true;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE;
+                DepthStateDesc ds = {};
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+                g.mRenderTargetCount = 3;
+                g.pColorFormats = fmts;
+                g.mSampleCount = SAMPLE_COUNT_1;
+                g.mDepthStencilFormat = TinyImageFormat_UNDEFINED;
+                g.pDepthState = &ds;
+                g.pRasterizerState = &rs;
+                g.pBlendState = &b;
+                g.pVertexLayout = nullptr;
+                g.pShaderProgram = g_live.pSeaSkyShader;
+                addPipeline(R, &pd, &g_live.pSeaSkyPipeline);
+            }
+            if (!g_live.pSeaSkyPipeline || !g_live.pPerFrameSet) {
+                LOG::logline("!! [forge][seasky] table pipeline FAILED — water evaluates its sky per pixel");
+                g_live.seaSkyFailed = true;
+                return;
+            }
+            DescriptorData dd[3] = {};
+            dd[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSeaSkyRefl);
+            dd[0].mCount = 1; dd[0].ppTextures = &g_live.pSeaSkyRefl->pTexture;
+            dd[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSeaSkyCol);
+            dd[1].mCount = 1; dd[1].ppTextures = &g_live.pSeaSkyCol->pTexture;
+            dd[2].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSeaSkyAir);
+            dd[2].mCount = 1; dd[2].ppTextures = &g_live.pSeaSkyAir->pTexture;
+            updateDescriptorSet(R, 0, g_live.pPerFrameSet, 3, dd);
+            g_live.seaSkyReady = true;
+            LOG::logline(">> [forge][seasky] table ready (3 x %u^2 RGBA32F, main view)", N);
+        }
+        cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.6f, 0.9f, "SEA SKY TABLE");
+        RenderTargetBarrier rb[3] = {};
+        rb[0].pRenderTarget = g_live.pSeaSkyRefl;
+        rb[1].pRenderTarget = g_live.pSeaSkyCol;
+        rb[2].pRenderTarget = g_live.pSeaSkyAir;
+        for (RenderTargetBarrier& b : rb) { b.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; b.mNewState = RESOURCE_STATE_RENDER_TARGET; }
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 3, rb);
+        BindRenderTargetsDesc bd = {};
+        bd.mRenderTargetCount = 3;
+        // Knob seaSkyTab off (live A/B): CLEAR the table to 0 and draw nothing — a = 0 is water.frag's
+        // "no table", so every pixel takes the per-pixel path again.
+        const LoadActionType seaLoad = g_seaSkyTab ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR;
+        bd.mRenderTargets[0] = { g_live.pSeaSkyRefl, seaLoad };
+        bd.mRenderTargets[1] = { g_live.pSeaSkyCol,  seaLoad };
+        bd.mRenderTargets[2] = { g_live.pSeaSkyAir,  seaLoad };
+        cmdBindRenderTargets(g_live.pCmd, &bd);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)N, (float)N, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, N, N);
+        if (g_seaSkyTab) {
+            cmdBindPipeline(g_live.pCmd, g_live.pSeaSkyPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            cmdDraw(g_live.pCmd, 3, 0);
+        }
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+        for (RenderTargetBarrier& b : rb) { b.mCurrentState = RESOURCE_STATE_RENDER_TARGET; b.mNewState = RESOURCE_STATE_SHADER_RESOURCE; }
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 3, rb);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        cmdEndDebugMarker(g_live.pCmd);
+    }
+
+    // ═══ TERRAIN MATERIAL CACHE (tasks/forge-terrain.md T6) ═══════════════════════════════════════════
+    // The view-independent half of terrain.frag — the texture-square blend, VCLR, macro variation, the
+    // _paramh material, the height gradient and the height AO — rendered ONCE per cell into a tier layer
+    // (256/128/64 texels per cell by distance) by terrain_cache.frag, the ground's own material code with
+    // texel footprints in place of screen derivatives. Far terrain (beyond R = knob terrainCacheR cells)
+    // reads three fetches instead of running the blend. Knob terrainCache (live A/B, panel checkbox).
+    //
+    // ⚠ BUILT INTO A SCRATCH ATLAS AND COPIED, NOT RENDERED INTO THE ARRAYS. Forge's RTV heap holds 512
+    // views, and a view per (mip x slice) of three arrays would be thousands. So each build draws its cell's
+    // whole mip chain side by side into one 512-wide scratch row (256+128+...+1 = 511), and CopyTextureRegion
+    // moves every (mip, target) into its array subresource. The arrays need no RTVs at all.
+    //
+    // ⚠ MIPS ARE RE-RENDERED, NOT DOWNSAMPLED. Each level runs the material at its own footprint, which is
+    // what the land textures' own mips already prefilter — except the height AO, which the builder evaluates
+    // at a FINE footprint and averages (landHeightAOx), so its mean reaches the far mips (user 12-11).
+    constexpr uint32_t kTcTiers                = 3;
+    constexpr uint32_t kTcSize[kTcTiers]       = { 256, 128, 64 };
+    constexpr uint32_t kTcMips[kTcTiers]       = { 9, 8, 7 };       // down to 1x1
+    constexpr uint32_t kTcCap[kTcTiers]        = { 32, 128, 512 };  // layers: ~33 MB per tier
+    constexpr uint32_t kTcBuildsMax            = 8;                 // scratch rows (cells per frame, hard cap)
+    constexpr uint32_t kTcScratchW             = 512;
+    constexpr uint32_t kTcRowBytes             = 32;                // float4 origin + uint4 cell
+    constexpr uint32_t kTcMaxRows              = kTcBuildsMax * 9;
+    TinyImageFormat kTcFmt[3] = { TinyImageFormat_R8G8B8A8_SRGB, TinyImageFormat_R16G16_SFLOAT,
+                                        TinyImageFormat_R8G8B8A8_UNORM };
+    struct TcCell { int8_t tier = -1; uint32_t layer = 0; uint32_t lastSeen = 0; };
+    struct TcState {
+        Texture*      arr[kTcTiers][3] = {};
+        RenderTarget* scratch[3] = {};
+        Shader*       shader = nullptr;
+        Pipeline*     pso = nullptr;
+        Buffer*       triVB = nullptr;
+        Buffer*       inst = nullptr;
+        Buffer*       grid = nullptr;
+        uint32_t      gridN = 0;
+        std::vector<TcCell>   cells;            // per terrain CULL index (a grid position, not a data slot)
+        std::vector<uint32_t> freeL[kTcTiers];
+        uint32_t      frame = 0;
+        uint64_t      hash = 0;
+        bool          ready = false, failed = false;
+        uint32_t      builtTotal = 0, builtFrame = 0, skippedFull = 0;
+    };
+    TcState g_tc;
+
+    // Published to terrainTex.zw (shadowparams): R in world units, 0 = cache off.
+    float terrainCacheRadiusWorld() {
+        return (g_terrainCache && g_tc.ready) ? std::max(g_terrainCacheR, 0.5f) * Terrain::kCellSize : 0.0f;
+    }
+
+    void terrainCacheTeardown(Renderer* R) {
+        for (auto& t : g_tc.arr) { for (Texture*& x : t) { if (x) { removeResource(x); x = nullptr; } } }
+        for (RenderTarget*& rt : g_tc.scratch) { if (rt) { removeRenderTarget(R, rt); rt = nullptr; } }
+        if (g_tc.pso)    { removePipeline(R, g_tc.pso); g_tc.pso = nullptr; }
+        if (g_tc.shader) { removeShader(R, g_tc.shader); g_tc.shader = nullptr; }
+        if (g_tc.triVB)  { removeResource(g_tc.triVB); g_tc.triVB = nullptr; }
+        if (g_tc.inst)   { removeFrameBuf(g_tc.inst); g_tc.inst = nullptr; }
+        if (g_tc.grid)   { removeFrameBuf(g_tc.grid); g_tc.grid = nullptr; }
+        g_tc.cells.clear();
+        for (auto& f : g_tc.freeL) { f.clear(); }
+        g_tc.ready = false; g_tc.failed = false; g_tc.hash = 0;
+    }
+
+    bool terrainCacheInit() {
+        Renderer* R = g_live.pRenderer;
+        for (uint32_t t = 0; t < kTcTiers; ++t) {
+            for (uint32_t k = 0; k < 3; ++k) {
+                TextureDesc td = {};
+                td.mWidth = kTcSize[t]; td.mHeight = kTcSize[t]; td.mDepth = 1;
+                td.mArraySize = kTcCap[t]; td.mMipLevels = kTcMips[t];
+                td.mSampleCount = SAMPLE_COUNT_1;
+                td.mFormat = kTcFmt[k];
+                td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+                td.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+                td.pName = "terrainCache";
+                TextureLoadDesc tl = {};
+                tl.ppTexture = &g_tc.arr[t][k];
+                tl.pDesc = &td;
+                addResource(&tl, nullptr);
+            }
+        }
+        for (uint32_t k = 0; k < 3; ++k) {
+            RenderTargetDesc d = {};
+            d.mWidth = kTcScratchW; d.mHeight = 256u * kTcBuildsMax; d.mDepth = 1; d.mArraySize = 1; d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1; d.mSampleQuality = 0;
+            d.mFormat = kTcFmt[k];
+            d.mStartState = RESOURCE_STATE_RENDER_TARGET;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "terrainCacheScratch";
+            addRenderTarget(R, &d, &g_tc.scratch[k]);
+        }
+        const float tri[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
+        BufferLoadDesc vb = {};
+        vb.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
+        vb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+        vb.mDesc.mSize = sizeof(tri);
+        vb.mDesc.pName = "terrainCacheTri";
+        vb.pData = tri;
+        vb.ppBuffer = &g_tc.triVB;
+        addResource(&vb, nullptr);
+        BufferLoadDesc ib = {};
+        ib.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
+        ib.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+        ib.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+        ib.mDesc.mSize = (uint64_t)kTcMaxRows * kTcRowBytes;
+        ib.mDesc.pName = "terrainCacheRows";
+        ib.ppBuffer = &g_tc.inst;
+        addFrameBuf(&ib);
+        g_tc.gridN = g_terrainGridSpanX * g_terrainGridSpanY;
+        BufferLoadDesc gb = {};
+        gb.mDesc.mDescriptors  = DESCRIPTOR_TYPE_BUFFER;
+        gb.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+        gb.mDesc.mFormat       = TinyImageFormat_R32_UINT;
+        gb.mDesc.mElementCount = std::max(g_tc.gridN, 1u);
+        gb.mDesc.mSize         = (uint64_t)std::max(g_tc.gridN, 1u) * 4ull;
+        gb.mDesc.mStartState   = RESOURCE_STATE_SHADER_RESOURCE;
+        gb.mDesc.pName         = "terrainCacheGrid";
+        gb.ppBuffer            = &g_tc.grid;
+        addFrameBuf(&gb);
+        waitForAllResourceLoads();
+
+        ShaderLoadDesc sd = {};
+        sd.mVert.pFileName = "terraincache.vert";
+        sd.mFrag.pFileName = "terrain_cache.frag";
+        addShader(R, &sd, &g_tc.shader);
+        bool ok = g_tc.shader && g_tc.triVB && g_tc.inst && g_tc.grid && g_live.pPerFrameSet;
+        for (auto& t : g_tc.arr) { for (Texture* x : t) { ok = ok && x; } }
+        for (RenderTarget* rt : g_tc.scratch) { ok = ok && rt; }
+        if (ok) {
+            VertexLayout vl = {};
+            vl.mBindingCount = 2;
+            vl.mBindings[0].mStride = 8;           vl.mBindings[0].mRate = VERTEX_BINDING_RATE_VERTEX;
+            vl.mBindings[1].mStride = kTcRowBytes; vl.mBindings[1].mRate = VERTEX_BINDING_RATE_INSTANCE;
+            vl.mAttribCount = 3;
+            vl.mAttribs[0].mSemantic = SEMANTIC_POSITION;
+            vl.mAttribs[0].mFormat   = TinyImageFormat_R32G32_SFLOAT;
+            vl.mAttribs[0].mBinding  = 0; vl.mAttribs[0].mLocation = 0; vl.mAttribs[0].mOffset = 0;
+            vl.mAttribs[1].mSemantic = SEMANTIC_TEXCOORD1;
+            vl.mAttribs[1].mFormat   = TinyImageFormat_R32G32B32A32_SFLOAT;
+            vl.mAttribs[1].mBinding  = 1; vl.mAttribs[1].mLocation = 1; vl.mAttribs[1].mOffset = 0;
+            vl.mAttribs[2].mSemantic = SEMANTIC_TEXCOORD2;
+            vl.mAttribs[2].mFormat   = TinyImageFormat_R32G32B32A32_UINT;
+            vl.mAttribs[2].mBinding  = 1; vl.mAttribs[2].mLocation = 2; vl.mAttribs[2].mOffset = 16;
+            BlendStateDesc b = {};
+            for (int t = 0; t < 3; ++t) {
+                b.mColorWriteMasks[t] = COLOR_MASK_ALL;
+                b.mSrcFactors[t] = BC_ONE;      b.mDstFactors[t] = BC_ZERO;
+                b.mSrcAlphaFactors[t] = BC_ONE; b.mDstAlphaFactors[t] = BC_ZERO;
+            }
+            b.mRenderTargetMask = (BlendStateTargets)(BLEND_STATE_TARGET_0 | BLEND_STATE_TARGET_1 | BLEND_STATE_TARGET_2);
+            b.mIndependentBlend = true;
+            RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE;
+            DepthStateDesc ds = {};
+            PipelineDesc pd = {};
+            pd.mType = PIPELINE_TYPE_GRAPHICS;
+            GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+            g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+            g.mRenderTargetCount = 3;
+            g.pColorFormats = kTcFmt;
+            g.mSampleCount = SAMPLE_COUNT_1;
+            g.mDepthStencilFormat = TinyImageFormat_UNDEFINED;
+            g.pDepthState = &ds;
+            g.pRasterizerState = &rs;
+            g.pBlendState = &b;
+            g.pVertexLayout = &vl;
+            g.pShaderProgram = g_tc.shader;
+            addPipeline(R, &pd, &g_tc.pso);
+            ok = g_tc.pso != nullptr;
+        }
+        if (!ok) {
+            LOG::logline("!! [forge][tcache] init FAILED — far terrain keeps the full shader");
+            terrainCacheTeardown(R);
+            g_tc.failed = true;
+            return false;
+        }
+        Texture* ta[3][kTcTiers];
+        for (uint32_t k = 0; k < 3; ++k) { for (uint32_t t = 0; t < kTcTiers; ++t) { ta[k][t] = g_tc.arr[t][k]; } }
+        DescriptorData dd[4] = {};
+        dd[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gTCacheA); dd[0].mCount = kTcTiers; dd[0].ppTextures = ta[0];
+        dd[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gTCacheB); dd[1].mCount = kTcTiers; dd[1].ppTextures = ta[1];
+        dd[2].mIndex = SRT_RES_IDX(SrtData, PerFrame, gTCacheC); dd[2].mCount = kTcTiers; dd[2].ppTextures = ta[2];
+        dd[3].mIndex = SRT_RES_IDX(SrtData, PerFrame, gTCacheGrid); dd[3].mCount = 1; dd[3].ppBuffers = &g_tc.grid;
+        updateDescriptorSet(R, 0, g_live.pPerFrameSet, 4, dd);
+        for (uint32_t t = 0; t < kTcTiers; ++t) {
+            g_tc.freeL[t].clear();
+            for (uint32_t l = kTcCap[t]; l-- > 0;) { g_tc.freeL[t].push_back(l); }
+        }
+        std::memset(fbw(g_tc.grid), 0, (size_t)std::max(g_tc.gridN, 1u) * 4u);
+        g_tc.ready = true;
+        LOG::logline(">> [forge][tcache] ready: tiers %u/%u/%u texels per cell, %u/%u/%u layers, grid %ux%u",
+                     kTcSize[0], kTcSize[1], kTcSize[2], kTcCap[0], kTcCap[1], kTcCap[2],
+                     g_terrainGridSpanX, g_terrainGridSpanY);
+        return true;
+    }
+
+    // The ShadowMaskParams lanes the cached material depends on. A change (a knob moved) invalidates
+    // every layer: the cache must never show a material the live shader would not.
+    uint64_t terrainCacheParamHash() {
+        const float* mp = (const float*)fbr(g_live.pShadowMaskParamsCbv);
+        if (!mp) { return 0; }
+        const uint32_t lanes[] = { kPbrParamsFloat, kPbrTerrainFloat, kPbrTerrainAOFloat, kTerrainTexFloat,
+                                   kParallax3Float, kTerrainMacroFloat, kTerrainMacro2Float, kTerrainMacro3Float };
+        uint64_t h = 1469598103934665603ull;
+        for (uint32_t base : lanes) {
+            for (uint32_t i = 0; i < 4; ++i) {
+                if (base == kTerrainTexFloat && i >= 2) { continue; }   // .zw = this cache's own R/band
+                uint32_t u; std::memcpy(&u, &mp[base + i], 4);
+                h = (h ^ u) * 1099511628211ull;
+            }
+        }
+        return h;
+    }
+
+    void terrainCacheFree(uint32_t ci) {
+        TcCell& c = g_tc.cells[ci];
+        if (c.tier < 0) { return; }
+        g_tc.freeL[c.tier].push_back(c.layer);
+        c.tier = -1;
+        const TerrainCellCull& t = g_terrainCull[ci];
+        const uint32_t lx = (uint32_t)(t.gx - g_terrainGridMinX), ly = (uint32_t)(t.gy - g_terrainGridMinY);
+        const uint32_t gi = ly * g_terrainGridSpanX + lx;
+        if (gi < g_tc.gridN) { ((uint32_t*)fbwRange(g_tc.grid, (uint64_t)gi * 4u, 4u))[gi] = 0u; }
+    }
+
+    // Per frame, before the colour pass (the reader). Picks the cells to (re)build, draws them into the
+    // scratch atlas and copies them into their layers; the grid table is updated in the same frame, and the
+    // FrameBuf copy at submit start lands it before any draw reads it.
+    void terrainCacheUpdate() {
+        g_tc.builtFrame = 0;
+        if (!g_terrainCache || g_tc.failed || !g_terrainReady || g_terrainCull.empty()) { return; }
+        if (!g_tc.ready && !terrainCacheInit()) { return; }
+        if (g_tc.cells.size() != g_terrainCull.size()) {
+            g_tc.cells.assign(g_terrainCull.size(), TcCell{});
+            for (uint32_t t = 0; t < kTcTiers; ++t) {
+                g_tc.freeL[t].clear();
+                for (uint32_t l = kTcCap[t]; l-- > 0;) { g_tc.freeL[t].push_back(l); }
+            }
+            std::memset(fbw(g_tc.grid), 0, (size_t)std::max(g_tc.gridN, 1u) * 4u);
+        }
+        const uint64_t h = terrainCacheParamHash();
+        if (h != g_tc.hash) {
+            for (uint32_t i = 0; i < (uint32_t)g_tc.cells.size(); ++i) { terrainCacheFree(i); }
+            g_tc.hash = h;
+        }
+        ++g_tc.frame;
+
+        // Wanted tier per visible cell, by the distance of its NEAREST point (pixel density) — and only for
+        // cells that reach past R at all (their FARTHEST point), since nothing inside R reads the cache.
+        const float Rw     = std::max(g_terrainCacheR, 0.5f) * Terrain::kCellSize;
+        const float halfD  = 0.7071f * Terrain::kCellSize;
+        struct Cand { float d; uint32_t ci; int8_t tier; };
+        static std::vector<Cand> cand;
+        cand.clear();
+        for (uint32_t ci : g_terrainMain.visible) {
+            if (ci >= g_tc.cells.size()) { continue; }
+            const TerrainCellCull& t = g_terrainCull[ci];
+            const float dx = t.cx - g_dlEye[0], dy = t.cy - g_dlEye[1];
+            const float dc = std::sqrt(dx * dx + dy * dy);
+            TcCell& c = g_tc.cells[ci];
+            c.lastSeen = g_tc.frame;
+            if (dc + halfD <= Rw) { continue; }
+            const float dn = std::max(dc - halfD, 0.0f);
+            // Hysteresis: a cell keeps its tier until it is 10% past the boundary the other way.
+            auto tierAt = [&](float d) -> int8_t { return (d < 2.0f * Rw) ? 0 : (d < 4.0f * Rw) ? 1 : 2; };
+            int8_t want = tierAt(dn);
+            if (c.tier >= 0 && want != c.tier) {
+                const int8_t lo = tierAt(dn * 1.1f), hi = tierAt(dn / 1.1f);
+                if (lo == c.tier || hi == c.tier) { want = c.tier; }
+            }
+            if (want != c.tier) { cand.push_back({ dc, ci, want }); }
+        }
+        if (cand.empty()) { return; }
+        std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
+        const uint32_t budget = std::min<uint32_t>((uint32_t)std::max(g_terrainCacheBuilds, 1.0f), kTcBuildsMax);
+
+        struct Build { uint32_t ci, tier, layer; };
+        Build builds[kTcBuildsMax];
+        uint32_t nb = 0;
+        for (const Cand& k : cand) {
+            if (nb >= budget) { break; }
+            std::vector<uint32_t>& fl = g_tc.freeL[k.tier];
+            if (fl.empty()) {
+                // Evict the least recently SEEN cell of this tier that is not on screen now.
+                uint32_t best = UINT32_MAX, bestSeen = g_tc.frame;
+                for (uint32_t i = 0; i < (uint32_t)g_tc.cells.size(); ++i) {
+                    const TcCell& c = g_tc.cells[i];
+                    if (c.tier == k.tier && c.lastSeen < bestSeen) { bestSeen = c.lastSeen; best = i; }
+                }
+                if (best == UINT32_MAX) { ++g_tc.skippedFull; continue; }
+                terrainCacheFree(best);
+            }
+            terrainCacheFree(k.ci);   // its old tier's layer, if any
+            const uint32_t layer = fl.back(); fl.pop_back();
+            builds[nb++] = { k.ci, (uint32_t)k.tier, layer };
+        }
+        if (!nb) { return; }
+
+        // Rows: one per (build, mip). Origin camera-relative like terrain's own rows; z = lattice per texel.
+        uint8_t* rows = (uint8_t*)fbwRange(g_tc.inst, 0, (uint64_t)kTcMaxRows * kTcRowBytes);
+        uint32_t nr = 0;
+        for (uint32_t b = 0; b < nb; ++b) {
+            const TerrainCellCull& t = g_terrainCull[builds[b].ci];
+            const float origin[2] = { (float)((double)t.gx * Terrain::kCellSize - (double)g_dlEye[0]),
+                                      (float)((double)t.gy * Terrain::kCellSize - (double)g_dlEye[1]) };
+            const uint32_t localXY = (uint32_t)(t.gx - g_terrainGridMinX) | ((uint32_t)(t.gy - g_terrainGridMinY) << 16);
+            const uint32_t spanXY  = g_terrainGridSpanX | (g_terrainGridSpanY << 16);
+            for (uint32_t m = 0; m < kTcMips[builds[b].tier]; ++m) {
+                const uint32_t sz = kTcSize[builds[b].tier] >> m;
+                const float    o4[4] = { origin[0], origin[1], 64.0f / (float)sz, 0.0f };
+                const uint32_t c4[4] = { t.slot, (uint32_t)(t.gx - g_terrainGridMinX),
+                                         (uint32_t)(t.gy - g_terrainGridMinY), spanXY };
+                (void)localXY;
+                std::memcpy(rows + (size_t)nr * kTcRowBytes, o4, 16);
+                std::memcpy(rows + (size_t)nr * kTcRowBytes + 16, c4, 16);
+                ++nr;
+            }
+        }
+
+        Cmd* cmd = g_live.pCmd;
+        cmdBeginDebugMarker(cmd, 0.5f, 0.7f, 0.3f, "TERRAIN CACHE BUILD");
+        BindRenderTargetsDesc bd = {};
+        bd.mRenderTargetCount = 3;
+        for (uint32_t k = 0; k < 3; ++k) { bd.mRenderTargets[k] = { g_tc.scratch[k], LOAD_ACTION_DONTCARE }; }
+        cmdBindRenderTargets(cmd, &bd);
+        cmdBindPipeline(cmd, g_tc.pso);
+        cmdBindDescriptorSet(cmd, 0, g_live.pPerFrameSet);
+        cmdBindDescriptorSet(cmd, 0, g_live.pPerLightsSetDist ? g_live.pPerLightsSetDist : g_live.pPerLightsSet);
+        cmdBindDescriptorSet(cmd, 0, g_live.pPersistentSet);
+        cmdBindDescriptorSet(cmd, 0, g_live.pPerBatchSet);
+        Buffer*  vbs[2]     = { g_tc.triVB, g_tc.inst };
+        uint32_t strides[2] = { 8, kTcRowBytes };
+        cmdBindVertexBuffer(cmd, 2, vbs, strides, nullptr);
+        uint32_t row = 0;
+        for (uint32_t b = 0; b < nb; ++b) {
+            uint32_t x = 0;
+            for (uint32_t m = 0; m < kTcMips[builds[b].tier]; ++m) {
+                const uint32_t sz = kTcSize[builds[b].tier] >> m;
+                cmdSetViewport(cmd, (float)x, (float)(b * 256u), (float)sz, (float)sz, 0.0f, 1.0f);
+                cmdSetScissor(cmd, x, b * 256u, sz, sz);
+                cmdDrawInstanced(cmd, 3, 0, 1, row++);
+                x += sz;
+            }
+        }
+        cmdBindRenderTargets(cmd, nullptr);
+
+        // Scratch -> COPY_SOURCE, arrays -> COPY_DEST, copy every (build, mip, target), and back.
+        ID3D12GraphicsCommandList* cl = cmd->mDx.pCmdList;
+        D3D12_RESOURCE_BARRIER br[3 + kTcTiers * 3] = {};
+        UINT nbr = 0;
+        const D3D12_RESOURCE_STATES kSR = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        auto tr = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES z) {
+            br[nbr].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            br[nbr].Transition.pResource = r;
+            br[nbr].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            br[nbr].Transition.StateBefore = a; br[nbr].Transition.StateAfter = z;
+            ++nbr;
+        };
+        bool tierUsed[kTcTiers] = {};
+        for (uint32_t b = 0; b < nb; ++b) { tierUsed[builds[b].tier] = true; }
+        for (uint32_t k = 0; k < 3; ++k) { tr(g_tc.scratch[k]->pTexture->mDx.pResource, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE); }
+        for (uint32_t t = 0; t < kTcTiers; ++t) {
+            if (!tierUsed[t]) { continue; }
+            for (uint32_t k = 0; k < 3; ++k) { tr(g_tc.arr[t][k]->mDx.pResource, kSR, D3D12_RESOURCE_STATE_COPY_DEST); }
+        }
+        cl->ResourceBarrier(nbr, br);
+        for (uint32_t b = 0; b < nb; ++b) {
+            const uint32_t T = builds[b].tier;
+            uint32_t x = 0;
+            for (uint32_t m = 0; m < kTcMips[T]; ++m) {
+                const uint32_t sz = kTcSize[T] >> m;
+                for (uint32_t k = 0; k < 3; ++k) {
+                    D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
+                    dst.pResource = g_tc.arr[T][k]->mDx.pResource;
+                    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dst.SubresourceIndex = m + builds[b].layer * kTcMips[T];
+                    src.pResource = g_tc.scratch[k]->pTexture->mDx.pResource;
+                    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    src.SubresourceIndex = 0;
+                    D3D12_BOX box = { x, b * 256u, 0, x + sz, b * 256u + sz, 1 };
+                    cl->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                }
+                x += sz;
+            }
+        }
+        for (UINT i = 0; i < nbr; ++i) { std::swap(br[i].Transition.StateBefore, br[i].Transition.StateAfter); }
+        cl->ResourceBarrier(nbr, br);
+        cmdSetViewport(cmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(cmd, 0, 0, g_live.width, g_live.height);
+        cmdEndDebugMarker(cmd);
+
+        // The table, now that the layers are written (same frame, earlier in the queue than any reader).
+        for (uint32_t b = 0; b < nb; ++b) {
+            TcCell& c = g_tc.cells[builds[b].ci];
+            c.tier = (int8_t)builds[b].tier; c.layer = builds[b].layer;
+            const TerrainCellCull& t = g_terrainCull[builds[b].ci];
+            const uint32_t gi = (uint32_t)(t.gy - g_terrainGridMinY) * g_terrainGridSpanX + (uint32_t)(t.gx - g_terrainGridMinX);
+            if (gi < g_tc.gridN) {
+                ((uint32_t*)fbwRange(g_tc.grid, (uint64_t)gi * 4u, 4u))[gi] = ((builds[b].tier + 1u) << 24) | builds[b].layer;
+            }
+        }
+        g_tc.builtFrame = nb;
+        g_tc.builtTotal += nb;
+        static uint32_t s_tcLog = 0;
+        if (++s_tcLog % 60u == 1u) {
+            uint32_t res[kTcTiers] = {};
+            for (const TcCell& c : g_tc.cells) { if (c.tier >= 0) { ++res[c.tier]; } }
+            LOG::logline("-- [tcache] built %u this frame (%u total) | resident %u/%u/%u of %u/%u/%u | full-skip %u | R %.1f cells",
+                         nb, g_tc.builtTotal, res[0], res[1], res[2], kTcCap[0], kTcCap[1], kTcCap[2],
+                         g_tc.skippedFull, g_terrainCacheR);
+        }
     }
 
     // ═══ PROBE GI, runtime (tasks/forge-gi.md "Runtime probe GI v1"; model + layouts: pgi.srt.h) ═════
@@ -82060,7 +83586,7 @@ namespace ForgeRender {
         // gap the old bake left: the reflection now sees the SAME surface at the same resolution the
         // camera does, so a coastline reflects its actual shape instead of a 915-tri approximation
         // that had to be clipped at waterLevel-1 to hide the mismatch.
-        terrainRecord(g_live.pCmd, *V.terr, *V.setGeo, /*mirror*/true);
+        // (drawn below, after the statics' late-Z depth half: see lateZM)
 
         // H2a: the draw has been cmdExecuteIndirect all along — only WHERE the args come from
         // changes. Same selector dlLiveRecord uses for the camera lane at the top of this file:
@@ -82072,9 +83598,38 @@ namespace ForgeRender {
         const bool reflDraw = g_reflGpuCull && !V.cap && !(g_capFace.active && g_capFace.pgi)   // capture: CPU cull (dlReflectCullAndBuild)
                            && g_live.reflCullReady && g_live.reflArgsInDrawState
                            && g_reflGpuCullRan;
-        if (g_drawDLStatics && g_staticsLiveOk && (reflDraw || *V.lastSubsets > 0)) {
+        const bool staticsDrawM = g_drawDLStatics && g_staticsLiveOk && (reflDraw || *V.lastSubsets > 0);
+        {
+            // staticsLateZ in the mirror too (the main view's comment at dlLiveRecord): depth + coverage, then the
+            // PBR-off EQUAL twin, on the SAME set the colour draw below issues (the GPU lane's args or the CPU ring, the
+            // default). Only where the picker takes the auto-facing PBR-off CW pipeline: no probe capture (V.cap / pgi:
+            // both faces), no facing override, no debug view. BEFORE the mirror's terrain (GEQUAL + write): ground behind
+            // a static fails early; ground in front still writes and the statics' EQUAL draw fails there; a tie still goes
+            // to the statics, drawn last. The same image, as in the main view.
+            const bool lateZM = staticsDrawM && g_staticsLateZ && !V.cap && !g_capFace.active && g_pStaticsDepthColorPipelineCW && g_pStaticsPipelineNoPbrEQCW
+                             && g_staticsFacing == 0u && !g_dlStaticsFrontCW && g_debugMode == 0u
+                             && dlPickStaticsPipeline(/*mirror*/true) == g_pStaticsPipelineCWNoPbr;
+            if (lateZM) {
+                cmdBindPipeline(g_live.pCmd, g_pStaticsDepthColorPipelineCW);
+                cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+                Buffer*  dvbs[2]     = { g_pStaticsVB, reflDraw ? g_live.pReflInstOut : *V.instRing };
+                uint32_t dstrides[2] = { 20, kStaticsInstStride };
+                cmdBindVertexBuffer(g_live.pCmd, 2, dvbs, dstrides, nullptr);
+                cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
+                if (reflDraw) { cullLaneExecute(g_live.pReflArgs); }
+                else { cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, *V.lastSubsets, *V.argRing, 0, nullptr, 0); }
+            }
+            g_staticsLateZMirror = lateZM;
+        }
+        // Host-owned terrain in the mirror (comment above).
+        terrainRecord(g_live.pCmd, *V.terr, *V.setGeo, /*mirror*/true);
+        if (staticsDrawM) {
+            const bool lateZM = g_staticsLateZMirror;
             // Opposite winding to the main record (the water-plane mirror flips handedness).
-            cmdBindPipeline(g_live.pCmd, dlPickStaticsPipeline(/*mirror*/true));
+            cmdBindPipeline(g_live.pCmd, lateZM ? g_pStaticsPipelineNoPbrEQCW : dlPickStaticsPipeline(/*mirror*/true));
             cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
@@ -82737,6 +84292,7 @@ namespace ForgeRender {
         // H2a parity: each frame's CPU survivor count travels with its frame slot
         // (snapshotFrameSlot) and is compared at that slot's drain — see drainSlot.
         g_reflGeoReady = false;
+        g_live.froxelReflActive = false;   // set below with the mirror cbuffer, only on a frame that writes it
         g_reflFrameReady = false;
 
         // Mirror about the water plane: the sky's M with M[14] = 2·dRel (reflect about z = dRel, the
@@ -82792,10 +84348,40 @@ namespace ForgeRender {
         {
             float* gp = (float*)fbw(g_live.pReflectFrameCbvGeo);
             gp[64] = 0.0f; gp[65] = 0.0f; gp[66] = nz; gp[67] = dClip;
-            // Clustered forward is MAIN-VIEW only: the memcpy above copied the main view's froxelDims
-            // (float 116), but this pass uses the MIRROR viewProj + reflection rings, so its froxel grid
-            // is wrong. Force froxelDims.x = 0 so the reflected DL frags brute-loop gLights instead.
+            // The memcpy above copied the MAIN view's froxelDims (float 116), whose grid is wrong for the mirror
+            // viewProj. The mirror gets its OWN grid (pFroxelMaskRefl): the main grid's params as uploaded this
+            // frame (dlLiveCullAndBuild ran first: the same lights, the same order, the same slice metric —
+            // length(worldPosRel) from the REAL eye, which is what the mirror's frags measure too), with the
+            // mirror viewProj and the mirror target's tiles. froxelZ (120, 121) stays as copied. Anything
+            // missing, or the probe oracle's re-aimed face (another viewport): froxelDims.x = 0, the brute loop.
             gp[116] = 0.0f;
+            g_live.froxelReflActive = false;
+            if (g_useFroxelRefl && g_live.froxelActive && g_live.pFroxelParamsCbvRefl && g_live.pFroxelSetRefl && g_live.pFroxelMaskRefl
+                && !g_capFace.active) {
+                const uint32_t side   = reflectSize();
+                const uint32_t tile   = kFroxelTile;
+                const uint32_t tilesX = (side + tile - 1) / tile;
+                const uint32_t numWords = tilesX * tilesX * kFroxelZSlices * 4u;
+                if (numWords <= g_live.froxelBufWords) {
+                    const float* mp = (const float*)fbr(g_live.pFroxelParamsCbv);
+                    float* rp = (float*)fbw(g_live.pFroxelParamsCbvRefl);
+                    const uint32_t nAll = g_live.froxelLightCount;
+                    std::memcpy(rp, mp, (28u + 4u * nAll) * sizeof(float));   // header + this frame's spheres
+                    // Binning reach +1%: the grid only has to be CONSERVATIVE (the frag still cuts each light at
+                    // its own reach, d2 >= reach^2, from gLights), and at exactly the reach edge the projected box
+                    // / slice range and the frag's own length() can round apart — dropping a light whose smoothstep
+                    // tail is still a few ULP above zero there (T vs R at the docks: 28 px, 1 ULP). Mirror only:
+                    // the main view's bins stay exactly as they were.
+                    for (uint32_t k = 0; k < nAll; ++k) { rp[28u + 4u * k + 3u] *= g_froxelReflPad; }
+                    std::memcpy(rp, gp, 16 * sizeof(float));                  // [0..15] := the mirror viewProj (as gFrameData)
+                    rp[16] = (float)tilesX; rp[17] = (float)tilesX;           // [18] slices, [19] light count: as main
+                    rp[20] = (float)side;   rp[21] = (float)side;   rp[22] = (float)tile; rp[23] = (float)numWords;
+                    gp[116] = (float)tilesX; gp[117] = (float)tilesX; gp[118] = (float)kFroxelZSlices; gp[119] = (float)tile;
+                    g_live.froxelReflActive     = true;
+                    g_live.froxelReflNumWords   = numWords;
+                    g_live.froxelReflLightCount = nAll;
+                }
+            }
             // Same reasoning, same class of bug: fogParams.zw (34,35) is the inverse extent of the sky
             // copy that pass samples for fog, and the copy bound to THIS set is the mirror's own
             // kReflectSize² one, drawn with a FULL viewport — not the alloc-sized screen copy the
@@ -83922,6 +85508,9 @@ namespace ForgeRender {
         if (g_live.pWaterShader)            { removeShader(R, g_live.pWaterShader); }
         // Host-drawn UI teardown.
         if (g_pUiPipeline) { removePipeline(R, g_pUiPipeline); g_pUiPipeline = nullptr; }
+        if (g_pUiPipelineDepth) { removePipeline(R, g_pUiPipelineDepth); g_pUiPipelineDepth = nullptr; }
+        if (g_pUiPipelineDepthTest) { removePipeline(R, g_pUiPipelineDepthTest); g_pUiPipelineDepthTest = nullptr; }
+        if (g_pUiDepth) { removeRenderTarget(R, g_pUiDepth); g_pUiDepth = nullptr; }
         if (g_pUiShader)   { removeShader(R, g_pUiShader);     g_pUiShader = nullptr; }
         if (g_pUiVB)       { removeFrameBuf(g_pUiVB);          g_pUiVB = nullptr; }
         if (g_pUiIB)       { removeFrameBuf(g_pUiIB);          g_pUiIB = nullptr; }
@@ -83975,10 +85564,10 @@ namespace ForgeRender {
             if (*pp) { removePipeline(R, *pp); *pp = nullptr; }
         }
         if (g_pStaticsShaderNoPbr) { removeShader(R, g_pStaticsShaderNoPbr); g_pStaticsShaderNoPbr = nullptr; }
-        for (Pipeline** pp : { &g_pStaticsDepthPipeline, &g_pStaticsPipelineEQ, &g_pStaticsPipelineNoPbrEQ }) {
+        for (Pipeline** pp : { &g_pStaticsDepthPipeline, &g_pStaticsPipelineEQ, &g_pStaticsPipelineNoPbrEQ, &g_pStaticsDepthColorPipeline, &g_pStaticsDepthColorPipelineCW, &g_pStaticsPipelineNoPbrEQCW }) {
             if (*pp) { removePipeline(R, *pp); *pp = nullptr; }
         }
-        for (Shader** sp : { &g_pStaticsDepthShader, &g_pStaticsShaderEQ, &g_pStaticsShaderNoPbrEQ }) {
+        for (Shader** sp : { &g_pStaticsDepthShader, &g_pStaticsShaderEQ, &g_pStaticsShaderNoPbrEQ, &g_pStaticsDepthShaderC }) {
             if (*sp) { removeShader(R, *sp); *sp = nullptr; }
         }
         if (g_pStaticsPipelineCW)   { removePipeline(R, g_pStaticsPipelineCW);   g_pStaticsPipelineCW = nullptr; }
@@ -84183,6 +85772,26 @@ namespace ForgeRender {
         g_skyHeightMinValid = false;   // the map itself is gone too; nothing may claim the pyramid is live
         // WT4d/P2 reflection mip pyramid.
         if (g_live.pReflectMipSet)          { removeDescriptorSet(R, g_live.pReflectMipSet); }
+        if (g_live.pReflMaskSet)            { removeDescriptorSet(R, g_live.pReflMaskSet); }
+        if (g_live.pReflMaskPipeline)       { removePipeline(R, g_live.pReflMaskPipeline); }
+        if (g_live.pReflMaskScanPipeline)   { removePipeline(R, g_live.pReflMaskScanPipeline); }
+        if (g_live.pReflMaskFillPipeline)   { removePipeline(R, g_live.pReflMaskFillPipeline); }
+        if (g_live.pReflMaskShader)         { removeShader(R, g_live.pReflMaskShader); }
+        if (g_live.pReflMaskScanShader)     { removeShader(R, g_live.pReflMaskScanShader); }
+        if (g_live.pReflMaskFillShader)     { removeShader(R, g_live.pReflMaskFillShader); }
+        if (g_live.pReflMaskBins)           { removeResource(g_live.pReflMaskBins); }
+        if (g_live.pReflMaskPrefix)         { removeResource(g_live.pReflMaskPrefix); }
+        if (g_live.pReflMaskCbv)            { removeFrameBuf(g_live.pReflMaskCbv); }
+        g_live.reflMaskReady = false;
+        if (g_live.pSkyMipSet)              { removeDescriptorSet(R, g_live.pSkyMipSet);         g_live.pSkyMipSet = nullptr; }
+        if (g_live.pSkyMipPipelineFirst)    { removePipeline(R, g_live.pSkyMipPipelineFirst);    g_live.pSkyMipPipelineFirst = nullptr; }
+        if (g_live.pSkyMipShaderFirst)      { removeShader(R, g_live.pSkyMipShaderFirst);        g_live.pSkyMipShaderFirst = nullptr; }
+        if (g_live.pSkyMips)                { removeResource(g_live.pSkyMips);                   g_live.pSkyMips = nullptr; }
+        if (g_live.pSkyStreak)              { removeResource(g_live.pSkyStreak);                 g_live.pSkyStreak = nullptr; }
+        if (g_live.pSkyStreakPipeline)      { removePipeline(R, g_live.pSkyStreakPipeline);      g_live.pSkyStreakPipeline = nullptr; }
+        if (g_live.pSkyStreakShader)        { removeShader(R, g_live.pSkyStreakShader);          g_live.pSkyStreakShader = nullptr; }
+        if (g_live.pSkyMipCbv)              { removeFrameBuf(g_live.pSkyMipCbv);                 g_live.pSkyMipCbv = nullptr; }
+        g_live.skyMipReady = false;
         if (g_live.pReflectMipPipeline)     { removePipeline(R, g_live.pReflectMipPipeline); }
         if (g_live.pReflectMipPipelineFirst){ removePipeline(R, g_live.pReflectMipPipelineFirst); }
         if (g_live.pReflectMipShader)       { removeShader(R, g_live.pReflectMipShader); }
@@ -84236,6 +85845,13 @@ namespace ForgeRender {
         if (g_live.pGiFieldPipeline)     { removePipeline(R, g_live.pGiFieldPipeline); g_live.pGiFieldPipeline = nullptr; }
         if (g_live.pGiFieldShader)       { removeShader(R, g_live.pGiFieldShader); g_live.pGiFieldShader = nullptr; }
         if (g_live.pGiField)             { removeRenderTarget(R, g_live.pGiField); g_live.pGiField = nullptr; }
+        if (g_live.pSeaSkyPipeline)      { removePipeline(R, g_live.pSeaSkyPipeline); g_live.pSeaSkyPipeline = nullptr; }
+        if (g_live.pSeaSkyShader)        { removeShader(R, g_live.pSeaSkyShader); g_live.pSeaSkyShader = nullptr; }
+        if (g_live.pSeaSkyRefl)          { removeRenderTarget(R, g_live.pSeaSkyRefl); g_live.pSeaSkyRefl = nullptr; }
+        if (g_live.pSeaSkyCol)           { removeRenderTarget(R, g_live.pSeaSkyCol); g_live.pSeaSkyCol = nullptr; }
+        if (g_live.pSeaSkyAir)           { removeRenderTarget(R, g_live.pSeaSkyAir); g_live.pSeaSkyAir = nullptr; }
+        g_live.seaSkyReady = false;
+        terrainCacheTeardown(R);
         swTeardown(R);
         pgiTeardown(R);
         if (g_pWaterBodyTex)             { removeResource(g_pWaterBodyTex); g_pWaterBodyTex = nullptr; }
@@ -84524,10 +86140,13 @@ namespace ForgeRender {
         // g_live reset below, never removeResource'd). Descriptor sets first, then buffers, then pipes.
         if (g_live.pFroxelSet)            { removeDescriptorSet(R, g_live.pFroxelSet); }
         if (g_live.pFroxelSetNear)        { removeDescriptorSet(R, g_live.pFroxelSetNear); }
+        if (g_live.pFroxelSetRefl)        { removeDescriptorSet(R, g_live.pFroxelSetRefl); }
         if (g_live.pFroxelMask)           { removeResource(g_live.pFroxelMask); }
         if (g_live.pFroxelParamsCbv)      { removeFrameBuf(g_live.pFroxelParamsCbv); }
         if (g_live.pFroxelMaskNear)       { removeResource(g_live.pFroxelMaskNear); }
         if (g_live.pFroxelParamsCbvNear)  { removeFrameBuf(g_live.pFroxelParamsCbvNear); }
+        if (g_live.pFroxelMaskRefl)       { removeResource(g_live.pFroxelMaskRefl); }
+        if (g_live.pFroxelParamsCbvRefl)  { removeFrameBuf(g_live.pFroxelParamsCbvRefl); }
         if (g_live.pFroxelClearPipeline)  { removePipeline(R, g_live.pFroxelClearPipeline); }
         if (g_live.pFroxelAssignPipeline) { removePipeline(R, g_live.pFroxelAssignPipeline); }
         if (g_live.pFroxelClearShader)    { removeShader(R, g_live.pFroxelClearShader); }

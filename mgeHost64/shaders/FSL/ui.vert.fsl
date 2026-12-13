@@ -14,6 +14,8 @@ STRUCT(VSInput)
     DATA(float4, Color,    COLOR);       // D3DCOLOR through a B8G8R8A8_UNORM attribute
     DATA(float2, Uv,       TEXCOORD0);
     DATA(uint,   TexMode,  TEXCOORD1);
+    DATA(float2, Uv1,      TEXCOORD2);   // texture stage 1 (the map's fog of war)
+    DATA(uint,   TexMode1, TEXCOORD3);
 };
 
 STRUCT(VSOutput)
@@ -22,6 +24,8 @@ STRUCT(VSOutput)
     DATA(float4,     Color,    COLOR);
     DATA(float2,     Uv,       TEXCOORD0);
     DATA(FLAT(uint), TexMode,  TEXCOORD1);
+    DATA(float2,     Uv1,      TEXCOORD2);
+    DATA(FLAT(uint), TexMode1, TEXCOORD3);
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -33,5 +37,7 @@ VSOutput VS_MAIN( VSInput In )
     Out.Color    = In.Color;
     Out.Uv       = In.Uv;
     Out.TexMode  = In.TexMode;
+    Out.Uv1      = In.Uv1;
+    Out.TexMode1 = In.TexMode1;
     RETURN(Out);
 }

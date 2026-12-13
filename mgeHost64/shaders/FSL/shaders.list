@@ -114,6 +114,12 @@
 #include "gifield.frag.fsl"
 #end
 
+// The sea's sky table (skydome.h.fsl "COOKED ONCE PER FRAME"): fullscreen over the 256^2 pair, paired with
+// shadowatlasview.vert, drawn with the main PerFrame set just before the water surface.
+#frag seaskytab.frag
+#include "seaskytab.frag.fsl"
+#end
+
 // SUN shadow moments for DL STATICS (the PRIMARY caster proxy — casts off-screen into the near
 // scene). Pairs with statics.vert's VSOutput; statics bindless sample + 133/255 cutout.
 #frag sunshadow_statics.frag
@@ -373,6 +379,17 @@
 #define TERRAIN_NO_PBR
 #define TERRAIN_NO_MACRO
 #define TERRAIN_NO_SKYAO
+#include "terrain.frag.fsl"
+#end
+
+// TERRAIN MATERIAL CACHE builder (tasks/forge-terrain.md T6): the ground's own material code, run once per
+// cache texel into three targets (albedo+height AO, height gradient, _paramh material+coverage).
+#vert terraincache.vert
+#include "terraincache.vert.fsl"
+#end
+
+#frag terrain_cache.frag
+#define TERRAIN_CACHE_BUILD
 #include "terrain.frag.fsl"
 #end
 
@@ -1094,6 +1111,30 @@
 
 #comp reflectmip.comp
 #include "reflectmip.comp.fsl"
+#end
+
+// Mirror water mask (reflmask.srt.h): mark the water azimuths, scan them, and write near depth into the
+// mirror texels no water pixel can read (reflmaskfill, shadowatlasview.vert's fullscreen triangle).
+#comp reflmask.comp
+#include "reflmask.comp.fsl"
+#end
+
+#comp reflmaskscan.comp
+#include "reflmaskscan.comp.fsl"
+#end
+
+#frag reflmaskfill.frag
+#include "reflmaskfill.frag.fsl"
+#end
+
+// The mirror's sky snapshot, halved and streaked vertically (skymip.srt.h): the far-fog melt's sea reflects it.
+#comp skymipfirst.comp
+#include "skymip.comp.fsl"
+#end
+
+#comp skystreak.comp
+#define SKYMIP_STREAK 1
+#include "skymip.comp.fsl"
 #end
 
 // Bloom pyramid (tasks/forge-postprocess.md step 4). Same three-stage shape as the two pyramids

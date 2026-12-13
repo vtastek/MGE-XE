@@ -164,7 +164,7 @@ float4 PS_MAIN(VSOutput In)
     // --- S3.6: DEFAULT SEABED where the land is missing --------------------------------------------
     // User: "we should add the missing land as default seabed anyhow." The sea runs to the true horizon
     // now (infinite far plane), and the water is a BLENDED surface: what lies behind it arrives as the
-    // destination. Inside the draw distance that is terrain — MW's default cell, a flat sheet at -2048,
+    // destination. Inside the draw distance that is terrain — the default sheet (T7: flat at -8192),
     // wherever no LAND record exists — already water- and air-fogged by its own applyFog. Past the last
     // terrain cell the destination was THIS pass, i.e. the sky, so the far sea came out as bright as the
     // sky in cell-shaped steps (measured, ibovivecwaterlinefogline.ess @ apVis 3). A downward ray here
@@ -174,7 +174,7 @@ float4 PS_MAIN(VSOutput In)
     // old curtain needs the screen-space sky snapshot this pass is busy writing).
     if (dir.z < 0.0f && !waterFogCameraSubmerged() && apFogActive())
     {
-        const float bedRel = -2048.0f - gFrameData.lodEye.z;   // terrain.h: VHGT -256 x kHeightScale 8
+        const float bedRel = -8192.0f - gFrameData.lodEye.z;   // terrain.h kSeabedDeep (T7: deep, not MW's -2048)
         if (bedRel < 0.0f) { L = apApplyFog(f3(0.0f), dir * (bedRel / dir.z)); }
     }
 

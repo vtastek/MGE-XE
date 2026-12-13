@@ -1,0 +1,47 @@
+// mgeHost64 — TERRAIN MATERIAL CACHE builder, vertex stage (tasks/forge-terrain.md T6).
+//
+// One fullscreen triangle per (cell, tier layer, mip): the render target IS the cell, so the lattice runs
+// 0..64 across it and every pixel is one cache texel. Pairs with terrain_cache.frag (terrain.frag.fsl built
+// with TERRAIN_CACHE_BUILD), which reconstructs height and normal per texel from the heightfield and runs the
+// ground's own material code with this texel's footprint in place of screen derivatives.
+//
+// Per-instance row (the host's builder ring, one row per draw, drawn with firstInstance = row):
+//   Origin.xy = the cell's origin, CAMERA-RELATIVE (same space terrain.vert emits WorldPos in)
+//   Origin.z  = lattice units per texel at this mip (64 / size); rides VSOutput.Fog, which terrain.frag
+//               does not otherwise read
+//   Inst0     = slot, localX, localY, packed grid span — exactly terrain.frag's VSOutput.Cell
+#include "opaque.srt.h"
+
+STRUCT(VSInput)
+{
+    DATA(float2, Corner, POSITION);    // the fullscreen triangle: (-1,-1) (3,-1) (-1,3)
+    DATA(float4, Origin, TEXCOORD1);   // per-instance
+    DATA(uint4,  Inst0,  TEXCOORD2);   // per-instance
+};
+
+// ⚠ MUST MATCH terrain.frag.fsl's VSOutput field for field — the fragment stage is that file.
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float3, WorldPos, TEXCOORD0);
+    DATA(float3, Normal,   TEXCOORD1);
+    DATA(CENTROID(float),  Fog,   TEXCOORD2);
+    DATA(float2, Lattice,  TEXCOORD3);
+    DATA(FLAT(uint4), Cell, TEXCOORD4);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN( VSInput In )
+{
+    INIT_MAIN;
+    VSOutput Out;
+    // Row 0 of the target (NDC y = +1) is lattice y = 0, so the reader's uv = lat / 64 has v down the rows.
+    const float2 lat = float2(In.Corner.x * 0.5f + 0.5f, 0.5f - In.Corner.y * 0.5f) * 64.0f;
+    Out.Position = float4(In.Corner, 0.0f, 1.0f);
+    Out.WorldPos = float3(In.Origin.xy + lat * 128.0f, 0.0f);   // z: per texel in the fragment stage
+    Out.Normal   = float3(0.0f, 0.0f, 1.0f);                     // ...and the normal
+    Out.Fog      = In.Origin.z;
+    Out.Lattice  = lat;
+    Out.Cell     = In.Inst0;
+    RETURN(Out);
+}

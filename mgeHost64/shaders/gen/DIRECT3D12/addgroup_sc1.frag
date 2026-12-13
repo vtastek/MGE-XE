@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 266 "FSL/shaders.list"
+#line 272 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/addgroup.frag.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/addgroup.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1387,12 +1387,18 @@ STRUCT(ShadowMaskParams)
 
 
 
+
+
     float4 apFog2;
 
 
 
     float4 fogMapRow[8];
-#line 1199
+
+
+
+    float4 apFog3;
+#line 1205
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1929,6 +1935,29 @@ STRUCT(LightData)
 
 
 
+        Tex2D(float4) gSeaSkyRefl :  register(t194,space1);
+        Tex2D(float4) gSeaSkyCol :  register(t195,space1);
+        Tex2D(float4) gSeaSkyAir :  register(t196,space1);
+
+
+
+
+
+
+
+
+        Tex2DArray(float4) gTCacheA[3] :  register(t197,space1);
+        Tex2DArray(float4) gTCacheB[3] :  register(t200,space1);
+        Tex2DArray(float4) gTCacheC[3] :  register(t203,space1);
+        Buffer(uint) gTCacheGrid :  register(t206,space1);
+
+
+
+
+        Tex2D(float4) gSkyStreak :  register(t207,space1);
+
+
+
 
         CBUFFER(LightData) gLights :  register(b0,space3);
 
@@ -1942,7 +1971,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 864 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 887 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1952,8 +1981,11 @@ STRUCT(LightData)
 
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
+
+
+        Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 888 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 914 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/addgroup.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/linearize.h.fsl"
@@ -2117,4 +2149,4 @@ float4 PS_MAIN( VSOutput In, uint SampleIdx : SV_SAMPLEINDEX ): SV_TARGET
                                           gShadowParams.agxCurveScale, gShadowParams.agxLookParams);
     return (float4(clampSceneTerm(max(invS - inv0, float3(0.0f, 0.0f, 0.0f)) / E), 0.0f));
 }
-#line 267 "FSL/shaders.list"
+#line 273 "FSL/shaders.list"

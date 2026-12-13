@@ -1,0 +1,68 @@
+// REFLECTION WATER MASK, step 3 of 3: inside the mirror pass, right after the clear, write NEAR depth
+// (1.0, reverse-Z) into every mirror texel no water pixel can read, so early-Z rejects the mirrored
+// sky, land, statics and near scene there (reflmask.srt.h for the azimuth argument).
+//
+// A texel q is KEPT (discarded here, depth stays cleared) when any water azimuth lies within the
+// azimuth span of the disc of radius `pad` mirror texels around q. That span is measured from q's
+// own azimuth gradient: the lines of constant azimuth meet at the nadir vanishing point, at screen
+// distance r = 1/|grad phi| from q, so the disc subtends asin(pad/r) about it — and once the disc
+// reaches the vanishing point (pad >= r) it subtends every azimuth and q is kept. The 1.5 widens it
+// for the projective (not conformal) map from screen angle to world azimuth.
+//
+// gSkyView is the MIRROR's (the sky mirror draw binds it): mirroring flips only z, so the azimuth of
+// the reconstructed ray is the main view's azimuth at the same screen position.
+#include "opaque.srt.h"
+
+#define REFLMASK_BINS 4096u
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Uv,       TEXCOORD0);
+};
+
+STRUCT(PSOutput)
+{
+    DATA(float, Depth, SV_Depth);
+};
+
+uint rmCount(int a, int b)   // water bins in [a, b], 0 <= a <= b < N
+{
+    return gReflMaskPrefix[b + 1] - gReflMaskPrefix[a];
+}
+
+ROOT_SIGNATURE(DefaultRootSignature)
+PSOutput PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    PSOutput Out;
+    Out.Depth = 1.0f;
+
+    const float2 ndc = float2(In.Uv.x * 2.0f - 1.0f, 1.0f - In.Uv.y * 2.0f);
+    const float4 hpA = mul(gSkyView.invViewProj, float4(ndc, 0.25f, 1.0f));
+    const float4 hpB = mul(gSkyView.invViewProj, float4(ndc, 0.75f, 1.0f));
+    const float3 dir = hpA.xyz / hpA.w - hpB.xyz / hpB.w;
+
+    // d(phi) = (x dy - y dx) / (x^2 + y^2), per mirror texel (fine derivatives: one texel apart).
+    const float3 dx = ddx_fine(dir);
+    const float3 dy = ddy_fine(dir);
+    const float  h2 = max(dir.x * dir.x + dir.y * dir.y, 1.0e-20f);
+    const float2 g  = float2(dir.x * dx.y - dir.y * dx.x, dir.x * dy.y - dir.y * dy.x) / h2;
+    const float  pad = asfloat(gReflMaskPrefix[REFLMASK_BINS + 1u]);
+
+    const float  s   = pad * length(g);                     // = pad / r
+    if (!(s < 0.5f)) { discard; }                           // near the vanishing point: keep
+
+    const float span = 1.5f * asin(s);
+    const float kBin = (float)REFLMASK_BINS / 6.28318531f;
+    const float phi  = atan2(dir.y, dir.x) + 3.14159265f;  // [0, 2pi]
+    const int   n    = (int)REFLMASK_BINS;
+    const int   lo   = (int)floor((phi - span) * kBin) - 1;
+    const int   hi   = (int)floor((phi + span) * kBin) + 1;
+    uint any;
+    if (lo < 0)        { any = rmCount(0, hi) + rmCount(lo + n, n - 1); }
+    else if (hi >= n)  { any = rmCount(lo, n - 1) + rmCount(0, hi - n); }
+    else               { any = rmCount(lo, hi); }
+    if (any != 0u) { discard; }
+    RETURN(Out);
+}

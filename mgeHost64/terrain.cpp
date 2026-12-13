@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -124,6 +125,185 @@ namespace Terrain {
 
         uint64_t packKey(int32_t x, int32_t y) {
             return ((uint64_t)(uint32_t)x << 32) | (uint64_t)(uint32_t)y;
+        }
+
+        // ─── T7: THE DEEP SEABED'S COASTAL BAND (2026-12-11, tasks/forge-terrain.md T7) ──────────
+        // The default sheet sits at kSeabedDeep, so every LAND-less position within kSeabedBand cells
+        // (Chebyshev) of a real record gets its OWN cell, sloping from that coast's real edge heights
+        // down to the deep sheet — the "Distant Seafloor" shape. Appended past the default slot; the
+        // renderer finds them by slot (> defaultSlot) and their cellX/cellY. g_cellIndex never names
+        // them: cellAt/slotAt keep meaning "a real LAND record exists here".
+        //
+        // THE SURFACE, as a pure function of world position so two band cells sharing an edge agree:
+        //   h(p) = D + (S(p) - D) * f(dmin),  f = 1 - smoothstep(0, R, dmin)
+        // S = Shepard interpolation of the COAST vertices (the edges of real cells that face a missing
+        // neighbour, every 4th vertex), weights (1 - d/R)^2 / d^2 inside R = kSeabedBand cells; dmin =
+        // the nearest coast vertex. f -> 0 as the last source leaves R, so h is continuous where S is not
+        // defined, and the band's outer edge (>= R from every coast vertex) is exactly D, matching the
+        // flat sheet beyond. Evaluated on a 17x17 lattice (512 u) and bilinearly filled to 65x65; then
+        // the rows touching a real neighbour are pulled onto that neighbour's EXACT edge over 4 quads,
+        // so the shared edge is the real cell's own vertices and there is no crack and no sliver.
+        // ⚠ 41% of the coast vertices facing a missing cell sit ABOVE sea level (map edges, inland gaps):
+        // the slope starts from those heights, never from a constant -2048.
+        void buildSeabedBand() {
+            const float D  = (float)kSeabedDeep;
+            const float R  = (float)kSeabedBand * kCellSize;
+            const int   K  = kSeabedBand;
+            const double t0ms = (double)GetTickCount64();
+            auto realAt = [&](int32_t x, int32_t y) -> const LandCell* {
+                auto it = g_cellIndex.find(packKey(x, y));
+                return (it == g_cellIndex.end()) ? nullptr : &g_cells[it->second];
+            };
+            // Coast vertices, bucketed by the cell they belong to.
+            struct Src { float x, y, h; };
+            std::unordered_map<uint64_t, std::vector<Src>> coast;
+            size_t nSrc = 0;
+            const uint32_t nReal = g_defaultSlot;
+            for (uint32_t s = 0; s < nReal; ++s) {
+                const LandCell& c = g_cells[s];
+                const float ox = (float)c.cellX * kCellSize, oy = (float)c.cellY * kCellSize;
+                std::vector<Src>& b = coast[packKey(c.cellX, c.cellY)];
+                auto add = [&](int vx, int vy) {
+                    b.push_back({ ox + vx * kVertSpacing, oy + vy * kVertSpacing,
+                                  (float)c.height[vy * kCellVerts + vx] * kHeightScale });
+                    ++nSrc;
+                };
+                const bool mW = !realAt(c.cellX - 1, c.cellY), mE = !realAt(c.cellX + 1, c.cellY);
+                const bool mS = !realAt(c.cellX, c.cellY - 1), mN = !realAt(c.cellX, c.cellY + 1);
+                for (int i = 0; i <= kCellQuads; i += 4) {
+                    if (mW) { add(0, i); }
+                    if (mE) { add(kCellQuads, i); }
+                    if (mS && i != 0 && i != kCellQuads) { add(i, 0); }
+                    if (mN && i != 0 && i != kCellQuads) { add(i, kCellQuads); }
+                }
+                // A corner whose only missing neighbour is the DIAGONAL one is still coast.
+                const int cx[4] = { 0, kCellQuads, 0, kCellQuads }, cy[4] = { 0, 0, kCellQuads, kCellQuads };
+                const int dx[4] = { -1, 1, -1, 1 },               dy[4] = { -1, -1, 1, 1 };
+                for (int k = 0; k < 4; ++k) {
+                    const bool sideX = !realAt(c.cellX + dx[k], c.cellY), sideY = !realAt(c.cellX, c.cellY + dy[k]);
+                    if (!sideX && !sideY && !realAt(c.cellX + dx[k], c.cellY + dy[k])) { add(cx[k], cy[k]); }
+                }
+                if (b.empty()) { coast.erase(packKey(c.cellX, c.cellY)); }
+            }
+            // The band positions.
+            std::vector<std::pair<int32_t, int32_t>> band;
+            {
+                std::unordered_map<uint64_t, bool> seen;
+                for (uint32_t s = 0; s < nReal; ++s) {
+                    const LandCell& c = g_cells[s];
+                    for (int dy = -K; dy <= K; ++dy) {
+                        for (int dx = -K; dx <= K; ++dx) {
+                            const int32_t x = c.cellX + dx, y = c.cellY + dy;
+                            if (realAt(x, y)) { continue; }
+                            if (seen.emplace(packKey(x, y), true).second) { band.push_back({ x, y }); }
+                        }
+                    }
+                }
+                std::sort(band.begin(), band.end());
+            }
+            const int span = K + 1;   // coast buckets that can hold a source within R of this cell
+            g_cells.reserve(g_cells.size() + band.size());
+            for (const auto& pos : band) {
+                const int32_t bx = pos.first, by = pos.second;
+                const float ox = (float)bx * kCellSize, oy = (float)by * kCellSize;
+                static thread_local std::vector<const std::vector<Src>*> near;
+                near.clear();
+                for (int dy = -span; dy <= span; ++dy) {
+                    for (int dx = -span; dx <= span; ++dx) {
+                        auto it = coast.find(packKey(bx + dx, by + dy));
+                        if (it != coast.end()) { near.push_back(&it->second); }
+                    }
+                }
+                constexpr int kC = 17;   // coarse lattice, every 4th vertex
+                float G[kC * kC];
+                for (int j = 0; j < kC; ++j) {
+                    for (int i = 0; i < kC; ++i) {
+                        const float px = ox + (float)(i * 4) * kVertSpacing, py = oy + (float)(j * 4) * kVertSpacing;
+                        double sw = 0.0, swh = 0.0; float dmin = 1.0e30f; bool exact = false; float hExact = 0.0f;
+                        for (const std::vector<Src>* v : near) {
+                            for (const Src& s : *v) {
+                                const float ddx = px - s.x, ddy = py - s.y;
+                                const float d = std::sqrt(ddx * ddx + ddy * ddy);
+                                if (d < 1.0e-2f) { exact = true; hExact = s.h; }
+                                dmin = std::min(dmin, d);
+                                if (d < R) {
+                                    const double t = 1.0 - (double)d / R;
+                                    const double w = t * t / std::max((double)d * d, 1.0e-4);
+                                    sw += w; swh += w * s.h;
+                                }
+                            }
+                        }
+                        float h = D;
+                        if (exact) { h = hExact; }
+                        else if (sw > 0.0) {
+                            const float u = std::min(dmin / R, 1.0f);
+                            const float f = 1.0f - u * u * (3.0f - 2.0f * u);
+                            h = D + ((float)(swh / sw) - D) * f;
+                        }
+                        G[j * kC + i] = h;
+                    }
+                }
+                LandCell c = {};
+                c.cellX = bx; c.cellY = by;
+                std::memset(c.color, 0xFF, sizeof(c.color));
+                c.hasColor = 0;
+                float H[kCellVerts * kCellVerts];
+                for (int y = 0; y < kCellVerts; ++y) {
+                    for (int x = 0; x < kCellVerts; ++x) {
+                        const int i0 = std::min(x / 4, kC - 2), j0 = std::min(y / 4, kC - 2);
+                        const float fx = (float)(x - i0 * 4) * 0.25f, fy = (float)(y - j0 * 4) * 0.25f;
+                        const float a = G[j0 * kC + i0], b = G[j0 * kC + i0 + 1];
+                        const float e = G[(j0 + 1) * kC + i0], g = G[(j0 + 1) * kC + i0 + 1];
+                        H[y * kCellVerts + x] = (a + (b - a) * fx) + ((e + (g - e) * fx) - (a + (b - a) * fx)) * fy;
+                    }
+                }
+                // Exact edges: corners first (a diagonal-only real neighbour), then sides, each pulled
+                // over 4 quads by lattice distance from the shared vertex / row.
+                constexpr int kPull = 4;
+                const int ccx[4] = { 0, kCellQuads, 0, kCellQuads }, ccy[4] = { 0, 0, kCellQuads, kCellQuads };
+                const int cdx[4] = { -1, 1, -1, 1 },                cdy[4] = { -1, -1, 1, 1 };
+                for (int k = 0; k < 4; ++k) {
+                    const LandCell* n = realAt(bx + cdx[k], by + cdy[k]);
+                    if (!n) { continue; }
+                    const int nvx = kCellQuads - ccx[k], nvy = kCellQuads - ccy[k];
+                    const float he = (float)n->height[nvy * kCellVerts + nvx] * kHeightScale;
+                    for (int y = 0; y < kCellVerts; ++y) {
+                        for (int x = 0; x < kCellVerts; ++x) {
+                            const int dist = std::max(std::abs(x - ccx[k]), std::abs(y - ccy[k]));
+                            if (dist >= kPull) { continue; }
+                            float& h = H[y * kCellVerts + x];
+                            h = he + (h - he) * ((float)dist / (float)kPull);
+                        }
+                    }
+                }
+                const LandCell* nW = realAt(bx - 1, by); const LandCell* nE = realAt(bx + 1, by);
+                const LandCell* nS = realAt(bx, by - 1); const LandCell* nN = realAt(bx, by + 1);
+                for (int t = 0; t < kCellVerts; ++t) {
+                    for (int k = 0; k < kPull; ++k) {
+                        const float w = (float)k / (float)kPull;
+                        if (nW) { const float he = (float)nW->height[t * kCellVerts + kCellQuads] * kHeightScale;
+                                  float& h = H[t * kCellVerts + k];               h = he + (h - he) * w; }
+                        if (nE) { const float he = (float)nE->height[t * kCellVerts + 0] * kHeightScale;
+                                  float& h = H[t * kCellVerts + kCellQuads - k];  h = he + (h - he) * w; }
+                        if (nS) { const float he = (float)nS->height[kCellQuads * kCellVerts + t] * kHeightScale;
+                                  float& h = H[k * kCellVerts + t];               h = he + (h - he) * w; }
+                        if (nN) { const float he = (float)nN->height[0 * kCellVerts + t] * kHeightScale;
+                                  float& h = H[(kCellQuads - k) * kCellVerts + t]; h = he + (h - he) * w; }
+                    }
+                }
+                int16_t lo = 32767, hi = -32768;
+                for (int v = 0; v < kCellVerts * kCellVerts; ++v) {
+                    const float q = std::round(H[v] / kHeightScale);
+                    const int16_t hv = (int16_t)std::max(-32768.0f, std::min(32767.0f, q));
+                    c.height[v] = hv; lo = std::min(lo, hv); hi = std::max(hi, hv);
+                }
+                c.minHeight = lo; c.maxHeight = hi;
+                g_cells.push_back(c);
+            }
+            LOG::logline(">> [terrain] deep seabed: sheet at %d u; %zu coastal band cells (%d-cell slope from %zu coast "
+                         "vertices), %.1f MB, %.0f ms",
+                         kSeabedDeep, band.size(), K, nSrc, (double)band.size() * sizeof(LandCell) / (1024.0 * 1024.0),
+                         (double)GetTickCount64() - t0ms);
         }
 
         // ---------------------------------------------------------------- Morrowind.ini
@@ -545,6 +725,26 @@ namespace Terrain {
             LOG::logline(">> [terrain] height range %d..%d world units;  resident %llu MB;  parsed in %.0f ms",
                          (int)(worldLo * kHeightScale), (int)(worldHi * kHeightScale),
                          (unsigned long long)(bytes >> 20), ms);
+            // SHAPE OF THE SEA FLOOR (2026-12-11, for the uniform-cell and deep-seabed plans):
+            // how many real cells carry ONE texture throughout (and how many of those are the
+            // default ground), how many are MW's untouched default sheet (flat -2048), and how many
+            // never rise above -1024 / -2048 / -4096 — the cells a water-visibility cap could hide.
+            {
+                uint32_t uni = 0, uniDef = 0, flatDef = 0, below1k = 0, below2k = 0, below4k = 0;
+                for (const LandCell& c : g_cells) {
+                    bool same = true;
+                    for (int i = 1; i < kCellTexRes * kCellTexRes && same; ++i) { same = (c.tex[i] == c.tex[0]); }
+                    if (same) { ++uni; if (c.tex[0] == 0) { ++uniDef; } }
+                    if (c.minHeight == -256 && c.maxHeight == -256) { ++flatDef; }
+                    const int hi = (int)c.maxHeight * kHeightScale;
+                    if (hi <= -1024) { ++below1k; }
+                    if (hi <= -2048) { ++below2k; }
+                    if (hi <= -4096) { ++below4k; }
+                }
+                LOG::logline(">> [terrain] floor: %u of %u cells ONE texture (%u of them the default ground); "
+                             "%u flat at the default -2048; max height <= -1024: %u, <= -2048: %u, <= -4096: %u",
+                             uni, (uint32_t)g_cells.size(), uniDef, flatDef, below1k, below2k, below4k);
+            }
             LOG::flush();
             std::printf("[forge][terrain] %u cells x[%d..%d] y[%d..%d], %u textures, %llu MB, %.0f ms\n",
                         (uint32_t)g_cells.size(), g_minX, g_maxX, g_minY, g_maxY,
@@ -570,17 +770,20 @@ namespace Terrain {
             // cell at (0,0) with hasColor=0 would corrupt all four. buildGpuPack() picks it up for
             // free (it walks g_cells), costing one extra slot in heights/colour/VTEX ≈ 26 KB.
             {
+                // T7 (2026-12-11): the sheet sits at kSeabedDeep, not MW's -2048 — see buildSeabedBand.
+                const int16_t deepV = (int16_t)(kSeabedDeep / (int)kHeightScale);
                 LandCell d = {};
-                for (int i = 0; i < kCellVerts * kCellVerts; ++i) { d.height[i] = -256; }
+                for (int i = 0; i < kCellVerts * kCellVerts; ++i) { d.height[i] = deepV; }
                 std::memset(d.color, 0xFF, sizeof(d.color));
                 d.cellX = 0; d.cellY = 0;
-                d.minHeight = d.maxHeight = -256;
+                d.minHeight = d.maxHeight = deepV;
                 d.hasColor = 0;                        // tex[] stays 0 = _land_default
                 g_defaultSlot = (uint32_t)g_cells.size();
                 g_cells.push_back(d);
                 LOG::logline(">> [terrain] default-land slot %u appended (flat %d world units, "
                              "texture id 0 '%s') — every LAND-less grid position renders from it",
-                             g_defaultSlot, (int)(-256 * kHeightScale), g_texNames[0].c_str());
+                             g_defaultSlot, kSeabedDeep, g_texNames[0].c_str());
+                buildSeabedBand();
                 LOG::flush();
             }
 

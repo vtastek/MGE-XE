@@ -94,13 +94,24 @@ namespace DrawStats {
 
     // Count one draw call (and optionally its primitive count) under the current
     // stage. Call immediately before forwarding the draw to the device.
+    // [gpu-census] (tasks/forge-host-ui.md P3.0, MGE_GPU_CENSUS=1, measurement only): what still reaches the real
+    // device. g_offscreen = MW's current render target is not the back buffer (local map, doll, fog of war).
+    inline bool          g_offscreen = false;
+    inline std::uint32_t g_offCalls = 0, g_offPrims = 0;
+    enum Op : int { OpClear, OpClearOff, OpRtOff, OpCopyRects, OpUpdateTexture, OpImageSurface, OpPresent, OP_COUNT };
+    inline std::uint32_t g_ops[OP_COUNT] = {};
+    inline void op(Op o) { g_ops[o] += 1; }
+
     inline void count(unsigned primCount = 0) {
         g_calls[g_stage] += 1;
         g_prims[g_stage] += primCount;
+        if (g_offscreen) { g_offCalls += 1; g_offPrims += primCount; }
     }
 
     inline void reset() {
         for (int i = 0; i < COUNT; ++i) { g_calls[i] = 0; g_prims[i] = 0; }
+        for (int i = 0; i < OP_COUNT; ++i) { g_ops[i] = 0; }
+        g_offCalls = g_offPrims = 0;
     }
 
     // Scope the current stage; restores the previous stage on exit so nested

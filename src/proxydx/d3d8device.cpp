@@ -122,6 +122,7 @@ BOOL _stdcall ProxyDevice::ShowCursor(BOOL a) {
 
 HRESULT _stdcall ProxyDevice::Present(const RECT* a, const RECT* b, HWND c, const RGNDATA* d) {
     MGE_DEVLOCK();
+    DrawStats::op(DrawStats::OpPresent);
     return realDevice->Present(a, b, c, d);
 }
 
@@ -304,6 +305,7 @@ HRESULT _stdcall ProxyDevice::CreateDepthStencilSurface(UINT a, UINT b, D3DFORMA
 
 HRESULT _stdcall ProxyDevice::CreateImageSurface(UINT a, UINT b, D3DFORMAT c, IDirect3DSurface8** d) {
     IDirect3DSurface9* d_real = NULL;
+    DrawStats::op(DrawStats::OpImageSurface);
     HRESULT hr = realDevice->CreateOffscreenPlainSurface(a, b, c, D3DPOOL_SYSTEMMEM, &d_real, NULL);
     if (hr != D3D_OK || d_real == NULL) {
         return hr;
@@ -316,6 +318,7 @@ HRESULT _stdcall ProxyDevice::CreateImageSurface(UINT a, UINT b, D3DFORMAT c, ID
 HRESULT _stdcall ProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, UINT c, IDirect3DSurface8* d, const POINT* e) {
     IDirect3DSurface9* a_real = static_cast<ProxySurface*>(a)->realSurface;
     IDirect3DSurface9* d_real = static_cast<ProxySurface*>(d)->realSurface;
+    DrawStats::op(DrawStats::OpCopyRects);
     {
         IDirect3DTexture9* dt = nullptr;
         if (SUCCEEDED(d_real->GetContainer(IID_IDirect3DTexture9, (void**)&dt)) && dt) {
@@ -347,6 +350,7 @@ HRESULT _stdcall ProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, UIN
 HRESULT _stdcall ProxyDevice::UpdateTexture(IDirect3DBaseTexture8* a, IDirect3DBaseTexture8* b) {
     ProxyTexture* src = static_cast<ProxyTexture*>(a);
     ProxyTexture* dst = static_cast<ProxyTexture*>(b);
+    DrawStats::op(DrawStats::OpUpdateTexture);
     HRESULT hr = realDevice->UpdateTexture(src->realTexture, dst->realTexture);
     if (hr == D3D_OK) { proxyTexNoteWrite(dst->realTexture); }
     // A capped destination (the map cap) has fewer levels than its full-chain SYSTEMMEM source; the
@@ -439,6 +443,7 @@ HRESULT _stdcall ProxyDevice::EndScene() {
 
 HRESULT _stdcall ProxyDevice::Clear(DWORD a, const D3DRECT* b, DWORD c, D3DCOLOR d, float e, DWORD f) {
     MGE_DEVLOCK();
+    DrawStats::op(DrawStats::g_offscreen ? DrawStats::OpClearOff : DrawStats::OpClear);
     return realDevice->Clear(a, b, c, d, e, f);
 }
 

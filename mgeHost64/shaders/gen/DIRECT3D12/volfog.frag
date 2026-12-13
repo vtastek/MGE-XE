@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 134 "FSL/shaders.list"
+#line 140 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/volfog.frag.fsl"
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/volfog.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1387,12 +1387,18 @@ STRUCT(ShadowMaskParams)
 
 
 
+
+
     float4 apFog2;
 
 
 
     float4 fogMapRow[8];
-#line 1199
+
+
+
+    float4 apFog3;
+#line 1205
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1938,6 +1944,29 @@ STRUCT(LightData)
 
 
 
+        Tex2D(float4) gSeaSkyRefl :  register(t194,space1);
+        Tex2D(float4) gSeaSkyCol :  register(t195,space1);
+        Tex2D(float4) gSeaSkyAir :  register(t196,space1);
+
+
+
+
+
+
+
+
+        Tex2DArray(float4) gTCacheA[3] :  register(t197,space1);
+        Tex2DArray(float4) gTCacheB[3] :  register(t200,space1);
+        Tex2DArray(float4) gTCacheC[3] :  register(t203,space1);
+        Buffer(uint) gTCacheGrid :  register(t206,space1);
+
+
+
+
+        Tex2D(float4) gSkyStreak :  register(t207,space1);
+
+
+
 
         CBUFFER(LightData) gLights :  register(b0,space3);
 
@@ -1951,7 +1980,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 864 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 887 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -1961,8 +1990,11 @@ STRUCT(LightData)
 
 
         Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
+
+
+        Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 888 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 914 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 32 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/volfog.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
@@ -3870,7 +3902,20 @@ float fogExtinction(float fogAir, float skyBehind)
     float ramp = pow(1.0f - fogAir, gFrameData.timeParams.w);
     return 1.0f - gFrameData.skyParams.w * ramp * skyBehind;
 }
-#line 325 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+float3 apSkyMatchSky(float3 dir)
+{
+    const float scale = gFrameData.skyZenith.x;
+    const float r = gAtmosParams.planet.w;
+    if (dir.z < 0.0f) { dir = atmosHorizonDirSameAngle(dir); }
+    return atmosSkyHazedAt(dir, atmosSkyRadianceNative(dir, r) * scale, r, scale);
+}
+
+float3 apSkyMatchWith(float3 worldPosRel, float3 L, float3 Lsky)
+{
+    const float3 Lfar = apSampleFar(worldPosRel);
+    return Lsky * saturate(L / max(Lfar, f3(1.0e-6f)));
+}
 float3 apSkyMatch(float3 worldPosRel, float3 L)
 {
     const float scale = gFrameData.skyZenith.x;
@@ -3886,7 +3931,7 @@ float3 apSkyMatch(float3 worldPosRel, float3 L)
 
     return Lsky * saturate(L / max(Lfar, f3(1.0e-6f)));
 }
-#line 364 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 379 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
 float apSeaHorizonDist()
 {
     const float hW = -waterFogPlaneRelZ();
@@ -3902,7 +3947,7 @@ float apSeaAirLen(float3 worldPosRel)
     const float dH = apSeaHorizonDist();
     return (dH > 0.0f) ? min(d, dH) : d;
 }
-#line 392 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 407 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
 float seaSlopeAlpha()
 {
     const float a = gShadowParams.apFog2.y;
@@ -3943,64 +3988,97 @@ float3 seaDeepColumn(float3 dir)
     waterColumn(dir, 0.0f, true, ins, tr);
     return ins;
 }
-#line 460 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 461 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+float2 seaTabSunHz()
+{
+    const float2 s = gAtmosParams.sunDir.xy;
+    const float l = dot(s, s);
+    return (l > 1.0e-12f) ? s * rsqrt(l) : float2(1.0f, 0.0f);
+}
+
+float3 seaTabDir(float2 c)
+{
+    const float2 sHz = seaTabSunHz();
+    const float phi = c.x * 3.14159265f;
+    const float dep = c.y * c.y * 1.57079633f;
+    const float2 hz = cos(phi) * sHz + sin(phi) * float2(-sHz.y, sHz.x);
+    return float3(hz * cos(dep), -sin(dep));
+}
+
+float2 seaTabUv(float3 dir)
+{
+    const float2 hz = dir.xy * rsqrt(max(dot(dir.xy, dir.xy), 1.0e-12f));
+    const float phi = acos(clamp(dot(hz, seaTabSunHz()), -1.0f, 1.0f));
+    const float dep = asin(saturate(-dir.z));
+    const float2 c = float2(phi * 0.31830989f, sqrt(dep * 0.63661977f));
+    return (c * ( 256.0f  - 1.0f) + 0.5f) /  256.0f ;
+}
+#line 514 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
 float4 seaFacetMirrorTap(float2 uv, float2 uvC, float lodMin, float reflSize)
 {
     const float sep = length((uv - uvC) * reflSize);
     const float lod = max(lodMin, log2(max(0.5f * sep, 1.0f)));
     const float lodC = min(lod,  3.0f );
     const float reach = max(0.5f * sep, exp2(lodC)) / max(reflSize, 1.0f);
+
+
+
+
+
+
     const float2 lim = min(uv, f2(1.0f) - uv);
-    const float keep = saturate(min(lim.x, lim.y) / max(reach, 1.0e-4f)) * exp2(lodC - lod);
+    const float keep = saturate(lim.y / max(reach, 1.0e-4f)) * exp2(lodC - lod);
     if (!(keep > 0.0f)) { return f4(0.0f); }
     return SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, saturate(uv), lodC) * keep;
 }
-float3 seaMirrorReflect(float3 dir, out float Feff)
+#line 553 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+float3 seaSkyMeltReflect(float3 dir, out float Feff)
 {
-
-
-
-
-    if (gFrameData.gReflWaterClip.z != 0.0f) { return seaFacetReflect(dir, Feff); }
+    const float scale = gShadowParams.apFog2.z;
+    const float fade = saturate(gShadowParams.apFog2.w);
+    float FeffClear;
+    const float3 clear = seaFacetReflect(dir, FeffClear);
+    Feff = FeffClear;
+    if (!(scale > 0.0f) || !(fade > 0.0f) || gFrameData.gReflWaterClip.z != 0.0f) { return clear; }
     const float azN = rsqrt(max(dir.x * dir.x + dir.y * dir.y, 1.0e-12f));
     const float2 hz = float2(dir.x, dir.y) * azN;
-    float3 w, cosL, elev;
-    seaFacetNodes(asin(saturate(-dir.z)), atan(seaSlopeAlpha() * 0.70710678f), w, cosL, elev);
+    const float g = asin(saturate(-dir.z));
+    const float sigma = min(atan(seaSlopeAlpha() * 0.70710678f), 0.9069f) * scale;
     const float eta = 1.0f /  1.333f ;
-    const float3 wF = w * float3(fresnelDielectric(saturate(cosL.x), eta),
-                                 fresnelDielectric(saturate(cosL.y), eta),
-                                 fresnelDielectric(saturate(cosL.z), eta));
-    const float sw = max(w.x + w.y + w.z, 1.0e-6f);
-    const float swF = max(wF.x + wF.y + wF.z, 1.0e-6f);
-    Feff = swF / sw;
-    const float reflSize = (float)GetDimensions(gReflectMips, NO_SAMPLER).x;
-    float3 acc = f3(0.0f);
-    float2 uvC = f2(-1.0f);
-    [unroll] for (int i = 0; i < 3; ++i) {
-        const float e = (i == 0) ? elev.x : ((i == 1) ? elev.y : elev.z);
-        const float wi = (i == 0) ? wF.x : ((i == 1) ? wF.y : wF.z);
-
-
+    const float2 rs = gShadowParams.screenParams.xy;
+    float2 uv[ 8 ];
+    float wF[ 8 ];
+    float sw = 0.0f, swF = 0.0f;
+    [unroll] for (int k = 0; k <  8 ; ++k) {
+        const float u = -2.0f + 4.0f * ((float)k + 0.5f) / (float) 8 ;
+        const float t = sigma * u;
+        const float cosL = sin(g + t);
+        const float wv = exp(-0.5f * u * u) * max(cosL, 0.0f);
+        const float e = abs(g + 2.0f * t);
 
 
         const float4 c = mul(gFrameData.viewProj, float4(float3(hz * cos(e), -sin(e)), 0.0f));
         const float2 n = c.xy / max(c.w, 1.0e-6f);
-        const float2 uv = (c.w > 0.0f) ? float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) : f2(-1.0f);
-        const float3 sky = seaSkyAtElev(hz, e);
-        float4 m = f4(0.0f);
-        if (i == 0) {
-            uvC = uv;
-            if (all(uv >= f2(0.0f)) && all(uv <= f2(1.0f))) {
-                m = SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uv,  2.0f );
-            }
-        } else {
-            m = seaFacetMirrorTap(uv, uvC,  2.0f , reflSize);
-        }
-        acc += wi * (m.rgb + sky * (1.0f - m.a));
+        uv[k] = (c.w > 0.0f) ? float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) : f2(-4.0f);
+        wF[k] = wv * fresnelDielectric(saturate(cosL), eta);
+        sw += wv;
+        swF += wF[k];
     }
-    return acc / swF;
-}
+    swF = max(swF, 1.0e-6f);
+    float3 acc = f3(0.0f);
+    float miss = 0.0f;
+    [unroll] for (int k = 0; k <  8 ; ++k) {
 
+        const float py = uv[k].y * rs.y;
+        const float keep = saturate(min(py, rs.y - py) * (1.0f / 16.0f));
+        float4 m = f4(0.0f);
+        if (keep > 0.0f) { m = SampleLvlTex2D(gSkyStreak, gSamplerBilinearClamp, saturate(uv[k]), 0.0f) * keep; }
+        acc += wF[k] * m.rgb;
+        miss += wF[k] * (1.0f - m.a);
+    }
+    Feff = lerp(FeffClear, swF / max(sw, 1.0e-6f), fade);
+    return lerp(clear, (acc + miss * clear) / swF, fade);
+}
 float3 apDomeTarget(float3 worldPosRel)
 {
     const float scale = gFrameData.skyZenith.x;
@@ -4015,11 +4093,24 @@ float3 apDomeTarget(float3 worldPosRel)
     }
     const float3 hit = dir * (hW / max(-dir.z, 1.0e-6f));
     float Fr;
-    const float3 Lrefl = seaMirrorReflect(dir, Fr);
+
+
+
+
+
+
+
+    const float3 Lrefl = seaSkyMeltReflect(dir, Fr);
     const float3 sea = Lrefl * Fr + seaDeepColumn(dir) * (1.0f - Fr);
     float3 T, L;
     apSampleAir(hit, apSeaAirLen(hit), T, L);
     return sea * T + apSkyMatch(hit, L);
+}
+#line 641 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+bool apSeabedMelts()
+{
+    return gShadowParams.apFog3.x > 0.5f && gFrameData.skyZenith.y == 0.0f && waterFogActive()
+        && waterFogPlaneRelZ() < 0.0f;
 }
 
 float3 apApplyFog(float3 lit, float3 worldPosRel)
@@ -4033,7 +4124,18 @@ float3 apApplyFog(float3 lit, float3 worldPosRel)
 
 
 
-    const float w = (wf.y > 0.0f) ? 0.0f : apDomeFade(worldPosRel);
+
+
+    float w = 0.0f;
+    if (wf.y > 0.0f)
+    {
+        if (apSeabedMelts())
+        {
+            const float pz = waterFogPlaneRelZ();
+            w = apSeaDomeFade(worldPosRel * saturate(pz / min(worldPosRel.z, pz)));
+        }
+    }
+    else { w = apDomeFade(worldPosRel); }
     if (w > 0.0f) { c = lerp(c, apDomeTarget(worldPosRel), w); }
     return c;
 }
@@ -4075,14 +4177,14 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
     if (fog >= 1.0f && wf.x == 0.0f && wf.y == 0.0f && !waterCameraSubmerged()) { return lit; }
 
     float4 s = fogSkySample(pixelXy);
-#line 661 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 781 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float fogAir = mwFogAirShare(fog, wf.y, length(worldPosRel));
-#line 687 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 807 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     if (waterCameraSubmerged()) { fogAir = 1.0f; }
-#line 721 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 841 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float upness = worldPosRel.z * rsqrt(max(dot(worldPosRel, worldPosRel), 1.0e-12f));
     float skyBehind = max(s.a, saturate(upness *  38.0f ));
-#line 778 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     float3 behind = waterFogComposite(lit, worldPosRel, wf);
 
 
@@ -4090,7 +4192,7 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
 
 
     behind *= fogExtinction(fogAir, skyBehind);
-#line 802 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
+#line 922 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
     return lerp(fogSkyTarget(s, fogSkyShare(fogAir), fogHazeTarget(worldPosRel, fogAir)), behind, fogAir);
 }
 #line 37 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/volfog.frag.fsl"
@@ -4232,4 +4334,4 @@ float4 PS_MAIN(VSOutput In): SV_TARGET
     float3 grade = gShadowParams.volFog2.xyz * gShadowParams.volFog2.w;
     return (float4(clampSceneTerm(inscatter * grade), saturate(occlude * coverage)));
 }
-#line 135 "FSL/shaders.list"
+#line 141 "FSL/shaders.list"

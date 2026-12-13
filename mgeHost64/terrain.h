@@ -30,6 +30,12 @@ namespace Terrain {
     constexpr float kVertSpacing = 128.0f;                         // world units between vertices
     constexpr float kCellSize    = kVertSpacing * kCellQuads;      // 8192 world units per cell
     constexpr float kHeightScale = 8.0f;                           // VHGT units -> world units
+    constexpr int   kDefaultHeight = -2048;                           // MW's LAND-less sheet (ESM::Land::DEFAULT_HEIGHT)
+    // T7 (2026-12-11): the host draws LAND-less cells DEEP, not at MW's -2048, and a kSeabedBand-cell band
+    // around every coast slopes from the real edge heights down to it (terrain.cpp buildSeabedBand). Deep
+    // enough that the water column hides the sheet from above (forgerender.cpp g_seabedDefaultT -> the cull).
+    constexpr int   kSeabedDeep    = -8192;                           // world units (VHGT -1024)
+    constexpr int   kSeabedBand    = 2;                               // cells of slope around each coast
 
     // One exterior cell's decoded LAND record. Vertex (x,y) sits at world
     //   (cellX*kCellSize + x*kVertSpacing, cellY*kCellSize + y*kVertSpacing, height[]*kHeightScale).
@@ -60,8 +66,10 @@ namespace Terrain {
     const LandCell* cellAt(int32_t x, int32_t y);   // nullptr if that cell has no LAND record
     int32_t         slotAt(int32_t x, int32_t y);   // index into cells(), or -1 (neighbour tables)
 
-    // The slot of the one synthetic DEFAULT cell — a flat sheet at -2048 world units, white vertex
-    // colour, texture id 0 — appended past the real records at the end of the load. It is what MW
+    // The slot of the one synthetic DEFAULT cell — a flat sheet at kSeabedDeep world units (MW's own
+    // is -2048; T7), white vertex colour, texture id 0 — appended past the real records at the end of
+    // the load. Slots AFTER it are the T7 coastal band cells (own heights, cellX/cellY set, white,
+    // texture 0); slots before it are the real records. It is what MW
     // itself draws for a cell with no LAND record, and every such grid position points here rather
     // than owning a copy (a LandCell is ~21.6 KB; there are tens of thousands of empty positions).
     // ~0u before the load finishes. It is NOT in the (x,y) index: cellAt/slotAt still answer "does a

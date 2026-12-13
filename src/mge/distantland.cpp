@@ -313,8 +313,13 @@ void DistantLand::frameSetupEarly() {
     // — host not kicked, last frame re-shown, the 1-in-8 refresh — to stage the 24 fps trigger's menu half.
     extern bool g_testFakeMenu;
     constexpr int kMenuRefreshEvery  = 8;   // world refresh cadence while a menu is open
-    constexpr int kMenuClickRefresh  = 4;   // frames of normal rendering after a click (MW applies
-                                            // the drop/pickup a frame or two after the release edge)
+    // A click refreshes the world ONCE, kMenuClickDelay frames after the LAST click (MW applies the drop/pickup a
+    // frame or two after the release edge, so the refresh lands after it). DEBOUNCED (2026-12-10, user: "trigger is
+    // just pressing mouse click in quick succession"): it was a burst of 4 refreshed frames per click, so rapid
+    // clicks chained bursts into a run of host frames (22-27 ms of GPU each at the open-sea save) sharing the GPU
+    // with MW's 6 ms menu frames — the contention that trips G-Sync's 24 Hz mode, inside the menu ([lowfps] ENTER
+    // before the menu closed). Every click now restarts the countdown, so a click storm costs one host frame.
+    constexpr int kMenuClickDelay    = 3;
     static int s_menuFrame = 0, s_menuClickFrames = 0;
 
     const bool freezeEligible = earlyForgeKickoff
@@ -327,14 +332,24 @@ void DistantLand::frameSetupEarly() {
                              // The dev panel likewise: its cursor and clicks ride the kick, so a
                              // 1-in-8 refresh ran it at ~25 Hz (user 10-18: "host mouse is choppy").
                              && !RenderProcess::devUiVisible();
+    // A MENU NEVER WAITS FOR THE WORLD (renderprocess.cpp, at copyHostRtToDst): while the menu is frozen, a
+    // refresh's RT copy is owed rather than waited for, so MW keeps presenting at the menu's own rhythm.
+    RenderProcess::setMenuCopyNoWait(freezeEligible);
     if (!freezeEligible) {
         // Leaving the menu (or losing the composite) resets the cadence so the next menu always
         // opens on a freshly rendered frame rather than mid-cycle.
         s_menuFrame = s_menuClickFrames = 0;
         menuFreeze = false;
+    } else if (RenderProcess::menuCopyOwed()) {
+        // The last refresh's host frame is still drawing: show the previous one and kick nothing — the
+        // owed copy's RT slot must not be reused, and a second world frame would only queue more GPU
+        // work behind MW's. The click countdown resumes where it was once the copy lands.
+        if (MGEProxyDirectInput::mouseClick) { s_menuClickFrames = kMenuClickDelay; }
+        ++s_menuFrame;
+        menuFreeze = true;
     } else {
         if (MGEProxyDirectInput::mouseClick) {
-            s_menuClickFrames = kMenuClickRefresh;
+            s_menuClickFrames = kMenuClickDelay;   // restart the countdown: one refresh after the last click
         }
         bool refresh = ((s_menuFrame++ % kMenuRefreshEvery) == 0);   // frame 0 of the menu renders
         // ADAPTIVE (2026-12-04, the "stuck at 24 fps" fix; user's choice). When the world is
@@ -357,8 +372,7 @@ void DistantLand::frameSetupEarly() {
                              "(clicks still refresh)", hostGpuMs, kMenuRefreshMaxGpuMs);
             }
         }
-        if (s_menuClickFrames > 0) {
-            --s_menuClickFrames;
+        if (s_menuClickFrames > 0 && --s_menuClickFrames == 0) {
             refresh = true;
         }
         menuFreeze = !refresh;

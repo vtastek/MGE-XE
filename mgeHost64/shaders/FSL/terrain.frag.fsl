@@ -46,6 +46,16 @@
 #include "fpshadow.h.fsl"   // fpShadowVisibility() — point shadows in the probe capture views
 #include "skydome.h.fsl"   // applyFog() — extinguish into a silhouette, then melt into the SAMPLED sky
 
+// TERRAIN MATERIAL CACHE (tasks/forge-terrain.md T6). TC_READ: a variant that reads the cache for far cells.
+// TERRAIN_CACHE_BUILD (terrain_cache.frag): the builder — the same material code run per cache texel, with
+// explicit texel footprints in place of screen derivatives, writing three targets instead of shading.
+// ⚠ NOT IN THE SHIPPED VARIANT (12-11): compiled in with the cache OFF it cost docks colour +0.38 ms (8.46 ->
+// 8.84, build vs build) — registers for a path that never runs — and the cache is visibly soft at R <= 1 (user
+// 12-11). Only a variant defining TERRAIN_CACHE_READ carries it; none does until the cache earns its place.
+#if defined(TERRAIN_CACHE_READ) && !defined(TERRAIN_DEBUG_VIEWS) && !defined(TERRAIN_NO_PBR) && !defined(TERRAIN_NO_MACRO) && !defined(TERRAIN_CACHE_BUILD)
+#define TC_READ 1
+#endif
+
 #define TERRAIN_VERTS   65
 #define TERRAIN_QUADS   64
 #define TERRAIN_TSTRIDE 256u   // uints per cell in gTerrainTex — ONE texture slot per square
@@ -265,6 +275,29 @@ float landHeightAO(uint slot, float2 uv, float2 duvdx, float2 duvdy, float aoLvl
     return pbrHeightAO(hS, hA, size0, alvl, depth);
 }
 
+// The height AO as the ground's material reads it. In the shipped shader exactly landHeightAO. In the CACHE
+// BUILDER (T6, user 12-11: "the height derived AO can extend to far, it is very faint atm only visible for
+// meters") it is evaluated at a FINE footprint — two levels under its neighbourhood, where the pits still
+// differ from their surroundings — and box-averaged over 2x2 points of the cache texel. The cache's mips then
+// carry the MEAN of the occlusion to distance, instead of the occlusion of the mean height, which is 1.
+float landHeightAOx(uint slot, float2 uv, float2 duvdx, float2 duvdy, float aoLvl, float depth)
+{
+#ifdef TERRAIN_CACHE_BUILD
+    const float2 size0 = landParamDims(slot >> 16u);
+    const float  fp    = max(length(duvdx * size0), length(duvdy * size0));
+    const float  k     = min(1.0f, exp2(max(aoLvl - 2.0f, 0.0f)) / max(fp, 1e-6f));
+    float v = 0.0f;
+    UNROLL for (int j = 0; j < 4; ++j)
+    {
+        const float2 o = float2((j & 1) ? 0.25f : -0.25f, (j & 2) ? 0.25f : -0.25f);
+        v += landHeightAO(slot, uv + duvdx * o.x + duvdy * o.y, duvdx * k, duvdy * k, aoLvl, depth);
+    }
+    return v * 0.25f;
+#else
+    return landHeightAO(slot, uv, duvdx, duvdy, aoLvl, depth);
+#endif
+}
+
 // ─── MACRO VARIATION: a mean-zero tint that follows the TERRAIN, not the texture grid ──────────
 // The 512-unit tiling repeat (`uv = lat * 0.25`, global phase, no variation) reads as a square grid
 // however well the texture squares blend — a SEPARATE artifact from the blend ramp, and the one that
@@ -389,8 +422,97 @@ float terrainMacroTex(uint slot, float2 uv, float2 duvdx, float2 duvdy, float am
     return amp * (dot(c, kLum) / max(dot(m, kLum), 1e-4f) - 1.0f);
 }
 
+#ifdef TC_READ
+// How far into the cache this fragment is: 0 inside the cache radius R (terrainTex.z, 0 = cache off), 1 past
+// the blend band R..R*(1+terrainTex.w). Distance from the eye, so the switch is a ring, not a cell edge.
+float tcWeight(float3 worldPosRel)
+{
+    const float R = gShadowParams.terrainTex.z;
+    if (!(R > 0.0f)) { return 0.0f; }
+    return saturate((length(worldPosRel) - R) / max(gShadowParams.terrainTex.w * R, 1.0f));
+}
+// The cell's cache entry, sampled at this fragment's lattice position. dLdx/dLdy = the screen derivatives of
+// the LATTICE (0..64), taken at top level; the cache spans one cell, so its uv is lat/64.
+// false = this cell has no cache layer yet (the caller then shades it in full).
+bool tcFetch(int lx, int ly, uint spanX, uint spanY, float2 lat, float2 dLdx, float2 dLdy,
+             out float4 A, out float4 B, out float4 C)
+{
+    A = float4(0.0f, 0.0f, 0.0f, 0.0f); B = A; C = A;
+    if (lx < 0 || ly < 0 || lx >= (int)spanX || ly >= (int)spanY) { return false; }
+    const uint e = gTCacheGrid[(uint)ly * spanX + (uint)lx];
+    if (e == 0u) { return false; }
+    const uint   tier = (e >> 24u) - 1u;
+    const float3 c    = float3(lat * (1.0f / 64.0f), float(e & 0xFFFFFFu));
+    const float2 gx   = dLdx * (1.0f / 64.0f);
+    const float2 gy   = dLdy * (1.0f / 64.0f);
+    // Literal indices per tier: the tier differs per CELL, so a dynamic index would be non-uniform.
+    if (tier == 0u) {
+        A = SampleGradLandArray(gTCacheA[0], gSamplerAnisoClampClamp, c, gx, gy);
+        B = SampleGradLandArray(gTCacheB[0], gSamplerAnisoClampClamp, c, gx, gy);
+        C = SampleGradLandArray(gTCacheC[0], gSamplerAnisoClampClamp, c, gx, gy);
+    } else if (tier == 1u) {
+        A = SampleGradLandArray(gTCacheA[1], gSamplerAnisoClampClamp, c, gx, gy);
+        B = SampleGradLandArray(gTCacheB[1], gSamplerAnisoClampClamp, c, gx, gy);
+        C = SampleGradLandArray(gTCacheC[1], gSamplerAnisoClampClamp, c, gx, gy);
+    } else {
+        A = SampleGradLandArray(gTCacheA[2], gSamplerAnisoClampClamp, c, gx, gy);
+        B = SampleGradLandArray(gTCacheB[2], gSamplerAnisoClampClamp, c, gx, gy);
+        C = SampleGradLandArray(gTCacheC[2], gSamplerAnisoClampClamp, c, gx, gy);
+    }
+    return true;
+}
+#endif
+
+#ifdef TERRAIN_CACHE_BUILD
+// The builder reconstructs the surface per texel from the heightfield (terrain.vert's own reads, copied:
+// a fragment cannot include a vertex file). Bilinear in the lattice quad — the cache is LOD-independent,
+// where the drawn mesh is whichever rung the camera picked.
+float tcLoadHeight(uint slot, int x, int y)
+{
+    x = clamp(x, 0, TERRAIN_QUADS); y = clamp(y, 0, TERRAIN_QUADS);
+    const uint v    = (uint)(y * TERRAIN_VERTS + x);
+    const uint word = gTerrainHeights[slot * 2113u + (v >> 1u)];
+    const uint h16  = ((v & 1u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+    int h = (int)h16;
+    if (h > 32767) { h -= 65536; }
+    return (float)h * 8.0f;
+}
+float tcLoadHeightWide(uint slot, int lx, int ly, uint spanX, uint spanY, int x, int y)
+{
+    int dx = 0, dy = 0;
+    if (x < 0)                  { dx = -1; x += TERRAIN_QUADS; }
+    else if (x > TERRAIN_QUADS) { dx =  1; x -= TERRAIN_QUADS; }
+    if (y < 0)                  { dy = -1; y += TERRAIN_QUADS; }
+    else if (y > TERRAIN_QUADS) { dy =  1; y -= TERRAIN_QUADS; }
+    if (dx != 0 || dy != 0) {
+        const uint n = terrainCellAt(lx + dx, ly + dy, spanX, spanY);
+        if (n != 0u) { return tcLoadHeight(n - 1u, x, y); }
+        return tcLoadHeight(slot, x - dx * TERRAIN_QUADS, y - dy * TERRAIN_QUADS);
+    }
+    return tcLoadHeight(slot, x, y);
+}
+float3 tcCornerNormal(uint slot, int lx, int ly, uint spanX, uint spanY, int x, int y)
+{
+    const float hL = tcLoadHeightWide(slot, lx, ly, spanX, spanY, x - 1, y);
+    const float hR = tcLoadHeightWide(slot, lx, ly, spanX, spanY, x + 1, y);
+    const float hD = tcLoadHeightWide(slot, lx, ly, spanX, spanY, x, y - 1);
+    const float hU = tcLoadHeightWide(slot, lx, ly, spanX, spanY, x, y + 1);
+    return normalize(float3(-(hR - hL) / 256.0f, -(hU - hD) / 256.0f, 1.0f));
+}
+STRUCT(TCOut)
+{
+    DATA(float4, A, SV_Target0);
+    DATA(float4, B, SV_Target1);
+    DATA(float4, C, SV_Target2);
+};
+#endif
+
 ROOT_SIGNATURE(DefaultRootSignature)
+#ifdef TERRAIN_CACHE_BUILD
+TCOut PS_MAIN( VSOutput In )
+#else
 float4 PS_MAIN( VSOutput In )
+#endif
 {
     INIT_MAIN;
 
@@ -425,6 +547,39 @@ float4 PS_MAIN( VSOutput In )
     int    x0  = (int)floor(lat.x), y0 = (int)floor(lat.y);
     int    x1  = min(x0 + 1, TERRAIN_QUADS), y1 = min(y0 + 1, TERRAIN_QUADS);
     float  fx  = lat.x - float(x0), fy = lat.y - float(y0);
+#ifdef TERRAIN_CACHE_BUILD
+    // The surface at this texel: height bilinear over the lattice quad, normal bilinear over its corners.
+    // In.WorldPos.xy arrives from the builder VS (cell origin + lattice * 128, camera-relative); In.Fog
+    // carries the texel's footprint in LATTICE units (64 / this mip's size).
+    {
+        const uint bs = In.Cell.x;
+        const float h00 = tcLoadHeight(bs, x0, y0), h10 = tcLoadHeight(bs, x1, y0);
+        const float h01 = tcLoadHeight(bs, x0, y1), h11 = tcLoadHeight(bs, x1, y1);
+        In.WorldPos.z = lerp(lerp(h00, h10, fx), lerp(h01, h11, fx), fy) - gFrameData.lodEye.z;
+        const float3 n00 = tcCornerNormal(bs, lx, ly, spanX, spanY, x0, y0);
+        const float3 n10 = tcCornerNormal(bs, lx, ly, spanX, spanY, x1, y0);
+        const float3 n01 = tcCornerNormal(bs, lx, ly, spanX, spanY, x0, y1);
+        const float3 n11 = tcCornerNormal(bs, lx, ly, spanX, spanY, x1, y1);
+        In.Normal = lerp(lerp(n00, n10, fx), lerp(n01, n11, fx), fy);
+    }
+    const float tcTexel = In.Fog;   // lattice units per texel
+#endif
+
+    // ─── TERRAIN MATERIAL CACHE (T6) ─────────────────────────────────────────────────────────────
+    // tcW: 0 = shade the material here (inside R, or the cell has no layer yet), 1 = read it from the cache
+    // and skip the blend entirely (tcFull), between = both, lerped (the R..1.25R band).
+    // Derivatives taken HERE, in uniform flow, for the cache's own SampleGrad.
+#ifdef TC_READ
+    float4 tcA = float4(0.0f, 0.0f, 0.0f, 0.0f), tcB = tcA, tcC = tcA;
+    float  tcW = tcWeight(In.WorldPos);
+    {
+        const float2 dLdx = ddx(lat), dLdy = ddy(lat);
+        if (tcW > 0.0f && !tcFetch(lx, ly, spanX, spanY, lat, dLdx, dLdy, tcA, tcB, tcC)) { tcW = 0.0f; }
+    }
+    const bool tcFull = tcW >= 1.0f;
+#else
+    const bool tcFull = false;
+#endif
     // ⚠ THOSE SIX ARE THE 128-UNIT LATTICE QUAD, AND BELOW THIS POINT ONLY VCLR STILL READS THEM.
     // Morrowind's hand-painted vertex tint lives on the 65x65 lattice and must keep interpolating
     // over one quad. The TEXTURE blend does not, and used to only because it read its four squares
@@ -467,15 +622,21 @@ float4 PS_MAIN( VSOutput In )
 
     // The four squares' VTEX indices, resolved ONCE — the albedo and _paramh packs both
     // read at these same four places (see landSquareIndex).
-    uint i00 = landSquareIndex(lx, ly, spanX, spanY, sqA.x, sqA.y);
-    uint i10 = landSquareIndex(lx, ly, spanX, spanY, sqB.x, sqA.y);
-    uint i01 = landSquareIndex(lx, ly, spanX, spanY, sqA.x, sqB.y);
-    uint i11 = landSquareIndex(lx, ly, spanX, spanY, sqB.x, sqB.y);
+    // (Cache-read pixels skip the walk: nothing below reads a square when the cache supplies the material.)
+    uint i00 = TERRAIN_NO_SQUARE, i10 = TERRAIN_NO_SQUARE, i01 = TERRAIN_NO_SQUARE, i11 = TERRAIN_NO_SQUARE;
+    uint id00 = 0u, id10 = 0u, id01 = 0u, id11 = 0u;
+    if (!tcFull)
+    {
+        i00 = landSquareIndex(lx, ly, spanX, spanY, sqA.x, sqA.y);
+        i10 = landSquareIndex(lx, ly, spanX, spanY, sqB.x, sqA.y);
+        i01 = landSquareIndex(lx, ly, spanX, spanY, sqA.x, sqB.y);
+        i11 = landSquareIndex(lx, ly, spanX, spanY, sqB.x, sqB.y);
 
-    uint id00 = landTexSlot(i00);
-    uint id10 = landTexSlot(i10);
-    uint id01 = landTexSlot(i01);
-    uint id11 = landTexSlot(i11);
+        id00 = landTexSlot(i00);
+        id10 = landTexSlot(i10);
+        id01 = landTexSlot(i01);
+        id11 = landTexSlot(i11);
+    }
 
     // uv tiles once per 512-unit texture square (lattice/4), continuous because the texture wraps.
     float2 uv = lat * 0.25f;
@@ -489,18 +650,32 @@ float4 PS_MAIN( VSOutput In )
     // in world XY (terrain.vert: `Out.Lattice = In.Grid`, `worldPos.xy = Origin + Grid*SPACING`, and
     // 4b-lite's fine rungs only make Grid fractional — they do not bend that relation), so this
     // gradient is as clean a source as the terrain has.
+#ifdef TERRAIN_CACHE_BUILD
+    // One cache texel, axis-aligned in the lattice (uv = lat/4). The builder's own screen derivatives would
+    // say the same thing for uv; for WorldPos they would not (z is per-pixel here), hence explicit.
+    const float2 duvdx = float2(tcTexel * 0.25f, 0.0f);
+    const float2 duvdy = float2(0.0f, tcTexel * 0.25f);
+#else
     const float2 duvdx = ddx(uv);
     const float2 duvdy = ddy(uv);
+#endif
     // ...and the WORLD-position derivatives, HOISTED HERE from the PBR block further down. They
     // moved because parallax needs a tangent frame BEFORE the albedo blend — the whole point of the
     // offset is that every tap after it reads a displaced uv — and a frame needs dP/dx. Same
     // expressions, same uniform control flow, so the value is unchanged; only the line moved.
+#ifdef TERRAIN_CACHE_BUILD
+    const float3 tcN      = normalize(In.Normal);
+    const float3 pbrDPdx  = float3(tcTexel * 128.0f, 0.0f, -tcN.x / max(tcN.z, 1e-3f) * tcTexel * 128.0f);
+    const float3 pbrDPdy  = float3(0.0f, tcTexel * 128.0f, -tcN.y / max(tcN.z, 1e-3f) * tcTexel * 128.0f);
+#else
     const float3 pbrDPdx  = ddx(In.WorldPos);
     const float3 pbrDPdy  = ddy(In.WorldPos);
+#endif
     // The GEOMETRIC normal, hoisted for the same reason (the tangent frame's third axis). It used
     // to be declared just above `sunVis`; it is a pure function of an interpolator, so moving it
     // earlier changes nothing.
     float3 normal = normalize(In.Normal);
+
 
     // ─── MODE 22's MEASUREMENT ────────────────────────────────────────────────────────────────────
     // The LOD the sampler actually picks for this pixel, read off the SAME bucket the albedo tap
@@ -583,7 +758,7 @@ float4 PS_MAIN( VSOutput In )
     const bool pbrTerrainOn = (gShadowParams.pbrTerrain.x != 0.0f) && !capT;
 #endif
     uint ps00 = 0u, ps10 = 0u, ps01 = 0u, ps11 = 0u;
-    if (pbrTerrainOn) {
+    if (pbrTerrainOn && !tcFull) {
         ps00 = landParamSlot(i00); ps10 = landParamSlot(i10);
         ps01 = landParamSlot(i01); ps11 = landParamSlot(i11);
     }
@@ -594,9 +769,13 @@ float4 PS_MAIN( VSOutput In )
     float  paraSh   = 1.0f;      // Drobot soft parallax shadow: 1 = nothing occludes this texel
     bool   paraLive = false;     // the OFFSET is live (not merely armed) — see `gradArmEff`
     bool   paraShOn = false;
-    if (pbrTerrainOn)
+    if (pbrTerrainOn && !tcFull)
     {
+#ifdef TERRAIN_CACHE_BUILD
+        const bool paraArm   = false;   // the cache is view-independent: no offset, no parallax shadow (user 12-11: far drops parallax)
+#else
         const bool paraArm   = (gShadowParams.parallax.y != 0.0f);
+#endif
         const uint paraSteps = (uint)gShadowParams.parallax2.x;
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && (gShadowParams.parallax2.y != 0.0f);
@@ -702,7 +881,9 @@ float4 PS_MAIN( VSOutput In )
     const bool gradArmEff = gradArm || paraLive;
 
     float3 albedo;
-    if ((tCut & 8u) != 0u) {
+    if (tcFull) {
+        albedo = float3(0.0f, 0.0f, 0.0f);   // from the cache, below (after the macro site)
+    } else if ((tCut & 8u) != 0u) {
         // cost probe: no anisotropic filtering — one bilinear tap per corner at the isotropic LOD
         const float2 dims = max(lodDims, float2(1.0f, 1.0f));
         const float  lvl  = max(0.0f, log2(max(max(length(gdx * dims), length(gdy * dims)), 1e-8f)));
@@ -728,7 +909,7 @@ float4 PS_MAIN( VSOutput In )
         albedo += sampleLand(id11, uvS, gdx, gdy, gradArmEff) * w11;
     }
 
-    albedo = physAlbedo(albedo);   // PHYSICAL ALBEDO (skyamb.h): the blended texture, before VCLR paints it
+    if (!tcFull) albedo = physAlbedo(albedo);   // PHYSICAL ALBEDO (skyamb.h): the blended texture, before VCLR paints it
 
     // VCLR is Morrowind's hand-painted per-vertex TINT over the land texture — it multiplies, it is
     // not the albedo (which is what T1 had to pretend while there were no textures).
@@ -745,7 +926,7 @@ float4 PS_MAIN( VSOutput In )
     // is one value per lattice vertex, so its domain is the quad. The whole fix costs
     // four buffer loads and three lerps. Edge behaviour is a clamp, which is faithful: each MW cell
     // interpolates its OWN vertex colours and neighbours agree at the shared boundary column.
-    if ((tCut & 64u) == 0u)
+    if ((tCut & 64u) == 0u && !tcFull)
     {
         const uint cslot = In.Cell.x;
         float3 c00 = loadVertexColor(cslot, x0, y0);
@@ -774,7 +955,7 @@ float4 PS_MAIN( VSOutput In )
 #if defined(TERRAIN_NO_MACRO)
     if (false)   // terrain_lite.frag: macro variation compiled out (all three amplitudes are 0)
 #else
-    if ((tCut & 4u) == 0u)
+    if ((tCut & 4u) == 0u && !tcFull)
 #endif
     {
         // ARM 1: elevation bands + slope. Free, blind on flat ground.
@@ -810,20 +991,13 @@ float4 PS_MAIN( VSOutput In )
         // multiply and the three sliders mean the same thing to the eye.
         albedo *= max(0.0f, 1.0f + macro);
     }
-    weatherApply(albedo, normal, In.WorldPos, 1.0f);   // wetness + snow (identity when dry)
-    // Puddles: standing water darkens further (light goes into the water column) and, below, flattens
-    // the PBR relief and drops roughness to a water surface's. 0 in dry weather.
-    const float wPuddle = weatherPuddle(normal, In.WorldPos);
-    albedo *= (1.0f - 0.35f * wPuddle);
-
-    // (`normal` is declared up with the uv gradients now — the tangent frame the parallax block
-    //  builds needs it before the albedo blend.)
-    float  sunVis = ((tCut & 256u) != 0u) ? 1.0f : sunShadowVisibility(In.WorldPos, normal);
-    // D5 — the height field's own shadow, folded into the SAME visibility the cascades write, so it
-    // reaches the sun's diffuse and its specular lobe from one place. ⚠ The multiply is INSIDE the
-    // branch rather than a `* 1.0` outside it: the house rule this file states for the W32 caustic
-    // gobo, so "the arm off is bit-identical" is a property of the code and not a bet.
-    if (paraShOn) { sunVis *= paraSh; }
+#ifdef TC_READ
+    // The cache's albedo already carries physAlbedo x VCLR x macro (the builder ran the lines above).
+    if (tcW > 0.0f) { albedo = tcFull ? tcA.rgb : lerp(albedo, tcA.rgb, tcW); }
+#endif
+    // (Weather, puddles and the sun visibility moved below the material accumulation (T6): they are the
+    //  frame's, not the ground's, so the cache builder stops before them. Same values, same order of
+    //  use: none of them is read by the material taps.)
 
     // ─── TERRAIN PBR (tasks/forge-terrain-pbr.md; pbrmaterial.h.fsl) ─────────────────────────────
     // Terrain was the last large surface with no relief and no specular, and it is most of the
@@ -891,6 +1065,7 @@ float4 PS_MAIN( VSOutput In )
     const float pbrGradR  = gShadowParams.pbrParams.w;
     // pbrTerrain.x is a cbuffer scalar, so this branch is uniform across the whole draw.
     bool  pbrLive = false;
+    float2 tDh = float2(0.0f, 0.0f);   // the blended height gradient, handed from the accumulation to pbrPerturb
     if (pbrTerrainOn)
     {
         // The `_paramh` slots of the SAME four squares the albedo blend read (0 = none) are
@@ -941,12 +1116,12 @@ float4 PS_MAIN( VSOutput In )
             {
                 float vis = 0.0f;
                 if (oneSquare) {
-                    if (ps00 != 0u) { vis = landHeightAO(ps00, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y); }
+                    if (ps00 != 0u) { vis = landHeightAOx(ps00, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y); }
                 } else {
-                    if (ps00 != 0u) { vis += landHeightAO(ps00, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w00; }
-                    if (ps10 != 0u) { vis += landHeightAO(ps10, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w10; }
-                    if (ps01 != 0u) { vis += landHeightAO(ps01, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w01; }
-                    if (ps11 != 0u) { vis += landHeightAO(ps11, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w11; }
+                    if (ps00 != 0u) { vis += landHeightAOx(ps00, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w00; }
+                    if (ps10 != 0u) { vis += landHeightAOx(ps10, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w10; }
+                    if (ps01 != 0u) { vis += landHeightAOx(ps01, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w01; }
+                    if (ps11 != 0u) { vis += landHeightAOx(ps11, uvS, pbrDUVdx, pbrDUVdy, pbrHAOLvl, gShadowParams.pbrTerrain.y) * w11; }
                 }
                 // Strength dials toward 1 (no occlusion), and coverage does the same — so partial
                 // coverage crossfades to the legacy image, the way every other terrain PBR term does.
@@ -954,11 +1129,58 @@ float4 PS_MAIN( VSOutput In )
             }
             pbrCover = saturate(matW);
             pbrMat   = mat / max(matW, 1e-4f);
+            tDh      = dh;
+        }
+    }
+#ifdef TC_READ
+    // The cached material, or the band's blend toward it. Coverage 0 in the cache is "no _paramh here".
+    if (tcW > 0.0f && pbrTerrainOn)
+    {
+        if (tcFull) {
+            pbrHeightVis = tcA.a;
+            pbrCover     = tcC.a;
+            pbrMat       = float4(tcC.rgb, 0.0f);
+            tDh          = tcB.xy;
+        } else {
+            pbrHeightVis = lerp(pbrHeightVis, tcA.a, tcW);
+            pbrMat       = float4(lerp(pbrLive ? pbrMat.rgb : tcC.rgb, tcC.rgb, tcW), 0.0f);
+            pbrCover     = lerp(pbrCover, tcC.a, tcW);
+            tDh          = lerp(tDh, tcB.xy, tcW);
+        }
+        pbrLive = pbrLive || (pbrCover > 0.0f);
+    }
+#endif
+#ifdef TERRAIN_CACHE_BUILD
+    {
+        TCOut o;
+        o.A = float4(albedo, pbrHeightVis);
+        o.B = float4(tDh, 0.0f, 0.0f);
+        o.C = float4(pbrMat.rgb, pbrCover);
+        RETURN(o);
+    }
+#else
+    weatherApply(albedo, normal, In.WorldPos, 1.0f);   // wetness + snow (identity when dry)
+    // Puddles: standing water darkens further (light goes into the water column) and, below, flattens
+    // the PBR relief and drops roughness to a water surface's. 0 in dry weather.
+    const float wPuddle = weatherPuddle(normal, In.WorldPos);
+    albedo *= (1.0f - 0.35f * wPuddle);
+
+    // (`normal` is declared up with the uv gradients now — the tangent frame the parallax block
+    //  builds needs it before the albedo blend.)
+    float  sunVis = ((tCut & 256u) != 0u) ? 1.0f : sunShadowVisibility(In.WorldPos, normal);
+    // D5 — the height field's own shadow, folded into the SAME visibility the cascades write, so it
+    // reaches the sun's diffuse and its specular lobe from one place. ⚠ The multiply is INSIDE the
+    // branch rather than a `* 1.0` outside it: the house rule this file states for the W32 caustic
+    // gobo, so "the arm off is bit-identical" is a property of the code and not a bet.
+    if (paraShOn) { sunVis *= paraSh; }
+    if (pbrLive)
+    {
+        {
             // The surface gradient frame, which needs no mesh tangents — and terrain has none, so
             // this is not a compromise here but the only frame available. pbrFrameMode is honoured
             // so the ground and the meshes standing on it resolve their relief the same way.
             nShade    = pbrPerturb((uint)gShadowParams.pbrParams.y, normal, pbrDPdx, pbrDPdy,
-                                   pbrDUVdx, pbrDUVdy, dh, gShadowParams.pbrTerrain.y);
+                                   pbrDUVdx, pbrDUVdy, tDh, gShadowParams.pbrTerrain.y);
             pbrRough  = weatherRoughness(pbrRoughness(pbrMat), normal, In.WorldPos);   // wet sheen
             pbrRough  = lerp(pbrRough, 0.03f, wPuddle);                                // still water
             nShade    = normalize(lerp(nShade, normal, wPuddle));
@@ -1051,11 +1273,16 @@ float4 PS_MAIN( VSOutput In )
     // SH1: distant ambient gets the same sky direction the near paths do. Landed together with them
     // on purpose — giving near geometry directional ambient while the distant paths stayed flat puts
     // a visible seam across the near/far handover on the same building.
+#if !defined(TERRAIN_NO_SKYAO)
+    // ONE sky-AO term for the diffuse ambient here and the PBR environment below (skyAmbSpecPxAO): it is a
+    // property of the point, not the direction, and two calls were two lookups.
+    const float skyAOpx = skyAOTermPxOrArms(normal, In.WorldPos, In.Position.xy);
+#endif
     float3 amb = gFrameData.lodSunAmb.rgb
 #if defined(TERRAIN_NO_SKYAO)
                * skyAmbFactorAO(normal, 1.0f);   // terrain_lite.frag: SH sky kept, its occlusion out
 #else
-               * (((tCut & 1u) != 0u) ? 1.0f : skyAmbFactorPx(normal, In.WorldPos, In.Position.xy));
+               * (((tCut & 1u) != 0u) ? 1.0f : skyAmbFactorAOp(normal, skyAOpx, In.WorldPos));
 #endif
     // "AO enable" tick (debugParams.w bit0), through the shared multi-bounce term.
     // ⚠ TERRAIN IS THE SURFACE THIS MATTERS MOST ON, and it is the one that prompted it. G1f made
@@ -1072,9 +1299,19 @@ float4 PS_MAIN( VSOutput In )
     float3 svLp    = f3(0.0f);
     float3 svDir   = f3(0.0f);
     bool   svLvHit = false;
+    // SPECVIS IS IN THE DEBUG VARIANT ONLY (2026-12-10, docks): its block inlined a THIRD copy of the probe-GI lookup
+    // (skyAmbSpecPx) into the shipped ground, whose registers every pixel paid with the knob off. The host binds
+    // terrain_dbg whenever aoFlags carries AO_FLAG_SPECVIS (terrainRecord, the same predicate), so with it off these
+    // blocks were never taken and svNear was false: the lean variants are the same image.
+#ifdef TERRAIN_DEBUG_VIEWS
     // specVisNear: SPECVIS owns the near range; GTAO / GTSO stand down under it (as opaque.frag).
     const bool svNear = (aoFlags & (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR)) == (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR) && !inReflect;
-    if ((aoFlags & AO_FLAG_SPECVIS) != 0u && !inReflect)
+    const bool svOn   = (aoFlags & AO_FLAG_SPECVIS) != 0u && !inReflect;
+#else
+    const bool svNear = false;
+    const bool svOn   = false;
+#endif
+    if (svOn)
     {
         float  svRough;
         if (specVisLocal(srcPx, svLv, svDir, svRough))
@@ -1418,10 +1655,14 @@ float4 PS_MAIN( VSOutput In )
         // mirror direction — so what lights the ground and what it reflects cannot drift apart.
         // lodSunAmb, not ambCol: that is terrain's own ambient source (see `amb` above).
         const float3 R = reflect(-pbrV, nShade);
+#if defined(TERRAIN_NO_SKYAO)
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;
+#else
+        float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPxAO(R, pbrRough, In.WorldPos, skyAOpx) * tAmbW;
+#endif
         // SPECVIS (specvis.h.fsl), BEFORE GTSO, guarded like the gAO load above: the mirror and the
         // probe captures draw terrain too, and gSpecVis describes only the main camera's pixels.
-        if ((aoFlags & AO_FLAG_SPECVIS) != 0u && !inReflect)
+        if (svOn)
         {
             if (svLvHit) { env = specVisRough(env, svLv, svLp, svDir, nShade, R, pbrRough, tAmbW); }
             env = specVisApply(env, specVisHitCone(srcPx, pbrRough, In.WorldPos, R,
@@ -1707,4 +1948,5 @@ float4 PS_MAIN( VSOutput In )
     }
 #endif // TERRAIN_DEBUG_VIEWS
     RETURN(float4(result, 1.0f));
+#endif // !TERRAIN_CACHE_BUILD
 }

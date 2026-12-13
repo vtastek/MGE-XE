@@ -609,6 +609,8 @@ namespace IPC {
 		params.renderHeight = m_renderHeight;
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
+		params.uiOnly = 0;
+		params.uiList = InvalidVector; params.uiVertBytes = 0; params.uiIdxBytes = 0; params.uiRectBytes = 0;
 		if (!beginRpc(Command::RenderFrame)) {
 			return false;
 		}
@@ -621,6 +623,29 @@ namespace IPC {
 			*outRenderMs = params.renderMs;
 		}
 		return params.bytesWritten > 0;
+	}
+
+	bool Client::renderUiOnlyBlocking() {
+		WAIT_FOR_PREVIOUS_COMMAND;
+		auto& params = m_ipcParameters->params.renderFrameParams;
+		// No world list of any kind: the server's uiOnly branch runs before the scene test, and nothing else is read.
+		params.drawList = params.skinnedList = params.multiMapList = InvalidVector;
+		params.lightList = params.skyList = params.alphaList = params.capturedAlpha = InvalidVector;
+		params.drawCount = params.skinnedCount = params.multiMapCount = params.lightCount = 0;
+		params.skyCount = params.alphaCount = 0;
+		params.fpEnabled = 0;
+		params.pgiEmitCount = params.pgiEmitMMCount = 0;
+		params.pgiEmitList = params.pgiEmitMMList = InvalidVector;
+		params.uiList = m_uiList; params.uiVertBytes = m_uiVertBytes; params.uiIdxBytes = m_uiIdxBytes;
+		params.uiRectBytes = m_uiRectBytes;
+		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0; m_uiRectBytes = 0;
+		params.uiOnly = 1;
+		params.bytesWritten = 0;
+		params.renderMs = 0.0;
+		const bool begun = beginRpc(Command::RenderFrame);
+		const bool ok = begun && waitForCompletion() == WakeReason::Complete;
+		params.uiOnly = 0;
+		return ok;
 	}
 
 	bool Client::renderSceneKickoff(std::uint32_t frameIndex, const float* viewProj,
@@ -739,7 +764,8 @@ namespace IPC {
 		params.fogMapCount = m_fogMapCount;
 		for (std::uint32_t i = 0; i < kFogMapMax; ++i) { params.fogMaps[i] = m_fogMaps[i]; }
 		params.uiList = m_uiList; params.uiVertBytes = m_uiVertBytes; params.uiIdxBytes = m_uiIdxBytes;
-		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0;
+		params.uiRectBytes = m_uiRectBytes;
+		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0; m_uiRectBytes = 0;
 		params.pgiEmitList = m_pgiEmitList; params.pgiEmitCount = m_pgiEmitCount; params.pgiEmitBytes = m_pgiEmitBytes;
 		params.pgiEmitMMList = m_pgiEmitMMList; params.pgiEmitMMCount = m_pgiEmitMMCount; params.pgiEmitMMBytes = m_pgiEmitMMBytes;
 		m_pgiEmitList = m_pgiEmitMMList = InvalidVector;
@@ -747,6 +773,7 @@ namespace IPC {
 		// Tier 1: whether the host may overlap frame N's GPU work past its reply (see bridge.h).
 		params.clientSyncsOnFence = m_clientSyncsOnFence;
 		params.devGpuBurn = m_devGpuBurn;
+		params.uiOnly = 0;   // shared memory persists: a UI-only frame's flag must not ride a world kick
 		// Mode-3 park: the delta the sky payload was pre-cancelled by, for the reflect mirror plane.
 		std::memcpy(params.skyParkEyeDelta, m_skyParkEyeDelta, sizeof(params.skyParkEyeDelta));
 		// G7: the player's grass-crush disc. Needed because the player has NO skinned draws in first

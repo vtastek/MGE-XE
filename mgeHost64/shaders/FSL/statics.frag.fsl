@@ -71,19 +71,21 @@ STRUCT(VSOutput)
 // the cutout alpha there instead would hand the seam a coverage value squared.
 // STATICS_EARLY_Z (statics_eq / statics_nopbr_eq, knob staticsPrepass): the colour half of the
 // statics Z-prepass pair. statics_depth.frag already wrote depth + this coverage, the colour pipeline
-// is CMP_EQUAL with depth-write OFF, so the depth test alone selects the samples: no coverage output
-// and no discard, which is what lets early-Z reject every overdrawn layer before it is shaded.
-// Without it (the original) this pass exports SV_Coverage + discard with depth-write on = late-Z,
-// every layer of every distant static fully shaded.
+// is CMP_EQUAL with depth-write OFF, which is what lets early-Z reject every overdrawn layer before it is
+// shaded. It still exports the same SV_Coverage + discard (see PSOut: without them coplanar fragments
+// differed); with depth-write off they do not defer the depth test. Without the pair (the original)
+// this pass exports them with depth-write ON = late-Z, every layer of every distant static fully shaded.
 #ifndef STATICS_EARLY_Z
 #define STATICS_EARLY_Z 0
 #endif
 STRUCT(PSOut)
 {
     DATA(float4, Color,    SV_Target0);
-#if !STATICS_EARLY_Z
+    // BOTH builds export the coverage (2026-12-10, staticsLateZ): the EQUAL pass without it wrote every sample whose depth
+    // matched, including the samples only a COPLANAR fragment covered (one pixel on the docks). With it, EQUAL + coverage
+    // writes exactly the samples GEQUAL + coverage did. Depth-write is off in the EQUAL PSO, so the coverage export and
+    // the discard below cost the early depth TEST nothing.
     DATA(uint,   Coverage, SV_Coverage);
-#endif
 };
 
 // ─── The `_paramh` companion of one LOD texture ──────────────────────────────────────────────────
@@ -189,10 +191,8 @@ PSOut PS_MAIN( VSOutput In )
     // Computed OUTSIDE the branch: a2cCoverageMask takes a derivative, which needs the whole 2x2
     // quad present. Flags is FLAT and one draw is one subset, so the branch is quad-uniform in
     // practice — but the rule is cheap to honour and expensive to get wrong.
-#if !STATICS_EARLY_Z
     uint cov = a2cCoverageMask(tex.a, ((In.Flags & 0x2u) != 0u) ? (133.0f / 255.0f) : 0.0f);
     if (cov == 0u) { discard; }
-#endif
     // ─── PROBE CAPTURE, LEAN (opaque.frag's twin; tasks/forge-gi.md "Light events + lean captures") ──
     // Reflectance, the back-face flag and the emission pixels, and out — before weather, shadows, PBR,
     // parallax, fog. Uniform per draw (a cbuffer lane). BLENDED subsets (0x20) are captured OPAQUE (no
@@ -202,9 +202,7 @@ PSOut PS_MAIN( VSOutput In )
         const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
         if (capDbg == PGI_CAPTURE_DBG || PGI_IS_EMIS(capDbg)) {
             PSOut C;
-#if !STATICS_EARLY_Z
             C.Coverage = cov;
-#endif
             const float bs = dot(cross(ddx(In.WorldPos), ddy(In.WorldPos)), In.WorldNormal);
             if ((In.Flags & 0x22u) == 0u && bs * PGI_BACK_SIGN > 0.0f) { C.Color = float4(4.0f, 0.0f, 4.0f, 1.0f); RETURN(C); }
             // Emission pixels: statics.vert hands this mode the emissive ALONE in Color.
@@ -535,9 +533,7 @@ PSOut PS_MAIN( VSOutput In )
 
     // Every exit carries the same coverage — the debug views are still the same silhouette.
     PSOut Out;
-#if !STATICS_EARLY_Z
     Out.Coverage = cov;
-#endif
 
     // F12 distance grayscale parity (debugParams.x 1/2) with distantland.frag + opaque.frag.
     // (Probe captures never reach here: they leave at the top, PROBE CAPTURE, LEAN.)

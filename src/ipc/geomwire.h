@@ -839,16 +839,32 @@ namespace IPC {
         std::uint32_t color;          // D3DCOLOR (A8R8G8B8), the lit colour + alpha
         float         u, v;
         std::uint32_t texMode;        // bits 0-15 texture slot (0 = white); see kUiMode*
+        // Texture stage 1 (P3.0: the map menu applies the fog of war there): its own UV set, slot and ops.
+        float         u1, v1;
+        std::uint32_t texMode1;       // bits 0-15 stage-1 slot (0 = stage off); kUi1*
+        std::uint32_t pad;
     };
-    static_assert(sizeof(UiVertexWire) == 32, "UiVertexWire is 32 bytes on both sides");
+    static_assert(sizeof(UiVertexWire) == 48, "UiVertexWire is 48 bytes on both sides");
     constexpr std::uint32_t kUiColorTexOnly    = 1u << 16;   // colour = texture (SELECTARG1 texture)
     constexpr std::uint32_t kUiColorDiffOnly   = 1u << 17;   // colour = diffuse (no texture)
     constexpr std::uint32_t kUiAlphaTexOnly    = 1u << 18;
     constexpr std::uint32_t kUiAlphaDiffOnly   = 1u << 19;
     constexpr std::uint32_t kUiOpaque          = 1u << 20;   // blending was off: alpha forced to 1
     constexpr std::uint32_t kUiAlphaTest       = 1u << 21;   // discard a <= ref (bits 24-31)
-    constexpr std::uint32_t kMaxUiVerts   = 24000;           // 768 KB
-    constexpr std::uint32_t kMaxUiIndices = 60000;           // 120 KB: one 1 MB GeomChunk
+    constexpr std::uint32_t kUiClamp           = 1u << 22;   // stage 0 samples CLAMP (D3DTADDRESS_CLAMP), else wrap
+    constexpr std::uint32_t kUiDepth           = 1u << 23;   // D3DRS_ZENABLE: LEQUAL against the UI pass's own depth
+    // UiVertexWire::pad: bits 0-15 the clip rect (0 = whole screen, else 1-based into the list's rect section),
+    // bit 16 D3DRS_ZWRITEENABLE (MW's plain UI quads test depth but never write it; the race menu's head writes).
+    constexpr std::uint32_t kUiPadRectMask     = 0xFFFFu;
+    constexpr std::uint32_t kUiPadZWrite       = 1u << 16;
+    constexpr std::uint32_t kMaxUiRects        = 256;
+    constexpr std::uint32_t kUi1ColorMod       = 1u << 16;   // texMode1: colour *= stage-1 texture (MODULATE)
+    constexpr std::uint32_t kUi1AlphaMod       = 1u << 17;   // texMode1: alpha  *= stage-1 texture
+    constexpr std::uint32_t kUi1Clamp          = 1u << 18;   // texMode1: stage 1 samples CLAMP
+    // The load menu's save list is thousands of glyph quads: 18000 verts was saturated (draws dropped, the cursor last),
+    // and so was the old 24000. 16-bit indices address 65536 verts at most. Shipped in kUiChunks GeomChunks (below).
+    constexpr std::uint32_t kMaxUiVerts   = 65000;           // 3.12 MB at 48 B
+    constexpr std::uint32_t kMaxUiIndices = 120000;          // 240 KB
 
 #pragma pack(pop)
 
@@ -874,5 +890,10 @@ namespace IPC {
     constexpr unsigned kGeomWindowBytes = kGeomChunkBytes * kGeomChunks;
     constexpr unsigned kTexWindowBytes  = kGeomChunkBytes * kTexChunks;
     struct GeomChunk { char b[kGeomChunkBytes]; };
+    // Host-drawn UI list window (kMaxUi*): [UiVertexWire verts][uint16 indices].
+    constexpr unsigned kUiChunks = 4;                          // 4 MB
+    static_assert((std::uint64_t)kMaxUiVerts * sizeof(UiVertexWire) + (std::uint64_t)kMaxUiIndices * 2u
+                  <= (std::uint64_t)kUiChunks * kGeomChunkBytes, "the UI list must fit its window");
+    static_assert(kMaxUiVerts <= 65536u, "UI indices are 16-bit");
 
 }

@@ -84,7 +84,7 @@ namespace IPC {
 		std::uint32_t m_fogMapCount = 0;
 		FogMapWire m_fogMaps[kFogMapMax] = {};
 		VecId m_uiList = InvalidVector;
-		std::uint32_t m_uiVertBytes = 0, m_uiIdxBytes = 0;
+		std::uint32_t m_uiVertBytes = 0, m_uiIdxBytes = 0, m_uiRectBytes = 0;
 		VecId m_pgiEmitList = InvalidVector, m_pgiEmitMMList = InvalidVector;
 		std::uint32_t m_pgiEmitCount = 0, m_pgiEmitBytes = 0, m_pgiEmitMMCount = 0, m_pgiEmitMMBytes = 0;
 		// Tier 1 overlap consent — see setClientSyncsOnFence. 0 = host must keep fence-waiting,
@@ -369,6 +369,9 @@ namespace IPC {
 		* @return Whether the frame was rendered successfully (blocking).
 		*/
 		bool renderFrameBlocking(std::uint32_t frameIndex, std::uint32_t targetIndex, double* outRenderMs = nullptr);
+		// P3.5: a frame with no world (loading screen, load menu): the host presents black + the UI list set by
+		// setNextUiList. Blocking (loading is not a hot path). Host must be presenting (hostPresent).
+		bool renderUiOnlyBlocking();
 
 		/**
 		* @brief M1c: render the cached opaque scene into the shared RT.
@@ -498,8 +501,8 @@ namespace IPC {
 		// Host-drawn UI (tasks/forge-host-ui.md P1): the vec holding this kick's captured UI and its
 		// two byte counts. Stamped into the NEXT render RPC only, then cleared, so a frame that
 		// captured no UI never re-ships a stale list.
-		void setNextUiList(VecId id, std::uint32_t vertBytes, std::uint32_t idxBytes) {
-			m_uiList = id; m_uiVertBytes = vertBytes; m_uiIdxBytes = idxBytes;
+		void setNextUiList(VecId id, std::uint32_t vertBytes, std::uint32_t idxBytes, std::uint32_t rectBytes = 0) {
+			m_uiList = id; m_uiVertBytes = vertBytes; m_uiIdxBytes = idxBytes; m_uiRectBytes = rectBytes;
 		}
 		// Probe-GI near emitters (bridge.h pgiEmitList): stamped into the NEXT render RPC only,
 		// then cleared, the same contract as the UI list.

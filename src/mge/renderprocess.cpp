@@ -1196,22 +1196,32 @@ namespace {
     int  g_hostUiEnv = -1;
     std::vector<IPC::UiVertexWire> g_uiIn, g_uiReady;
     std::vector<std::uint16_t>     g_uiInIdx, g_uiReadyIdx;
+    std::vector<std::uint16_t>     g_uiInRects, g_uiReadyRects;   // x,y,w,h per clip rect (pad index - 1)
     std::optional<IPC::VecView<IPC::GeomChunk>> g_uiVec;
     struct UiTex { std::uint32_t slot; std::string name; std::uint32_t serial; };   // serial: proxyTexWriteSerial at upload
     std::unordered_map<IDirect3DTexture9*, UiTex> g_uiTex;
     std::uint32_t g_uiTexSerial = 0, g_uiRejects = 0;
-    // At the kick: the UI MW drew last frame goes out with this frame's world.
-    void shipUiList() {
-        if (g_hostUiEnv != 1 || !g_uiVec || g_uiReady.empty() || g_uiReadyIdx.empty() || !g_client) { return; }
+    // [verts][uint16 indices][uint16 x,y,w,h rects] into the UI vec, and its three byte counts for the next render RPC.
+    void packUiList() {
         const std::uint32_t vb = (std::uint32_t)(g_uiReady.size() * sizeof(IPC::UiVertexWire));
         const std::uint32_t ib = (std::uint32_t)(g_uiReadyIdx.size() * sizeof(std::uint16_t));
+        const std::uint32_t rb = (std::uint32_t)(g_uiReadyRects.size() * sizeof(std::uint16_t));
         static std::vector<std::uint8_t> blob;
-        blob.resize((size_t)vb + ib);
+        blob.resize((size_t)vb + ib + rb);
         std::memcpy(blob.data(), g_uiReady.data(), vb);
         std::memcpy(blob.data() + vb, g_uiReadyIdx.data(), ib);
+        if (rb) { std::memcpy(blob.data() + vb + ib, g_uiReadyRects.data(), rb); }
         if (g_uiVec->assign_bytes(blob.data(), (std::uint32_t)blob.size())) {
-            g_client->setNextUiList(g_uiVec->id(), vb, ib);
+            g_client->setNextUiList(g_uiVec->id(), vb, ib, rb);
         }
+    }
+    // A world kick since MW's last Present (P3.5): a Present without one is a frame with no world behind it.
+    std::atomic<bool> g_worldKickSincePresent{ false };
+    // At the kick: the UI MW drew last frame goes out with this frame's world.
+    void shipUiList() {
+        g_worldKickSincePresent.store(true, std::memory_order_release);
+        if (g_hostUiEnv != 1 || !g_uiVec || g_uiReady.empty() || g_uiReadyIdx.empty() || !g_client) { return; }
+        packUiList();
     }
     // Old-msoc double-draw guard: (bindless slot << 32 | vertCount) of every cached blended shape
     // the host already draws; a captured DIP that matches one is a duplicate and is skipped.
@@ -2931,6 +2941,42 @@ namespace {
     //
     // rtSlot (P3): which of the host's two shared RTs this frame rendered into (the finish reply's
     // rtSlot) — the image copied, and in event mode the event waited.
+    // ─── A MENU NEVER WAITS FOR THE WORLD (2026-12-10, the "stuck at 24 fps" recurrence) ─────────────
+    // User recipe (ibowildernessmiddleofnowhere): open a menu, click; on release a burst of 24 fps; leave
+    // the menu, stuck at 24. The click refreshes the world for kMenuClickRefresh frames, and each of those
+    // copies waited here for the host's frame — 20-26 ms of GPU while MW's own menu frames (6 ms) share
+    // the GPU — so the presents went 6, 6, 6, 40: the cadence G-Sync's low-framerate mode locks onto, and
+    // the copy then kept the pin (lock=39 ms) after the menu closed. The fix keeps the menu's present
+    // rhythm whatever the world costs: while a menu is open (setMenuCopyNoWait), a copy whose host frame
+    // is not finished is OWED instead of waited for — g_mainTex keeps the previous frame, the menu keeps
+    // presenting it — and every blit/Present retries it without blocking (retryOwedCopy). The menu kicks
+    // no new world frame while one is owed (menuCopyOwed), so the host cannot reuse the owed RT slot.
+    // Leaving the menu drops the no-wait flag; an owed copy then lands (blocking, as before) at the next
+    // drain, ahead of any newer frame's copy. Event handoff only (the default); the semaphore handoff
+    // waits on the GPU, not here.
+    bool g_menuCopyNoWait = false;
+    // ─── BREAKING THE 24 FPS LOOP ONCE IT HAS FORMED (2026-12-10, user catch after the no-wait menu) ──────────
+    // The no-wait menu kept the menu's cadence (median 6.1 ms over 3 menus), yet after the third one play still sat
+    // at 41.7 ms: the last two menu refreshes already waited lock=40 ms, i.e. MW's own present had become a 41.7 ms
+    // present (G-Sync's low-framerate mode at 2x its 24 Hz floor). From there the loop feeds itself: every play
+    // frame copies, the copy takes DXVK's submission lock, the lock waits for the submit thread, which is inside
+    // MW's 41.7 ms present — so every present lands 41.7 ms after the last, and the display keeps seeing 24 fps.
+    // Menus (no copy) run free, which is why only PLAY stays pinned. Breaking it: when kUnpinRun copies in a row
+    // each waited > kUnpinLockMs on that lock, the next kUnpinSkip copies are DROPPED (not owed: a newer frame
+    // follows, and g_mainTex keeps showing the previous one), so MW presents freely for those frames, exactly as in
+    // a menu, and the display can leave the mode. A cooldown keeps a genuinely slow frame from being skipped over
+    // and over. Off with MGE_NO_UNPIN=1.
+    constexpr double   kUnpinLockMs   = 30.0;
+    constexpr unsigned kUnpinRun      = 3;
+    constexpr unsigned kUnpinSkip     = 2;
+    constexpr double   kUnpinCooldown = 5000.0;   // ms
+    unsigned g_unpinRun = 0, g_unpinSkipLeft = 0, g_unpinFired = 0;
+    double   g_unpinLastMs = -1.0e9;
+    int      g_unpinEnabled = -1;   // -1 = not read yet
+    struct OwedCopy { bool valid = false; std::uint64_t fence = 0; std::uint32_t rtSlot = 0; };
+    OwedCopy g_owedCopy;
+    unsigned g_owedCopies = 0, g_owedRetries = 0;   // [menu] accounting
+
     bool copyHostRtToDst(std::uint64_t hostFenceValue, std::uint32_t rtSlot) {
         if (g_copyThreaded) {
             return postCopyJob(hostFenceValue, rtSlot);   // the copy thread does the lock + submit
@@ -2939,6 +2985,27 @@ namespace {
             return true;
         }
         const unsigned slot = rtSlot & 1u;
+        if (g_owedCopy.valid && g_owedCopy.fence != hostFenceValue) {
+            // A newer frame's copy while an older one is owed (the menu closed between them): land the old
+            // one first, waiting if it must, so g_mainTex never goes backwards — the pre-fix behaviour.
+            const OwedCopy o = g_owedCopy;
+            g_owedCopy.valid = false;
+            const bool nw = g_menuCopyNoWait;
+            g_menuCopyNoWait = false;
+            copyHostRtToDst(o.fence, o.rtSlot);
+            g_menuCopyNoWait = nw;
+        }
+        if (g_menuCopyNoWait && g_frameEventOk && hostFenceValue != 0
+            && WaitForSingleObject(g_frameEvent[slot], 0) != WAIT_OBJECT_0) {
+            g_owedCopy.valid = true; g_owedCopy.fence = hostFenceValue; g_owedCopy.rtSlot = rtSlot;
+            ++g_owedCopies;
+            return true;   // g_mainTex keeps the previous frame; retryOwedCopy lands this one
+        }
+        g_owedCopy.valid = false;   // this call is the owed one (retry), or none was owed
+        if (g_unpinSkipLeft > 0 && !g_menuCopyNoWait) {
+            --g_unpinSkipLeft;
+            return true;   // BREAKING THE 24 FPS LOOP: this frame's copy is dropped; MW presents freely
+        }
         // Spike attribution (rare 12ms "Forge RT copy" with host already finished): the outer
         // zone can't say WHICH of the three main-thread blockers stalled — the DXVK flush (drains
         // MW's whole pending D3D9 batch), the submit-queue lock (contends DXVK's submit thread),
@@ -3191,6 +3258,25 @@ namespace {
         // same way and reported as its own column.
         const double evWait = tcRecord - tcEv0;
         const double nonWait = total - (tcEnd - tcSubmit) - evWait;
+        // BREAKING THE 24 FPS LOOP (see g_unpinRun): count copies that sat in a pinned present.
+        if (g_unpinEnabled < 0) {
+            char v[8] = {};
+            g_unpinEnabled = (GetEnvironmentVariableA("MGE_NO_UNPIN", v, sizeof v) > 0 && v[0] == '1') ? 0 : 1;
+        }
+        if (g_unpinEnabled && !g_menuCopyNoWait) {
+            if (tcLocked - tcRecord > kUnpinLockMs) {
+                if (++g_unpinRun >= kUnpinRun && tcEnd - g_unpinLastMs > kUnpinCooldown) {
+                    g_unpinRun = 0; g_unpinSkipLeft = kUnpinSkip; g_unpinLastMs = tcEnd; ++g_unpinFired;
+                    if (g_unpinFired <= 64) {
+                        LOG::logline("!! [unpin] %u copies in a row waited > %.0f ms on DXVK's present (last %.1f ms): "
+                                     "dropping the next %u copies so MW presents freely (#%u)",
+                                     kUnpinRun, kUnpinLockMs, tcLocked - tcRecord, kUnpinSkip, g_unpinFired);
+                    }
+                }
+            } else {
+                g_unpinRun = 0;
+            }
+        }
         s_lfPrevCopy = nonWait; s_lfPrevSem = lfW0 - tcFlush; s_lfPrevCmds = tcEv0 - lfK0;
         if (nonWait > 3.0) {
             LOG::logline(">> [rtcopy] spike nonWait=%.2fms total=%.2f | flush=%.2f record=%.2f"
@@ -3322,8 +3408,8 @@ namespace {
             g_capturedVec.emplace(std::move(*cv));
         }
 
-        // Host-drawn UI (P1): one 1-chunk vec, [UiVertexWire][uint16] (geomwire.h kMaxUi*).
-        auto uv = g_client->allocVecBlocking<IPC::GeomChunk>(1, 1, 1);
+        // Host-drawn UI (P1): kUiChunks chunks, [UiVertexWire][uint16] (geomwire.h kMaxUi*).
+        auto uv = g_client->allocVecBlocking<IPC::GeomChunk>(IPC::kUiChunks, IPC::kUiChunks, IPC::kUiChunks);
         if (!uv) {
             LOG::logline("!! [seam] host UI vec alloc failed — host-drawn UI disabled");
         } else {
@@ -8811,7 +8897,17 @@ namespace RenderProcess {
     // Copy the parked frame into g_mainTex. Called at the blit (its home) and by every backstop:
     // the next finish, collectDeferredFinish (load / reset / non-early / menu-freeze frames), and
     // Present when no UI scene blitted. No-op when nothing is parked. Returns false on a failed copy.
+    // An owed menu copy (see copyHostRtToDst "A MENU NEVER WAITS"): land it once its host frame is done.
+    // Without the no-wait flag (menu closed) copyHostRtToDst waits for it, as every copy used to.
+    void retryOwedCopy() {
+        if (!g_owedCopy.valid || !g_initOk) { return; }
+        ++g_owedRetries;
+        const OwedCopy o = g_owedCopy;
+        if (copyHostRtToDst(o.fence, o.rtSlot) && !g_owedCopy.valid) { g_mainTexValid = true; }
+    }
+
     bool drainPendingCopy() {
+        retryOwedCopy();
         if (!g_pendingCopy.valid) {
             return true;
         }
@@ -11443,8 +11539,8 @@ namespace RenderProcess {
             // HUD drew WHITE). A slot that no longer carries our name was evicted or recycled anyway
             // (a purge, an LRU wrap): forget it and stage the texture again below.
             const UiTex& u = it->second;
-            // Morrowind wrote it since the snapshot (the local map is redrawn as the player walks):
-            // read it again under a new name. The old slot ages out through the LRU like any other.
+            // Morrowind wrote it since the snapshot (the local map is redrawn as the player walks, a video
+            // tile every video frame): read it again, into the same slot (below).
             const bool fresh = proxyTexWriteSerial(tex) == u.serial;
             if (!u.slot && fresh) { return 0; }
             if (!fresh) {
@@ -11459,6 +11555,26 @@ namespace RenderProcess {
                 if (u.slot < g_slotName.size() && g_slotName[u.slot] == u.name) {
                     g_slotLastUsed[u.slot] = g_frame;
                     return u.slot;
+                }
+            } else if (u.slot) {
+                // REWRITTEN: re-upload into the SAME slot (the host retires the old texture once no frame in flight
+                // names it). A new name per rewrite took a new slot each time and left the old one to age out, but
+                // the age (g_frame) only moves on world frames: MW's intro video (a mosaic of ~20 dynamic tiles,
+                // rewritten every video frame, all in UI-only frames) used up the slot range in ~15 s, and the LRU
+                // then recycled slots still in use: the video went "tiled and zoomed in".
+                std::vector<std::uint8_t> dds;
+                if (buildUiDds(tex, dds)) {
+                    std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                    if (u.slot < g_slotName.size() && g_slotName[u.slot] == u.name) {
+                        const IPC::TexUploadWire hdr{ u.slot | IPC::kTexUploadData | coldBit(u.slot),
+                                                      (std::uint32_t)dds.size(), 0u };
+                        if (stageTexUpload(hdr, dds.data(), (unsigned)dds.size())) {
+                            g_slotLastUsed[u.slot] = g_frame;
+                            g_slotBytes[u.slot] = (std::uint32_t)dds.size();
+                            it->second.serial = proxyTexWriteSerial(tex);
+                            return u.slot;
+                        }
+                    }
                 }
             }
             it->first->Release();
@@ -11475,7 +11591,9 @@ namespace RenderProcess {
         const std::uint32_t serial = proxyTexWriteSerial(tex);
         std::vector<std::uint8_t> dds;
         std::string staged;
-        if (!(d.Usage & D3DUSAGE_RENDERTARGET) && buildUiDds(tex, dds)) {
+        // Render targets too (P3.0): the map's fog of war (64x64) and the inventory doll are textures MW draws into.
+        // They are re-read when MW draws into them again (the write serial: MGEProxyDevice::SetRenderTarget).
+        if (buildUiDds(tex, dds)) {
             char name[64];
             std::snprintf(name, sizeof(name), "@ui/%p/%u", (void*)tex, ++g_uiTexSerial);
             FirstSightBytes r;
@@ -11510,22 +11628,84 @@ namespace RenderProcess {
         return slot;
     }
 
-    void captureUiDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
-                       const D3DMATRIX* proj) {
+    DWORD g_uiTexAddr[2][2] = { { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP }, { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP } };
+    void noteUiTexAddress(unsigned stage, bool v, unsigned mode) {
+        if (stage < 2) { g_uiTexAddr[stage][v ? 1 : 0] = mode; }
+    }
+    struct UiViewport { unsigned x = 0, y = 0, w = 0, h = 0; float minZ = 0.0f, maxZ = 1.0f; } g_uiVp;
+    void noteUiViewport(unsigned x, unsigned y, unsigned w, unsigned h, float minZ, float maxZ) {
+        g_uiVp.x = x; g_uiVp.y = y; g_uiVp.w = w; g_uiVp.h = h; g_uiVp.minZ = minZ; g_uiVp.maxZ = maxZ;
+    }
+    D3DMATRIX g_uiTexMatrix[2] = {};
+    void noteUiTexMatrix(unsigned stage, const D3DMATRIX* m) {
+        if (stage < 2 && m) { g_uiTexMatrix[stage] = *m; }
+    }
+    // A 2D texture transform (D3DTTFF_COUNT2): (u, v, 1) times the matrix, translation in the third row, the layout
+    // fixed-function D3D uses for 2D coordinates. Returns false when the stage has no transform on.
+    bool uiTexTransform(unsigned stage, DWORD flags, float& u, float& v) {
+        if ((flags & ~D3DTTFF_PROJECTED) == D3DTTFF_DISABLE || stage >= 2) { return false; }
+        const D3DMATRIX& m = g_uiTexMatrix[stage];
+        const float tu = u * m._11 + v * m._21 + m._31;
+        const float tv = u * m._12 + v * m._22 + m._32;
+        u = tu; v = tv;
+        return true;
+    }
+    // Clamp only when both axes clamp: MW's tiles set both; a half-clamped draw keeps today's wrap.
+    bool uiStageClamps(unsigned stage) {
+        return g_uiTexAddr[stage][0] == D3DTADDRESS_CLAMP && g_uiTexAddr[stage][1] == D3DTADDRESS_CLAMP;
+    }
+
+    // One UI draw's geometry, whatever call MW made (P3.5): DrawIndexedPrimitive from buffers, DrawPrimitive, and the
+    // user-pointer DrawPrimitiveUP / DrawIndexedPrimitiveUP the main menu, loading screens, cursor and videos use.
+    struct UiSrc {
+        const BYTE*      verts = nullptr;     // vertex 0 of the draw's index space
+        UINT             stride = 0;
+        UINT             minIndex = 0, vertCount = 0;   // the vertex range the draw references
+        const void*      idx = nullptr;       // null = not indexed: element e is vertex minIndex + e
+        bool             is16 = true;
+        UINT             startIndex = 0;
+        D3DPRIMITIVETYPE prim = D3DPT_TRIANGLELIST;
+        UINT             primCount = 0;
+        const char*      call = "DIP";
+    };
+    // Vertices a non-indexed draw of `primCount` primitives reads.
+    UINT uiPrimVerts(D3DPRIMITIVETYPE prim, UINT primCount) {
+        switch (prim) {
+            case D3DPT_TRIANGLELIST:  return primCount * 3;
+            case D3DPT_TRIANGLESTRIP: case D3DPT_TRIANGLEFAN: return primCount ? primCount + 2 : 0;
+            default: return 0;
+        }
+    }
+
+    void captureUiCore(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
+                       const D3DMATRIX* proj, const UiSrc& src) {
         auto reject = [&](const char* why) {
-            if (g_uiRejects++ < 32) {
-                LOG::logline("!! [hostui] draw dropped (%s): prim=%d fvf=0x%X vc=%u tri=%u blend=%u(%u,%u)", why,
-                             (int)rs->primType, (unsigned)rs->fvf, rs->vertCount, rs->primCount,
+            if (g_uiRejects++ < 48) {
+                LOG::logline("!! [hostui] draw dropped (%s): %s prim=%d fvf=0x%X vc=%u tri=%u blend=%u(%u,%u)", why, src.call,
+                             (int)src.prim, (unsigned)rs->fvf, src.vertCount, src.primCount,
                              (unsigned)rs->blendEnable, (unsigned)rs->srcBlend, (unsigned)rs->destBlend);
             }
         };
-        if (rs->primType != D3DPT_TRIANGLELIST) { reject("primtype"); return; }
-        if (!rs->vb || !rs->ib || rs->vbStride == 0) { reject("no vb/ib"); return; }
-        if ((rs->fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ) { reject("fvf"); return; }
-        if (rs->vertCount == 0 || rs->primCount == 0) { return; }
-        const std::uint32_t idxCount = rs->primCount * 3;
-        if (g_uiIn.size() + rs->vertCount > IPC::kMaxUiVerts || g_uiInIdx.size() + idxCount > IPC::kMaxUiIndices) {
+        if (src.prim != D3DPT_TRIANGLELIST && src.prim != D3DPT_TRIANGLESTRIP && src.prim != D3DPT_TRIANGLEFAN) {
+            reject("primtype"); return;
+        }
+        if (!src.verts || src.stride == 0) { reject("no vertices"); return; }
+        const DWORD posType = rs->fvf & D3DFVF_POSITION_MASK;
+        const bool rhw = posType == D3DFVF_XYZRHW;   // pre-transformed screen pixels: no matrices, no lighting
+        if (posType != D3DFVF_XYZ && !rhw) { reject("fvf"); return; }
+        if (src.vertCount == 0 || src.primCount == 0) { return; }
+        const std::uint32_t idxCount = src.primCount * 3;
+        if (g_uiIn.size() + src.vertCount > IPC::kMaxUiVerts || g_uiInIdx.size() + idxCount > IPC::kMaxUiIndices) {
             reject("cap"); return;
+        }
+        {
+            static std::uint32_t s_callDiag = 0;
+            if (src.idx == nullptr || src.prim != D3DPT_TRIANGLELIST || rhw) {
+                if (s_callDiag++ < 24) {
+                    LOG::logline(">> [hostui] %s draw: prim=%d fvf=0x%X stride=%u verts=%u tris=%u%s", src.call, (int)src.prim,
+                                 (unsigned)rs->fvf, src.stride, src.vertCount, src.primCount, rhw ? " (XYZRHW)" : "");
+                }
+            }
         }
         if (rs->blendEnable && !(rs->srcBlend == D3DBLEND_SRCALPHA && rs->destBlend == D3DBLEND_INVSRCALPHA)) {
             reject("blend (drawn as SRCALPHA/INVSRCALPHA)");
@@ -11547,6 +11727,78 @@ namespace RenderProcess {
         mode |= opBits(st.alphaOp, st.alphaArg1, st.alphaArg2, IPC::kUiAlphaTexOnly, IPC::kUiAlphaDiffOnly);
         if (!rs->blendEnable) { mode |= IPC::kUiOpaque; }
         if (rs->alphaTest) { mode |= IPC::kUiAlphaTest | ((std::uint32_t)rs->alphaRef << 24); }
+        if (uiStageClamps(0)) { mode |= IPC::kUiClamp; }
+        // Depth-tested 3D inside the UI (the race menu's head): without depth its back faces drew over its front.
+        if (rs->zEnable && rs->zFunc != D3DCMP_ALWAYS && !rhw) { mode |= IPC::kUiDepth; }
+        std::uint32_t pad = (rs->zEnable && rs->zWrite && !rhw) ? IPC::kUiPadZWrite : 0u;
+        // Its viewport: MW draws it into a sub-rectangle of the back buffer; the host's UI pass covers the whole screen.
+        const bool vpSub = !rhw && g_bbW && g_bbH && g_uiVp.w && g_uiVp.h
+                        && (g_uiVp.x != 0 || g_uiVp.y != 0 || g_uiVp.w != g_bbW || g_uiVp.h != g_bbH
+                            || g_uiVp.minZ != 0.0f || g_uiVp.maxZ != 1.0f);
+        if (vpSub) {
+            // D3D clips a draw to its viewport: the host scissors it to the same rect (pad = 1-based rect index).
+            const std::uint16_t r[4] = { (std::uint16_t)g_uiVp.x, (std::uint16_t)g_uiVp.y,
+                                         (std::uint16_t)g_uiVp.w, (std::uint16_t)g_uiVp.h };
+            const std::size_t n = g_uiInRects.size() / 4;
+            std::size_t found = n;
+            for (std::size_t k = n; k-- > 0;) {
+                if (std::memcmp(&g_uiInRects[k * 4], r, sizeof(r)) == 0) { found = k; break; }
+            }
+            if (found == n && n < IPC::kMaxUiRects) { g_uiInRects.insert(g_uiInRects.end(), r, r + 4); }
+            if (found < IPC::kMaxUiRects) { pad |= (std::uint32_t)(found + 1); }
+        }
+        {
+            static std::uint32_t s_vpDiag = 0;
+            if ((vpSub || (pad & IPC::kUiPadZWrite)) && s_vpDiag++ < 16) {
+                LOG::logline(">> [hostui] 3D UI draw: viewport %u,%u %ux%u z %.2f..%.2f (bb %ux%u) depth=%u zw=%u cull=%u verts=%u",
+                             g_uiVp.x, g_uiVp.y, g_uiVp.w, g_uiVp.h, g_uiVp.minZ, g_uiVp.maxZ, g_bbW, g_bbH,
+                             (mode & IPC::kUiDepth) ? 1u : 0u, (unsigned)rs->zWrite, (unsigned)rs->cullMode, src.vertCount);
+            }
+        }
+
+        // Stage 1 (the map menu's fog of war): MODULATE by its texture, or a pass-through of CURRENT. Anything
+        // else is logged and left out, which is what the replay did for every stage-1 op before.
+        std::uint32_t mode1 = 0, uvSet1 = 0;
+        {
+            const auto& s1 = frs->stage[1];
+            IDirect3DTexture9* t1 = rs->stageTexture[1];
+            auto isMod = [](BYTE op, BYTE a1, BYTE a2) {
+                const BYTE x = a1 & D3DTA_SELECTMASK, y = a2 & D3DTA_SELECTMASK;
+                return op == D3DTOP_MODULATE && ((x == D3DTA_TEXTURE && y == D3DTA_CURRENT) || (x == D3DTA_CURRENT && y == D3DTA_TEXTURE));
+            };
+            auto isPass = [](BYTE op, BYTE a1, BYTE a2) {
+                return op == D3DTOP_DISABLE
+                    || (op == D3DTOP_SELECTARG1 && (a1 & D3DTA_SELECTMASK) == D3DTA_CURRENT)
+                    || (op == D3DTOP_SELECTARG2 && (a2 & D3DTA_SELECTMASK) == D3DTA_CURRENT);
+            };
+            if (s1.colorOp != D3DTOP_DISABLE && t1) {
+                const bool cMod = isMod(s1.colorOp, s1.colorArg1, s1.colorArg2);
+                const bool aMod = isMod(s1.alphaOp, s1.alphaArg1, s1.alphaArg2);
+                const bool known = (cMod || isPass(s1.colorOp, s1.colorArg1, s1.colorArg2))
+                                && (aMod || isPass(s1.alphaOp, s1.alphaArg1, s1.alphaArg2))
+                                && (s1.texcoordIndex >> 16) == 0;
+                static std::uint32_t s_s1diag = 0;
+                if (s_s1diag++ < 16) {
+                    D3DSURFACE_DESC d1 = {};
+                    t1->GetLevelDesc(0, &d1);
+                    LOG::logline(">> [hostui] stage-1 draw: tex %ux%u fmt=0x%X usage=0x%X op=%u(%u,%u) aop=%u(%u,%u) tci=%u "
+                                 "ttff=%u addr0=%u/%u addr1=%u/%u fvf=0x%X -> %s", d1.Width, d1.Height, (unsigned)d1.Format,
+                                 (unsigned)d1.Usage, s1.colorOp, s1.colorArg1, s1.colorArg2, s1.alphaOp, s1.alphaArg1,
+                                 s1.alphaArg2, (unsigned)s1.texcoordIndex, (unsigned)s1.texTransformFlags, (unsigned)g_uiTexAddr[0][0],
+                                 (unsigned)g_uiTexAddr[0][1], (unsigned)g_uiTexAddr[1][0], (unsigned)g_uiTexAddr[1][1],
+                                 (unsigned)rs->fvf, known ? "replayed" : "UNMODELLED, left out");
+                }
+                if (known && (cMod || aMod)) {
+                    mode1 = uiTextureSlot(t1) & 0xFFFFu;
+                    if (mode1) {
+                        if (cMod) { mode1 |= IPC::kUi1ColorMod; }
+                        if (aMod) { mode1 |= IPC::kUi1AlphaMod; }
+                        if (uiStageClamps(1)) { mode1 |= IPC::kUi1Clamp; }
+                        uvSet1 = s1.texcoordIndex & 0xFFFFu;
+                    }
+                }
+            }
+        }
 
         // world x view x proj (D3DX row vectors: v * M).
         D3DXMATRIX wvp;
@@ -11554,33 +11806,46 @@ namespace RenderProcess {
         const D3DXMATRIX& world = rs->worldTransforms[0];
         const float hx = g_bbW ? 1.0f / (float)g_bbW : 0.0f, hy = g_bbH ? 1.0f / (float)g_bbH : 0.0f;
 
-        const UINT stride = rs->vbStride;
-        UINT off = 12;
+        const UINT stride = src.stride;
+        UINT off = rhw ? 16u : 12u;
         const bool hasNorm = (rs->fvf & D3DFVF_NORMAL) != 0;  const UINT normOff = off; if (hasNorm) off += 12;
         if (rs->fvf & D3DFVF_PSIZE) off += 4;
         const bool hasCol = (rs->fvf & D3DFVF_DIFFUSE) != 0;  const UINT colOff = off; if (hasCol) off += 4;
         if (rs->fvf & D3DFVF_SPECULAR) off += 4;
-        const bool hasUV = ((rs->fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT) >= 1;  const UINT uvOff = off;
-
-        void* pVerts = nullptr;
-        if (FAILED(rs->vb->Lock(rs->vbOffset, 0, &pVerts, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { reject("vb lock"); return; }
-        void* pIdx = nullptr;
-        if (FAILED(rs->ib->Lock(0, 0, &pIdx, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { rs->vb->Unlock(); reject("ib lock"); return; }
-        D3DINDEXBUFFER_DESC ibd; rs->ib->GetDesc(&ibd);
-        const bool is16 = (ibd.Format == D3DFMT_INDEX16);
+        const UINT nUV = (rs->fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+        const bool hasUV = nUV >= 1;  const UINT uvOff = off;
+        // Stage 1's UV set (2D sets: MW's FVFs declare no TEXCOORDSIZE bits); a set the vertex lacks falls back to 0.
+        const UINT uv1Off = uvOff + 8u * (uvSet1 < nUV ? uvSet1 : 0u);
 
         const FragmentState::Material& m = frs->material;
         const std::size_t vBase = g_uiIn.size();
-        const UINT srcVBase = rs->baseIndex + rs->minIndex;
-        for (UINT j = 0; j < rs->vertCount; ++j) {
-            const BYTE* v = (const BYTE*)pVerts + (size_t)(srcVBase + j) * stride;
-            const D3DXVECTOR3 p(((const float*)v)[0], ((const float*)v)[1], ((const float*)v)[2]);
-            D3DXVECTOR4 c4;
-            D3DXVec3Transform(&c4, &p, &wvp);
+        for (UINT j = 0; j < src.vertCount; ++j) {
+            const BYTE* v = src.verts + (size_t)(src.minIndex + j) * stride;
             IPC::UiVertexWire o;
-            o.x = c4.x - c4.w * hx; o.y = c4.y + c4.w * hy; o.z = c4.z; o.w = c4.w;   // D3D9 half pixel
+            const D3DXVECTOR3 p(((const float*)v)[0], ((const float*)v)[1], ((const float*)v)[2]);   // object space (XYZ)
+            if (rhw) {
+                // Screen pixels with D3D9's integer pixel centres -> clip space, the same half-pixel shift the XYZ path
+                // applies (hx, hy are one pixel's half-width in NDC). w = 1/rhw keeps the interpolation perspective.
+                const float* f = (const float*)v;
+                const float w = (f[3] != 0.0f) ? 1.0f / f[3] : 1.0f;
+                const float nx = (g_bbW ? f[0] * 2.0f / (float)g_bbW : 0.0f) - 1.0f - hx;
+                const float ny = 1.0f - (g_bbH ? f[1] * 2.0f / (float)g_bbH : 0.0f) + hy;
+                o.x = nx * w; o.y = ny * w; o.z = f[2] * w; o.w = w;
+            } else {
+                D3DXVECTOR4 c4;
+                D3DXVec3Transform(&c4, &p, &wvp);
+                if (vpSub) {
+                    // Viewport rect -> full screen, in clip space (w kept): px = vpX + (ndc+1)/2 vpW, ndc' = 2px/W - 1.
+                    const float W = (float)g_bbW, H = (float)g_bbH;
+                    const float x = c4.x, y = c4.y, z = c4.z, w = c4.w;
+                    c4.x = (2.0f * (float)g_uiVp.x * w + (x + w) * (float)g_uiVp.w) / W - w;
+                    c4.y = w - (2.0f * (float)g_uiVp.y * w + (w - y) * (float)g_uiVp.h) / H;
+                    c4.z = g_uiVp.minZ * w + z * (g_uiVp.maxZ - g_uiVp.minZ);
+                }
+                o.x = c4.x - c4.w * hx; o.y = c4.y + c4.w * hy; o.z = c4.z; o.w = c4.w;   // D3D9 half pixel
+            }
             const std::uint32_t vc = hasCol ? *(const std::uint32_t*)(v + colOff) : 0xFFFFFFFFu;
-            if (rs->useLighting) {
+            if (rs->useLighting && !rhw) {
                 const float vr = ((vc >> 16) & 255u) / 255.0f, vg = ((vc >> 8) & 255u) / 255.0f, vb = (vc & 255u) / 255.0f,
                             va = (vc >> 24) / 255.0f;
                 // A material source names the vertex colour only when D3DRS_COLORVERTEX is on.
@@ -11627,12 +11892,30 @@ namespace RenderProcess {
             if (hasUV) { o.u = ((const float*)(v + uvOff))[0]; o.v = ((const float*)(v + uvOff))[1]; }
             else { o.u = 0.0f; o.v = 0.0f; }
             o.texMode = mode;
+            if (mode1 && hasUV) { o.u1 = ((const float*)(v + uv1Off))[0]; o.v1 = ((const float*)(v + uv1Off))[1]; }
+            else { o.u1 = o.u; o.v1 = o.v; }
+            // Texture transforms (P3.5: MW's video is a mosaic of power-of-two tiles; untransformed UVs showed it
+            // zoomed in and tiled).
+            if (hasUV) {
+                const bool t0 = uiTexTransform(0, frs->stage[0].texTransformFlags, o.u, o.v);
+                if (mode1) { uiTexTransform(1, frs->stage[1].texTransformFlags, o.u1, o.v1); }
+                static std::uint32_t s_ttDiag = 0;
+                if (t0 && j == 0 && s_ttDiag++ < 12) {
+                    const D3DMATRIX& tm = g_uiTexMatrix[0];
+                    LOG::logline(">> [hostui] stage-0 texture transform: flags=%u tci=0x%X m=[%.3f %.3f | %.3f %.3f | %.3f %.3f | %.3f %.3f]"
+                                 " uv0 -> (%.3f, %.3f)", (unsigned)frs->stage[0].texTransformFlags,
+                                 (unsigned)frs->stage[0].texcoordIndex, tm._11, tm._12, tm._21, tm._22, tm._31, tm._32,
+                                 tm._41, tm._42, o.u, o.v);
+                }
+            }
+            o.texMode1 = hasUV ? mode1 : 0u;
+            o.pad = pad;
             g_uiIn.push_back(o);
         }
         {
             // [hostui-diag] the inputs of the colour, for the first draws of the session.
             static std::uint32_t s_diag = 0;
-            if (s_diag < 24 && rs->vertCount > 0) {
+            if (s_diag < 24 && src.vertCount > 0) {
                 ++s_diag;
                 const IPC::UiVertexWire& o0 = g_uiIn[vBase];
                 LOG::logline(">> [hostui-diag] slot=%u mode=0x%08X lit=%u srcD=%u srcE=%u srcA=%u cv=%u fvf=0x%X matD=(%.2f,%.2f,%.2f,%.2f) "
@@ -11655,11 +11938,9 @@ namespace RenderProcess {
             for (std::size_t j = vBase; j < g_uiIn.size() && allZero; ++j) { allZero = (g_uiIn[j].color >> 24) == 0u; }
             if (allZero) {
                 g_uiIn.resize(vBase);
-                rs->ib->Unlock();
-                rs->vb->Unlock();
                 static std::uint32_t s_skips = 0;
                 if (s_skips++ < 4) {
-                    LOG::logline(">> [hostui] alpha-0 draw skipped (%u verts, %u tris)", rs->vertCount, rs->primCount);
+                    LOG::logline(">> [hostui] alpha-0 draw skipped (%u verts, %u tris)", src.vertCount, src.primCount);
                 }
                 return;
             }
@@ -11667,23 +11948,101 @@ namespace RenderProcess {
         bool bad = false;
         const std::size_t iBase = g_uiInIdx.size();
         for (UINT i = 0; i < idxCount; ++i) {
-            const UINT raw = is16 ? ((const WORD*)pIdx)[rs->startIndex + i] : ((const DWORD*)pIdx)[rs->startIndex + i];
-            const long rel = (long)raw - (long)rs->minIndex;
+            // Corner i of the triangle list -> element of MW's topology (the UI pipeline culls nothing, so a strip's
+            // alternating winding needs no flip).
+            const UINT k = i / 3, c = i % 3;
+            const UINT e = (src.prim == D3DPT_TRIANGLELIST) ? i
+                         : (src.prim == D3DPT_TRIANGLESTRIP) ? k + c
+                         : (c == 0 ? 0u : k + c);   // fan
+            const UINT raw = !src.idx ? src.minIndex + e
+                           : src.is16 ? ((const WORD*)src.idx)[src.startIndex + e] : ((const DWORD*)src.idx)[src.startIndex + e];
+            const long rel = (long)raw - (long)src.minIndex;
             const long abs = rel + (long)vBase;
-            if (rel < 0 || rel >= (long)rs->vertCount || abs > 0xFFFF) { bad = true; break; }
+            if (rel < 0 || rel >= (long)src.vertCount || abs > 0xFFFF) { bad = true; break; }
             g_uiInIdx.push_back((std::uint16_t)abs);
         }
+        if (bad) { g_uiIn.resize(vBase); g_uiInIdx.resize(iBase); reject("index range"); }
+    }
+
+    void captureUiDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
+                       const D3DMATRIX* proj) {
+        if (!rs->vb || !rs->ib || rs->vbStride == 0) {
+            if (g_uiRejects++ < 48) { LOG::logline("!! [hostui] draw dropped (no vb/ib): DIP"); }
+            return;
+        }
+        void* pVerts = nullptr;
+        if (FAILED(rs->vb->Lock(rs->vbOffset, 0, &pVerts, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { return; }
+        void* pIdx = nullptr;
+        if (FAILED(rs->ib->Lock(0, 0, &pIdx, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { rs->vb->Unlock(); return; }
+        D3DINDEXBUFFER_DESC ibd; rs->ib->GetDesc(&ibd);
+        UiSrc src;
+        src.verts = (const BYTE*)pVerts + (size_t)rs->baseIndex * rs->vbStride;
+        src.stride = rs->vbStride;
+        src.minIndex = rs->minIndex; src.vertCount = rs->vertCount;
+        src.idx = pIdx; src.is16 = (ibd.Format == D3DFMT_INDEX16); src.startIndex = rs->startIndex;
+        src.prim = rs->primType; src.primCount = rs->primCount;
+        captureUiCore(rs, frs, lrs, proj, src);
         rs->ib->Unlock();
         rs->vb->Unlock();
-        if (bad) { g_uiIn.resize(vBase); g_uiInIdx.resize(iBase); reject("index range"); }
+    }
+
+    void captureUiDrawPrim(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
+                           D3DPRIMITIVETYPE prim, UINT startVertex, UINT primCount) {
+        if (!rs->vb || rs->vbStride == 0) { return; }
+        void* pVerts = nullptr;
+        if (FAILED(rs->vb->Lock(rs->vbOffset, 0, &pVerts, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { return; }
+        UiSrc src;
+        src.verts = (const BYTE*)pVerts; src.stride = rs->vbStride;
+        src.minIndex = startVertex; src.vertCount = uiPrimVerts(prim, primCount);
+        src.prim = prim; src.primCount = primCount; src.call = "DP";
+        captureUiCore(rs, frs, lrs, proj, src);
+        rs->vb->Unlock();
+    }
+
+    void captureUiDrawUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
+                         D3DPRIMITIVETYPE prim, UINT primCount, const void* verts, UINT stride) {
+        UiSrc src;
+        src.verts = (const BYTE*)verts; src.stride = stride;
+        src.minIndex = 0; src.vertCount = uiPrimVerts(prim, primCount);
+        src.prim = prim; src.primCount = primCount; src.call = "DPUP";
+        captureUiCore(rs, frs, lrs, proj, src);
+    }
+
+    void captureUiDrawIndexedUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
+                                const D3DMATRIX* proj, D3DPRIMITIVETYPE prim, UINT minIndex, UINT numVerts,
+                                UINT primCount, const void* idx, bool is16, const void* verts, UINT stride) {
+        UiSrc src;
+        src.verts = (const BYTE*)verts; src.stride = stride;
+        src.minIndex = minIndex; src.vertCount = numVerts;
+        src.idx = idx; src.is16 = is16;
+        src.prim = prim; src.primCount = primCount; src.call = "DIPUP";
+        captureUiCore(rs, frs, lrs, proj, src);
     }
 
     void endUiFrame() {
         if (g_hostUiEnv != 1) { return; }
         g_uiReady.swap(g_uiIn);
         g_uiReadyIdx.swap(g_uiInIdx);
+        g_uiReadyRects.swap(g_uiInRects);
         g_uiIn.clear();
         g_uiInIdx.clear();
+        g_uiInRects.clear();
+        // P3.5 THE UI-ONLY FRAME. With the host UI on, every in-game frame kicks a world frame (menu freeze is off for
+        // it), so a Present with no kick since the last one has no world behind it: a loading screen, the load menu,
+        // the main menu before a game. MW's own Present is skipped in takeover mode, so without this the screen held
+        // the last world frame until the game loaded. Ship this frame's UI now and have the host present it over
+        // black. Blocking, on main, after settling every in-flight world RPC (a load is not a hot path).
+        const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
+        if (kicked || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
+        collectDeferredFinish(nullptr);
+        flushTextures();   // the UI's first-sight textures (a loading screen's splash) before the frame names them
+        if (!g_uiReady.empty() && !g_uiReadyIdx.empty()) { packUiList(); }
+        const bool ok = g_client->renderUiOnlyBlocking();
+        static std::uint32_t s_n = 0;
+        if (s_n++ % 120 == 0) {
+            LOG::logline(">> [hostui] UI-only frame #%u (no world kick since the last Present): %zu verts, %s",
+                         s_n, g_uiReady.size(), ok ? "presented" : "RPC FAILED");
+        }
     }
 
 
@@ -11710,6 +12069,23 @@ namespace RenderProcess {
 
     bool hasCompositeFrame() {
         return g_mainTexValid;
+    }
+
+    void setMenuCopyNoWait(bool on) {
+        if (on == g_menuCopyNoWait) { return; }
+        g_menuCopyNoWait = on;
+        if (!on && (g_owedCopies || g_owedRetries)) {
+            static unsigned s_logged = 0;
+            if (s_logged++ < 32) {
+                LOG::logline(">> [menu] closed: %u copies were owed instead of waited for, %u non-blocking retries%s",
+                             g_owedCopies, g_owedRetries, g_owedCopy.valid ? " (one still owed: lands at the next drain)" : "");
+            }
+        }
+        if (on) { g_owedCopies = g_owedRetries = 0; }
+    }
+
+    bool menuCopyOwed() {
+        return g_owedCopy.valid;
     }
 
     float lastHostGpuFrameMs() {

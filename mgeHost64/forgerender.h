@@ -156,7 +156,10 @@ namespace ForgeRender {
     void setWeather(const IPC::WeatherWire& w);
     // Host-drawn UI (tasks/forge-host-ui.md P1): this frame's [UiVertexWire][uint16] list, a view into
     // IPC memory valid for the next renderScene. Null / 0 = no host UI this frame.
-    void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes);
+    void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes, unsigned rectBytes);
+    // A UI-only frame (P3.5): black + the UI list, presented on the host swapchain (hostPresent only). For MW's
+    // frames with no world behind them: loading screens, the load menu. False when the host does not present.
+    bool renderUiOnly();
     // Probe-GI near emitters (bridge.h pgiEmitList): DrawItemWire[] + MultiMapDrawWire[], views into
     // IPC memory valid for the next renderScene, drawn only into probe-GI captures. Null / 0 = none.
     void setPgiEmitters(const void* blob, unsigned count, unsigned bytes,

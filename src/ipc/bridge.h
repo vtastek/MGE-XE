@@ -756,6 +756,16 @@ namespace IPC {
         // the client's MGE_STALL_TEST can make a host GPU spike on cue (the 24 fps lock's real trigger). 0 = none, always,
         // outside that test. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both).
         IN std::uint32_t devGpuBurn;
+
+        // A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): nonzero = no world; the host presents black + uiList on its own
+        // swapchain (hostPresent only). MW's loading screens and the load menu present with no world frame behind them.
+        // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        IN std::uint32_t uiOnly;
+
+        // The UI list's third section (tasks/forge-host-ui.md P3.5): uint16 x,y,w,h clip rects after the indices. A vertex's
+        // pad (bits 0-15) names one (0 = the whole screen); D3D clips each draw to its viewport, the race menu's head among
+        // them. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        IN std::uint32_t uiRectBytes;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

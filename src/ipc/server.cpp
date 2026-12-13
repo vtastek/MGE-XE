@@ -643,7 +643,7 @@ namespace IPC {
 		}
 		// Host-drawn UI: [verts][indices] in one vec, the two counts clamped to its window.
 		if (params.uiList != InvalidVector) {
-			list(kListUi, params.uiList, params.uiVertBytes + params.uiIdxBytes);
+			list(kListUi, params.uiList, params.uiVertBytes + params.uiIdxBytes + params.uiRectBytes);
 		}
 		// Probe-GI near emitters: gated on the COUNTS, not the ids (bridge.h pgiEmitList).
 		if (params.pgiEmitCount && params.pgiEmitList != InvalidVector) {
@@ -686,6 +686,17 @@ namespace IPC {
 		static LARGE_INTEGER s_lastExit = {};
 		const double idleMs = s_lastExit.QuadPart ? msBetween(s_lastExit, t0) : 0.0;
 		bool ok;
+		if (params.uiOnly) {
+			// P3.5: MW presented a frame with no world (loading screen, load menu): its UI over black.
+			const std::uint32_t uiBytes = L.bytes[kListUi];
+			const std::uint32_t uiVert = (std::min)(params.uiVertBytes, uiBytes);
+			const std::uint32_t uiIdx = (std::min)(params.uiIdxBytes, uiBytes - uiVert);
+			ForgeRender::setUiList(L.ptr[kListUi], uiVert, uiIdx, (std::min)(params.uiRectBytes, uiBytes - uiVert - uiIdx));
+			ForgeRender::renderUiOnly();
+			ForgeRender::setUiList(nullptr, 0, 0, 0);
+			QueryPerformanceCounter(&s_lastExit);
+			return;
+		}
 		// fpEnabled belongs in this test for the same reason it belongs in the client's: the arms
 		// are scene data, and a frame whose only content is arms must still take the SCENE path.
 		// Without it an FP-only frame fell through to renderFrame() — the bring-up triangle — so
@@ -783,7 +794,8 @@ namespace IPC {
 				// Host-drawn UI (P1): verts then indices; the vert count is clamped into the list.
 				const std::uint32_t uiBytes = L.bytes[kListUi];
 				const std::uint32_t uiVert = (std::min)(params.uiVertBytes, uiBytes);
-				ForgeRender::setUiList(L.ptr[kListUi], uiVert, uiBytes - uiVert);
+				const std::uint32_t uiIdx = (std::min)(params.uiIdxBytes, uiBytes - uiVert);
+				ForgeRender::setUiList(L.ptr[kListUi], uiVert, uiIdx, (std::min)(params.uiRectBytes, uiBytes - uiVert - uiIdx));
 			}
 			// Probe-GI near emitters: a list with no blob (older recording, empty frame) is count 0.
 			ForgeRender::setPgiEmitters(L.ptr[kListPgiEmit], L.ptr[kListPgiEmit] ? params.pgiEmitCount : 0u,

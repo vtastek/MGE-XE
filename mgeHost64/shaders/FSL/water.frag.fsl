@@ -203,7 +203,7 @@ float3 reconstructWorld(float4x4 invVP, float2 uv, float deviceZ)
 
 // THE SCENE BEHIND THE SURFACE, with MISSING LAND as DEFAULT SEABED (S3.6, user: "we should add the missing
 // land as default seabed anyhow"). Inside the draw distance the terrain grid already draws MW's default
-// cell (a flat sheet at -2048) wherever no LAND record exists; past it the sea now runs to the true horizon
+// cell (T7: a flat sheet at -8192, sloping up to each coast) wherever no LAND record exists; past it the sea now runs to the true horizon
 // and the depth there is 0 = nothing. That ray meets the same sheet here, analytically, so the far sea has
 // the seabed the near sea has instead of a bottomless 4M-unit water column. Main-view scene depth only —
 // the mirror's depth 0 is SKY (reflDist), which goes through reconstructWorld.
@@ -213,7 +213,7 @@ float3 reconstructScene(float4x4 invVP, float2 uv, float deviceZ)
     if (deviceZ <= 0.0f)
     {
         const float3 d = normalize(p);
-        const float  bedRel = -2048.0f - gFrameData.lodEye.z;   // terrain.h: VHGT -256 x kHeightScale 8
+        const float  bedRel = -8192.0f - gFrameData.lodEye.z;   // terrain.h kSeabedDeep (T7: deep, not MW's -2048)
         if (d.z < -1.0e-6f && bedRel < 0.0f) { p = d * (bedRel / d.z); }
     }
     return p;
@@ -2424,8 +2424,18 @@ float4 PS_MAIN( VSOutput In )
     // darkest and bluest. seaFacetSky (skydome.h) is the facet-averaged reflection the far-sea melt
     // target already used. The sky-off / LDR path keeps the old sample.
     float  reflHoleF = 0.0f;   // seaFacetReflect's effective Fresnel; `fresnel` above already carries it
-    float3 reflHole  = (gFrameData.skyZenith.x > 0.0f && EyeVec.z < 0.0f)
-                     ? seaFacetReflect(EyeVec, reflHoleF) : fogSkyColor(In.Position.xy);
+    // The MAIN view reads seaFacetReflect from the per-frame table (skydome.h.fsl "COOKED ONCE PER FRAME");
+    // the mirror and capture faces (gReflWaterClip.z != 0) and a frame without the table (a = 0) evaluate it.
+    const bool seaTabView = (gFrameData.gReflWaterClip.z == 0.0f);
+    const float2 seaTabCoord = seaTabUv(EyeVec);
+    float3 reflHole;
+    if (gFrameData.skyZenith.x > 0.0f && EyeVec.z < 0.0f) {
+        const float4 tab = seaTabView ? SampleLvlTex2D(gSeaSkyRefl, gSamplerBilinearClamp, seaTabCoord, 0) : f4(0.0f);
+        if (tab.a > 0.0f) { reflHole = tab.rgb; reflHoleF = tab.a; }
+        else              { reflHole = seaFacetReflect(EyeVec, reflHoleF); }
+    } else {
+        reflHole = fogSkyColor(In.Position.xy);
+    }
     float3 reflected = reflSample.rgb + reflHole * (1.0f - reflSample.a);
     // Roughness past what the chain can represent -> the sky (see reflSkyMix). Applied BEFORE the
     // fog melt below, and toward the SAME target, so the two compose instead of competing: a rough
@@ -2647,7 +2657,10 @@ float4 PS_MAIN( VSOutput In )
     // Where the depth behind is the far plane (reverse-Z: 0), the transmitted share is the open column
     // itself (skydome.h seaDeepColumn, the dome target's own term) and the blend is asked for nothing.
     if (gFrameData.skyZenith.x > 0.0f && EyeVec.z < 0.0f && !(waterSceneDevZ(baseUV) > 0.0f)) {
-        result += seaDeepColumn(EyeVec) * kDst;
+        const bool seaTabOk = seaTabView
+                           && SampleLvlTex2D(gSeaSkyRefl, gSamplerBilinearClamp, seaTabCoord, 0).a > 0.0f;
+        result += (seaTabOk ? SampleLvlTex2D(gSeaSkyCol, gSamplerBilinearClamp, seaTabCoord, 0).rgb
+                            : seaDeepColumn(EyeVec)) * kDst;
         kDst    = 0.0f;
     }
 
@@ -2980,7 +2993,18 @@ float4 PS_MAIN( VSOutput In )
 	if (!noFogMelt && apFogActive()) {
 	    float3 apT, apL;
 	    apSampleAir(In.WorldPos, apSeaAirLen(In.WorldPos), apT, apL);   // ends at the true horizon (skydome.h)
-	    result = result * apT + apSkyMatch(In.WorldPos, apL) * (1.0f - kDst);
+	    // apSkyMatch's Lsky from the sea's sky table where it holds it (main view, downward ray, table
+	    // present — same gate as the facet sky above); else the full evaluation.
+	    float3 apMatch;
+	    {
+	        const float3 apDir = In.WorldPos * rsqrt(max(dot(In.WorldPos, In.WorldPos), 1.0e-12f));
+	        const float2 apUv  = seaTabUv(apDir);
+	        const bool   apTab = seaTabView && apDir.z < 0.0f
+	                          && SampleLvlTex2D(gSeaSkyRefl, gSamplerBilinearClamp, apUv, 0).a > 0.0f;
+	        apMatch = apTab ? apSkyMatchWith(In.WorldPos, apL, SampleLvlTex2D(gSeaSkyAir, gSamplerBilinearClamp, apUv, 0).rgb)
+	                        : apSkyMatch(In.WorldPos, apL);
+	    }
+	    result = result * apT + apMatch * (1.0f - kDst);
 	    // THE SEA MELTS INTO THE FAR-SEA COLOUR, OVER ITS OWN WIDER RANGE (2026-11-17). Measured with the
 	    // sea drawn AS apDomeTarget: the far land melts into it with no outline at all, and it reads like the
 	    // user's references (deep, darker to a crisp line); the shaded surface ran a uniform ~15% lighter.
@@ -2993,8 +3017,11 @@ float4 PS_MAIN( VSOutput In )
 	    const float wSea = apSeaDomeFade(In.WorldPos);
 	    if (wSea > 0.0f) {
 	        const float3 g = glintOwn * apT;
-	        result = (result - g) * (1.0f - wSea) + apDomeTarget(In.WorldPos) * wSea + g;
-	        kDst  *= 1.0f - wSea;
+	        // The seabed behind melts itself when apSeabedMelts() (skydome.h, why there): the surface then adds the
+	        // target for its own share only and leaves kDst whole; else it fades the seabed through kDst, as before.
+	        const bool selfMelt = apSeabedMelts();
+	        result = (result - g) * (1.0f - wSea) + apDomeTarget(In.WorldPos) * (wSea * (selfMelt ? 1.0f - kDst : 1.0f)) + g;
+	        if (!selfMelt) { kDst *= 1.0f - wSea; }
 	    }
 	} else if (!noFogMelt) {
 	    float E = fogExtinction(fog, 1.0f);

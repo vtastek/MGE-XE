@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 889 "FSL/shaders.list"
+#line 906 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.comp.fsl"
 #line 8 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.srt.h"
@@ -989,29 +989,59 @@ STRUCT(BentSmoothParams)
         RWTex2D(float4) gBsTmp :  register(u2,space0);
         Tex2D(float) gBsDepth :  register(t3,space0);
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.comp.fsl"
-#line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.comp.fsl"
+#line 24 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bentsmooth.comp.fsl"
+#define srt_g_bsLine g_bsLine
+#line 24
+groupshared float4 g_bsLine[ ( 64 + 2 * 6 * 8) ];
+
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
-NUM_THREADS(8, 8, 1)
-void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
+
+
+
+NUM_THREADS( 64 , 1, 1)
+
+void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID )
 {
     INIT_MAIN;
     const int2 px = int2(DispatchThreadID.xy);
     const int2 dims = int2(gBsParams.dims.xy);
-    if (px.x >= dims.x || px.y >= dims.y)
-    {
-        return;
-    }
+
 
 
 
 
     const int2 dir = int2(1, 0);
-    const float4 self = LoadRWTex2D(gBsAO, px);
+    const int t = (int)GroupThreadID.x;
+    const int line0 = (int)GroupID.x *  64 ;
 
-    const float zc = LoadTex2D(gBsDepth, NO_SAMPLER, px, 0).r;
-    const int stride = max((int)(gBsParams.dims.z + 0.5f), 1);
+    const int stride = clamp((int)(gBsParams.dims.z + 0.5f), 1, 8);
     const float rel = max(gBsParams.dims.w, 1.0e-3f);
     const float invRel2 = 1.0f / (rel * rel);
+
+
+
+    const int reach =  6  * stride;
+    const int span =  64  + 2 * reach;
+    const int2 base = px - dir * (t + reach);
+    for (int i = t; i < span; i +=  64 )
+    {
+        const int2 q = clamp(base + dir * i, int2(0, 0), dims - int2(1, 1));
+
+
+
+        const float3 c = LoadRWTex2D(gBsAO, q).rgb;
+
+        g_bsLine[i] = float4(c, LoadTex2D(gBsDepth, NO_SAMPLER, q, 0).r);
+    }
+    GroupMemoryBarrier();
+
+    if (px.x >= dims.x || px.y >= dims.y)
+    {
+        return;
+    }
+    const int me = t + reach;
+    const float4 selfL = g_bsLine[me];
+    const float zc = selfL.w;
 
     float3 acc = float3(0.0f, 0.0f, 0.0f);
     float wsum = 0.0f;
@@ -1019,29 +1049,25 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     {
         UNROLL for (int k = - 6 ; k <=  6 ; ++k)
         {
-            const int2 q = clamp(px + dir * (k * stride), int2(0, 0), dims - int2(1, 1));
-            const float zq = LoadTex2D(gBsDepth, NO_SAMPLER, q, 0).r;
+            const float4 sq = g_bsLine[me + k * stride];
+            const float zq = sq.w;
             if (zq <= 0.0f)
             {
                 continue;
             }
             const float r = zc / zq - 1.0f;
             const float w = exp(-0.5f * float(k * k) * (1.0f / 9.0f)) * exp(-r * r * invRel2);
-
-
-
-            acc += LoadRWTex2D(gBsAO, q).rgb * w;
-
+            acc += sq.rgb * w;
             wsum += w;
         }
     }
-    const float3 n = (wsum > 1.0e-6f) ? (acc / wsum) : self.rgb;
+    const float3 n = (wsum > 1.0e-6f) ? (acc / wsum) : selfL.rgb;
 
 
 
 
-    Write2D(gBsTmp, px, float4(n, self.a));
+    Write2D(gBsTmp, px, float4(n, LoadRWTex2D(gBsAO, px).a));
 
     return;
 }
-#line 890 "FSL/shaders.list"
+#line 907 "FSL/shaders.list"

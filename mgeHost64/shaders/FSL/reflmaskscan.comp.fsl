@@ -1,0 +1,39 @@
+// REFLECTION WATER MASK, step 2 of 3: the stamped azimuth bins -> an inclusive prefix count, so the
+// fill can ask "any water bin in [a, b]?" with two loads. One group, 1024 threads x 4 bins.
+#include "reflmask.srt.h"
+
+GroupShared(uint, g_rmScan[1024]);
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(1024, 1, 1)
+void CS_MAIN( SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+    const uint t     = GroupThreadID.x;
+    const uint stamp = asuint(gRmParams.maskParams.w);
+    uint c[4];
+    uint own = 0u;
+    for (uint k = 0u; k < 4u; ++k) {
+        c[k] = (gRmBins[t * 4u + k] == stamp) ? 1u : 0u;
+        own += c[k];
+    }
+    g_rmScan[t] = own;
+    GroupMemoryBarrier();
+    // Hillis-Steele inclusive scan over the 1024 per-thread counts.
+    for (uint off = 1u; off < 1024u; off <<= 1u) {
+        const uint add = (t >= off) ? g_rmScan[t - off] : 0u;
+        GroupMemoryBarrier();
+        g_rmScan[t] += add;
+        GroupMemoryBarrier();
+    }
+    uint run = g_rmScan[t] - own;                     // exclusive prefix of this thread's 4 bins
+    for (uint k = 0u; k < 4u; ++k) {
+        run += c[k];
+        gRmPrefix[t * 4u + k + 1u] = run;
+    }
+    if (t == 0u) {
+        gRmPrefix[0] = 0u;
+        gRmPrefix[REFLMASK_BINS + 1u] = asuint(gRmParams.maskParams.z);   // the pad, for the fill
+    }
+    RETURN();
+}

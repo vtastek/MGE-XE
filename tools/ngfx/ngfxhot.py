@@ -20,18 +20,21 @@ def run(calls):
 base = [{"name": "gpu_trace.open_trace", "arguments": {"path": trace}}]
 T = {"trace_id": "$trace", "device_index": 0}
 rs = None
+if mark and mark.startswith('t:'):   # t:<start_ns>-<end_ns> selects a raw trace-time range (e.g. one draw)
+    a, b = mark[2:].split('-')
+    rs = {"type": "time_range", "start_ns": int(a), "end_ns": int(b)}
+    mark = None
 if mark:
     ev = run(base + [{"name": "gpu_trace.get_timeline_events",
-                      "arguments": dict(T, query="markers", limit=10000)}])[1]
+                      "arguments": dict(T, query="markers", queue_index=0, limit=10000)}])[1]
     recs = ev.get('records', [])
     hit = [m for m in recs if mark.lower() in json.dumps(m).lower()]
     if not hit:
         sys.exit(f'no marker matching {mark}; first: {json.dumps(recs[:3])[:800]}')
     m = hit[0]
     print('range marker:', json.dumps({k: m[k] for k in m if k in ('marker_index', 'name', 'path', 'time_range', 'duration_ns')})[:400])
-    rs = {"type": "marker", "marker_index": m['marker_index'], "device_index": 0}
-    if 'queue_index' in m:
-        rs['queue_index'] = m['queue_index']
+    tr = m['time_range']   # 4.1: a marker selector yields 0 samples; select its time range instead
+    rs = {"type": "time_range", "start_ns": tr['start_ns'], "end_ns": tr['end_ns']}
 
 def R(a):
     if rs:

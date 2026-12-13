@@ -605,3 +605,128 @@ returns before `terrainCullAndBuild` and clears `V.cells` first.
 
 **Watch on verify:** the reflection and sun-caster views share `g_terrainCull`, and the cull-index /
 slot split is exactly what would tear cell edges there — the edge stitch is where it would show.
+
+## T6 — PLAN (2026-12-11): shade the view-independent half ONCE, into a world-space material cache
+
+### Why
+User 12-11: "we should be able to render terrain covering whole screen, in an optimized manner. 6ms is a lot." /
+"maybe research best practices first. view-independent is a good direction."
+
+Island replay trace (E:\claude-scratch\ngfx_island_dbg, debug-info shaders): ColorDL 6.85 ms, terrain.frag 6.3 ms of it,
+91% of the pass's samples. The profile is FLAT: no line above 3%, 33% Long Scoreboard. Every far pixel runs the full near
+shader. Shares of terrain.frag (function_scope_tree):
+
+| share | group | depends on |
+|---|---|---|
+| ~11% | texture-square blend: 4 squares x albedo + param array taps, landSquareIndex, cell grid | land data only |
+| ~6%  | macro variation, VCLR, height-blend weights, landHeightAO, grad blur | land data only |
+| 6.8% | skyAOVisibility horizon scan (+ skyAOTermPx 3.4%) | heightfield (+ screen sky-vis) |
+| ~10% | parallax offset + 4-tap soft shadow | VIEW (offset), SUN (shadow) |
+| ~17% | probe GI + SH sky (N and R) | position, normal, frame (slow) |
+| ~10% | aerial fog, water column | view |
+| ~5%  | sun PCSS | frame |
+| ~4%  | froxel lights | frame |
+
+Already shipped the same day: `seabedSkip` (seabed under > ~14k units of water is fogged from black): colour -1.19 ms on
+the island, byte-identical frames.
+
+### Prior art (slides extracted to E:\claude-scratch\bf3terrain.txt, atviterrain.txt)
+- **BF3** (GDC12): per-pixel splatting 10-20 ms -> procedural virtual texture, full screen 2.5-3 ms (PS3). Caches diffuse,
+  normal, spec, smoothness (2x DXT5), 32 samples/m, 256² tiles + 2-px border, clipmap indirection, CLOD fade between tile
+  LODs, compositing 0.2-0.5 ms/frame. Per-pixel detail splat on top within 50-100 m.
+- **FC4 AVT** (GDC15): 64 m sectors; each sector's virtual image sized by camera distance (64k px near -> 1k px far), 4-px
+  page borders for 8x aniso, decals baked in, page builds spread over frames low -> high mip.
+- **CoD** (Advances 2023): AVT; prepass writes depth + stencil + geometric normal, opaque pass = deferred full-screen quad
+  sampling the VT. Albedo / normal / metal-occ-gloss scratch targets, BC-compressed in CS, <= 20 pages/frame on PC,
+  feedback buffer 240x136, top 6 mips baked offline.
+- All three cache the MATERIAL. None caches lighting (FC: only top-down sky visibility).
+
+### ⚠ Not the old atlas
+T0-T4 deleted the DL generator's ONE GLOBAL ATLAS because its density fell as the land grew ("the texture atlas is never
+enough"). This cache is different in the one way that mattered: density is set PER CELL BY DISTANCE (FC4), so the near
+field keeps full-resolution textures and only far cells, where a texel already covers many land texels, are cached coarse.
+Built at runtime from the same LAND data, so no bake and no mod-churn invalidation.
+
+### Design
+1. **One material function.** Factor terrain.frag's view-independent work (square blend, VCLR, macro, height-blend,
+   landHeightAO, the bumped normal, F0/roughness, sky-AO visibility) into `terrainMaterial(cell, lattice uv)`. Both the
+   per-pixel path and the cache builder call it, so the two cannot drift.
+2. **Cache = per-cell virtual image, size by distance** (MW cell = our sector, 8192 units). Pages 128² + 4-px border in a
+   physical atlas. Distance tiers decide each cell's image size; no feedback buffer at first (we know every resident cell
+   and the camera). Targets: albedo+AO (RGBA8), normal+rough (RGBA8 or RG16 + R8), F0/height/sky-vis (RGBA8). BC later.
+3. **Builder:** compute pass, N pages per frame (knob, start 16), nearest-first; a page is rebuilt only when its cell's land
+   data or tier changes. Tier changes fade between the old and new page (BF3 CLOD), never a dither.
+4. **Far shading:** beyond radius R (knob, start = the near grid's reach) terrain.frag reads the cache (2-3 fetches) and
+   runs only the frame/view terms: probe GI + SH sky, sun + shadow, lights, spec env, fog. Parallax goes where it is
+   sub-pixel. Inside R the shader is unchanged; a band [R, 1.25R] lerps the two.
+5. Later, if it pays: CoD's deferred full-screen terrain pass, from the prepass depth + a stencil bit.
+
+### Verification (runs print n/N)
+- knob `terrainCache` 0 = today's shader. Frame diff 0 vs the current build with the knob off.
+- knob 1: island and docks replays, frames 600/1500: px changed / max diff, crops of the far field into C:\mgem (PNG).
+- interleaved timing (abt.sh), island + docks: colour and whole frame.
+- builder cost per frame in the gpu split; memory in the [mem] ledger.
+- The user judges in game (panel checkbox).
+
+### T6 decisions (user, 2026-12-11)
+- "yes for parallax": far terrain (cache path) drops the parallax offset and the parallax soft shadow.
+- "the height derived AO can extend to far, it is very faint atm only visible for meters." Today landHeightAO is
+  SELF-FADING by construction (it compares two mips of the height; once the pixel's footprint level >= aoLvl both taps
+  are the same level and the term is exactly 1). The cache fixes this the right way round: AO is evaluated at the
+  cache's FINE texel density and the MIP CHAIN averages the darkening (mean of AO), instead of AO of the mean height
+  (= 1). Far ground keeps the average occlusion of its pits. Strength stays the pbrTerrainAO knob.
+
+### T6 cache contents (from terrain.frag's material block)
+- A RGBA8: albedo after physAlbedo x VCLR x macro; a = height AO (pbrHeightVis).
+- B: shading normal nShade (pbrPerturb with landGradCdblur's dh), world space (RGB10A2 or RG16 octahedral).
+- C RGBA8: roughness, metalness, pbrCover, height (for later use).
+- Stays per pixel on top of the cache: weatherApply / puddles / wet roughness, specular AA (from the cached normal's
+  mip length, Toksvig-style, instead of ddx(nShade)), all lighting, fog.
+
+### T6 steps
+1. Refactor: terrainMaterial() returns the struct above; terrain.frag calls it. Identity check = byte-identical.
+2. Builder: per resident cell, a layer in a per-tier Texture2DArray (tiers 1024/512/256/128 per cell by distance,
+   hysteresis), filled by a full-screen pass over the cell's lattice calling terrainMaterial() with the TEXEL footprint
+   in place of screen derivatives; mips generated. Budget N texels per frame, nearest first.
+3. Far path: beyond R (knob), terrain.frag reads the cache (3 fetches) instead of the material block. Band [R, 1.25R]
+   lerps. Knob terrainCache 0 = today.
+4. Measure: island + docks, interleaved; image diff + crops; user A/B in game.
+
+## T7 — DEFAULT SEABED: cull what the water hides, then make it deep (2026-12-11)
+
+User 12-11: "if all textures are the same default texture, there is an optimisation opportunity" / "seabed default
+height ... empty cells should assume a deeper height, reflected in gameplay too. then we can cull the seabed as clear
+water visibility distance is capped". Example: the "Distant Seafloor for OpenMW" mod. MWSE would be seamless.
+
+### Measured
+- Floor census (this load order, floorstats.py = the loader's line `[terrain] floor:`): 4703 real cells, 152 one texture
+  (63 default ground), 47 flat at -2048, 71 never above -2048. **41,834 LAND-less positions** share the default sheet
+  (-2048, `_land_default`, white VCLR, +Z). Open sea IS the default sheet.
+- Island replay, main view without default land (knob A/B, same build, 3 rounds): colour 8.12 -> 4.68 ms, frame
+  21.58 -> 17.75 ms (prepass, AO, postdepth shrink too). Frame f250: 395k px differ, 26k > 0.01, 174 > 2% relative
+  (far-water stripe band + speckle). Looks identical side by side (C:\mgem\seabed_island_pair.png).
+- Bound at -2048, current water: view T x light T = 4.0e-2 (log `[seabed]`). Rate ~1.6e-3/unit -> < 1e-3 below ~-4500.
+
+### Built (uncommitted)
+- `g_seabedDefaultT` published with the water fog lanes (view x light transmittance to the default depth, brightest
+  channel); main-view cull skips LAND-less cells when camera above water and T < `seabedCullT` (1e-3). Knob
+  `seabedCull`, panel "Terrain: skip default seabed the water hides". At -2048 it does NOT fire (4e-2).
+
+### Next (user decides)
+1. Deeper default sheet in the host (render): LAND-less cells at D (e.g. -8192), cells bordering real land slope from
+   the neighbour's edge heights down (Distant-Seafloor style), so no cliff. Then the strict bound fires everywhere off
+   the shelf.
+2. Gameplay, MWSE: MW must collide with the same floor. MWSE exposes TES3::Land (positionData, landNodes, cell->landscape
+   null for LAND-less). Unknown: does vanilla MW collide at all in LAND-less cells (OpenMW adds a -2048 heightfield)?
+   User can test by diving far offshore.
+
+### T7 built (2026-12-11 pm, user: "go deep. MW adds a sea floor, even spawns fish")
+- Terrain::kSeabedDeep = -8192 (default slot), kSeabedBand = 2: buildSeabedBand() gives the 1376 LAND-less positions
+  within 2 cells of land their own cells: Shepard over 10,975 coast vertices (every 4th, exact at sources), pulled to
+  D by 1 - smoothstep(dmin/R), 17x17 coarse + bilinear, rows touching a real neighbour pulled onto its exact edge over
+  4 quads. 28.4 MB, 203 ms at load. Host: band slots own grid positions + cull entries; cull skip = deep slot only.
+- skyhw.frag / water.frag analytic bed -2048 -> -8192 (the cull's fallback IS this path).
+- Bound at -8192: 2.5e-6 -> HIDDEN. Island f250 vs dkX: 22 px > 2% rel, 0 > 5%. Timing (3 rounds, build vs build):
+  colour 8.00 -> 5.71, frame 21.59 -> 19.23 ms.
+- OPEN: MW gameplay floor is still -2048 (MWSE). The cache (T6) at R <= 1 is visibly soft on docks (user 12-11) —
+  stays off.

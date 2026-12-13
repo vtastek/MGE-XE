@@ -86,6 +86,53 @@ namespace {
         g_uiCensus.clear();
         g_uiCensusFrames = g_uiCensusDraws = g_uiCensusPrims = 0;
     }
+
+    // [gpu-census] (tasks/forge-host-ui.md P3.0, MGE_GPU_CENSUS=1, measurement only): per 300 frames, every draw and
+    // device operation that still reached the real device, by stage, plus how many frames carried any (a crossing's
+    // local-map tiles show as a few frames with offscreen draws, a steady leak as every frame).
+    int g_gpuCensusOn = -1;
+    unsigned g_gcFrames = 0, g_gcFramesWithDraws = 0, g_gcFramesOff = 0, g_gcMaxDraws = 0;
+    std::uint64_t g_gcCalls[DrawStats::COUNT] = {}, g_gcPrims[DrawStats::COUNT] = {}, g_gcOps[DrawStats::OP_COUNT] = {};
+    std::uint64_t g_gcOffCalls = 0, g_gcOffPrims = 0;
+
+    void gpuCensusFrame() {
+        using namespace DrawStats;
+        if (g_gpuCensusOn < 0) {
+            char v[4] = {};
+            g_gpuCensusOn = (GetEnvironmentVariableA("MGE_GPU_CENSUS", v, sizeof(v)) > 0 && v[0] == '1') ? 1 : 0;
+            if (g_gpuCensusOn) { LOG::logline(">> [gpu-census] MGE_GPU_CENSUS=1: logging real-device work every 300 frames"); }
+        }
+        if (g_gpuCensusOn != 1) { return; }
+        unsigned frameDraws = 0;
+        for (int i = 0; i < COUNT; ++i) { g_gcCalls[i] += g_calls[i]; g_gcPrims[i] += g_prims[i]; frameDraws += g_calls[i]; }
+        for (int i = 0; i < OP_COUNT; ++i) { g_gcOps[i] += g_ops[i]; }
+        g_gcOffCalls += g_offCalls; g_gcOffPrims += g_offPrims;
+        g_gcFramesWithDraws += frameDraws ? 1u : 0u;
+        g_gcFramesOff += g_offCalls ? 1u : 0u;
+        g_gcMaxDraws = std::max(g_gcMaxDraws, frameDraws);
+        if (++g_gcFrames < 300) { return; }
+        char stages[1024] = {}; size_t at = 0;
+        for (int i = 0; i < COUNT && at < sizeof(stages) - 64; ++i) {
+            if (g_gcCalls[i]) {
+                at += std::snprintf(stages + at, sizeof(stages) - at, " %s=%.2f(%.0fp)", name((Stage)i),
+                                    g_gcCalls[i] / (double)g_gcFrames, g_gcPrims[i] / (double)g_gcFrames);
+            }
+        }
+        LOG::logline(">> [gpu-census] %u frames: %u with draws (max %u/frame), %u with OFFSCREEN draws (%.2f draws %.0f prims"
+                     "/frame) | per frame:%s | clear %.2f (offscreen %.2f), rt->offscreen %.2f, CopyRects %.2f, UpdateTexture"
+                     " %.2f, CreateImageSurface %.2f, Present %.2f",
+                     g_gcFrames, g_gcFramesWithDraws, g_gcMaxDraws, g_gcFramesOff, g_gcOffCalls / (double)g_gcFrames,
+                     g_gcOffPrims / (double)g_gcFrames, at ? stages : " none",
+                     g_gcOps[OpClear] / (double)g_gcFrames, g_gcOps[OpClearOff] / (double)g_gcFrames,
+                     g_gcOps[OpRtOff] / (double)g_gcFrames, g_gcOps[OpCopyRects] / (double)g_gcFrames,
+                     g_gcOps[OpUpdateTexture] / (double)g_gcFrames, g_gcOps[OpImageSurface] / (double)g_gcFrames,
+                     g_gcOps[OpPresent] / (double)g_gcFrames);
+        g_gcFrames = g_gcFramesWithDraws = g_gcFramesOff = g_gcMaxDraws = 0;
+        for (auto& c : g_gcCalls) { c = 0; }
+        for (auto& c : g_gcPrims) { c = 0; }
+        for (auto& c : g_gcOps) { c = 0; }
+        g_gcOffCalls = g_gcOffPrims = 0;
+    }
 }
 
 // Per-stage draw-call breakdown. Emits a Tracy plot per stage every frame and a
@@ -98,6 +145,7 @@ void DrawStats::logFrame() {
     std::uint32_t totalCalls = 0, totalPrims = 0;
     for (int i = 0; i < COUNT; ++i) { totalCalls += g_calls[i]; totalPrims += g_prims[i]; }
     uiCensusFrame();
+    gpuCensusFrame();
 
 #ifdef TRACY_ENABLE
     if (g_tracyActive) {
@@ -248,7 +296,14 @@ static void notePresentCadence(bool loading, bool menu) {
             size_t len = 0;
             for (size_t i = 0; i < s_dts.size() && i < 40 && len + 8 < sizeof seq; ++i)
                 len += snprintf(seq + len, sizeof seq - len, "%s%.0f", i ? " " : "", s_dts[i]);
-            LOG::logline(">> [cadence] %s episode ended: %s | first: %s", kName[s_phase], buf, seq);
+            // ...and the LAST 40 (2026-12-10): the 24 fps catch after a no-wait menu showed the pin forming at the
+            // END of the menu (its last refreshes already waited 40 ms on MW's present), which "first" cannot show.
+            char tail[400] = {};
+            size_t tl = 0;
+            const size_t t0 = s_dts.size() > 40 ? s_dts.size() - 40 : 0;
+            for (size_t i = t0; i < s_dts.size() && tl + 8 < sizeof tail; ++i)
+                tl += snprintf(tail + tl, sizeof tail - tl, "%s%.0f", i > t0 ? " " : "", s_dts[i]);
+            LOG::logline(">> [cadence] %s episode ended: %s | first: %s | last: %s", kName[s_phase], buf, seq, tail);
         }
         s_prevPhase = s_phase;
         s_phase = phase;
@@ -532,6 +587,13 @@ GpuFrameTimer g_gpuTimer;
 static DWORD stencilRef;
 static bool stage0Complete, isFrameComplete, isHUDComplete;
 static bool isWaterMaterial, waterDrawn, distantWater;
+
+// Takeover mode (tasks/forge-host-ui.md P3): the host presents and MW's back buffer is never shown, so a draw or clear
+// into it is GPU work nobody sees (P3.0 census: 2 sky draws + 3 clears every game frame). Dropped at the device hand-off
+// only: the scene capture for the host still runs. Offscreen targets (local map, doll, fog of war) are untouched.
+static bool backBufferUnseen() {
+    return rendertargetNormal && RenderProcess::forgeOwnsFrame() && (RenderProcess::seamProbe() & 4u);
+}
 
 static bool zoomSensSaved;
 static float zoomSensX, zoomSensY;
@@ -890,6 +952,17 @@ HRESULT _stdcall MGEProxyDevice::SetRenderTarget(IDirect3DSurface8* a, IDirect3D
         realDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back);
         rendertargetNormal = (static_cast<ProxySurface*>(a)->realSurface == back);
         back->Release();
+        DrawStats::g_offscreen = !rendertargetNormal;
+        if (!rendertargetNormal) {
+            DrawStats::op(DrawStats::OpRtOff);
+            // MW is about to draw into a texture (fog of war, doll, local-map tile): a new write, so the host-drawn
+            // UI re-reads it at its next use (uiTextureSlot), after these draws.
+            IDirect3DTexture9* t = nullptr;
+            if (SUCCEEDED(static_cast<ProxySurface*>(a)->realSurface->GetContainer(IID_IDirect3DTexture9, (void**)&t)) && t) {
+                proxyTexNoteWrite(t);
+                t->Release();
+            }
+        }
     }
 
     return ProxyDevice::SetRenderTarget(a, b);
@@ -1176,6 +1249,7 @@ HRESULT _stdcall MGEProxyDevice::Clear(DWORD a, const D3DRECT* b, DWORD c, D3DCO
     // Zone the clear during the scene-0 sky window — a Clear is a classic
     // point at which the CPU blocks on GPU backpressure, and that wait would
     // otherwise hide inside the "MW sky" zone.
+    if (backBufferUnseen()) { return D3D_OK; }
     if (isMainView && sceneCount == 0 && !stage0Complete) {
         MGE_ZoneScopedN("MWsky:Clear");
         return ProxyDevice::Clear(a, b, c, d, e, f);
@@ -1192,6 +1266,9 @@ static D3DMATRIX s_lastProj = {};
 HRESULT _stdcall MGEProxyDevice::SetTransform(D3DTRANSFORMSTATETYPE a, const D3DMATRIX* b) {
     captureTransform(a, b);
     if (a == D3DTS_PROJECTION && b) { s_lastProj = *b; }
+    if ((a == D3DTS_TEXTURE0 || a == D3DTS_TEXTURE1) && b) {
+        RenderProcess::noteUiTexMatrix(a == D3DTS_TEXTURE0 ? 0u : 1u, b);   // host-drawn UI (P3.5: video tiles)
+    }
 
     if (rendertargetNormal) {
         if (a == D3DTS_VIEW) {
@@ -1303,6 +1380,9 @@ HRESULT _stdcall MGEProxyDevice::SetTextureStageState(DWORD a, D3DTEXTURESTAGEST
     // SetTextureStageState is intentionally left unlocked to avoid a re-lock.
     MGE_DEVLOCK();
     captureFragmentRenderState(a, b, c);
+    if (a < 2 && (b == D3DTSS_ADDRESSU || b == D3DTSS_ADDRESSV)) {
+        RenderProcess::noteUiTexAddress(a, b == D3DTSS_ADDRESSV, c);
+    }
 
     // Sampler overrides to ensure trilinear/anisotropic filtering works
     // Note that DX8 had sampling state bound to texture stages instead of samplers
@@ -1337,14 +1417,18 @@ HRESULT _stdcall MGEProxyDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE a, UINT b
         }
     } s0probeGuard{ s0probe, &s0t0 };
 
-    if (DrawStats::g_stage == DrawStats::UI && RenderProcess::hostUiActive()) {
+    // UI-stage draws into an OFFSCREEN target are not UI: MW's local-map tiles, fog of war, the inventory doll. They
+    // stay on MW's device (until P3.2/P3.3 move them to the host); captured, the host replayed them over the screen
+    // (the crossing frame's terrain rectangles) and the tiles stayed black.
+    if (DrawStats::g_stage == DrawStats::UI && rendertargetNormal && RenderProcess::hostUiActive()) {
         // Host-drawn UI (tasks/forge-host-ui.md P1): captured for the host, never drawn here.
         rs.primType = a; rs.baseIndex = baseVertexIndex; rs.minIndex = b;
         rs.vertCount = c; rs.startIndex = d; rs.primCount = e;
         RenderProcess::captureUiDraw(&rs, &frs, &lightrs, &s_lastProj);
         return D3D_OK;
     }
-    if (DrawStats::g_stage == DrawStats::UI && (RenderProcess::seamProbe() & 4u) && RenderProcess::forgeOwnsFrame()) {
+    if (DrawStats::g_stage == DrawStats::UI && rendertargetNormal && (RenderProcess::seamProbe() & 4u)
+        && RenderProcess::forgeOwnsFrame()) {
         return D3D_OK;   // MGE_SEAM_PROBE bit 2: the client draws no UI (measurement only)
     }
     if (DrawStats::g_stage == DrawStats::UI && uiCensusOn()) {
@@ -1390,6 +1474,7 @@ HRESULT _stdcall MGEProxyDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE a, UINT b
         }
     }
 
+    if (backBufferUnseen()) { return D3D_OK; }
     // Zone the engine's scene-0 sky draws (everything before the first world
     // draw triggers renderStage0). Localizes whether the long "MW sky" window
     // is spent in these draws vs. before the first draw (BeginScene/Clear).
@@ -1406,6 +1491,42 @@ HRESULT _stdcall MGEProxyDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE a, UINT b
         return hr;
     }
     return ProxyDevice::DrawIndexedPrimitive(a, b, c, d, e);
+}
+
+// The other draw calls (P3.5). MW's main menu, loading screens, cursor and videos draw through these, which went straight
+// to the device: the host-drawn UI never saw them, so those screens were black under the takeover. Same rule as the DIP:
+// a UI-stage draw into the back buffer is captured for the host; any other draw into the never-shown back buffer is
+// dropped in takeover mode; everything else (offscreen targets, F11 off) reaches MW's device as before.
+static bool uiCaptureNow() {
+    return DrawStats::g_stage == DrawStats::UI && rendertargetNormal && RenderProcess::hostUiActive();
+}
+
+HRESULT _stdcall MGEProxyDevice::DrawPrimitive(D3DPRIMITIVETYPE a, UINT b, UINT c) {
+    if (uiCaptureNow()) {
+        RenderProcess::captureUiDrawPrim(&rs, &frs, &lightrs, &s_lastProj, a, b, c);
+        return D3D_OK;
+    }
+    if (backBufferUnseen()) { return D3D_OK; }
+    return ProxyDevice::DrawPrimitive(a, b, c);
+}
+
+HRESULT _stdcall MGEProxyDevice::DrawPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, const void* c, UINT d) {
+    if (uiCaptureNow()) {
+        RenderProcess::captureUiDrawUP(&rs, &frs, &lightrs, &s_lastProj, a, b, c, d);
+        return D3D_OK;
+    }
+    if (backBufferUnseen()) { return D3D_OK; }
+    return ProxyDevice::DrawPrimitiveUP(a, b, c, d);
+}
+
+HRESULT _stdcall MGEProxyDevice::DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, const void* e,
+                                                        D3DFORMAT f, const void* g, UINT h) {
+    if (uiCaptureNow()) {
+        RenderProcess::captureUiDrawIndexedUP(&rs, &frs, &lightrs, &s_lastProj, a, b, c, d, e, f == D3DFMT_INDEX16, g, h);
+        return D3D_OK;
+    }
+    if (backBufferUnseen()) { return D3D_OK; }
+    return ProxyDevice::DrawIndexedPrimitiveUP(a, b, c, d, e, f, g, h);
 }
 
 // Release - Free all resources when refcount hits 0
@@ -1509,6 +1630,12 @@ HRESULT _stdcall MGEProxyDevice::SetTexture(DWORD a, IDirect3DBaseTexture8* b) {
         }
     }
     return ProxyDevice::SetTexture(a, b);
+}
+
+// The viewport, for the host-drawn UI (P3.5): MW draws the race menu's 3D head into a small viewport on the back buffer.
+HRESULT _stdcall MGEProxyDevice::SetViewport(const D3DVIEWPORT8* a) {
+    if (a) { RenderProcess::noteUiViewport(a->X, a->Y, a->Width, a->Height, a->MinZ, a->MaxZ); }
+    return ProxyDevice::SetViewport(a);
 }
 
 HRESULT _stdcall MGEProxyDevice::SetVertexShader(DWORD a) {

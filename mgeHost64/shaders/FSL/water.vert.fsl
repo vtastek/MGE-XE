@@ -38,7 +38,8 @@ STRUCT(VSOutput)
 // gBatch.worlds[17]:
 //   [0] = (wind heading XY, swell time (s), swell phase speed)
 //   [1] = (analytic GEOMETRY fade start, end — Chebyshev distance from the eye, the sim's displacement
-//          relax rate)   [2].x = body debug view (water.frag)
+//          relax rate)   [2].x = body debug view (water.frag); [2].y = the mesh snap's undo lift (u),
+//          [2].zw = the eye distances it ramps in over (see the end of VS_MAIN)
 //
 // SEAMLESS NEAR/FAR (user, 2026-10-09: "normal version should seamlessly merge to far"): outside the
 // sim window — and from above its eye-height fade — the surface carries the SAME swell train the sim's
@@ -122,6 +123,14 @@ VSOutput VS_MAIN( VSInput In )
             worldPos.xy += dsp.xy * s1.y * k;
         }
     }
+    // THE CAMERA-AVOIDANCE SNAP, NEAR THE EYE ONLY (2026-12-11). The host draws the lattice kWaterMeshSnap (5 u)
+    // below the level (above it when underwater) so the surface never cuts the camera at the IsUnderwater
+    // threshold; that is a NEAR-camera need, and applied to every ring it sank the far flat sea below shallow
+    // seabed that sits just under the level, which then poked through in sub-pixel slivers along distant
+    // beaches (the rainy-beach replay: a dashed sand line far out at sea, mostly gone with the mesh raised 6 u).
+    // So the snap is handed back with distance: SWQ[2].y = the lift that undoes it, applied over SWQ[2].z..w
+    // (horizontal distance from the eye, u). A function of world position alone, so ring edges agree.
+    worldPos.z += SWQ[2].y * smoothstep(SWQ[2].z, max(SWQ[2].w, SWQ[2].z + 1.0f), length(Out.RestXY));
     Out.WorldPos = worldPos.xyz;
     Out.Position = mul(gFrameData.viewProj, worldPos);
     RETURN(Out);

@@ -12,28 +12,65 @@
 #endif
 #define BS_RADIUS 6
 
+// ─── ONE LINE OF 64 THREADS ALONG THE AXIS, ITS TAPS STAGED IN GROUPSHARED (2026-12-11) ─────────────
+// The 8x8 build loaded 13 depths + 13 colours per thread, nearly all of them its neighbours' loads too
+// (island trace: two passes 4% of the frame, 80-86% Long Scoreboard). Now a group is 64 texels along the
+// axis (H: 64x1, V: 1x64; the host dispatches to match) and stages the whole span it reads,
+// [base, base + 64 + 2*R*stride), once: colour.rgb + device depth per texel, with the SAME clamp to the
+// image the per-tap loads had. The taps then read the stage in the same order with the same arithmetic,
+// so the output is the same bits. stride <= 8 (host clamp) bounds the span at 64 + 96 = 160.
+#define BS_LINE 64
+#define BS_SPAN_MAX (BS_LINE + 2 * BS_RADIUS * 8)
+GroupShared(float4, g_bsLine[BS_SPAN_MAX]);   // rgb = the bent normal being smoothed, w = device depth
+
 ROOT_SIGNATURE(ComputeRootSignature)
-NUM_THREADS(8, 8, 1)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+#if BS_VERTICAL
+NUM_THREADS(1, BS_LINE, 1)
+#else
+NUM_THREADS(BS_LINE, 1, 1)
+#endif
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
     const int2 px   = int2(DispatchThreadID.xy);
     const int2 dims = int2(gBsParams.dims.xy);
+#if BS_VERTICAL
+    const int2 dir  = int2(0, 1);
+    const int  t    = (int)GroupThreadID.y;
+    const int  line0 = (int)GroupID.y * BS_LINE;
+#else
+    const int2 dir  = int2(1, 0);
+    const int  t    = (int)GroupThreadID.x;
+    const int  line0 = (int)GroupID.x * BS_LINE;
+#endif
+    const int    stride = clamp((int)(gBsParams.dims.z + 0.5f), 1, 8);
+    const float  rel    = max(gBsParams.dims.w, 1.0e-3f);
+    const float  invRel2 = 1.0f / (rel * rel);
+
+    // Stage. EVERY thread reaches the barrier (no early return above it): an out-of-image thread still
+    // loads its share of the span, clamped like every tap.
+    const int  reach = BS_RADIUS * stride;
+    const int  span  = BS_LINE + 2 * reach;
+    const int2 base  = px - dir * (t + reach);          // the span's first texel (may lie outside)
+    for (int i = t; i < span; i += BS_LINE)
+    {
+        const int2 q = clamp(base + dir * i, int2(0, 0), dims - int2(1, 1));
+#if BS_VERTICAL
+        const float3 c = LoadRWTex2D(gBsTmp, q).rgb;
+#else
+        const float3 c = LoadRWTex2D(gBsAO, q).rgb;
+#endif
+        g_bsLine[i] = float4(c, LoadTex2D(gBsDepth, NO_SAMPLER, q, 0).r);
+    }
+    GroupMemoryBarrier();
+
     if (px.x >= dims.x || px.y >= dims.y)
     {
         RETURN();
     }
-#if BS_VERTICAL
-    const int2   dir  = int2(0, 1);
-    const float4 self = LoadRWTex2D(gBsTmp, px);
-#else
-    const int2   dir  = int2(1, 0);
-    const float4 self = LoadRWTex2D(gBsAO, px);
-#endif
-    const float  zc     = LoadTex2D(gBsDepth, NO_SAMPLER, px, 0).r;
-    const int    stride = max((int)(gBsParams.dims.z + 0.5f), 1);
-    const float  rel    = max(gBsParams.dims.w, 1.0e-3f);
-    const float  invRel2 = 1.0f / (rel * rel);
+    const int    me   = t + reach;                      // this texel's slot
+    const float4 selfL = g_bsLine[me];
+    const float  zc   = selfL.w;
 
     float3 acc  = float3(0.0f, 0.0f, 0.0f);
     float  wsum = 0.0f;
@@ -41,28 +78,24 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     {
         UNROLL for (int k = -BS_RADIUS; k <= BS_RADIUS; ++k)
         {
-            const int2  q  = clamp(px + dir * (k * stride), int2(0, 0), dims - int2(1, 1));
-            const float zq = LoadTex2D(gBsDepth, NO_SAMPLER, q, 0).r;
+            const float4 sq = g_bsLine[me + k * stride];
+            const float  zq = sq.w;
             if (zq <= 0.0f)
             {
                 continue;   // sky: no surface, no bend to borrow
             }
             const float r = zc / zq - 1.0f;
             const float w = exp(-0.5f * float(k * k) * (1.0f / 9.0f)) * exp(-r * r * invRel2);
-#if BS_VERTICAL
-            acc += LoadRWTex2D(gBsTmp, q).rgb * w;
-#else
-            acc += LoadRWTex2D(gBsAO, q).rgb * w;
-#endif
+            acc += sq.rgb * w;
             wsum += w;
         }
     }
-    const float3 n = (wsum > 1.0e-6f) ? (acc / wsum) : self.rgb;
+    const float3 n = (wsum > 1.0e-6f) ? (acc / wsum) : selfL.rgb;
 #if BS_VERTICAL
     // .a is the AO itself — re-read from pAOBlur at THIS texel (only this thread touches it).
     Write2D(gBsAO, px, float4(n, LoadRWTex2D(gBsAO, px).a));
 #else
-    Write2D(gBsTmp, px, float4(n, self.a));
+    Write2D(gBsTmp, px, float4(n, LoadRWTex2D(gBsAO, px).a));
 #endif
     RETURN();
 }

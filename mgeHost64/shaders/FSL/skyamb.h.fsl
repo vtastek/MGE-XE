@@ -732,6 +732,23 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     eIrr = f3(0.0f);
     const float4 P2 = gShadowParams.pgiParams2;
     const float VX = P2.y, VZ = P2.z;
+    // OUTSIDE THE WINDOW (2026-12-10, docks: GI cost 3.9 ms in the distant land): past the window the answer is edge <= 0
+    // -> 0, but every adjustment below runs its loads first. How far they can move the lookup (voxels): the push |bd| <= 2
+    // x bias <= 3.9 = 7.8; the eye box / eye cap only shorten it; back snap, eye visibility (both passes), link gate and
+    // corner mask each land within ~1.5 of the point or its cell. So a point MORE than 16 voxels outside is outside after
+    // them too, exactly. The wall clamp (flags 2097152 / 4194304; interiors) keeps a whole window's margin. Not under the
+    // debug views, which paint their own colour on any point (flags 16384 / 8388608 / 16777216).
+    {
+        const uint fl0 = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+        const float3 r0 = worldAbs * invVox - o;
+        const float3 dims = float3(VX, VX, VZ);
+        const float3 m0 = ((fl0 & (2097152u | 4194304u)) != 0u) ? dims : f3(16.0f);
+        if ((fl0 & (16384u | 8388608u | 16777216u)) == 0u
+            && (any(r0 < -m0) || any(r0 > dims + m0))) {
+            if (base < 0.5f) { sPgiVolEdge = 0.0f; }
+            return f4(0.0f);
+        }
+    }
     // NORMAL BIAS (DDGI's): looked up half a voxel out along the normal. A voxel whose centre is inside
     // the surface's own solid sees no probe (the splat's visibility test cuts it), and a lookup AT the
     // surface leaned on it — thick roots and rocks lost their confidence and showed the old model.
@@ -2750,6 +2767,19 @@ float3 skyAmbSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
     return skyAmbFactorAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
 #else
     return skyAmbFactorPx(R, worldPosRel, svPos);
+#endif
+}
+// ...with the sky-AO term already in hand. skyAOTermPxOrArms ignores its direction (the screen term and the
+// march are both properties of the POINT), so the value the diffuse ambient took for N is the one this would
+// take for R. A receiver that needs both passes it in: the compiler did not merge the two calls, and terrain
+// paid the screen-term lookup (and its march fallback) twice per pixel, 7% of terrain.frag (docks trace 12-10).
+float3 skyAmbSpecPxAO(float3 R, float rough, float3 worldPosRel, float ao)
+{
+#ifndef PGI_COMPUTE
+    const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
+    return skyAmbFactorAOpW(R, ao, worldPosRel, bw, rough);
+#else
+    return skyAmbFactorAOp(R, ao, worldPosRel);
 #endif
 }
 // ...as the ambient itself (skyAmbientPx's units), for the receivers whose base is ambCol.
