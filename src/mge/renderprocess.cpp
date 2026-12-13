@@ -12054,7 +12054,15 @@ namespace RenderProcess {
             g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
         }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
-        if (kicked || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
+        // A Present with no kick RIGHT AFTER one with a kick is not a loading screen: it is a single frame MW presents
+        // without rendering the world (one follows the first world frames of a load). Drawn as a UI-only frame it
+        // showed the last KEPT frame, which can be many frames old (after a load: the first world frame, before MW
+        // had classified the near buildings). Present nothing instead, so the screen holds the newest world frame.
+        // A real loading screen only loses its first frame to this; the ones after it are UI-only as before.
+        static bool s_prevKicked = false;
+        const bool strayAfterWorld = !kicked && s_prevKicked;
+        s_prevKicked = kicked;
+        if (kicked || strayAfterWorld || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
         collectDeferredFinish(nullptr);
         flushTextures();   // the UI's first-sight textures (a loading screen's splash) before the frame names them
         if (!g_uiReady.empty() && !g_uiReadyIdx.empty()) { packUiList(); }
