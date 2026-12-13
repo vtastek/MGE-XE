@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1127 "FSL/shaders.list"
+#line 1133 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1398,7 +1398,18 @@ STRUCT(ShadowMaskParams)
 
 
     float4 apFog3;
-#line 1205
+
+
+
+
+
+
+
+    float4 maskCull;
+
+
+    uint4 slotDynFaces[2];
+#line 1216
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2053,4 +2064,4 @@ PSOutput PS_MAIN( VSOutput In )
     if (any != 0u) { discard; }
     return (Out);
 }
-#line 1128 "FSL/shaders.list"
+#line 1134 "FSL/shaders.list"

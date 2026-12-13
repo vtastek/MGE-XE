@@ -37,5 +37,8 @@ BEGIN_SRT(ShadowMaskSrtData)
         // THE SMOOTH NORMAL (pSceneNormal1x, R10G10B10A2: the Z-prepass's interpolated vertex normal, a = 0 where none),
         // read only when gShadowMaskParams.sunPcf1.w is set (resolved THIS frame); else pLinearDepth stands in. Appended last.
         DECL_TEXTURE(PerBatch, Tex2D(float4), gShadowNormal)
+        // THE BOUND MAP (maskCull.x; shadowmask.comp.fsl SHADOW_BOUND_DOWN): per 8x8 block of each slot's STATIC tile, (min, max) stored
+        // reverse-Z, rebuilt for a slot whenever its static tile re-bakes. Kept UAV (read with LoadRWTex2D). Appended last.
+        DECL_RWTEXTURE(PerBatch, RWTex2D(float2), gShadowBoundMap)
     END_SRT_SET(PerBatch)
 END_SRT(ShadowMaskSrtData)

@@ -69,12 +69,23 @@ namespace IPC {
         // 1 = this frame was rendered into the SHARED render target (not the takeover's swapchain image), the UI not in
         // it; 2 = with the UI in it. The client copies it into MW's back buffer when that is read (save, screenshot).
         float frameKept;
+
+        // LATENCY PACING (client MGE_PACE; tasks/forge-host-ui.md "the lag"). The host's prediction of when the GPU finishes
+        // everything submitted so far, as QPC ms MODULO 65536 (a float holds that to ~0.008 ms; the client unwraps it against its
+        // own QPC clock, the same system-wide counter). Anchored on the newest retired frame's real GPU end, carried forward
+        // through the frames still in flight as max(submit, previous end) + gpuFrameEmaMs. < 0 = no prediction yet.
+        float gpuIdleQpcMod;
+        // The GPU frame time the prediction steps by (EMA of whole-command-buffer GPU execution).
+        float gpuFrameEmaMs;
+        // This renderScene from entry to submit, MINUS its settle wait for a free frame slot: how long the host needs between
+        // a fire and the GPU having that frame queued.
+        float hostLeadMs;
     };
 
-    // 9 GPU + 4 CPU + gpuWait + total + terrainOwned. Update the count when appending a field: the
+    // 9 GPU + 4 CPU + gpuWait + total + terrainOwned + frameKept + 3 pacing. Update the count when appending a field: the
     // point is that a stray double/pointer (or padding from one) can never slip in unnoticed,
     // because this struct is interpreted by two differently-sized processes.
-    static_assert(sizeof(HostFrameTimings) == 17 * sizeof(float),
+    static_assert(sizeof(HostFrameTimings) == 20 * sizeof(float),
                   "HostFrameTimings must stay tightly packed floats - it crosses the x86/x64 wire");
 
 }

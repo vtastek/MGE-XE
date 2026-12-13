@@ -222,6 +222,27 @@ namespace {
     // all. Stamped in the proxy Present, consumed at the BeginScene(0) collect, averaged
     // into the [hb] heartbeat as mwstart=.
     double g_presentReturnMs = 0.0;    // engine Present return stamp (0 = none pending)
+    // LATENCY PACING (MGE_PACE=1, margin MGE_PACE_MARGIN ms, default 2; tasks/forge-host-ui.md "the lag"). GPU-bound, MW used to
+    // run as far ahead as the host's frame slots allowed: its finished frame waited ~18 ms for the host's reply, the host ~18 ms
+    // for a free slot, the commands ~18 ms behind the previous GPU frame. The hold below sits at the engine Present's return,
+    // BEFORE MW reads input and simulates the next frame, and lasts until that frame's fire + the host's record would land the
+    // commands `margin` before the GPU runs dry (the Reflex idea). Same frame rate; the waits upstream of the GPU go to ~0.
+    // Prediction: the host's GPU-idle time after the PREVIOUS fire (HostFrameTimings, QPC mod 65536, unwrapped here), pushed on
+    // by this frame's fire: idle = max(fire + hostLead, idlePrev) + gpuFrame. All QPC ms (FrameTrace::qpcMs).
+    struct PaceState {
+        bool   on = false;
+        double marginMs = 2.0;
+        bool   haveHost = false;       // a prediction arrived with the last collected reply
+        double idlePrev = 0.0;         // GPU idle after the previous fire (QPC ms)
+        double gpuMs = 0.0, hostLeadMs = 0.0;
+        bool   fired = false;          // this frame fired a park payload
+        double fireQpc = 0.0;
+        double presentRetQpc = 0.0;    // last Present return, AFTER the hold
+        double finishWaitMs = 0.0;     // this frame's collect wait for the host reply
+        double clientLeadMs = 0.0;     // EMA: Present return -> fire, minus the collect wait (MW's frame start + our setup)
+        // heartbeat
+        double sumSleep = 0.0, maxSleep = 0.0, sumWait = 0.0, sumLead = 0.0; unsigned n = 0, nHeld = 0;
+    } g_pace;
     double g_pendingMwStart = 0.0;     // this frame's Present→BeginScene(0) gap (ms)
     // [lowfps] probe: the frame limiter and engine Present durations (notePresentTiming). The last
     // frame's pair feeds the slow-state blocks; the sums feed the [hb] proc line.
@@ -7802,13 +7823,21 @@ namespace {
     // data only, like the offscreen caster re-emit. Over the cap the nearest win. The host draws it only
     // under its knob, so with the knob off this is shipped and ignored.
     constexpr std::uint32_t kMaxPgiInterior = 4096;    // per list: the host's kPgiEmitMax (4 world windows)
-    std::vector<std::uint32_t> g_pgiIntKeys;           // membership, rebuilt every 30 frames
+    std::vector<std::uint32_t> g_pgiIntKeys;           // membership, rebuilt every 30 frames and whenever the cache changes
     std::uint64_t              g_pgiIntKeysFrame = 0;
+    std::uint32_t              g_pgiIntKeysEpoch = 0;
+    std::size_t                g_pgiIntKeysSize  = 0;
 
     void buildPgiInterior() {
         const auto& cacheMap = MGE::GeometryCache::cache();
         const auto cacheFrame = MGE::GeometryCache::currentFrame();
-        if (g_pgiIntKeys.empty() || cacheFrame - g_pgiIntKeysFrame >= 30 || cacheFrame < g_pgiIntKeysFrame) {
+        // ...and at once when the cell changes or the cache grows or shrinks: a new interior's parts stream into the cache
+        // over its first frames, and a 30-frame clock alone shipped the OLD cell's list for up to 30 frames after a door
+        // (the warm hold's "list first" landed +2..+29 frames after the reset, and its 0.5 s ran out before the cut).
+        if (g_pgiIntKeys.empty() || cacheFrame - g_pgiIntKeysFrame >= 30 || cacheFrame < g_pgiIntKeysFrame
+            || g_pgiIntKeysEpoch != g_cellEpoch || g_pgiIntKeysSize != cacheMap.size()) {
+            g_pgiIntKeysEpoch = g_cellEpoch;
+            g_pgiIntKeysSize  = cacheMap.size();
             g_pgiIntKeys.clear();
             for (const auto& kv : cacheMap) {
                 const auto& e = kv.second;
@@ -8304,6 +8333,16 @@ namespace RenderProcess {
         // work buys little. Names carry (N-1) because under frame-ahead the drained frame is
         // one behind MW's current frame — the plot point lands on the frame that CONSUMED it.
         g_lastHostTimings = hostT;
+        g_pace.finishWaitMs = r.tRender - r.tWait0;
+        g_pace.haveHost = r.ok && hostT.gpuIdleQpcMod >= 0.0f && hostT.gpuFrameEmaMs > 0.0f;
+        if (g_pace.haveHost) {
+            const double now = FrameTrace::qpcMs();
+            double d = (double)hostT.gpuIdleQpcMod - std::fmod(now, 65536.0);
+            if (d >= 32768.0) { d -= 65536.0; } else if (d < -32768.0) { d += 65536.0; }
+            g_pace.idlePrev   = now + d;
+            g_pace.gpuMs      = hostT.gpuFrameEmaMs;
+            g_pace.hostLeadMs = hostT.hostLeadMs;
+        }
         // A slow HOST frame, split. [spike] fires on the CLIENT's feed, so a host-bound frame with a
         // small feed (the frame after a crossing: feed 12 ms, RT copy waiting 43 ms) never said where
         // the host's time went. One line per frame whose host total or GPU frame reached 20 ms.
@@ -10992,6 +11031,16 @@ namespace RenderProcess {
                            g_park.fpHave,
                            g_park.bakeEye, /*parkFired=*/true, dtPresent, tStart, tStart);
         g_park.valid = false;   // consumed (fired, or skipped as empty — rebuilt this frame either way)
+        if (g_kick.rpcPending) {   // pacing: this frame's fire, and how long MW's frame start + our setup took to reach it
+            g_pace.fired = true;
+            g_pace.fireQpc = FrameTrace::qpcMs();
+            if (g_pace.presentRetQpc > 0.0) {
+                const double lead = g_pace.fireQpc - g_pace.presentRetQpc - g_pace.finishWaitMs;
+                if (lead > 0.0 && lead < 100.0) {
+                    g_pace.clientLeadMs = (g_pace.clientLeadMs <= 0.0) ? lead : g_pace.clientLeadMs + 0.1 * (lead - g_pace.clientLeadMs);
+                }
+            }
+        }
         // [park] telemetry from the stamps flushAssignAndKick just wrote (0 on an empty-payload
         // skip — those frames ship nothing and cost ~nothing, so folding them in is honest).
         g_parkStats.fireMs  += nowMs() - tStart;
@@ -11086,6 +11135,61 @@ namespace RenderProcess {
                              g_sceneReadWaitMs / 300.0, g_sceneReadWaitMax);
                 g_sceneReadWaitMs = g_sceneReadWaitMax = 0.0;
             }
+        }
+        // HOST DEATH. A host that exits mid-session left MW running behind the host's last presented frame:
+        // the window froze while the game went on (MW's draws suppressed, its Present skipped in the
+        // takeover). Release the seam the way the game's exit does, so forgeOwnsFrame() falls and MW draws
+        // and presents vanilla through DXVK again. Once per session; the check is one zero-timeout wait.
+        if (g_initOk && g_client && g_client->serverExited()) {
+            LOG::logline("!! [seam] host process EXITED mid-session (frame %u) — releasing the takeover, MW renders vanilla",
+                         g_frame);
+            g_pace.on = false;   // its host numbers are gone with the host
+            shutdown();
+            return;
+        }
+        {   // LATENCY PACING (see PaceState)
+            static const bool s_init = [] {
+                // Default ON in the full takeover (MGE_HOST_UI=1); MGE_PACE=0 turns it off, MGE_PACE=1 forces it on.
+                const char* e = std::getenv("MGE_PACE");
+                const char* ui = std::getenv("MGE_HOST_UI");
+                g_pace.on = e ? (e[0] == '1') : (ui && ui[0] == '1');
+                if (const char* m = std::getenv("MGE_PACE_MARGIN")) { g_pace.marginMs = std::max(0.0, std::atof(m)); }
+                if (g_pace.on) { LOG::logline(">> [pace] latency pacing ON (margin %.2f ms)", g_pace.marginMs); }
+                return true;
+            }();
+            (void)s_init;
+            double slept = 0.0;
+            if (g_pace.on && g_pace.fired && g_pace.haveHost && g_pace.clientLeadMs > 0.0) {
+                const double idleF  = std::max(g_pace.fireQpc + g_pace.hostLeadMs, g_pace.idlePrev) + g_pace.gpuMs;
+                const double wakeAt = idleF - g_pace.marginMs - g_pace.hostLeadMs - g_pace.clientLeadMs;
+                const double t0 = FrameTrace::qpcMs();
+                const double cap = std::min(1.5 * g_pace.gpuMs, 40.0);
+                const double until = std::min(wakeAt, t0 + cap);
+                if (until > t0 + 0.05) {
+                    MGE_ZoneScopedN("latency pace");
+                    markMainPhase(MP_WAIT_PRODUCE);
+                    for (;;) {
+                        const double left = until - FrameTrace::qpcMs();
+                        if (left <= 0.0) { break; }
+                        if (left > 2.0) { Sleep((DWORD)(left - 1.5)); } else { YieldProcessor(); }
+                    }
+                    slept = FrameTrace::qpcMs() - t0;
+                    ++g_pace.nHeld;
+                }
+            }
+            if (g_pace.on && g_pace.fired) {
+                g_pace.sumSleep += slept; g_pace.maxSleep = std::max(g_pace.maxSleep, slept);
+                g_pace.sumWait += g_pace.finishWaitMs; g_pace.sumLead += g_pace.clientLeadMs;
+                if (++g_pace.n >= 300u) {
+                    LOG::logline(">> [pace] client: hold avg %.2f max %.2f ms (%u/%u frames held) | collect wait avg %.2f | client lead %.2f"
+                                 " | host lead %.2f | gpu %.2f",
+                                 g_pace.sumSleep / g_pace.n, g_pace.maxSleep, g_pace.nHeld, g_pace.n, g_pace.sumWait / g_pace.n,
+                                 g_pace.sumLead / g_pace.n, g_pace.hostLeadMs, g_pace.gpuMs);
+                    g_pace.sumSleep = g_pace.maxSleep = g_pace.sumWait = g_pace.sumLead = 0.0; g_pace.n = g_pace.nHeld = 0;
+                }
+            }
+            g_pace.fired = false;
+            g_pace.presentRetQpc = FrameTrace::qpcMs();
         }
         g_presentReturnMs = nowMs();
         // Main now leaves our code and runs MW's un-zoned between-frame work (input/sim/AI/anim)

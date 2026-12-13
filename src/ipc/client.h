@@ -152,6 +152,11 @@ namespace IPC {
 
 		bool startServer(const char* executable);
 		bool isServerActive();
+		// True once a started host process has exited. Unlike isServerActive it keeps the handle open:
+		// m_process is also slot 0 of the RPC wait arrays, so closing it under them would break every wait.
+		bool serverExited() const {
+			return m_process != INVALID_HANDLE_VALUE && WaitForSingleObject(m_process, 0) == WAIT_OBJECT_0;
+		}
 
 		// Async-window observability: total RPCs refused because the RenderFrame window
 		// was open. Must read 0 in every run (see m_windowRefusals).

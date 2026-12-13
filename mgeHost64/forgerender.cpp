@@ -3558,6 +3558,10 @@ namespace {
         Shader*        pShadowCMapDownShader = nullptr; Pipeline* pShadowCMapDownPipeline = nullptr;
         Shader*        pShadowCMapDilShader = nullptr;  Pipeline* pShadowCMapDilPipeline = nullptr;
         bool           shadowCMapInit = false;            // every baked slot rebuilt once since the maps were made
+        // THE BOUND MAP (knob maskBound; shadowmask.comp.fsl SHADOW_BOUND_DOWN): RG32F at 1/8 of the atlas, per block (min, max).
+        Texture*       pShadowBoundMap = nullptr;
+        Shader*        pShadowBoundShader = nullptr;    Pipeline* pShadowBoundPipeline = nullptr;
+        uint32_t       shadowBoundFor[32] = {};           // per slot: the lastRenderFrame its bound blocks were built from (0 = none)
         Pipeline*      pShadowMaskPipeline = nullptr;
         Buffer*        pShadowMaskParamsCbv = nullptr;    // ShadowMaskParams (invVP/screen/knobs/slots), persistent-mapped
         DescriptorSet* pShadowMaskSet = nullptr;          // ShadowMaskSrtData PerBatch: CBV + linDepth + atlas + mask UAV
@@ -3566,7 +3570,10 @@ namespace {
         // frame's batch windows — offscreen (frustum-culled) casters keep casting.
         Buffer*        pShadowWorldsBuf = nullptr;        // caster worlds, CAMERA-RELATIVE for this frame
         Buffer*        pShadowInstanceBuf = nullptr;      // kStaticInstU32 stride: [0]=identity, [1]=texAlpha
-        DescriptorSet* pShadowBatchSet = nullptr;         // gBatch bound to pShadowWorldsBuf, 1 instance
+        DescriptorSet* pShadowBatchSet = nullptr;         // gBatch: instance 0 = pShadowWorldsBuf, w = pShadowWorldsBufX[w - 1]
+        // SETTLING WINDOWS: 3 more 64 KB caster windows, used only while a new space's shadows settle (warm hold / cell
+        // change): a 28-light room spilled lights over ~26 frames through the one window. 3 = kShadowPoolWindows - 1.
+        Buffer*        pShadowWorldsBufX[3] = {};
         bool           shadowReady = false;               // every shadow resource/PSO built (failure = shadows off, non-fatal)
         // --- Hi-Z pyramid (occlusion M2). Mip 0 is filled in the MAIN cmd at the colour->water
         // seam (FULL scene depth: prepass + DL land + statics; water must not enter it); the
@@ -8710,6 +8717,8 @@ namespace {
     constexpr uint32_t kApFog2Float           = kContactFloat + 20;     // apFog2: the sea's own sky-dome fade start
     constexpr uint32_t kFogMapRowFloat        = kApFog2Float + 4;       // fogMapRow[8]: NIF fog-map projections (u, v per effect)
     constexpr uint32_t kApFog3Float           = kFogMapRowFloat + 32;   // apFog3: x = 1: the seabed melts on the sea's schedule (knob seabedSeaMelt)
+    constexpr uint32_t kMaskCullFloat         = kApFog3Float + 4;       // maskCull: bound early-out / dyn face gating / bound req bits
+    constexpr uint32_t kSlotDynFacesFloat     = kMaskCullFloat + 4;     // slotDynFaces[2]: per-slot 6-bit dyn face masks (uint)
     constexpr uint32_t kShadowParamsBytes = 4096;
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
@@ -8813,6 +8822,9 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, fogMapRow) == kFogMapRowFloat * sizeof(float), "kFogMapRowFloat does not land on fogMapRow");
     static_assert(offsetof(ShadowMaskParams, apFog3) == kApFog3Float * sizeof(float), "kApFog3Float does not land on apFog3");
     static_assert((kApFog3Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog3 must fit inside the ShadowMaskParams CBV");
+    static_assert(offsetof(ShadowMaskParams, maskCull) == kMaskCullFloat * sizeof(float), "kMaskCullFloat does not land on maskCull");
+    static_assert(offsetof(ShadowMaskParams, slotDynFaces) == kSlotDynFacesFloat * sizeof(float), "kSlotDynFacesFloat does not land on slotDynFaces");
+    static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
                   "fogMapRow must fit inside the ShadowMaskParams CBV");
     static_assert((kDdgiRecvFloat + 12) * sizeof(float) <= kShadowParamsBytes,
@@ -9431,6 +9443,11 @@ namespace {
     // kShadowMaxCasters reservations. Per-frame draw cost stays bounded by the same wall:
     // <= 1024 caster matrices x 6 faces, exactly the old budget*cap ceiling.
     constexpr uint32_t kShadowWorldMatrices  = kBatchBytes / 64;   // 1024 — total packed casters/frame
+    // ...per WINDOW. While a new space settles (the warm hold, or kShadowCellInstantFrames after a cell change) the static
+    // bake may pack into kShadowPoolWindows windows (each its own 64 KB CBV, pShadowWorldsBufX) so a big room's lights
+    // bake in a frame or two instead of taking turns for a second. Outside that, window 0 only: a mid-game burst of
+    // dirty lights still spreads over frames instead of hitching one.
+    constexpr uint32_t kShadowPoolWindows    = 4;
     constexpr uint32_t kShadowHoldFrames     = 30;    // a slot is protected from challengers this many frames
     constexpr uint32_t kShadowCellInstantFrames = 90; // after a cell change / teleport, slots assigned within
                                                       // this window skip the far-reclaim fade-in (a whole new
@@ -9847,7 +9864,7 @@ namespace {
     // GPU caster region base = regionBase (C4b prefix-sum packed, sized by the ACTUAL gather — not a
     // flat kShadowMaxCasters stride), face CBV base = b*6. casterBegin/End index the concatenated
     // g_shadowCasters CPU list; casterEnd - casterBegin == the region's matrix count.
-    struct ShadowRender { uint32_t slot; uint32_t casterBegin; uint32_t casterEnd; uint32_t regionBase; };
+    struct ShadowRender { uint32_t slot; uint32_t casterBegin; uint32_t casterEnd; uint32_t regionBase; uint32_t window; };
     std::vector<ShadowRender> g_shadowRenders;
 
     // C4b composite: slots whose DYNAMIC tile (movers: skinned + multimap) re-renders this frame —
@@ -9918,6 +9935,11 @@ namespace {
     // caster sites, 7 light live-move, 8 light moved flag, 9 light eps move, 10 radius, 11 carried
     int      g_flickDirtySite = 0;
     uint32_t g_flickWhy[32][12] = {};
+    // Active point-shadow slots of a STILL light whose tile is not current after this frame's bakes (never baked,
+    // or dirty: a caster arrived / moved, or the 1024-caster pool spilled it to a later frame). A new interior's 8
+    // lights x ~290 casters take ~3 frames of pool plus a re-bake per caster batch, so its shadows settle over
+    // ~9 frames; the warm hold waits for 0 so that settling is never shown.
+    uint32_t g_shadowPendingSlots = 0;
     // The client's camera-relative shift eye (lighting[24..26]) — the SAME value buildDrawList/
     // buildLightList subtracted this frame, so rel + this = the client's absolute world. Used to
     // absolutize lastWorld records and de-absolutize them into the shadow window.
@@ -12933,12 +12955,18 @@ namespace {
             sw.pData = nullptr;
             sw.ppBuffer = &g_live.pShadowWorldsBuf;
             addFrameBuf(&sw);
+            for (uint32_t w = 0; w + 1 < kShadowPoolWindows; ++w) {
+                BufferLoadDesc swx = sw;
+                swx.mDesc.pName = "shadowWorldsCbvX";
+                swx.ppBuffer = &g_live.pShadowWorldsBufX[w];
+                addFrameBuf(&swx);
+            }
 
             BufferLoadDesc si = {};
             si.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
             si.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             si.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
-            si.mDesc.mSize = (uint64_t)kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t);
+            si.mDesc.mSize = (uint64_t)kShadowPoolWindows * kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t);
             si.mDesc.pName = "instanceVBShadow";
             si.pData = nullptr;
             si.ppBuffer = &g_live.pShadowInstanceBuf;
@@ -12947,15 +12975,16 @@ namespace {
             waitForAllResourceLoads();
             if (!g_live.pShadowAtlas || !g_live.pShadowAtlasDyn || !g_live.pShadowMask
                 || !g_live.pShadowFaceCbv[kShadowFaceCbvs - 1] || !g_live.pShadowMaskParamsCbv
-                || !g_live.pShadowWorldsBuf || !g_live.pShadowInstanceBuf) {
+                || !g_live.pShadowWorldsBuf || !g_live.pShadowInstanceBuf
+                || !g_live.pShadowWorldsBufX[kShadowPoolWindows - 2]) {
                 std::printf("[forge][shadow] resource alloc FAILED — shadows disabled\n");
             } else {
                 std::memset(fbw(g_live.pShadowMaskParamsCbv), 0, kShadowParamsBytes);
                 // Shadow instance VB: [0] = identity DrawIndex (firstInstance=k reads its own
                 // matrix), [1] texAlpha per gather, material/overlay lanes stay 0 (depth-only).
                 uint32_t* sinst = (uint32_t*)fbw(g_live.pShadowInstanceBuf);
-                for (uint32_t k = 0; k < kShadowWorldMatrices; ++k) {
-                    sinst[k * kStaticInstU32 + 0] = k;   // DrawIndex → gBatch[k] = shadow world window[k]
+                for (uint32_t k = 0; k < kShadowPoolWindows * kShadowWorldMatrices; ++k) {
+                    sinst[k * kStaticInstU32 + 0] = k % kShadowWorldMatrices;   // DrawIndex → gBatch[k] of ITS window (k / 1024)
                     for (uint32_t j = 1; j < kStaticInstU32; ++j) { sinst[k * kStaticInstU32 + j] = 0; }
                     // Gain lanes: identity 1.0, not the 0 the loop above just wrote (opaque.vert
                     // MULTIPLIES by these). See the kStaticInstU32 comment.
@@ -13877,13 +13906,15 @@ namespace {
         // P1.5: gBatch bound to the shadow world window (single instance; the face pass binds
         // this instead of the camera-shaped pPerBatchSet windows).
         if (g_live.pShadowWorldsBuf) {
-            DescriptorSetDesc sbDesc = SRT_SET_DESC(SrtData, PerBatch, 1, 0);
+            DescriptorSetDesc sbDesc = SRT_SET_DESC(SrtData, PerBatch, kShadowPoolWindows, 0);
             addDescriptorSet(R, &sbDesc, &g_live.pShadowBatchSet);
             if (g_live.pShadowBatchSet) {
-                DescriptorData d = {};
-                d.mIndex = SRT_RES_IDX(SrtData, PerBatch, gBatch);
-                d.ppBuffers = &g_live.pShadowWorldsBuf;
-                updateDescriptorSet(R, 0, g_live.pShadowBatchSet, 1, &d);
+                for (uint32_t w = 0; w < kShadowPoolWindows; ++w) {
+                    DescriptorData d = {};
+                    d.mIndex = SRT_RES_IDX(SrtData, PerBatch, gBatch);
+                    d.ppBuffers = w ? &g_live.pShadowWorldsBufX[w - 1] : &g_live.pShadowWorldsBuf;
+                    if (*d.ppBuffers) { updateDescriptorSet(R, w, g_live.pShadowBatchSet, 1, &d); }
+                }
             } else {
                 std::printf("[forge][shadow] addDescriptorSet(shadow batch set) FAILED — shadows disabled\n");
             }
@@ -20374,6 +20405,24 @@ namespace {
                         }
                     }
                     g_live.shadowCMapInit = false;
+                    {   // THE BOUND MAP: RG32F at 1/8 of the atlas (768 x 512, 3 MB) + its pass (the mask's exact early-out, knob maskBound).
+                        TextureDesc td = {};
+                        td.mWidth = kShadowAtlasW / 8u; td.mHeight = kShadowAtlasH / 8u; td.mDepth = 1; td.mArraySize = 1;
+                        td.mMipLevels = 1; td.mSampleCount = SAMPLE_COUNT_1;
+                        td.mFormat = TinyImageFormat_R32G32_SFLOAT;
+                        td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
+                        td.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+                        td.pName = "shadowBoundMap";
+                        TextureLoadDesc tl = {}; tl.ppTexture = &g_live.pShadowBoundMap; tl.pDesc = &td;
+                        addResource(&tl, nullptr);
+                        ShaderLoadDesc sd2 = {}; sd2.mComp.pFileName = "shadowbounddown.comp";
+                        addShader(R, &sd2, &g_live.pShadowBoundShader);
+                        if (g_live.pShadowBoundShader) {
+                            PipelineDesc pd2 = {}; pd2.mType = PIPELINE_TYPE_COMPUTE; pd2.mComputeDesc.pShaderProgram = g_live.pShadowBoundShader;
+                            addPipeline(R, &pd2, &g_live.pShadowBoundPipeline);
+                        }
+                        std::memset(g_live.shadowBoundFor, 0, sizeof(g_live.shadowBoundFor));
+                    }
                     waitForAllResourceLoads();
                 }
                 if (g_live.pShadowMaskSet) {
@@ -20382,6 +20431,11 @@ namespace {
                         cd[0].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowCasterMap0); cd[0].mCount = 1; cd[0].ppTextures = &g_live.pShadowCMap0;
                         cd[1].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowCasterMap1); cd[1].mCount = 1; cd[1].ppTextures = &g_live.pShadowCMap1;
                         updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 2, cd);
+                    }
+                    if (g_live.pShadowBoundMap) {
+                        DescriptorData bd = {};
+                        bd.mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowBoundMap); bd.mCount = 1; bd.ppTextures = &g_live.pShadowBoundMap;
+                        updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 1, &bd);
                     }
                     if (g_live.pShadowOrgOut) {
                         DescriptorData od = {};
@@ -27837,6 +27891,12 @@ namespace {
     // filter forces the grid gate to one endpoint (1 bilinear, 2 grid).
     // ⚠ prof 1..3 render a WRONG mask on purpose. They are timing arms; never judge the look in one.
     float g_maskProf         = 0.0f;
+    // MASK CULL (12-13, both EXACT: the mask nibble is unchanged by construction; shadowparams.h.fsl maskCull):
+    //   maskBound    1 = per-footprint early-out on the static tile's 8x8 (min, max) bound map: wholly behind the nearest static
+    //                caster -> 0, wholly in front of every caster in a face without movers -> 1, no filter taps either way.
+    //   maskDynFaces 1 = read the dyn tile only in the cube faces the dyn pass drew movers into (the rest is cleared).
+    float g_maskBound        = 0.0f;
+    float g_maskDynFaces     = 0.0f;
     float g_maskNoDyn        = 0.0f;
     float g_maskFilter       = 0.0f;
     // knob flickParallax (1 = on; 0 = the old rotation, the A/B): the flicker wobble scaled by its caster's
@@ -28620,6 +28680,8 @@ namespace {
             { "sunOccStrength",     &g_sunOccStrength     },
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
+            { "maskBound",          &g_maskBound          },
+            { "maskDynFaces",       &g_maskDynFaces       },
             { "flickParallax",      &g_flickParallax      },
             { "contactShadow",      &g_contactShadow      },
             { "contactSteps",       &g_contactSteps       },
@@ -34038,7 +34100,11 @@ namespace {
         // tEntry..return minus the five bracketed spans, and naming it is what makes the line
         // checkable instead of merely plausible. The GPU gets its own line and is stated as a
         // FRACTION OF THE CLIENT FRAME, because that is the question the number is for.
-        const double cpuNamed = g_lastSetupMs + g_lastCullMs + g_lastGpuWaitMs
+        // ...and SETUP CONTAINS THE WAIT: beginFrameSlot (the F-2 fence wait) runs inside tEntry..tCull0, so the line
+        // printed `setup 20 + wait 20` for a frame whose CPU work was 0.2 ms and whose 20 ms were the GPU. Setup is shown
+        // net of the wait here; the identity below then holds with each millisecond named once.
+        const double setupNet = std::max(0.0, g_lastSetupMs - g_lastGpuWaitMs);
+        const double cpuNamed = setupNet + g_lastCullMs + g_lastGpuWaitMs
                               + g_lastRecMs + g_lastPostMs;
         const double cpuOther = (g_lastTotalMs > cpuNamed) ? (g_lastTotalMs - cpuNamed) : 0.0;
         // ...and the same correction for "host idle". The number is right — the service thread
@@ -34046,36 +34112,44 @@ namespace {
         // doing nothing, while its queue is executing most of that window. Idle is a CPU-thread
         // fact; the GPU headroom beside it is the one that answers "is the host the bottleneck".
         const double gpuPct  = (g_clientDtMs > 0.01f) ? (100.0 * g_lastGpuMs / (double)g_clientDtMs) : 0.0;
-        const double gpuHead = (g_clientDtMs > 0.01f) ? ((double)g_clientDtMs - g_lastGpuMs) : 0.0;
 
         // Phase 0: refresh the live-stats text from this frame's counters (Forge bformat pattern).
+        // SHORT LINES, FIXED WIDTHS (user 12-13: "the numbers slide as they change"). This block is drawn WRAPPED
+        // (PushTextWrapPos), and its old lines ran past the wrap: a number one digit wider moved the wrap point and words
+        // jumped between lines every frame. Every line is now short enough never to wrap, every number has a fixed
+        // width (ms zero-padded, counts space-padded), and differences that can dip negative are clamped.
+        const auto ms = [](double v) { return std::min(99.99, std::max(0.0, v)); };
         bformat(&g_statsText,
-                "near opaque %u | skinned %u | multimap %u\n"
-                "sky %u | reflect-sky %u | lights %u | alpha %u\n"
-                "terrain %u cells | DL statics %u inst / %u subsets\n"
-                "water levels %u\n"
-                "host CPU %.2f ms = setup %.2f + cull %.2f + wait %.2f + rec %.2f + post %.2f + other %.2f\n"
-                "host GPU %.2f ms = %.0f%% of the %.2f ms client frame (headroom %.2f)\n"
-                "gpu: prepass %.2f postdepth %.2f (lin %.2f ao %.2f mask %.2f) reflect %.2f color %.2f water %.2f resolve %.2f\n"
-                "uploads %6.1f KB/f (~%6.1f KB avg) | %5.0f parts/f  [breakdown in mgeXE.log [uploads]]\n"
-                "frame-ahead %s | client dt %.2f wait %.2f mwstart %.2f | host CPU idle %.2f ms"
-                " between frames (the GPU line above says what runs during it)",
+                "near opaque %5u | skinned %4u | multimap %4u\n"
+                "sky %4u | reflect-sky %4u | lights %3u | alpha %4u\n"
+                "terrain %4u cells | DL statics %5u inst / %5u subsets\n"
+                "water levels %2u\n"
+                "host CPU %05.2f ms\n"
+                "  = GPU wait %05.2f + setup %05.2f + cull %05.2f\n"
+                "  + rec %05.2f + post %05.2f + other %05.2f\n"
+                "host GPU %05.2f ms = %3.0f%% of the %05.2f ms client frame\n"
+                "gpu: prepass %05.2f | postdepth %05.2f\n"
+                "  (lin %05.2f | ao %05.2f | mask %05.2f)\n"
+                "  reflect %05.2f | color %05.2f | water %05.2f | resolve %05.2f\n"
+                "uploads %6.1f KB/f (avg %6.1f) | %5.0f parts/f\n"
+                "frame-ahead %3s | client dt %05.2f | wait %05.2f | mwstart %05.2f\n"
+                "host CPU idle %05.2f ms between frames",
                 g_lastDrawn, g_lastSkinnedDrawn, g_lastMultiMapDrawn,
                 g_lastSkyDrawn, g_lastReflSkyDrawn, g_lastLightCount, g_lastAlphaDrawn,
                 g_lastTerrainCells, g_liveLastInst, g_liveLastSubsets,
                 g_lastWaterLevels,
-                g_lastTotalMs, g_lastSetupMs, g_lastCullMs, g_lastGpuWaitMs, g_lastRecMs,
-                g_lastPostMs, cpuOther,
-                g_lastGpuMs, gpuPct, (double)g_clientDtMs, gpuHead,
-                g_lastGpuPhaseMs[kGpuPhasePrepass], g_lastGpuPhaseMs[kGpuPhasePostDepth],
-                g_lastGpuPhaseMs[kGpuPhaseLinearize],
-                g_lastGpuPhaseMs[kGpuPhasePostDepth] - g_lastGpuPhaseMs[kGpuPhaseLinearize] - g_lastGpuPhaseMs[kGpuPhaseShadowMask],
-                g_lastGpuPhaseMs[kGpuPhaseShadowMask],
-                g_lastGpuPhaseMs[kGpuPhaseReflect], g_lastGpuPhaseMs[kGpuPhaseColor],
-                g_lastGpuPhaseMs[kGpuPhaseWater], g_lastGpuPhaseMs[kGpuPhaseResolve],
+                ms(g_lastTotalMs), ms(g_lastGpuWaitMs), ms(setupNet), ms(g_lastCullMs), ms(g_lastRecMs),
+                ms(g_lastPostMs), ms(cpuOther),
+                ms(g_lastGpuMs), std::min(999.0, std::max(0.0, gpuPct)), ms((double)g_clientDtMs),
+                ms(g_lastGpuPhaseMs[kGpuPhasePrepass]), ms(g_lastGpuPhaseMs[kGpuPhasePostDepth]),
+                ms(g_lastGpuPhaseMs[kGpuPhaseLinearize]),
+                ms(g_lastGpuPhaseMs[kGpuPhasePostDepth] - g_lastGpuPhaseMs[kGpuPhaseLinearize] - g_lastGpuPhaseMs[kGpuPhaseShadowMask]),
+                ms(g_lastGpuPhaseMs[kGpuPhaseShadowMask]),
+                ms(g_lastGpuPhaseMs[kGpuPhaseReflect]), ms(g_lastGpuPhaseMs[kGpuPhaseColor]),
+                ms(g_lastGpuPhaseMs[kGpuPhaseWater]), ms(g_lastGpuPhaseMs[kGpuPhaseResolve]),
                 g_uploadKB, g_uploadKBEma, g_uploadParts,
                 g_clientFrameAhead ? "ON" : "OFF",
-                g_clientDtMs, g_clientWaitMs, g_clientMwStartMs, g_hostIdleMs);
+                ms((double)g_clientDtMs), ms((double)g_clientWaitMs), ms((double)g_clientMwStartMs), ms(g_hostIdleMs));
 
         uiSetExternalInput(g_inMouseX, g_inMouseY, g_inWheel, g_inLBtn, g_inRBtn, g_inMBtn, g_uiVisible);
         uiSetComponentActive(g_uiPanel, g_uiVisible);
@@ -39270,6 +39344,10 @@ void destroyHostWindow(Renderer* R);
             }
         }
         if (!g_hostWindowReady || !g_pHostSwapChain) { return; }
+        // The warm hold (pgiWarm): MW's Present is skipped while it is on (mged3d8device.cpp), and in full takeover this
+        // present IS the screen's, so it holds too: the screen keeps the last frame shown while the new room's GI and
+        // shadows build. A zero-copy frame's image was never presented, so the next frame resolves into it again.
+        if (g_hostPresent && pgiWarmOn()) { g_hostZcFrame = false; return; }
         if (g_hostZcFrame) {
             // The frame already resolved into this image and left it in PRESENT (= COMMON).
             g_hostZcFrame = false;
@@ -42992,9 +43070,70 @@ void destroyHostWindow(Renderer* R);
 
     uint32_t liveReflInstCount();   // g_liveLastInstRefl, declared with the DL globals below
 
+    // LATENCY PACING (client MGE_PACE; HostFrameTimings.gpuIdleQpcMod). When does the GPU finish everything submitted so
+    // far? Each submit is remembered (serial, QPC submit time, QPC renderScene entry = the fire's arrival); each retired
+    // frame's REAL GPU end re-anchors the chain, and the frames still in flight are carried forward from it as
+    // max(submit, previous end) + the GPU frame EMA. All times QPC ms (FrameTrace::qpcMs), the clock both processes share.
+    struct PaceSubmit { uint64_t serial; double tSub; double tEntry; };
+    PaceSubmit g_paceRing[8] = {};
+    uint32_t   g_paceHead = 0, g_paceCount = 0;    // ring of submitted, not yet retired frames (oldest at head)
+    double     g_paceIdleQpc   = -1.0;             // predicted GPU idle, QPC ms (< 0 = none yet)
+    double     g_paceGpuEmaMs  = 0.0;              // EMA of kGpuPhaseFrame
+    double     g_paceHostLeadMs = 0.0;             // this renderScene entry -> submit, minus its settle wait
+    double     g_paceLatAcc = 0.0, g_paceLatMax = 0.0;   // fire (renderScene entry) -> GPU frame end, per retired frame
+    uint32_t   g_paceLatN = 0;
+    void paceRecompute(double anchor) {
+        double p = anchor;
+        for (uint32_t k = 0; k < g_paceCount; ++k) {
+            const PaceSubmit& q = g_paceRing[(g_paceHead + k) % 8u];
+            p = std::max(q.tSub, p) + g_paceGpuEmaMs;
+        }
+        g_paceIdleQpc = p;
+    }
+    void pacePushSubmit(uint64_t serial, double tEntryQpc) {
+        const double now = FrameTrace::qpcMs();
+        if (g_paceCount == 8u) { g_paceHead = (g_paceHead + 1u) % 8u; --g_paceCount; }   // never retired: drop the oldest
+        g_paceRing[(g_paceHead + g_paceCount) % 8u] = { serial, now, tEntryQpc };
+        ++g_paceCount;
+        g_paceIdleQpc = std::max(now, g_paceIdleQpc) + g_paceGpuEmaMs;
+        // heartbeat: fire -> GPU done (the latency the client's pacing shortens), the settle wait it should drive to ~0
+        static uint32_t s_n = 0; static double s_wait = 0.0, s_ahead = 0.0;
+        s_wait += g_lastGpuWaitMs;
+        s_ahead += std::max(0.0, g_paceIdleQpc - now);
+        if (++s_n >= 300u) {
+            LOG::logline(">> [pace] host: fire->gpu done avg %.2f max %.2f ms (n=%u) | gpu frame ema %.2f | host lead %.2f | settle wait avg %.2f"
+                         " | gpu queue ahead at submit avg %.2f ms",
+                         g_paceLatN ? g_paceLatAcc / g_paceLatN : 0.0, g_paceLatMax, g_paceLatN, g_paceGpuEmaMs, g_paceHostLeadMs,
+                         s_wait / s_n, s_ahead / s_n);
+            s_n = 0; s_wait = s_ahead = 0.0; g_paceLatAcc = g_paceLatMax = 0.0; g_paceLatN = 0;
+        }
+    }
+    // A retired frame: its GPU frame span [b, e] in timestamp ticks.
+    void paceAnchor(uint64_t serial, uint64_t b, uint64_t e) {
+        if (!(e > b) || !g_live.pQueue || !g_live.pQueue->mDx.pQueue || g_live.gpuTickFreq <= 0.0) { return; }
+        UINT64 gpuTs = 0, cpuTs = 0;
+        if (FAILED(g_live.pQueue->mDx.pQueue->GetClockCalibration(&gpuTs, &cpuTs))) { return; }
+        static const double s_qpcFreq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (double)f.QuadPart; }();
+        const double endQpc = 1000.0 * (double)cpuTs / s_qpcFreq + ((double)(int64_t)(e - gpuTs) / g_live.gpuTickFreq) * 1000.0;
+        const double frameMs = ((double)(e - b) / g_live.gpuTickFreq) * 1000.0;
+        g_paceGpuEmaMs = (g_paceGpuEmaMs <= 0.0) ? frameMs : g_paceGpuEmaMs + 0.1 * (frameMs - g_paceGpuEmaMs);
+        while (g_paceCount > 0u && g_paceRing[g_paceHead].serial <= serial) {
+            const PaceSubmit& q = g_paceRing[g_paceHead];
+            if (q.serial == serial && q.tEntry > 0.0) {
+                const double lat = endQpc - q.tEntry;
+                if (lat > 0.0 && lat < 1000.0) { g_paceLatAcc += lat; g_paceLatMax = std::max(g_paceLatMax, lat); ++g_paceLatN; }
+            }
+            g_paceHead = (g_paceHead + 1u) % 8u; --g_paceCount;
+        }
+        paceRecompute(endQpc);
+    }
+
     // Record, at submit, what the drain of this frame will need to know about it (FrameSlotState).
+    double g_paceEntryQpc = 0.0;   // this renderScene's entry (QPC ms), set at entry, consumed at the submit below
     void snapshotFrameSlot() {
         FrameSlotState& ss = g_slot[g_live.recSlot];
+        pacePushSubmit(g_frameSerial, g_paceEntryQpc);
+        g_paceEntryQpc = 0.0;
         ss.serial           = g_frameSerial;
         ss.pending          = true;
         ss.sharedFenceValue = g_live.sharedFenceValue;
@@ -43033,6 +43172,7 @@ void destroyHostWindow(Renderer* R);
                 const uint64_t b = qd.mBeginTimestamp, e = qd.mEndTimestamp;
                 g_lastGpuPhaseMs[i] = (e > b) ? ((double)(e - b) / g_live.gpuTickFreq) * 1000.0 : 0.0;
                 if (FrameTrace::enabled() && e > b) { traceGpuPhase(i, b, e, ss.sharedFenceValue); }
+                if (i == kGpuPhaseFrame) { paceAnchor(ss.serial, b, e); }
             }
             if (g_live.pAlphaStatsPool[s] && g_alphaStatResolved[s]) {
                 for (uint32_t q = 0; q < 3u; ++q) {
@@ -44198,6 +44338,36 @@ void destroyHostWindow(Renderer* R);
 
     // THE CASTER MAP (flickParallax 1; shadowmask.comp.fsl SHADOW_CMAP_*): before the mask reads it, rebuild it for the slots whose
     // static tile baked this frame (all baked slots once after the maps are made). Two passes, a UAV barrier after each.
+    // THE BOUND MAP (knob maskBound): before the mask reads it, rebuild the (min, max) blocks of every active slot whose static tile
+    // baked since its blocks were last built (a fresh slot, a re-bake, the knob turning on). One pass, a UAV barrier after.
+    void shadowBoundMapRecord() {
+        float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
+        mp[kMaskCullFloat + 2] = 0.0f; mp[kMaskCullFloat + 3] = 0.0f;
+        if (!g_live.pShadowBoundPipeline || !g_live.pShadowBoundMap || g_maskBound <= 0.5f) {
+            std::memset(g_live.shadowBoundFor, 0, sizeof(g_live.shadowBoundFor));
+            return;
+        }
+        uint32_t bits = 0u;
+        for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
+            const ShadowSlot& sl = g_shadowSlots[s];
+            if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0) { continue; }
+            if (g_live.shadowBoundFor[s] == sl.lastRenderFrame) { continue; }
+            g_live.shadowBoundFor[s] = sl.lastRenderFrame;
+            bits |= 1u << s;
+        }
+        if (bits == 0u) { return; }
+        mp[kMaskCullFloat + 2] = (float)(bits & 0xFFFFFFu);
+        mp[kMaskCullFloat + 3] = (float)(bits >> 24u);
+        const uint32_t nbMax = (kShadowAtlasH / 4u) / 8u;   // the largest face (hi-res tier 1024), in blocks
+        cmdBindPipeline(g_live.pCmd, g_live.pShadowBoundPipeline);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowMaskSet);
+        cmdDispatch(g_live.pCmd, (3u * nbMax + 7u) / 8u, (2u * nbMax + 7u) / 8u, kMaxShadowLights);
+        TextureBarrier ub = {};
+        ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        ub.pTexture = g_live.pShadowBoundMap;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &ub, 0, nullptr);
+    }
+
     void shadowCasterMapRecord() {
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
         mp[kShadowOrgFloat + 2] = 0.0f; mp[kShadowOrgFloat + 3] = 0.0f;
@@ -44949,6 +45119,7 @@ void destroyHostWindow(Renderer* R);
             }
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.8f, 0.2f, "SHADOW MASK (atlas -> per-pixel visibility)");
             shadowCasterMapRecord();   // flickParallax 1: the slots baked this frame -> the caster map the mask reads
+            shadowBoundMapRecord();    // maskBound: the slots baked since their blocks were built -> the bound map the mask reads
             cmdBindPipeline(g_live.pCmd, g_live.pShadowMaskPipeline);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowMaskSet);
             cmdDispatch(g_live.pCmd, (g_live.width + 7u) / 8u, (g_live.height + 7u) / 8u, 1);
@@ -45058,7 +45229,7 @@ void destroyHostWindow(Renderer* R);
                             cmdBindPipeline(g_live.pCmd, casterPso);
                             cmdBindDescriptorSet(g_live.pCmd, R.slot * 6 + f, g_live.pShadowFaceSet);
                             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
-                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowBatchSet);
+                            cmdBindDescriptorSet(g_live.pCmd, R.window, g_live.pShadowBatchSet);   // the job's caster window
                             boundPso = casterPso;
                         }
                         if (hm.inArena) {
@@ -45192,6 +45363,11 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
 
+                {   // maskDynFaces: the mask reads this slot's dyn tile only in the faces drawn below (the clear left the rest empty)
+                    uint32_t* dfw = reinterpret_cast<uint32_t*>(fbw(g_live.pShadowMaskParamsCbv)) + kSlotDynFacesFloat + (s >> 2);
+                    const uint32_t sh = (s & 3u) * 8u;
+                    *dfw = (*dfw & ~(0xFFu << sh)) | ((faceUnion & 0x3Fu) << sh);
+                }
                 for (uint32_t f = 0; f < 6; ++f) {
                     if ((faceUnion & (1u << f)) == 0u) { continue; }
                     const uint32_t tx = bx + (f % 3) * bs;
@@ -48547,6 +48723,7 @@ void destroyHostWindow(Renderer* R);
         }
         ++g_detTick;                         // the deterministic clock's frame step (MGE_DET_CLOCK; test only)
         const double tEntry = hostNowMs();   // host-frame split: start of renderScene
+        g_paceEntryQpc = FrameTrace::qpcMs();   // pacing: the fire's arrival, for the fire -> GPU end latency
 
         // GPU capture boundary. Frame N's capture CLOSES here, at the top of frame N+1, rather than
         // at renderScene's return: the Hi-Z prologue is tail-submitted after the frame fence and the
@@ -50196,6 +50373,7 @@ void destroyHostWindow(Renderer* R);
         // (C4b: as many dirty slots as prefix-sum into the 1024-matrix caster pool); patches each
         // active light's falloff.w = slot+1. See tasks/todo.md P3 + C4b. ---
         g_shadowFrameActive = false;
+        g_shadowPendingSlots = 0;
         g_shadowRenders.clear();
         g_shadowRendersDyn.clear();
         g_shadowCasters.clear();
@@ -51464,7 +51642,7 @@ void destroyHostWindow(Renderer* R);
                           });
                 const uint32_t dynBase = kShadowWorldMatrices - (uint32_t)g_dynMoverCasters.size();
                 uint8_t*  dwd  = (uint8_t*)fbw(g_live.pShadowWorldsBuf);
-                uint32_t* dins = (uint32_t*)fbw(g_live.pShadowInstanceBuf);
+                uint32_t* dins = (uint32_t*)fbwRange(g_live.pShadowInstanceBuf, 0, (uint64_t)kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t));   // window 0 (the movers' tail)
                 for (uint32_t j = 0; j < (uint32_t)g_dynMoverCasters.size(); ++j) {
                     DynMoverCaster& dm = g_dynMoverCasters[j];
                     dm.matIdx = dynBase + j;
@@ -51620,6 +51798,11 @@ void destroyHostWindow(Renderer* R);
             // is SKIPPED this frame (stays dirty; being must/oldest it's first in line at the
             // empty pool next frame) while smaller slots behind it still pack.
             uint32_t usedMats = 0;
+            // SETTLING WINDOWS (kShadowPoolWindows): a slot that does not fit window 0 tries the next windows while the
+            // space settles. winUsed[w] = matrices packed into window w; window 0's tail stays the dyn movers'.
+            const bool poolSettling = pgiWarmOn() || (frame - g_shadowCellChangeFrame) < kShadowCellInstantFrames;
+            const uint32_t nWin = poolSettling ? kShadowPoolWindows : 1u;
+            uint32_t winUsed[kShadowPoolWindows] = {};
             // MOVING lights share the pool. A moving light (a torch carried by a walking NPC, the player's
             // light) needs a bake EVERY frame — the mask already uses its new position — but a big one fills the
             // 768 cap and the pool (a 64 KB CBV = 1024 matrices, minus this frame's movers) fits one: four
@@ -51639,7 +51822,7 @@ void destroyHostWindow(Renderer* R);
                 if (nMoving > 1) { movingCap = std::min(kShadowMaxCasters, freeMats / nMoving); }
             }
             uint8_t*  swd  = (uint8_t*)fbw(g_live.pShadowWorldsBuf);
-            uint32_t* sins = (uint32_t*)fbw(g_live.pShadowInstanceBuf);
+            uint32_t* sins = (uint32_t*)fbwRange(g_live.pShadowInstanceBuf, 0, (uint64_t)kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t));   // window 0; a settling window's job marks its own range
             for (uint32_t di = 0; di < (uint32_t)dirty.size(); ++di) {
                 const uint32_t s = dirty[di];   // ≤ kMaxShadowLights jobs; face CBVs are per-slot (s*6)
                 ShadowSlot& sl = g_shadowSlots[s];
@@ -51795,8 +51978,13 @@ void destroyHostWindow(Renderer* R);
                 // Prefix-sum fit check: skip (not stop) so smaller dirty slots behind a fat one
                 // still land this frame. The skipped slot keeps lastRenderFrame → retried next
                 // frame. C4c: the pool TAIL is reserved for this frame's dyn-mover matrices.
-                if (usedMats + (uint32_t)gc.size() >
-                    kShadowWorldMatrices - (uint32_t)g_dynMoverCasters.size()) { ++g_flickSlotSkip[s]; continue; }   // [shadow-flick] probe
+                uint32_t win = 0;
+                for (; win < nWin; ++win) {
+                    const uint32_t cap = kShadowWorldMatrices - (win ? 0u : (uint32_t)g_dynMoverCasters.size());
+                    if (winUsed[win] + (uint32_t)gc.size() <= cap) { break; }
+                }
+                if (win == nWin) { ++g_flickSlotSkip[s]; continue; }   // [shadow-flick] probe
+                usedMats = win * kShadowWorldMatrices + winUsed[win];   // this job's GLOBAL region base
                 ++g_flickSlotRe[s];   // [shadow-flick] probe
                 g_flickSlotCasters[s] = (uint32_t)gc.size();
                 // This slot is now COMMITTED to bake this frame, so it is the one safe moment to change
@@ -51819,7 +52007,16 @@ void destroyHostWindow(Renderer* R);
                     sl.faceUvScale = shadowFaceUvScale(gs);
                 }
                 const double tPkSort0 = hostNowMs();
-                const uint32_t regionBase = usedMats;   // GPU world/instance region for this job
+                const uint32_t regionBase = usedMats;   // GPU world/instance region for this job (global: window * 1024 + local)
+                // The job's world window: window 0 = pShadowWorldsBuf (fbw'd whole above); a settling window marks only
+                // the range this job writes, so an unused window costs no upload.
+                uint8_t* jwd = swd;
+                const uint32_t winBase = win * kShadowWorldMatrices;   // jwd is indexed by g - winBase
+                if (win) {
+                    jwd = (uint8_t*)fbwRange(g_live.pShadowWorldsBufX[win - 1], (uint64_t)winUsed[win] * 64, (uint64_t)gc.size() * 64);
+                    fbwRange(g_live.pShadowInstanceBuf, (uint64_t)regionBase * kStaticInstU32 * sizeof(uint32_t),
+                             (uint64_t)gc.size() * kStaticInstU32 * sizeof(uint32_t));
+                }
                 const uint32_t begin = (uint32_t)g_shadowCasters.size();
                 for (const GatherC& g2 : gc) { g_shadowCasters.push_back({ g2.slot, g2.mirror, g2.twoSided }); }
                 const uint32_t end = (uint32_t)g_shadowCasters.size();
@@ -51841,7 +52038,7 @@ void destroyHostWindow(Renderer* R);
                     float relW[16];
                     std::memcpy(relW, hm.lastWorld, 64);
                     relW[12] -= g_eyeAbsShadow[0]; relW[13] -= g_eyeAbsShadow[1]; relW[14] -= g_eyeAbsShadow[2];
-                    std::memcpy(swd + (size_t)g * 64, relW, 64);
+                    std::memcpy(jwd + (size_t)(g - winBase) * 64, relW, 64);
                     sins[g * kStaticInstU32 + 1] = hm.lastTexAlpha;
                     // MatEmissive (+8..+10) for shadowcaster.frag's per-texel carve. .x = emit scale on
                     // an emissive-hot caster (carve = texture luminance → drop glow, keep dark detail),
@@ -51894,8 +52091,8 @@ void destroyHostWindow(Renderer* R);
                 sl.bakedPos[0] = sl.absPos[0]; sl.bakedPos[1] = sl.absPos[1]; sl.bakedPos[2] = sl.absPos[2];
                 sl.bakedRadius = sl.radius;
                 if (wasMust) { ++nMustR; } else { ++nStaleR; }   // diag
-                g_shadowRenders.push_back({ s, begin, end, regionBase });
-                usedMats += end - begin;
+                g_shadowRenders.push_back({ s, begin, end, regionBase, win });
+                winUsed[win] += end - begin;
                 g_setupBlkMs[kSetupBlkPackJob] += hostNowMs() - tPkJob0;
             }
             const uint32_t nRender = (uint32_t)g_shadowRenders.size();
@@ -52026,6 +52223,13 @@ void destroyHostWindow(Renderer* R);
             mp[kMaskProfFloat + 0] = g_maskProf;    // shadowmask.comp cost-profile arms (0 = shipped path)
             mp[kMaskProfFloat + 1] = g_maskNoDyn;
             mp[kMaskProfFloat + 2] = g_maskFilter;
+            // maskCull.xy (zw = the bound map's request bits, written by shadowBoundMapRecord), and every slot's dyn face mask at
+            // "all faces": the dyn pass narrows the slots it records (a slot it skips keeps the conservative mask).
+            mp[kMaskCullFloat + 0] = (g_maskBound > 0.5f && g_live.pShadowBoundPipeline && g_live.pShadowBoundMap) ? 1.0f : 0.0f;
+            mp[kMaskCullFloat + 1] = (g_maskDynFaces > 0.5f) ? 1.0f : 0.0f;
+            mp[kMaskCullFloat + 2] = 0.0f;
+            mp[kMaskCullFloat + 3] = 0.0f;
+            for (uint32_t k = 0; k < 8; ++k) { reinterpret_cast<uint32_t*>(mp)[kSlotDynFacesFloat + k] = 0x3F3F3F3Fu; }
             mp[kMaskProfFloat + 3] = (g_flickParallax > 4.5f) ? 5.0f : (g_flickParallax > 3.5f) ? 4.0f : (g_flickParallax > 2.5f) ? 3.0f : (g_flickParallax > 1.5f) ? 2.0f
                                    : (g_flickParallax > 0.5f) ? 1.0f : 0.0f;   // flicker parallax: 1 first caster, 2 own 2x2, 3 / 4 / 5 (caster map) TESTS   // flicker parallax (3 = TEST: path search, self-shadows floors)
             // AO multi-bounce look dials — see aomultibounce.h.fsl for why they exist. Published
@@ -52231,6 +52435,10 @@ void destroyHostWindow(Renderer* R);
                     s_mvLo = ~size_t(0); s_mvHi = 0;
                 }
             }
+            for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
+                const ShadowSlot& sl = g_shadowSlots[s];
+                if (sl.valid && sl.activeThisFrame && sl.liveMoveFrame == 0 && (sl.dirty || sl.lastRenderFrame == 0)) { ++g_shadowPendingSlots; }
+            }
             reinterpret_cast<uint32_t*>(mp)[285] = dynBits;      // slotBits.y (C4b dyn tile valid THIS frame)
             reinterpret_cast<uint32_t*>(mp)[286] = flickerBits;  // slotBits.z (flicker-class slots → dir wobble)
             reinterpret_cast<uint32_t*>(mp)[287] = softBits;     // slotBits.w (low-res tile → skip the tap grid)
@@ -52288,14 +52496,14 @@ void destroyHostWindow(Renderer* R);
                     for (const auto& dm : g_dynMoverCasters) {
                         if (dm.slot < g_meshHigh && g_meshes[dm.slot].animated) { ++nMovAnim; }
                     }
-                    LOG::logline(">> [p3-shadow] f=%u dt=%.1fms wind=%.2f(drive=%.2f) maxSpd=%.0f(drive=%.2f) rad=%.0f..%.0f lant=%u(lowres=%u shift=%u) valid=%u active=%u lights=%u flk=%u/%u/%u(F/P/S) churn(free=%u chal=%u) renders=%u (must=%u stale=%u) dyn=%u movers=%u (anim=%u) srcMover=%d rigidMov=%d occCull=%d occ=%u occBits=0x%08X activeBits=0x%08X dynBits=0x%08X casters=%u",
+                    LOG::logline(">> [p3-shadow] f=%u dt=%.1fms wind=%.2f(drive=%.2f) maxSpd=%.0f(drive=%.2f) rad=%.0f..%.0f lant=%u(lowres=%u shift=%u) valid=%u active=%u lights=%u flk=%u/%u/%u(F/P/S) churn(free=%u chal=%u) renders=%u (must=%u stale=%u) dyn=%u skinC=%zu mmC=%zu movers=%u (anim=%u) srcMover=%d rigidMov=%d occCull=%d occ=%u occBits=0x%08X activeBits=0x%08X dynBits=0x%08X casters=%u",
                                  frame, flickDt * 1000.0f, g_flickWind, windDrive,
                                  maxSpd, (g_flickMotionRef > 1e-3f) ? std::min(1.0f, maxSpd / g_flickMotionRef) : 0.0f,
                                  radLo, radHi,
                                  nLant, nLowRes, g_shadowLanternShift,
                                  nValid, nActive, (unsigned)lights.size(), nFlk, nPul, nStdy, nAssignFree, nAssignChal,
                                  nRender, nMustR, nStaleR,
-                                 (unsigned)g_shadowRendersDyn.size(),
+                                 (unsigned)g_shadowRendersDyn.size(), g_skinnedCasters.size(), g_mmCasters.size(),
                                  nMov, nMovAnim,
                                  g_shadowSourceMover ? 1 : 0, g_shadowRigidMovers ? 1 : 0,
                                  g_shadowOcclusionCull ? 1 : 0, g_lightOccVetoed,
@@ -60475,7 +60683,9 @@ void destroyHostWindow(Renderer* R);
         // read pRT, and the overlay window has nothing to do with the delivered frame — putting its
         // submit and present ahead of the signal would add a debug window's latency to every game
         // frame. No-op unless the window was created.
+        const double tPres0 = hostNowMs();
         presentHostWindow();
+        const double tPres1 = hostNowMs();
         g_live.pCmd = pCmdChunkA;   // O1: restore the primary cmd for next frame / other paths
         // O1 win metric: how long CPU record (of B) ran while the GPU was already executing A.
         g_lastGpuOverlapMs = splitSubmit ? (tRec1 - tSubmitA) : 0.0;
@@ -60499,6 +60709,7 @@ void destroyHostWindow(Renderer* R);
         // A dense exterior frame is the suspected trigger; pin a removal to the draw submit.
         logDeviceRemoved(R, "renderScene/submit");
         const double tSubmit1 = hostNowMs();   // Tier 1: end of submit == start of the "post" phase
+        g_paceHostLeadMs = std::max(0.0, (tSubmit1 - tEntry) - g_lastGpuWaitMs);
 
         // ===================== Hi-Z prologue: reduce mips 1..N (tail submit) =====================
         passHiZPrologue(R, rzViewProj, hizMip0Filled, gpuPhaseBegin, gpuPhaseEnd);
@@ -60518,6 +60729,7 @@ void destroyHostWindow(Renderer* R);
             }
             FrameTrace::span("host CPU", "submit", traceQpc(tRec1),   traceQpc(tSubmit1), fv);
             FrameTrace::span("host CPU", "post",   traceQpc(tSubmit1), traceQpc(tEnd), fv);
+            if (g_hostPresent) { FrameTrace::span("host present", "present (takeover)", traceQpc(tPres0), traceQpc(tPres1), fv); }
             if ((fv % 300) == 0) { FrameTrace::dump("mgeHost64-trace.csv", "host"); }
         }
         return true;
@@ -61296,6 +61508,9 @@ void destroyHostWindow(Renderer* R);
         // hands off ownership. See the note on g_terrainEyeCellMissing for the guard that can work.
         out.terrainOwned   = (g_terrainReady && g_drawTerrain) ? 1.0f : 0.0f;
         out.frameKept      = g_frameKept ? (g_frameKeptUi ? 2.0f : 1.0f) : 0.0f;
+        out.gpuIdleQpcMod  = (g_paceIdleQpc > 0.0 && g_paceGpuEmaMs > 0.0) ? (float)std::fmod(g_paceIdleQpc, 65536.0) : -1.0f;
+        out.gpuFrameEmaMs  = (float)g_paceGpuEmaMs;
+        out.hostLeadMs     = (float)g_paceHostLeadMs;
     }
 
     unsigned lastDrawn() { return g_lastDrawn; }
@@ -80628,8 +80843,8 @@ namespace ForgeRender {
                 uint32_t slotted = 0, done = 0, nc = 0, ncDone = 0;
                 for (const PgiBall& b : g_pgi.pool) { if (b.slot >= 0) { ++slotted; if (b.faces == 0x3Fu) { ++done; } } }
                 tierCount(nc, ncDone);
-                LOG::logline(">> [pgi-warm] held %u frames, %.0f ms, probes %u/%u (%u wanted), near+coarse %u/%u, ended by %s",
-                             g_renderFrame - H.f0, nowMs - H.t0, done, slotted, W.want, ncDone, nc, why);
+                LOG::logline(">> [pgi-warm] held %u frames, %.0f ms, probes %u/%u (%u wanted), near+coarse %u/%u, shadows pending %u, ended by %s",
+                             g_renderFrame - H.f0, nowMs - H.t0, done, slotted, W.want, ncDone, nc, g_shadowPendingSlots, why);
                 H.ncF = 0;
             };
             if (newSpace || firstSpace) {
@@ -80684,7 +80899,10 @@ namespace ForgeRender {
                 if (H.on) {
                     uint32_t nc = 0, ncDone = 0;
                     tierCount(nc, ncDone);
-                    const bool ncAll = nc > 0u && ncDone == nc && W.want > 0 && slotted >= W.want && cutReady;
+                    // ...and the point-light shadows baked (g_shadowPendingSlots): what a held frame hides is the room settling,
+                    // and its shadows settle too.
+                    const bool ncAll = nc > 0u && ncDone == nc && W.want > 0 && slotted >= W.want && cutReady
+                                       && g_shadowPendingSlots == 0u;
                     if (!ncAll) { H.ncF = 0; }
                     else if (!H.ncF) { H.ncF = g_renderFrame; H.ncFlowAt = g_pgiFlowPasses; }
                     if (H.ncF && g_pgi.volLive && (g_pgiFlow <= 0.5f || (g_pgi.flowLive && g_pgiFlowPasses >= H.ncFlowAt + 2u))) {
@@ -85848,6 +86066,7 @@ namespace ForgeRender {
         if (g_live.pShadowFaceSet)       { removeDescriptorSet(R, g_live.pShadowFaceSet); }
         if (g_live.pShadowBatchSet)      { removeDescriptorSet(R, g_live.pShadowBatchSet); }
         if (g_live.pShadowWorldsBuf)     { removeFrameBuf(g_live.pShadowWorldsBuf); }
+        for (Buffer*& bx : g_live.pShadowWorldsBufX) { if (bx) { removeFrameBuf(bx); bx = nullptr; } }
         if (g_live.pShadowInstanceBuf)   { removeFrameBuf(g_live.pShadowInstanceBuf); }
         if (g_live.pShadowMaskPipeline)  { removePipeline(R, g_live.pShadowMaskPipeline); }
         if (g_live.pShadowMaskShader)    { removeShader(R, g_live.pShadowMaskShader); }
@@ -85861,6 +86080,9 @@ namespace ForgeRender {
         if (g_live.pShadowCMapDilShader)    { removeShader(R, g_live.pShadowCMapDilShader); }
         if (g_live.pShadowCMap0)            { removeResource(g_live.pShadowCMap0); }
         if (g_live.pShadowCMap1)            { removeResource(g_live.pShadowCMap1); }
+        if (g_live.pShadowBoundPipeline)    { removePipeline(R, g_live.pShadowBoundPipeline); }
+        if (g_live.pShadowBoundShader)      { removeShader(R, g_live.pShadowBoundShader); }
+        if (g_live.pShadowBoundMap)         { removeResource(g_live.pShadowBoundMap); }
         if (g_live.pShadowClearPipeline) { removePipeline(R, g_live.pShadowClearPipeline); }
         if (g_live.pShadowClearShader)   { removeShader(R, g_live.pShadowClearShader); }
         if (g_live.pShadowCasterShader)  { removeShader(R, g_live.pShadowCasterShader); }

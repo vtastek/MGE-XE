@@ -987,6 +987,12 @@
 #include "shadowmask.comp.fsl"
 #end
 
+// ...and the BOUND MAP (maskCull.x): per 8x8 static-tile block (min, max) for the mask's exact early-out.
+#comp shadowbounddown.comp
+#define SHADOW_BOUND_DOWN 1
+#include "shadowmask.comp.fsl"
+#end
+
 // ...and the CASTER MAP (flickParallax 1): block max, then dilated inside each face.
 #comp shadowcmapdown.comp
 #define SHADOW_CMAP_DOWN 1

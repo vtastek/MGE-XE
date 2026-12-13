@@ -130,7 +130,7 @@ float shadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot
 // reach round that edge into the frame and corners on this side (user 2026-11-04).
 // visS (out): the STEADY bilinear visibility at d from the same four texels (the mask's compare, contact gap included, texelW =
 // one texel's world size at the receiver) - the flicker clamp's reference, for no extra loads. 1 when d is inside the near plane.
-float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot, float texelW, out float visS)
+float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynFaces, float texelW, out float visS)
 {
     visS = 1.0f;
     float3 ad = abs(d);
@@ -142,6 +142,7 @@ float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float far
     else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
                                         u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
     if (ma <= nearZ) { return 1.0f; }
+    const uint dynSlot = (dynFaces >> face) & 1u;   // the dyn tile only where the dyn pass drew (maskCull.y)
     // BILINEAR over the 2x2 texels around the lookup (the PCF's own), not the nearest one: a point-sampled t made the wobble
     // jump by a different amount at every texel boundary and tore the smooth PCF edge into a hard sawtooth, with shadow
     // pixels thrown into the light (user 2026-11-05, ibofortancyliseasternkeepjag; flickShadowMove=0 was smooth). An empty
@@ -177,7 +178,7 @@ float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float far
 // FIRST-CASTER t (flickParallax 1): over the 2x2 texels at d, the bilinear-weighted t of the CASTER texels only (t < .99: nearer
 // the light than this receiver), wC = their bilinear weight (0 = no caster under this lookup, t = 1). Edge pixels no longer blend in
 // the floor beside their caster (the own 2x2 read's smaller factor there tore a lit stripe into a moving shadow).
-float shadowCasterTC(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynSlot, out float wC)
+float shadowCasterTC(float3 d, float4 tile, float uvScale, float nearZ, float farZ, uint dynFaces, out float wC)
 {
     wC = 0.0f;
     float3 ad = abs(d);
@@ -189,6 +190,7 @@ float shadowCasterTC(float3 d, float4 tile, float uvScale, float nearZ, float fa
     else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
                                         u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
     if (ma <= nearZ) { return 1.0f; }
+    const uint dynSlot = (dynFaces >> face) & 1u;   // the dyn tile only where the dyn pass drew (maskCull.y)
     float2 faceOrg = float2(tile.x + float(face % 3u) * tile.z, tile.y + float(face / 3u) * tile.z);
     int2   tmin = int2(faceOrg);
     int2   tmax = tmin + int2((int)tile.z - 1, (int)tile.z - 1);
@@ -371,6 +373,37 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         gShadowOriginOut[2u * s]      = float4(g_org[0], g_org[256], g_org[512], g_org[768]);   // faces +X -X +Y -Y
         gShadowOriginOut[2u * s + 1u] = float4(g_org[1024], g_org[1280], 0.0f, 0.0f);         // +Z -Z
     }
+    RETURN();
+}
+#elif defined(SHADOW_BOUND_DOWN)
+// THE BOUND MAP (maskCull.x): per 8x8 block of a requested slot's STATIC tile, (min, max) of the stored reverse-Z depth. One thread
+// per block, the slot in z (request bits in maskCull.zw); the host requests a slot the frame its static tile bakes.
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint s = DispatchThreadID.z;
+    if (s >= MAX_SHADOW_SLOTS) { return; }
+    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.maskCull.z) >> s) & 1u)
+                               : ((((uint)gShadowMaskParams.maskCull.w) >> (s - 24u)) & 1u);
+    if (req == 0u) { return; }
+    const float4 tile = gShadowMaskParams.slotTile[s];
+    const int nb = max((int)tile.z / 8, 1);                       // blocks per face side
+    const int2 id = int2(DispatchThreadID.xy);
+    if (id.x >= 3 * nb || id.y >= 2 * nb) { return; }
+    const int2 org = int2((int)tile.x, (int)tile.y) / 8;          // the slot's first block
+    float lo = 3.0e38f, hi = 0.0f;
+    for (int y = 0; y < 8; ++y)
+    {
+        for (int x = 0; x < 8; ++x)
+        {
+            const float z = LoadTex2D(gShadowAtlas, NO_SAMPLER, (org + id) * 8 + int2(x, y), 0).r;
+            lo = min(lo, z);
+            hi = max(hi, z);
+        }
+    }
+    Write2D(gShadowBoundMap, org + id, float2(lo, hi));
     RETURN();
 }
 #elif defined(SHADOW_CMAP_DOWN) || defined(SHADOW_CMAP_DILATE)
@@ -560,7 +593,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                                                        // (buildShadowFaceVP reach) — must stay 2r or
                                                        // stored depths and refZ diverge
 
-            uint dynSlot = (dynBits >> s) & 1u;
+            // The 6-bit mask of faces whose dyn tile holds movers this frame (0 = no dyn tile; every face when maskCull.y is off).
+            uint dynFaces = 0u;
+            if (((dynBits >> s) & 1u) != 0u)
+            {
+                const uint4 dw = gShadowMaskParams.slotDynFaces[s >> 4u];
+                const uint  q  = (s >> 2u) & 3u;
+                const uint  w  = (q == 0u) ? dw.x : (q == 1u) ? dw.y : (q == 2u) ? dw.z : dw.w;
+                dynFaces = (gShadowMaskParams.maskCull.y > 0.5f) ? ((w >> ((s & 3u) * 8u)) & 0x3Fu) : 0x3Fu;
+            }
             float4 tile   = gShadowMaskParams.slotTile[s];
 
             // Normal-offset bias: push the sample OFF the surface along N before the atlas test,
@@ -671,7 +712,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                         // keeps its factor: the shadow advances. Contact: t ~ 1 throughout, stays attached. Each read bilinear and on
                         // this receiver's plane (a floor never reads itself).
                         float wC = 0.0f;
-                        const float tc = shadowCasterTC(d, tile, uvScale, nZ, farZ, dynSlot, wC);
+                        const float tc = shadowCasterTC(d, tile, uvScale, nZ, farZ, dynFaces, wC);
                         float k = (wC > 0.0f) ? min((1.0f - tc) / max(tc, 1.0e-3f), 4.0f) : 4.0f;
                         const float3 swm = cross(wvec, d);
                         const float  nd0 = dot(N, d);
@@ -682,18 +723,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                             const float sk = (abs(nk) > 1.0e-4f) ? nd0 / nk : 1.0f;
                             dk *= (sk > 0.5f && sk < 2.0f) ? sk : 1.0f;
                             float vDummy = 1.0f;
-                            const float tk = shadowCasterT(dk, tile, uvScale, nZ, farZ, dynSlot, texelW, vDummy);
+                            const float tk = shadowCasterT(dk, tile, uvScale, nZ, farZ, dynFaces, texelW, vDummy);
                             k = min((1.0f - tk) / max(tk, 1.0e-3f), 4.0f);
                         }
                         t = 1.0f / (1.0f + k);   // so the shared kw line below gives back k
                     }
-                    else { t = shadowCasterT(d, tile, uvScale, nZ, farZ, dynSlot, texelW, visSteady); }
+                    else { t = shadowCasterT(d, tile, uvScale, nZ, farZ, dynFaces, texelW, visSteady); }
                     if (gShadowMaskParams.maskProf.w > 2.5f && gShadowMaskParams.maskProf.w < 3.5f)   // 3 only
                     {
                         const float3 sw = cross(wvec, d);
-                        t = min(t, shadowCasterT(d + sw,        tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
-                        t = min(t, shadowCasterT(d + sw * 2.0f, tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
-                        t = min(t, shadowCasterT(d + sw * 4.0f, tile, uvScale, nZ, farZ, dynSlot, texelW, visDummy));
+                        t = min(t, shadowCasterT(d + sw,        tile, uvScale, nZ, farZ, dynFaces, texelW, visDummy));
+                        t = min(t, shadowCasterT(d + sw * 2.0f, tile, uvScale, nZ, farZ, dynFaces, texelW, visDummy));
+                        t = min(t, shadowCasterT(d + sw * 4.0f, tile, uvScale, nZ, farZ, dynFaces, texelW, visDummy));
                     }
                     const float kw = min((1.0f - t) / max(t, 1.0e-3f), 4.0f);
                     wvec *= kw;   // shadowCasterT: parallax, not rotation
@@ -721,6 +762,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                                                 u  = d.x; v = d.y > 0.0f ? d.z : -d.z; }
             else                              { ma = ad.z; face = d.z > 0.0f ? 4u : 5u;
                                                 u  = d.z > 0.0f ?  d.x : -d.x; v = -d.y; }
+            const uint dynSlot = (dynFaces >> face) & 1u;
 
             uint nib = 15u;
             if (ma > nearZ && ma < range)
@@ -769,8 +811,30 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // Filter width is CONTINUOUS in gridMix: pure bilinear below the band, pure grid above,
                 // a blend of the two inside it. The blend is what stops the gate drawing a crisp line
                 // along every shadow edge. Only pixels actually inside the band pay for both filters.
-                float vis;
-                if (gridMix <= 0.0f)
+                float vis = 1.0f;
+                // THE BOUND EARLY-OUT (maskCull.x, 12-13). Every tap below compares a texel of the footprint
+                // [floor(ap - .5) - R, floor(ap - .5) + 1 + R] (clamped into the face) against thresh. The bound map holds each 8x8
+                // block's min / max STATIC depth, so if even the block minimum is nearer than the receiver every tap is shadowed (a dyn
+                // tile only adds casters: max(static, dyn) >= static), and if the block maximum is not, with no movers in this face,
+                // every tap is lit. Both are exactly what the filters return, so the nibble is unchanged; only the work goes.
+                bool boundHit = false;
+                if (gShadowMaskParams.maskCull.x > 0.5f)
+                {
+                    const int  Rb = (gridMix <= 0.0f) ? 0 : ((((softBits >> s) & 1u) != 0u) ? SHADOW_PCF_R_SOFT : SHADOW_PCF_R);
+                    const int2 fb = int2(floor(ap - 0.5f));
+                    const int2 lo = clamp(fb - int2(Rb, Rb), tmin, tmax) / 8;
+                    const int2 hi = clamp(fb + int2(Rb + 1, Rb + 1), tmin, tmax) / 8;   // the footprint spans at most 2x2 blocks
+                    const float2 b00 = LoadRWTex2D(gShadowBoundMap, int2(lo.x, lo.y)).xy;
+                    const float2 b10 = LoadRWTex2D(gShadowBoundMap, int2(hi.x, lo.y)).xy;
+                    const float2 b01 = LoadRWTex2D(gShadowBoundMap, int2(lo.x, hi.y)).xy;
+                    const float2 b11 = LoadRWTex2D(gShadowBoundMap, int2(hi.x, hi.y)).xy;
+                    const float bmin = min(min(b00.x, b10.x), min(b01.x, b11.x));
+                    const float bmax = max(max(b00.y, b10.y), max(b01.y, b11.y));
+                    if (bmin > thresh)                        { vis = 0.0f; boundHit = true; }
+                    else if (dynSlot == 0u && bmax <= thresh) { vis = 1.0f; boundHit = true; }
+                }
+                if (boundHit) { }
+                else if (gridMix <= 0.0f)
                 {
                     vis = shadowBilinear(ap, tmin, tmax, thresh, dynSlot);
                 }
@@ -862,7 +926,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float2 suv = float2(px) * invScreen;
                 int2   tpx = int2(tile.x + suv.x * tile.z * 3.0f, tile.y + suv.y * tile.z * 2.0f);
                 float  az  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tpx, 0).r;
-                if (dynSlot != 0u) { az = max(az, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tpx, 0).r); }
+                if (dynFaces != 0u) { az = max(az, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tpx, 0).r); }
                 nib = (uint)(saturate(sqrt(az)) * 15.0f);
             }
 

@@ -1202,4 +1202,15 @@ STRUCT(ShadowMaskParams)
     // toward apDomeTarget on the sea's schedule (apSeaDomeFade) and water.frag stops fading it through kDst; 0 = off. yzw reserved.
     // Appended last.
     DATA(float4,   apFog3,           None);
+    // MASK CULL (shadowmask.comp, 12-13; both EXACT: the mask nibble is unchanged by construction).
+    // x = 1: the BOUND early-out. gShadowBoundMap holds, per 8x8 block of each slot's STATIC tile, (min, max) of the stored
+    //     reverse-Z depth. A PCF footprint whose nearest-caster minimum is nearer than the receiver is wholly shadowed (vis 0, any
+    //     dyn tile only adds casters); one whose maximum is not, in a face with no movers, is wholly lit (vis 1). Floors between
+    //     storeys: a light below shades the storey above through its ceiling at one bound read instead of a 4x4 filter.
+    // y = 1: the dyn tile is read only in the cube faces the dyn pass drew movers into (slotDynFaces); the rest is cleared.
+    // zw = the bound map's rebuild request bits (slots 0-23 / 24-31, as shadowOrg.zw). Appended last.
+    DATA(float4,   maskCull,         None);
+    // Per slot s: byte (s & 3) of component ((s >> 2) & 3) of slotDynFaces[s >> 4] = the 6-bit mask of cube faces (+X -X +Y
+    // -Y +Z -Z) the dyn pass drew movers into this frame. 0x3F when unknown (conservative = every face). Appended last.
+    DATA(uint4,    slotDynFaces[2],  None);
 };
