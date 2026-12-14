@@ -2854,6 +2854,7 @@ namespace {
         Fence*          pFence[kFrameSlots] = {};
         QueryPool*      pGpuQueryPool[kFrameSlots] = {};   // GPU timestamp pool (per-phase 4ms breakdown)
         QueryPool*      pAlphaStatsPool[kFrameSlots] = {}; // pipeline statistics: alpha MM / list / hero (12-05, the orb)
+        QueryPool*      pDlStatsPool[kFrameSlots] = {};    // pipeline statistics: the distant-land spans (kDlStat*, 12-14)
         uint32_t        recSlot = 0;               // slot of the frame being / last recorded
         double          gpuTickFreq = 0.0;         // timestamp ticks/sec (getTimestampFrequency)
         ID3D12Resource* pSharedRes = nullptr;   // owned by pRT (released on removeRenderTarget)
@@ -3660,6 +3661,8 @@ namespace {
         Pipeline*      pCullScanPipeline = nullptr;
         Shader*        pCullScanWaveShader = nullptr;     // cullscan_wave.comp (g_cullScanWave); optional
         Pipeline*      pCullScanWavePipeline = nullptr;
+        Shader*        pCullScanMultiShader[3] = {};      // cullscan_multi0/1/2.comp (g_cullScanMulti); optional
+        Pipeline*      pCullScanMultiPipeline[3] = {};
         // Statics LAYER draw list (cull_layers.comp): one fixed IndirectDrawIndexArguments slot per
         // multi-map layer subset — the MOD/MOD2X ones first (layerMulCount), then the ADD ones
         // (layerAddCount). Filled on the camera lane after the scan; drawn by the two layer passes.
@@ -3945,6 +3948,15 @@ namespace {
         Pipeline*      pSeaSkyPipeline = nullptr;
         bool           seaSkyReady = false;
         bool           seaSkyFailed = false;
+        // The air's sky table (airSkyTableUpdate; skydome.h.fsl "THE AIR'S SKY TABLE", E2): apSkyMatchSky over
+        // (lightViewCos, z), 256x128 RGBA32F, cooked each frame after the AP volume. Built lazily; bound into
+        // the main / FP / mirror PerFrame sets (re-bound when a set pointer changes).
+        RenderTarget*  pAirSkyTab = nullptr;
+        Shader*        pAirSkyShader = nullptr;
+        Pipeline*      pAirSkyPipeline = nullptr;
+        bool           airSkyReady = false;
+        bool           airSkyFailed = false;
+        DescriptorSet* airSkyBound[4] = {};
         // Blended skinned parts (ghosts, mane/hair cards): skinned.vert + alpha.frag, composited in
         // the alpha stage with REAL alpha instead of opaque.frag's forced 1.0. Depth GEQUAL test /
         // never write, same rule the AT1 colour PSOs follow. Cull honours the part's DRAW_BOTH flag.
@@ -5244,6 +5256,16 @@ namespace {
            kGpuPhasePgiCapGeo,
            kGpuPhasePgiCapResolve,
            kGpuPhasePgiCapGather,
+           // "Exteriors pay for pixels" Phase A (12-14): `dl` and `refl geo` were one number each, and the
+           // docks pays 10 ms of colour where a town pays 5. Inside ColorDL: the terrain draw, the statics'
+           // late-Z depth half, the statics colour draw + its layers (grass is GrassColor). Inside ReflGeo
+           // (the water mirror only, never a probe capture): its terrain and its statics (late-Z + colour).
+           kGpuPhaseDlTerrain,
+           kGpuPhaseDlStatDepth,
+           kGpuPhaseDlStatColor,
+           kGpuPhaseReflTerrain,
+           kGpuPhaseReflStatDepth,   // the mirror's statics late-Z half (before its terrain)
+           kGpuPhaseReflStatics,     // ...and its statics colour draw (after its terrain)
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5251,6 +5273,9 @@ namespace {
     // count). Forge's own markers need FORGE_DEBUG/FORGE_PROFILE plus the PIX runtime; this needs
     // neither and costs nothing when unset. A diagnostic only: a phase that is begun twice before it
     // ends (the timestamp pairs tolerate it) leaves the event stack unbalanced for that frame.
+    // The distant-land pipeline-statistics queries (g_live.pDlStatsPool), one per span above.
+    enum : uint32_t { kDlStatTerrain, kDlStatStatDepth, kDlStatStatColor, kDlStatGrass,
+                      kDlStatReflTerrain, kDlStatReflStatDepth, kDlStatReflStatics, kDlStatCount };
     const char* const kGpuPhaseNames[kGpuPhaseCount] = {
         "Prepass", "PostDepth", "Reflect", "Color", "Water", "Resolve", "Cull", "Frame", "ReflGeo",
         "ColorSky", "ColorNear", "ColorSkin", "ColorMM", "ColorDL", "ColorAlpha", "Shadow",
@@ -5263,7 +5288,8 @@ namespace {
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
         "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
         "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup",
-        "PgiCapGeo", "PgiCapResolve", "PgiCapGather"
+        "PgiCapGeo", "PgiCapResolve", "PgiCapGather",
+        "DlTerrain", "DlStatDepth", "DlStatColor", "ReflTerrain", "ReflStatDepth", "ReflStatics"
     };
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
@@ -9154,7 +9180,13 @@ namespace {
     bool     g_atmosCache     = true;    // knob: the skip itself (0 = rebuild every frame, the control arm)
     float    g_atmosCacheDeg  = 0.05f;   // sun-direction quantum, DEGREES
     float    g_atmosCacheAltM = 10.0f;   // camera-altitude quantum, METRES
+    float    g_atmosTransSteps = 0.0f;   // weather-transition quantum, steps per fade (0 = exact; B1, 12-14)
     float    g_atmosLastPk[kAtmosParamFloats] = {};   // the whole cbuffer, as last dispatched
+    // WHICH FIELD MISSED THE CACHE (12-14: the docks rebuilt the chain on 300 of 300 frames, ~1 ms,
+    // every other bench scene a handful). Per cbuffer float: how many builds in the heartbeat window
+    // it differed on, and the last old -> new pair. The heartbeat names the top movers.
+    uint32_t g_atmosMissCnt[kAtmosParamFloats] = {};
+    float    g_atmosMissOld[kAtmosParamFloats] = {}, g_atmosMissNew[kAtmosParamFloats] = {};
     bool     g_atmosPkValid   = false;   // have the LUTs ever been built?
     uint32_t g_atmosSkips     = 0;       // frames the chain was skipped, since the last heartbeat
     uint32_t g_atmosBuilds    = 0;       // frames it ran
@@ -20527,6 +20559,12 @@ namespace {
                 sd.mType = QUERY_TYPE_PIPELINE_STATISTICS;
                 sd.mQueryCount = 3;
                 for (uint32_t s2 = 0; s2 < kFrameSlots; ++s2) { initQueryPool(R, &sd, &g_live.pAlphaStatsPool[s2]); }
+                // ...and the distant-land spans (exteriors pay for pixels, Phase A): what each costs in
+                // vertices, triangles and pixel-shader invocations.
+                QueryPoolDesc dd = sd;
+                dd.pName = "DlPipelineStats";
+                dd.mQueryCount = kDlStatCount;
+                for (uint32_t s2 = 0; s2 < kFrameSlots; ++s2) { initQueryPool(R, &dd, &g_live.pDlStatsPool[s2]); }
                 getTimestampFrequency(g_live.pQueue, &g_live.gpuTickFreq);
                 std::printf("[forge] GPU timestamp pool ready (%u phases, freq=%.0f ticks/s)\n",
                             (unsigned)kGpuPhaseCount, g_live.gpuTickFreq);
@@ -22803,6 +22841,35 @@ namespace {
     // subsets a tile, one barrier a tile) instead of cullscan.comp (Hillis-Steele, 256 a tile, 18
     // barriers a tile). Same outputs. OFF = the old scan, the A/B.
     bool g_cullScanWave = true;
+    // B2 (12-14): the scan as THREE dispatches (cullscan_multi.comp: reduce per tile -> scan the tile sums ->
+    // apply per tile), so its cost stops following the subset count (the LOD chain made it 5x: camera scan
+    // 0.05 -> 0.26 ms, sun 0.19 -> 0.44). Same outputs. OFF = cullscan_wave (or cullscan), the A/B.
+    // DEFAULT ON 12-14: docks replay f1500 within the replay's own run-to-run noise (max 1.7% vs 2.2% between two
+    // runs of one arm, nothing over 5%); docks cull 0.37 -> 0.30 ms without the chain, 1.22 -> 0.57 with it.
+    bool g_cullScanMulti = true;
+    // Every cull lane's args buffer: 5 words a subset, the draw COUNT, and cullscan_multi's tile-sum scratch.
+    inline uint32_t cullArgsWords(uint32_t subsetCount) { return subsetCount * 5u + 1u + 2u * ((subsetCount + 1023u) / 1024u); }
+    Pipeline* cullScanPipe();
+    // The scan of one lane, bound to `set` at descriptor index `setIdx`; `args` is the lane's args buffer.
+    void cullScanDispatch(DescriptorSet* set, uint32_t setIdx, uint32_t subsetCount, Buffer* args) {
+        const bool multi = g_cullScanMulti && g_live.pCullScanMultiPipeline[0] && g_live.pCullScanMultiPipeline[1]
+                        && g_live.pCullScanMultiPipeline[2] && subsetCount > 0u;
+        if (!multi) {
+            cmdBindPipeline(g_live.pCmd, cullScanPipe());
+            cmdBindDescriptorSet(g_live.pCmd, setIdx, set);
+            cmdDispatch(g_live.pCmd, 1, 1, 1);
+            return;
+        }
+        const uint32_t tiles = (subsetCount + 1023u) / 1024u;
+        BufferBarrier bb = {};
+        bb.pBuffer = args; bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+        for (uint32_t pass = 0; pass < 3; ++pass) {
+            if (pass) { cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr); }
+            cmdBindPipeline(g_live.pCmd, g_live.pCullScanMultiPipeline[pass]);
+            cmdBindDescriptorSet(g_live.pCmd, setIdx, set);
+            cmdDispatch(g_live.pCmd, pass == 1 ? 1u : tiles, 1, 1);
+        }
+    }
     Pipeline* cullScanPipe() {
         return (g_cullScanWave && g_live.pCullScanWavePipeline) ? g_live.pCullScanWavePipeline
                                                                  : g_live.pCullScanPipeline;
@@ -22900,16 +22967,59 @@ namespace {
     float    g_staticsLodK     = 0.07f;
     float    g_staticsLodError = 0.02f;
     float    g_staticsLodRatio = 0.25f;
-    uint32_t g_staticsLodOffset = 0;      // the LOD block's first subset (0 = no LOD block built)
+    uint32_t g_staticsLodOffset = 0;      // the LOD block's first subset (0 = no LOD block built) = the chain's stride
+    // THE LOD CHAIN (exteriors pay for pixels B2, 12-14; tasks/forge-gpu-world.md). The single level above stops at its 2%
+    // budget (docks: 2.16M -> 1.17M vertices, k 2 no better) while distant statics stay sub-pixel (1.2 px/tri). Instead L
+    // levels, level l simplified from the ORIGINAL with an error budget e0 * 2^(l-1) of the extent and a target of 2^-l of
+    // the indices, and each instance takes the coarsest level whose budget projects under staticsLodErrPx pixels at ITS
+    // view's scale (the mirror's 1024^2 takes coarser levels than the main view). LOAD-time: staticsLodLevels > 0 builds
+    // the chain in place of the single level (a restart applies it); 0 = today. errPx is live.
+    float    g_staticsLodLevels = 0.0f;   // knob staticsLodLevels: chain length (0 = off; <= 6)
+    float    g_staticsLodErr0   = 0.01f;  // knob staticsLodErr0: level 1's budget, fraction of the mesh extent
+    float    g_staticsLodErrPx  = 1.0f;   // knob staticsLodErrPx: the on-screen error a level may reach, pixels
+    // knob staticsLodAttrW: the chain simplifies with the vertex ATTRIBUTES in its error (normal, MW's vertex colour =
+    // baked shading, UV), x this weight (LOAD-time). By position alone (first chain cut, 12-14) whole roofs and rocks
+    // changed 20%+ at a 1 px budget in the aerial docks frame: collapses that kept the silhouette dragged UVs and the
+    // per-vertex light across the merged triangles. 0 = position only.
+    float    g_staticsLodAttrW  = 1.0f;
+    uint32_t g_staticsLodChain  = 0;      // levels actually built (0 = no chain)
     // Writes HeightOccParams.arm2.zw (floats 10/11) = (k, offset) into a statics cull lane's cbuffer.
     // k = 0 when the block was not built or the knob is off, which makes cullLodOffset return 0.
-    inline void publishStaticsLod(Buffer* cbv) {
+    // ...and the chain's lane `lod` (floats 12-14) = (A, stride, L) for a view of pxPerRad pixels per radian; A = 0 = off.
+    inline void publishStaticsLod(Buffer* cbv, float pxPerRad) {
         if (!cbv || !fbr(cbv)) { return; }
-        float* hp = (float*)fbwRange(cbv, 10 * sizeof(float), 2 * sizeof(float));
-        const bool on = g_staticsLod && g_staticsLodOffset > 0;
+        float* hp = (float*)fbwRange(cbv, 10 * sizeof(float), 5 * sizeof(float));
+        const bool chain = g_staticsLodChain > 0 && g_staticsLodOffset > 0 && pxPerRad > 0.0f && g_staticsLodErrPx > 0.0f;
+        const bool on = !chain && g_staticsLod && g_staticsLodOffset > 0;
         hp[10] = on ? std::max(0.0f, g_staticsLodK) : 0.0f;
         hp[11] = on ? (float)g_staticsLodOffset : 0.0f;
+        hp[12] = chain ? 2.0f * g_staticsLodErr0 * pxPerRad / g_staticsLodErrPx : 0.0f;
+        hp[13] = chain ? (float)g_staticsLodOffset : 0.0f;
+        hp[14] = chain ? (float)g_staticsLodChain : 0.0f;
     }
+    // Pixels per radian at the centre of a view, from its view-projection (the sea-melt / DOF derivation).
+    float viewPxPerRad(const float* vp, float heightPx) {
+        float iv[16];
+        if (!invert4x4(vp, iv) || !(heightPx > 0.0f)) { return 0.0f; }
+        float eye[3] = { 0.0f, 0.0f, 0.0f };
+        if (std::fabs(iv[11]) > 1.0e-12f) { eye[0] = iv[8] / iv[11]; eye[1] = iv[9] / iv[11]; eye[2] = iv[10] / iv[11]; }
+        auto unproj = [&](float x, float y, float o[3]) {
+            const float c[4] = { x, y, 1.0f, 1.0f };
+            float q[4] = {};
+            for (int j = 0; j < 4; ++j) { for (int i = 0; i < 4; ++i) { q[j] += c[i] * iv[i * 4 + j]; } }
+            const float w = (std::fabs(q[3]) > 1.0e-12f) ? q[3] : 1.0e-12f;
+            o[0] = q[0] / w - eye[0]; o[1] = q[1] / w - eye[1]; o[2] = q[2] / w - eye[2];
+        };
+        float a[3], b[3];
+        unproj(0.0f, 0.0f, a);
+        unproj(0.0f, 1.0f, b);
+        const float la = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        if (!(la > 1.0e-9f)) { return 0.0f; }
+        const float along = (b[0] * a[0] + b[1] * a[1] + b[2] * a[2]) / la;
+        const float across = std::sqrt(std::max(b[0] * b[0] + b[1] * b[1] + b[2] * b[2] - along * along, 0.0f));
+        return (along > 1.0e-9f && across > 1.0e-9f) ? 0.5f * heightPx / (across / along) : 0.0f;
+    }
+    float g_mainPxPerRad = 0.0f;   // this frame's main-view pixels per radian (set at the camera cull; the mirror scales it)
     // M2 A/B: OFF forces hizParams.w = 0 -> the GPU occlusion test passes everything through and
     // the draw is byte-identical to frustum-only (the pyramid still builds; PD1 explicit A/B).
     bool g_hizOcclusion  = true;
@@ -22978,6 +23088,21 @@ namespace {
         if (QueryPool* sp = g_live.pAlphaStatsPool[g_live.recSlot]) {
             QueryDesc d = {}; d.mIndex = q; cmdEndQuery(g_live.pCmd, sp, &d);
             g_alphaStatOpenMask |= (1u << q);
+        }
+    }
+    // Pipeline statistics of the distant-land spans last frame (exteriors pay for pixels, Phase A, 12-14).
+    // Each query is resolved alone and only when it closed this frame (an unwritten query must not be
+    // resolved), so a span that did not run reads 0, not the last frame that ran it.
+    uint64_t g_dlStatVS[kDlStatCount] = {}, g_dlStatPrim[kDlStatCount] = {}, g_dlStatPS[kDlStatCount] = {};
+    uint32_t g_dlStatOpenMask = 0;
+    uint32_t g_dlStatResolvedMask[kFrameSlots] = {};
+    void dlStatBegin(uint32_t q) {
+        if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) { QueryDesc d = {}; d.mIndex = q; cmdBeginQuery(g_live.pCmd, sp, &d); }
+    }
+    void dlStatEnd(uint32_t q) {
+        if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) {
+            QueryDesc d = {}; d.mIndex = q; cmdEndQuery(g_live.pCmd, sp, &d);
+            g_dlStatOpenMask |= (1u << q);
         }
     }
     // Opacity at/above which an alpha pixel may write depth in that prepass (gFrameData.alphaParams.x).
@@ -28025,6 +28150,7 @@ namespace {
     // byte). Cause not found — whole lamp footprints go missing, which points at the light INDEX, not the geometry.
     bool  g_useFroxelRefl   = false;
     bool  g_seaSkyTab       = true;              // knob seaSkyTab: the sea's sky table (off = water evaluates the sky per pixel; live A/B)
+    bool  g_airSkyTab       = false;             // knob airSkyTab (E2 12-14): the air fog's Lsky from a per-frame table (off = per pixel; live A/B)
     // TERRAIN MATERIAL CACHE (tasks/forge-terrain.md T6; terrainCacheUpdate)
     bool  g_terrainCache       = false;   // knob terrainCache: far terrain reads the material cache (A/B)
     float    g_reflAreaProbe  = 0.0f;     // knob reflAreaProbe: MEASUREMENT ONLY, clip the mirror pass above this fraction
@@ -28818,6 +28944,7 @@ namespace {
             { "fogNearHaze",        &g_fogNearHaze        },
             { "atmosCacheDeg",      &g_atmosCacheDeg      },
             { "atmosCacheAltM",     &g_atmosCacheAltM     },
+            { "atmosTransSteps",    &g_atmosTransSteps    },
             { "atmosMieMul",        &g_atmosMieMul        },
             { "atmosMieW0",         &g_atmosMieW[0]       },   // per-weather aerosol: Clear
             { "atmosMieW1",         &g_atmosMieW[1]       },   // Cloudy
@@ -29073,6 +29200,10 @@ namespace {
             { "vrsDist",             &g_vrsDist             },
             { "msaaUpStillPx",       &g_msaaUpStillPx       },
             { "staticsLodK",         &g_staticsLodK         },
+            { "staticsLodLevels",    &g_staticsLodLevels    },   // B2 chain length, LOAD-time (0 = off)
+            { "staticsLodErr0",      &g_staticsLodErr0      },   // B2 level-1 budget (extent fraction), LOAD-time
+            { "staticsLodErrPx",     &g_staticsLodErrPx     },   // B2 on-screen error per switch, px (live)
+            { "staticsLodAttrW",     &g_staticsLodAttrW     },   // B2 attribute weight in the simplifier, LOAD-time
             { "staticsLodError",     &g_staticsLodError     },
             { "staticsLodRatio",     &g_staticsLodRatio     },
             // PARALLAX (tasks/forge-parallax.md). Here as well as on the panel because the two
@@ -29670,6 +29801,7 @@ namespace {
             { "gpuStaticsCull",      &g_gpuStaticsCull      },   // 0 = the CPU statics cull (TEST: a fixed draw order; the GPU scatter's atomic rows reorder instances run to run)
             { "cullDrawCount",       &g_cullDrawCount       },
             { "cullScanWave",        &g_cullScanWave        },
+            { "cullScanMulti",       &g_cullScanMulti       },
             { "terrainMorph",        &g_terrainMorph        },
             { "hizLinFused",         &g_hizLinFused         },
             { "waterDepthDirect",    &g_waterDepthDirect    },
@@ -29690,6 +29822,7 @@ namespace {
             { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
             { "waterReflOnly",       &g_waterReflOnly       },   // debug view: the raw mirror RT on the water
             { "seaSkyTab",           &g_seaSkyTab           },   // the sea sky table A/B (0 = per-pixel sky)
+            { "airSkyTab",           &g_airSkyTab           },   // E2: the air fog's sky table A/B (0 = per-pixel Lsky)
             { "terrainCache",        &g_terrainCache        },
             { "seabedCull",          &g_seabedCull          },
             { "seabedSeaMelt",       &g_seabedSeaMelt       },   // seabed melts on the sea's schedule (0 = the surface fades it)
@@ -31473,6 +31606,10 @@ namespace {
           // the draw's buffer pick) read the flag once per frame and the UI updates between frames,
           // so a frame never sees two different answers.
           t.checkbox("Reflect: GPU cull lane (H2a — skips the mirror's CPU cell-walk)", &g_reflGpuCull);
+          // B2 (12-14): the distant statics' LOD chain. Levels are built at LOAD (restart after changing them); the
+          // pixel budget is live. The mirror takes LOD only through the GPU lane above.
+          t.sliderF("Statics: LOD chain levels (RESTART to apply; 0 = off, 4 = B2)", &g_staticsLodLevels, 0.0f, 6.0f, 1.0f, "%.0f");
+          t.sliderF("Statics: LOD chain error budget, pixels (live)", &g_staticsLodErrPx, 0.25f, 4.0f, 0.25f, "%.2f");
           t.checkbox("Reflect: height-field OCCLUSION cull (H2b — needs the lane above)", &g_reflHeightOcc);
           // Runs the lane BESIDE the CPU cull and prints the parity in [forge-hb][refl-gpucull].
           // The only arm where MATCH means anything — with the lane driving, there is no CPU count
@@ -32527,6 +32664,12 @@ namespace {
           // back up into the air. Vvardenfell is ash — 0.10.
           t.sliderF("Sky: ground albedo (the medium's ground boundary; 0.10 = Vvardenfell ash)",
                     &g_skyAlbedo, 0.0f, 0.6f, 0.01f, "%.2f");
+          // B1 (12-14): the LUT chain's medium steps through a weather fade instead of following it every
+          // frame (0 = every frame, today). The hb `atmos cache: builds=` shows the rebuild rate.
+          t.sliderF("Sky: LUT steps per weather fade (0 = rebuild every frame; 256 = B1)",
+                    &g_atmosTransSteps, 0.0f, 1024.0f, 16.0f, "%.0f");
+          // E2 (12-14): the air fog's sky colour from a per-frame table instead of per pixel (live A/B).
+          t.checkbox("Fog: air sky table (off = per-pixel sky match, A/B)", &g_airSkyTab);
           // ─── S2: THE MEDIUM'S OWN CONTROLS ─────────────────────────────────────────────────────
           // The march budget is the phase's only real cost dial. 192x108 texels x N steps, on the
           // `atmos=` lane of the gpu split; the budget for the whole four-pass chain is 0.25 ms.
@@ -42784,6 +42927,7 @@ void destroyHostWindow(Renderer* R);
     void renderSunShadow();   // SUN shadow: DL statics → MSM moments map (forge-sun-shadows.md Phase A)
     void giFieldUpdate();     // GI field producer (tasks/forge-gi.md v2)
     void seaSkyTableUpdate(); // the sea's sky table, cooked once per water frame (skydome.h.fsl)
+    void airSkyTableUpdate(); // E2: the air fog's sky table, cooked once per frame after the AP volume
     void skyStreakBuild();    // the mirror sky's vertical streak, for the far-fog melt (skymip.srt.h)
     void  terrainCacheUpdate();              // T6: far terrain's material cache, built before the colour pass
     float terrainCacheRadiusWorld();         // ...its radius for terrainTex.z (0 = off)
@@ -43064,6 +43208,9 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseAddGroup, "add group" },
             { kGpuPhasePgiCapGeo, "pgi capture geo" }, { kGpuPhasePgiCapResolve, "pgi capture resolve" },
             { kGpuPhasePgiCapGather, "pgi capture gather" },
+            { kGpuPhaseDlTerrain, "dl terrain" }, { kGpuPhaseDlStatDepth, "dl statics depth" },
+            { kGpuPhaseDlStatColor, "dl statics colour" }, { kGpuPhaseReflTerrain, "refl terrain" },
+            { kGpuPhaseReflStatDepth, "refl statics depth" }, { kGpuPhaseReflStatics, "refl statics colour" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -43202,6 +43349,15 @@ void destroyHostWindow(Renderer* R);
                 }
             } else {
                 for (uint32_t q = 0; q < 3u; ++q) { g_alphaStatPS[q] = 0; g_alphaStatPrim[q] = 0; }
+            }
+            for (uint32_t q = 0; q < kDlStatCount; ++q) {
+                g_dlStatVS[q] = g_dlStatPrim[q] = g_dlStatPS[q] = 0;
+                if (!g_live.pDlStatsPool[s] || !(g_dlStatResolvedMask[s] & (1u << q))) { continue; }
+                QueryData sd = {};
+                getQueryData(R, g_live.pDlStatsPool[s], q, &sd);
+                g_dlStatVS[q]   = sd.mPipelineStats.mVSInvocations;
+                g_dlStatPrim[q] = sd.mPipelineStats.mCPrimitives;
+                g_dlStatPS[q]   = sd.mPipelineStats.mPSInvocations;
             }
             // Several lanes (pgiCapFaces): the phase is all of them, so per face it is the share.
             const double capPerFace = g_lastGpuPhaseMs[kGpuPhasePgiCap] / (double)std::max<uint8_t>(1u, ss.pgiCapN);
@@ -47934,6 +48090,36 @@ void destroyHostWindow(Renderer* R);
                              g_alphaStatPS[2] / scr, (unsigned long long)g_alphaStatPrim[2],
                              g_live.width, g_live.height);
             }
+            {
+                // EXTERIORS PAY FOR PIXELS, Phase A (12-14): `dl` and `refl geo` split by span, each with its
+                // pipeline statistics. ps = PS invocations in screens (w*h; ~1 = paying for pixels, the mirror's
+                // own screen is its 1024^2 target, so read its ps against that), px/tri = PS invocations per
+                // clipped primitive (< ~8 = quad overshading on sub-pixel triangles), vs = vertex shader
+                // invocations in millions. "dl rest" = ColorDL minus its spans (sky composite is outside it).
+                const double scr = (double)std::max<uint32_t>(1u, g_live.width * g_live.height);
+                auto ppt = [](uint64_t ps, uint64_t pr) { return pr ? (double)ps / (double)pr : 0.0; };
+                const double dlRest = g_lastGpuPhaseMs[kGpuPhaseColorDL] - g_lastGpuPhaseMs[kGpuPhaseDlTerrain]
+                                    - g_lastGpuPhaseMs[kGpuPhaseDlStatDepth] - g_lastGpuPhaseMs[kGpuPhaseDlStatColor]
+                                    - g_lastGpuPhaseMs[kGpuPhaseGrassColor];
+                LOG::logline(">> [forge-hb] dl split: terr=%.2f(ps=%.2f pxt=%.1f vs=%.2fM) stdep=%.2f(ps=%.2f pxt=%.1f vs=%.2fM)"
+                             " stcol=%.2f(ps=%.2f pxt=%.1f vs=%.2fM) grass=%.2f(ps=%.2f pxt=%.1f) rest=%.2f"
+                             " | refl terr=%.2f(ps=%.2f pxt=%.1f vs=%.2fM) stdep=%.2f(ps=%.2f pxt=%.1f vs=%.2fM) stcol=%.2f(ps=%.2f pxt=%.1f vs=%.2fM)",
+                             g_lastGpuPhaseMs[kGpuPhaseDlTerrain], g_dlStatPS[kDlStatTerrain] / scr,
+                             ppt(g_dlStatPS[kDlStatTerrain], g_dlStatPrim[kDlStatTerrain]), g_dlStatVS[kDlStatTerrain] * 1e-6,
+                             g_lastGpuPhaseMs[kGpuPhaseDlStatDepth], g_dlStatPS[kDlStatStatDepth] / scr,
+                             ppt(g_dlStatPS[kDlStatStatDepth], g_dlStatPrim[kDlStatStatDepth]), g_dlStatVS[kDlStatStatDepth] * 1e-6,
+                             g_lastGpuPhaseMs[kGpuPhaseDlStatColor], g_dlStatPS[kDlStatStatColor] / scr,
+                             ppt(g_dlStatPS[kDlStatStatColor], g_dlStatPrim[kDlStatStatColor]), g_dlStatVS[kDlStatStatColor] * 1e-6,
+                             g_lastGpuPhaseMs[kGpuPhaseGrassColor], g_dlStatPS[kDlStatGrass] / scr,
+                             ppt(g_dlStatPS[kDlStatGrass], g_dlStatPrim[kDlStatGrass]),
+                             dlRest,
+                             g_lastGpuPhaseMs[kGpuPhaseReflTerrain], g_dlStatPS[kDlStatReflTerrain] / scr,
+                             ppt(g_dlStatPS[kDlStatReflTerrain], g_dlStatPrim[kDlStatReflTerrain]), g_dlStatVS[kDlStatReflTerrain] * 1e-6,
+                             g_lastGpuPhaseMs[kGpuPhaseReflStatDepth], g_dlStatPS[kDlStatReflStatDepth] / scr,
+                             ppt(g_dlStatPS[kDlStatReflStatDepth], g_dlStatPrim[kDlStatReflStatDepth]), g_dlStatVS[kDlStatReflStatDepth] * 1e-6,
+                             g_lastGpuPhaseMs[kGpuPhaseReflStatics], g_dlStatPS[kDlStatReflStatics] / scr,
+                             ppt(g_dlStatPS[kDlStatReflStatics], g_dlStatPrim[kDlStatReflStatics]), g_dlStatVS[kDlStatReflStatics] * 1e-6);
+            }
             // ===== DOES THE FRAME ADD UP? THE LINE THAT MAKES THAT CHECKABLE ====================
             // `gpu split:` and `gpu color sub:` above print 30-odd phases and there is no way to
             // tell from them whether the phases COVER the frame — so for a long time they did not,
@@ -48109,6 +48295,21 @@ void destroyHostWindow(Renderer* R);
                              g_atmosCache ? "on" : "OFF (control arm)");
                 g_atmosSkips  = 0;
                 g_atmosBuilds = 0;
+                // The top three cbuffer floats that moved (index into packParams' layout), count / builds.
+                char miss[256] = "none"; int mo = 0;
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t best = 0, bi = 0;
+                    for (uint32_t f = 0; f < kAtmosParamFloats; ++f) {
+                        if (g_atmosMissCnt[f] > best) { best = g_atmosMissCnt[f]; bi = f; }
+                    }
+                    if (!best) { break; }
+                    mo += std::snprintf(miss + mo, sizeof(miss) - mo, "%s[%u]x%u %.7g->%.7g", k ? " " : "",
+                                        bi, best, (double)g_atmosMissOld[bi], (double)g_atmosMissNew[bi]);
+                    g_atmosMissCnt[bi] = 0;
+                    if (mo >= (int)sizeof(miss) - 1) { break; }
+                }
+                std::memset(g_atmosMissCnt, 0, sizeof(g_atmosMissCnt));
+                LOG::logline(">> [forge-hb] atmos miss: %s", miss);
             }
             // Skinned-loop CPU RECORD probe: rec-split skin= is prep(palette+instance memcpy, IPC-blob
             // reads → faults) + rec(bindVB/IB+draw). Only rec is removable by a skinned mega-VB.
@@ -53004,6 +53205,8 @@ void destroyHostWindow(Renderer* R);
         // S3.3: the aerial-perspective froxels, after the chain (its barriers leave both LUTs readable).
         // Inside the atmos timer, so `atmos=` on the split prices it; apOn=0 is the A/B arm.
         atmosAerialDispatch(g_live.pCmd, rzViewProj);
+        // E2: the air fog's sky table, from the LUTs just built, before any view's colour pass reads it.
+        airSkyTableUpdate();
         gpuPhaseEnd(kGpuPhaseAtmos);
 
         gpuPhaseBegin(kGpuPhaseCull);
@@ -53021,7 +53224,8 @@ void destroyHostWindow(Renderer* R);
         if (g_live.pCullPipeline && g_live.cullInstCount) {
             // Statics LOD lanes (arm2.zw = floats 10/11) of the cbuffer the camera, sun and sky lanes
             // share; the mirror's copy takes the same two values where it is refilled.
-            publishStaticsLod(g_live.pHeightOccCbvOff);
+            g_mainPxPerRad = viewPxPerRad(rzViewProj, (float)g_live.height);
+            publishStaticsLod(g_live.pHeightOccCbvOff, g_mainPxPerRad);
             ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
             const bool doGpuDraw = g_live.gpuStaticsReady && g_gpuStaticsCull;
             auto bufBarrier = [&](Buffer* buf, ResourceState from, ResourceState to) {
@@ -53070,9 +53274,7 @@ void destroyHostWindow(Renderer* R);
                 // PREFIX pass (single thread): gSubsetCount -> gSubsetOffset + gpuArgs; reset gSubsetCursor.
                 cmdBeginDebugMarker(g_live.pCmd, 0.2f, 0.9f, 0.9f, "CULL prefix-sum");
                 gpuPhaseBegin(kGpuPhaseCullScan);
-                cmdBindPipeline(g_live.pCmd, cullScanPipe());
-                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pCullSet);
-                cmdDispatch(g_live.pCmd, 1, 1, 1);
+                cullScanDispatch(g_live.pCullSet, 0, g_live.cullSubsetCount, g_live.pGpuArgs);
                 gpuPhaseEnd(kGpuPhaseCullScan);
                 cmdEndDebugMarker(g_live.pCmd);
                 uavBarrier(g_live.pSubsetOffset);
@@ -60602,6 +60804,13 @@ void destroyHostWindow(Renderer* R);
             else { g_alphaStatResolved[g_live.recSlot] = false; }
             g_alphaStatOpenMask = 0;
         }
+        if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) {
+            for (uint32_t q = 0; q < kDlStatCount; ++q) {
+                if (g_dlStatOpenMask & (1u << q)) { cmdResolveQuery(g_live.pCmd, sp, q, 1); }
+            }
+            g_dlStatResolvedMask[g_live.recSlot] = g_dlStatOpenMask;
+        }
+        g_dlStatOpenMask = 0;
         endCmd(g_live.pCmd);
         const double tRec1 = hostNowMs();   // end of CPU recording (record = tRec1 - tRec0)
 
@@ -67586,10 +67795,15 @@ void destroyHostWindow(Renderer* R);
         // between two of them; attribute seams inside a subset are split vertices already, which the
         // simplifier treats as borders too.
         g_staticsLodOffset = 0;
-        if (g_staticsLod && !g_staticsSubsets.empty()) {
+        g_staticsLodChain  = 0;
+        // B2 (12-14): staticsLodLevels > 0 builds a CHAIN of L such blocks instead (level l at sid + l * N), each simplified
+        // from the original with budget e0 * 2^(l-1) and target 2^-l of the indices (publishStaticsLod picks per view).
+        const uint32_t lodLevels = (g_staticsLodLevels >= 1.0f) ? std::min<uint32_t>((uint32_t)g_staticsLodLevels, 6u) : 0u;
+        if ((g_staticsLod || lodLevels > 0) && !g_staticsSubsets.empty()) {
             const uint32_t N = (uint32_t)g_staticsSubsets.size();
-            g_staticsSubsets.reserve((size_t)N * 2);
-            g_staticsSubsetTex.reserve((size_t)N * 2);
+            const uint32_t L = lodLevels > 0 ? lodLevels : 1u;
+            g_staticsSubsets.reserve((size_t)N * (L + 1));
+            g_staticsSubsetTex.reserve((size_t)N * (L + 1));
             auto halfToFloat = [](uint16_t h) -> float {
                 const uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
                 uint32_t f;
@@ -67598,15 +67812,26 @@ void destroyHostWindow(Renderer* R);
                 else              { f = s | ((e + 112u) << 23) | (m << 13); }
                 float out; std::memcpy(&out, &f, 4); return out;
             };
-            std::vector<float>    pos;
+            std::vector<float>    pos, attr;
             std::vector<uint32_t> src, dst;
+            // Attributes per vertex (chain only): normal xyz (UBYTE4N, bytes 8-10), vertex colour rgb (BGRA, 12-14), UV
+            // (half2, 16-19). Weights relative to position (meshopt normalises positions by the extent): a UV is in tile
+            // units, a colour / normal in [0,1] / [-1,1].
+            const bool useAttr = lodLevels > 0 && g_staticsLodAttrW > 0.0f;
+            const float aw = std::max(0.0f, g_staticsLodAttrW);
+            const float attrW[8] = { 0.5f * aw, 0.5f * aw, 0.5f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw };
             uint64_t trisIn = 0, trisOut = 0;
             uint32_t reduced = 0;
+            for (uint32_t lv = 1; lv <= L; ++lv) {
+            const float lvRatio = lodLevels > 0 ? std::ldexp(1.0f, -(int)lv) : g_staticsLodRatio;
+            const float lvError = lodLevels > 0 ? g_staticsLodErr0 * std::ldexp(1.0f, (int)lv - 1) : g_staticsLodError;
+            uint64_t lvTris = 0;
+            uint32_t lvReduced = 0;
             for (uint32_t sid = 0; sid < N; ++sid) {
                 StaticsSubsetGPU lod = g_staticsSubsets[sid];
                 const uint32_t vc = subsetVerts[sid];
                 const uint32_t ic = lod.indexCount;
-                trisIn += ic / 3;
+                if (lv == 1) { trisIn += ic / 3; }
                 if (vc >= 8 && ic >= 3 * 32) {
                     pos.resize((size_t)vc * 3);
                     const uint8_t* vb = megaVB.data() + (size_t)lod.vbBase * 20;
@@ -67616,15 +67841,31 @@ void destroyHostWindow(Renderer* R);
                         pos[v * 3 + 1] = halfToFloat(h[1]);
                         pos[v * 3 + 2] = halfToFloat(h[2]);
                     }
+                    if (useAttr) {
+                        attr.resize((size_t)vc * 8);
+                        for (uint32_t v = 0; v < vc; ++v) {
+                            const uint8_t* q = vb + (size_t)v * 20;
+                            float* a = &attr[(size_t)v * 8];
+                            for (int c = 0; c < 3; ++c) { a[c] = q[8 + c] * (2.0f / 255.0f) - 1.0f; }
+                            a[3] = q[14] / 255.0f; a[4] = q[13] / 255.0f; a[5] = q[12] / 255.0f;   // BGRA -> rgb
+                            uint16_t uvh[2]; std::memcpy(uvh, q + 16, 4);
+                            a[6] = halfToFloat(uvh[0]); a[7] = halfToFloat(uvh[1]);
+                        }
+                    }
                     src.resize(ic);
                     const uint8_t* ib = megaIB.data() + (size_t)lod.ibBase * 2;
                     for (uint32_t i = 0; i < ic; ++i) { uint16_t x; std::memcpy(&x, ib + (size_t)i * 2, 2); src[i] = x; }
                     dst.resize(ic);
-                    const size_t target = std::max<size_t>(3, ((size_t)(ic * std::clamp(g_staticsLodRatio, 0.01f, 1.0f)) / 3) * 3);
+                    const size_t target = std::max<size_t>(3, ((size_t)(ic * std::clamp(lvRatio, 0.01f, 1.0f)) / 3) * 3);
                     float err = 0.0f;
-                    const size_t n = meshopt_simplify(dst.data(), src.data(), ic, pos.data(), vc, sizeof(float) * 3,
-                                                      target, std::clamp(g_staticsLodError, 0.0f, 1.0f),
-                                                      meshopt_SimplifyLockBorder, &err);
+                    const size_t n = useAttr
+                        ? meshopt_simplifyWithAttributes(dst.data(), src.data(), ic, pos.data(), vc, sizeof(float) * 3,
+                                                         attr.data(), sizeof(float) * 8, attrW, 8, nullptr,
+                                                         target, std::clamp(lvError, 0.0f, 1.0f),
+                                                         meshopt_SimplifyLockBorder, &err)
+                        : meshopt_simplify(dst.data(), src.data(), ic, pos.data(), vc, sizeof(float) * 3,
+                                           target, std::clamp(lvError, 0.0f, 1.0f),
+                                           meshopt_SimplifyLockBorder, &err);
                     if (n >= 3 && n * 10 <= (size_t)ic * 9) {
                         lod.ibBase     = (uint32_t)(megaIB.size() / 2);
                         lod.indexCount = (uint32_t)n;
@@ -67632,14 +67873,22 @@ void destroyHostWindow(Renderer* R);
                             const uint16_t x = (uint16_t)dst[i];
                             megaIB.insert(megaIB.end(), (const uint8_t*)&x, (const uint8_t*)&x + 2);
                         }
-                        ++reduced;
+                        ++reduced; ++lvReduced;
                     }
                 }
-                trisOut += lod.indexCount / 3;
+                lvTris += lod.indexCount / 3;
                 g_staticsSubsets.push_back(lod);
                 g_staticsSubsetTex.push_back(g_staticsSubsetTex[sid]);
             }
+            if (lv == 1) { trisOut = lvTris; }
+            if (lodLevels > 0) {
+                LOG::logline(">> [forge][dl] statics LOD chain level %u: %u of %u subsets simplified (budget %.3f of extent,"
+                             " target %.3f): %llu tris (%.0f%% of level 0)", lv, lvReduced, N, lvError, lvRatio,
+                             (unsigned long long)lvTris, trisIn ? 100.0 * (double)lvTris / (double)trisIn : 0.0);
+            }
+            }
             g_staticsLodOffset = N;
+            g_staticsLodChain  = lodLevels;
             LOG::logline(">> [forge][dl] statics LOD: %u of %u subsets simplified (error %.3f, ratio %.2f): "
                          "%llu -> %llu tris (%.0f%%), lod at effR < %.3f * distance",
                          reduced, N, g_staticsLodError, g_staticsLodRatio,
@@ -71879,8 +72128,8 @@ void destroyHostWindow(Renderer* R);
         ab.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER);
         ab.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
         ab.mDesc.mStructStride = sizeof(uint32_t);
-        ab.mDesc.mElementCount = subsetCount * 5u + 1u;   // +1: the draw COUNT (cullscan compacts)
-        ab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * (subsetCount * 5u + 1u);
+        ab.mDesc.mElementCount = cullArgsWords(subsetCount);   // +1: the draw COUNT (cullscan compacts), + the multi scan's scratch
+        ab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * cullArgsWords(subsetCount);
         ab.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
         ab.mDesc.pName         = "gpuStaticsArgs";
         ab.ppBuffer            = &g_live.pGpuArgs;
@@ -71944,6 +72193,9 @@ void destroyHostWindow(Renderer* R);
         }
         // Optional: without it every lane keeps the old scan.
         addCullPipeline("cullscan_wave.comp", &g_live.pCullScanWaveShader, &g_live.pCullScanWavePipeline);
+        addCullPipeline("cullscan_multi0.comp", &g_live.pCullScanMultiShader[0], &g_live.pCullScanMultiPipeline[0]);
+        addCullPipeline("cullscan_multi1.comp", &g_live.pCullScanMultiShader[1], &g_live.pCullScanMultiPipeline[1]);
+        addCullPipeline("cullscan_multi2.comp", &g_live.pCullScanMultiShader[2], &g_live.pCullScanMultiPipeline[2]);
         addCullPipeline("cullscatter_list.comp", &g_live.pCullScatterListShader, &g_live.pCullScatterListPipeline);
 
         DescriptorSetDesc cset = SRT_SET_DESC(CullSrtData, PerBatch, 1, 0);
@@ -72092,8 +72344,8 @@ void destroyHostWindow(Renderer* R);
             sab.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER);
             sab.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
             sab.mDesc.mStructStride = sizeof(uint32_t);
-            sab.mDesc.mElementCount = subsetCount * 5u + 1u;
-            sab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * (subsetCount * 5u + 1u);
+            sab.mDesc.mElementCount = cullArgsWords(subsetCount);
+            sab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * cullArgsWords(subsetCount);
             sab.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
             sab.mDesc.pName         = "sunCullArgs";
             sab.ppBuffer            = &g_live.pSunArgs;
@@ -72209,8 +72461,8 @@ void destroyHostWindow(Renderer* R);
             rab.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER);
             rab.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
             rab.mDesc.mStructStride = sizeof(uint32_t);
-            rab.mDesc.mElementCount = subsetCount * 5u + 1u;
-            rab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * (subsetCount * 5u + 1u);
+            rab.mDesc.mElementCount = cullArgsWords(subsetCount);
+            rab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * cullArgsWords(subsetCount);
             rab.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
             rab.mDesc.pName         = "reflCullArgs";
             rab.ppBuffer            = &g_live.pReflArgs;
@@ -72326,8 +72578,8 @@ void destroyHostWindow(Renderer* R);
             kab.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER);
             kab.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
             kab.mDesc.mStructStride = sizeof(uint32_t);
-            kab.mDesc.mElementCount = subsetCount * 5u + 1u;
-            kab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * (subsetCount * 5u + 1u);
+            kab.mDesc.mElementCount = cullArgsWords(subsetCount);
+            kab.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * cullArgsWords(subsetCount);
             kab.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
             kab.mDesc.pName         = "skyCullArgs";
             kab.ppBuffer            = &g_live.pSkyArgs;
@@ -72461,8 +72713,8 @@ void destroyHostWindow(Renderer* R);
                 bd.mDesc.mDescriptors  = (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER);
                 bd.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
                 bd.mDesc.mStructStride = sizeof(uint32_t);
-                bd.mDesc.mElementCount = gSub * 5u + 1u;   // +1: the draw COUNT (cullscan compacts)
-                bd.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * (gSub * 5u + 1u);
+                bd.mDesc.mElementCount = cullArgsWords(gSub);   // +1: the draw COUNT (cullscan compacts)
+                bd.mDesc.mSize         = (uint64_t)sizeof(uint32_t) * cullArgsWords(gSub);
                 bd.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
                 bd.mDesc.pName         = name;
                 bd.ppBuffer            = out;
@@ -73711,6 +73963,8 @@ namespace ForgeRender {
         g_staticsLateZRecorded = lateZ;
         {
             if (lateZ) {
+                gpuPhaseBeginG(kGpuPhaseDlStatDepth);
+                dlStatBegin(kDlStatStatDepth);
                 cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.6f, 0.5f, "DISTANT STATICS (late Z)");
                 cmdBindPipeline(g_live.pCmd, g_pStaticsDepthColorPipeline);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
@@ -73723,12 +73977,20 @@ namespace ForgeRender {
                 cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
                 cullLaneExecute(g_live.pGpuArgs);
                 cmdEndDebugMarker(g_live.pCmd);
+                dlStatEnd(kDlStatStatDepth);
+                gpuPhaseEndG(kGpuPhaseDlStatDepth);
             }
         }
+        gpuPhaseBeginG(kGpuPhaseDlTerrain);
+        dlStatBegin(kDlStatTerrain);
         terrainRecord(g_live.pCmd, g_terrainMain, g_live.pPerFrameSet, /*mirror*/false);
+        dlStatEnd(kDlStatTerrain);
+        gpuPhaseEndG(kGpuPhaseDlTerrain);
         if (vrsOn != vrsStat) { vrsBind(vrsStat); }
 
         if (staticsDraw) {
+            gpuPhaseBeginG(kGpuPhaseDlStatColor);
+            dlStatBegin(kDlStatStatColor);
             // staticsPrepass: CMP_EQUAL against the depth staticsRecordDepth wrote, when it did.
             cmdBindPipeline(g_live.pCmd, (gpuDraw && (g_staticsPrepassRecorded || lateZ)) ? staticsEqPipeline()
                                                                                            : dlPickStaticsPipeline(/*mirror*/false));
@@ -73785,6 +74047,8 @@ namespace ForgeRender {
                                        g_pStaticsArgsRing, 0, nullptr, 0);
                 }
             }
+            dlStatEnd(kDlStatStatColor);
+            gpuPhaseEndG(kGpuPhaseDlStatColor);
         }
 
         if (vrsStat) { vrsBind(false); }   // grass shades per pixel: its alpha test would go blocky
@@ -73798,7 +74062,9 @@ namespace ForgeRender {
         // wrote, so the ordering argument above is now belt-and-braces rather than the mechanism —
         // the depth test rejects an occluded blade whatever order the block runs in.
         gpuPhaseBeginG(kGpuPhaseGrassColor);
+        dlStatBegin(kDlStatGrass);
         drawGrass();
+        dlStatEnd(kDlStatGrass);
         gpuPhaseEndG(kGpuPhaseGrassColor);
 
         cmdEndDebugMarker(g_live.pCmd);
@@ -73987,9 +74253,7 @@ namespace ForgeRender {
         cmdDispatch(g_live.pCmd, (g_live.cullInstCount + 63u) / 64u, 1, 1);
         cullUavAll();
         uavBarrier(g_live.pSunSubsetCount);
-        cmdBindPipeline(g_live.pCmd, cullScanPipe());
-        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pSunCullSet);
-        cmdDispatch(g_live.pCmd, 1, 1, 1);
+        cullScanDispatch(g_live.pSunCullSet, 0, g_live.cullSubsetCount, g_live.pSunArgs);
         uavBarrier(g_live.pSunSubsetOffset);
         uavBarrier(g_live.pSunSubsetCursor);
         uavBarrier(g_live.pSunArgs);
@@ -74072,7 +74336,9 @@ namespace ForgeRender {
             hp[9] = std::max(0.0f, g_reflHeightOccMargin);
             hp[10] = hp[11] = 0.0f;
             g_reflHeightOccArmed = arm;
-            publishStaticsLod(g_live.pHeightOccCbvRefl);
+            // The mirror's own scale: the main view's field of view over reflectSize() rows.
+            publishStaticsLod(g_live.pHeightOccCbvRefl,
+                              g_live.height ? g_mainPxPerRad * (float)reflectSize() / (float)g_live.height : 0.0f);
         }
 
         ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
@@ -74103,9 +74369,7 @@ namespace ForgeRender {
         cmdDispatch(g_live.pCmd, (g_live.cullInstCount + 63u) / 64u, 1, 1);
         cullUavAll();
         uavBarrier(g_live.pReflSubsetCount);
-        cmdBindPipeline(g_live.pCmd, cullScanPipe());
-        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflCullSet);
-        cmdDispatch(g_live.pCmd, 1, 1, 1);
+        cullScanDispatch(g_live.pReflCullSet, 0, g_live.cullSubsetCount, g_live.pReflArgs);
         uavBarrier(g_live.pReflSubsetOffset);
         uavBarrier(g_live.pReflSubsetCursor);
         uavBarrier(g_live.pReflArgs);
@@ -74479,9 +74743,7 @@ namespace ForgeRender {
         cmdDispatch(g_live.pCmd, (instCount + 63u) / 64u, 1, 1);
         cullUavAll();
         uavBarrier(subCount);
-        cmdBindPipeline(g_live.pCmd, cullScanPipe());
-        cmdBindDescriptorSet(g_live.pCmd, 0, set);
-        cmdDispatch(g_live.pCmd, 1, 1, 1);
+        cullScanDispatch(set, 0, g_grassSubsetCount, argsBuf);
         uavBarrier(subOff);
         uavBarrier(subCur);
         uavBarrier(argsBuf);
@@ -74727,9 +74989,7 @@ namespace ForgeRender {
         cmdDispatch(g_live.pCmd, (g_live.cullInstCount + 63u) / 64u, 1, 1);
         cullUavAll();
         uavBarrier(g_live.pSkySubsetCount);
-        cmdBindPipeline(g_live.pCmd, cullScanPipe());
-        cmdBindDescriptorSet(g_live.pCmd, kset, g_live.pSkyCullSet);
-        cmdDispatch(g_live.pCmd, 1, 1, 1);
+        cullScanDispatch(g_live.pSkyCullSet, kset, g_live.cullSubsetCount, g_live.pSkyArgs);
         uavBarrier(g_live.pSkySubsetOffset);
         uavBarrier(g_live.pSkySubsetCursor);
         uavBarrier(g_live.pSkyArgs);
@@ -75547,7 +75807,8 @@ namespace ForgeRender {
         // ⚠ atmosphereAt() AND NOTHING ELSE, at the eye. Reaching for the global row here — the one
         // place it would be harmless today — is how the sampler discipline erodes, and S6 turns on
         // whether every call site already passes a position. atmosphere.h says so at length.
-        Atmosphere::Params row = Atmosphere::atmosphereAt(g_eyeAbsShadow[0], g_eyeAbsShadow[1]);
+        Atmosphere::Params row = Atmosphere::atmosphereAt(g_eyeAbsShadow[0], g_eyeAbsShadow[1],
+                                                          g_atmosCache ? g_atmosTransSteps : 0.0f);
 
         // Where the sun is, and how far up the camera stands. Both come from g_skyPhys, which is the
         // one place MW's two suns are reconciled ([[project_mw_two_suns]]) — the DISC anchors the
@@ -75710,6 +75971,13 @@ namespace ForgeRender {
             }
             ++g_atmosSkips;
             return;
+        }
+        if (g_atmosPkValid && !gateFrame) {
+            for (uint32_t f = 0; f < kAtmosParamFloats; ++f) {
+                if (std::memcmp(&pk[f], &g_atmosLastPk[f], sizeof(float)) != 0) {
+                    ++g_atmosMissCnt[f]; g_atmosMissOld[f] = g_atmosLastPk[f]; g_atmosMissNew[f] = pk[f];
+                }
+            }
         }
         std::memcpy(fbw(g_live.pAtmosParamsCbv), pk, sizeof(pk));
         std::memcpy(g_atmosLastPk, pk, sizeof(pk));
@@ -77200,6 +77468,102 @@ namespace ForgeRender {
         cmdBindRenderTargets(g_live.pCmd, nullptr);
         for (RenderTargetBarrier& b : rb) { b.mCurrentState = RESOURCE_STATE_RENDER_TARGET; b.mNewState = RESOURCE_STATE_SHADER_RESOURCE; }
         cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 3, rb);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        cmdEndDebugMarker(g_live.pCmd);
+    }
+
+    // ═══ THE AIR'S SKY TABLE (E2 2026-12-14; skydome.h.fsl "THE AIR'S SKY TABLE") ═══════════════════════
+    // apSkyMatchSky — the hazed sky every air-fogged surface saturates to — depends on (lightViewCos, z) only,
+    // so airskytab.frag tabulates it per frame with the MAIN view's PerFrame set and apSkyMatch / apDomeTarget
+    // read one tap instead of two sky-view taps + the haze per pixel. Alpha = the scale it was cooked at; a
+    // reader whose own skyZenith.x differs (or reads an unbound slot, a = 0) evaluates per pixel. Knob
+    // airSkyTab off CLEARS the table to 0: every reader takes the per-pixel path (live A/B).
+    void airSkyTableUpdate() {
+        if (g_live.airSkyFailed) { return; }
+        Renderer* R = g_live.pRenderer;
+        const uint32_t W = 256, H = 128;   // MUST match kAirTabW / kAirTabH (skydome.h.fsl)
+        if (!g_live.airSkyReady) {
+            RenderTargetDesc d = {};
+            d.mWidth = W; d.mHeight = H; d.mDepth = 1; d.mArraySize = 1; d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1; d.mSampleQuality = 0;
+            d.mFormat = TinyImageFormat_R32G32B32A32_SFLOAT;
+            d.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "airSkyTab";
+            addRenderTarget(R, &d, &g_live.pAirSkyTab);
+            ShaderLoadDesc sd = {};
+            sd.mVert.pFileName = "shadowatlasview.vert";
+            sd.mFrag.pFileName = "airskytab.frag";
+            addShader(R, &sd, &g_live.pAirSkyShader);
+            if (g_live.pAirSkyTab && g_live.pAirSkyShader) {
+                TinyImageFormat fmt = TinyImageFormat_R32G32B32A32_SFLOAT;
+                BlendStateDesc b = {};
+                b.mColorWriteMasks[0] = COLOR_MASK_ALL;
+                b.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                b.mSrcFactors[0] = BC_ONE;      b.mDstFactors[0] = BC_ZERO;
+                b.mSrcAlphaFactors[0] = BC_ONE; b.mDstAlphaFactors[0] = BC_ZERO;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE;
+                DepthStateDesc ds = {};
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+                g.mRenderTargetCount = 1;
+                g.pColorFormats = &fmt;
+                g.mSampleCount = SAMPLE_COUNT_1;
+                g.mDepthStencilFormat = TinyImageFormat_UNDEFINED;
+                g.pDepthState = &ds;
+                g.pRasterizerState = &rs;
+                g.pBlendState = &b;
+                g.pVertexLayout = nullptr;
+                g.pShaderProgram = g_live.pAirSkyShader;
+                addPipeline(R, &pd, &g_live.pAirSkyPipeline);
+            }
+            if (!g_live.pAirSkyPipeline || !g_live.pPerFrameSet) {
+                LOG::logline("!! [forge][airsky] table pipeline FAILED — the air fog evaluates its sky per pixel");
+                g_live.airSkyFailed = true;
+                return;
+            }
+            g_live.airSkyReady = true;
+            LOG::logline(">> [forge][airsky] table ready (%ux%u RGBA32F, main view's scale)", W, H);
+        }
+        // Bind into every PerFrame set whose colour passes run the air fog. A set rebuilt since (the mirror's,
+        // on a resize) shows up as a new pointer and is bound again. Cap / sun / sky-height sets stay unbound:
+        // they read a = 0 and evaluate per pixel.
+        {
+            DescriptorSet* sets[4] = { g_live.pPerFrameSet, g_live.pPerFrameSetFP,
+                                       g_live.pPerFrameSetReflect, g_live.pPerFrameSetReflectGeo };
+            for (int i = 0; i < 4; ++i) {
+                if (!sets[i] || sets[i] == g_live.airSkyBound[i]) { continue; }
+                DescriptorData dd = {};
+                dd.mIndex = SRT_RES_IDX(SrtData, PerFrame, gAirSkyTab);
+                dd.mCount = 1; dd.ppTextures = &g_live.pAirSkyTab->pTexture;
+                updateDescriptorSet(R, 0, sets[i], 1, &dd);
+                g_live.airSkyBound[i] = sets[i];
+            }
+        }
+        cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.6f, 0.9f, "AIR SKY TABLE");
+        RenderTargetBarrier rb = {};
+        rb.pRenderTarget = g_live.pAirSkyTab;
+        rb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb.mNewState = RESOURCE_STATE_RENDER_TARGET;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+        BindRenderTargetsDesc bd = {};
+        bd.mRenderTargetCount = 1;
+        // Knob off: CLEAR to 0 (a = 0 = "no table") and draw nothing.
+        bd.mRenderTargets[0] = { g_live.pAirSkyTab, g_airSkyTab ? LOAD_ACTION_DONTCARE : LOAD_ACTION_CLEAR };
+        cmdBindRenderTargets(g_live.pCmd, &bd);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)W, (float)H, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, W, H);
+        if (g_airSkyTab) {
+            cmdBindPipeline(g_live.pCmd, g_live.pAirSkyPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            cmdDraw(g_live.pCmd, 3, 0);
+        }
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+        rb.mCurrentState = RESOURCE_STATE_RENDER_TARGET; rb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
         cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
         cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
         cmdEndDebugMarker(g_live.pCmd);
@@ -83891,6 +84255,9 @@ namespace ForgeRender {
                            && g_live.reflCullReady && g_live.reflArgsInDrawState
                            && g_reflGpuCullRan;
         const bool staticsDrawM = g_drawDLStatics && g_staticsLiveOk && (reflDraw || *V.lastSubsets > 0);
+        // Phase A spans: the water mirror only (a probe capture has its own PgiCapGeo bracket).
+        const bool spanM = !V.cap && !g_capFace.active;
+        if (spanM) { gpuPhaseBeginG(kGpuPhaseReflStatDepth); dlStatBegin(kDlStatReflStatDepth); }
         {
             // staticsLateZ in the mirror too (the main view's comment at dlLiveRecord): depth + coverage, then the
             // PBR-off EQUAL twin, on the SAME set the colour draw below issues (the GPU lane's args or the CPU ring, the
@@ -83916,8 +84283,12 @@ namespace ForgeRender {
             }
             g_staticsLateZMirror = lateZM;
         }
+        if (spanM) { dlStatEnd(kDlStatReflStatDepth); gpuPhaseEndG(kGpuPhaseReflStatDepth); }
         // Host-owned terrain in the mirror (comment above).
+        if (spanM) { gpuPhaseBeginG(kGpuPhaseReflTerrain); dlStatBegin(kDlStatReflTerrain); }
         terrainRecord(g_live.pCmd, *V.terr, *V.setGeo, /*mirror*/true);
+        if (spanM) { dlStatEnd(kDlStatReflTerrain); gpuPhaseEndG(kGpuPhaseReflTerrain); }
+        if (spanM) { gpuPhaseBeginG(kGpuPhaseReflStatics); dlStatBegin(kDlStatReflStatics); }
         if (staticsDrawM) {
             const bool lateZM = g_staticsLateZMirror;
             // Opposite winding to the main record (the water-plane mirror flips handedness).
@@ -83954,6 +84325,7 @@ namespace ForgeRender {
                 }
             }
         }
+        if (spanM) { dlStatEnd(kDlStatReflStatics); gpuPhaseEndG(kGpuPhaseReflStatics); }
         cmdEndDebugMarker(g_live.pCmd);
     }
 
@@ -85917,6 +86289,10 @@ namespace ForgeRender {
         if (g_live.pCullScanPipeline)    { removePipeline(R, g_live.pCullScanPipeline);    g_live.pCullScanPipeline = nullptr; }
         if (g_live.pCullScanShader)      { removeShader(R, g_live.pCullScanShader);        g_live.pCullScanShader = nullptr; }
         if (g_live.pCullScanWavePipeline) { removePipeline(R, g_live.pCullScanWavePipeline); g_live.pCullScanWavePipeline = nullptr; }
+        for (uint32_t k = 0; k < 3; ++k) {
+            if (g_live.pCullScanMultiPipeline[k]) { removePipeline(R, g_live.pCullScanMultiPipeline[k]); g_live.pCullScanMultiPipeline[k] = nullptr; }
+            if (g_live.pCullScanMultiShader[k])   { removeShader(R, g_live.pCullScanMultiShader[k]);     g_live.pCullScanMultiShader[k] = nullptr; }
+        }
         if (g_live.pCullLayersPipeline) { removePipeline(R, g_live.pCullLayersPipeline); g_live.pCullLayersPipeline = nullptr; }
         if (g_live.pCullLayersShader)   { removeShader(R, g_live.pCullLayersShader);     g_live.pCullLayersShader = nullptr; }
         if (g_live.pCullLayersSet)      { removeDescriptorSet(R, g_live.pCullLayersSet); g_live.pCullLayersSet = nullptr; }
@@ -86147,6 +86523,11 @@ namespace ForgeRender {
         if (g_live.pSeaSkyCol)           { removeRenderTarget(R, g_live.pSeaSkyCol); g_live.pSeaSkyCol = nullptr; }
         if (g_live.pSeaSkyAir)           { removeRenderTarget(R, g_live.pSeaSkyAir); g_live.pSeaSkyAir = nullptr; }
         g_live.seaSkyReady = false;
+        if (g_live.pAirSkyPipeline)      { removePipeline(R, g_live.pAirSkyPipeline); g_live.pAirSkyPipeline = nullptr; }
+        if (g_live.pAirSkyShader)        { removeShader(R, g_live.pAirSkyShader); g_live.pAirSkyShader = nullptr; }
+        if (g_live.pAirSkyTab)           { removeRenderTarget(R, g_live.pAirSkyTab); g_live.pAirSkyTab = nullptr; }
+        g_live.airSkyReady = false;
+        for (DescriptorSet*& b : g_live.airSkyBound) { b = nullptr; }
         terrainCacheTeardown(R);
         swTeardown(R);
         pgiTeardown(R);
@@ -86498,6 +86879,7 @@ namespace ForgeRender {
             if (g_live.pCmdPool[s])      { exitCmdPool(R, g_live.pCmdPool[s]); }
             if (g_live.pGpuQueryPool[s]) { exitQueryPool(R, g_live.pGpuQueryPool[s]); }
             if (g_live.pAlphaStatsPool[s]) { exitQueryPool(R, g_live.pAlphaStatsPool[s]); g_live.pAlphaStatsPool[s] = nullptr; }
+            if (g_live.pDlStatsPool[s]) { exitQueryPool(R, g_live.pDlStatsPool[s]); g_live.pDlStatsPool[s] = nullptr; }
         }
         if (g_live.pSemPreAO)     { exitSemaphore(R, g_live.pSemPreAO); }
         if (g_live.pSemAODone)    { exitSemaphore(R, g_live.pSemAODone); }

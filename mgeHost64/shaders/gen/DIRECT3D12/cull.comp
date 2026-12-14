@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1176 "FSL/shaders.list"
+#line 1182 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cull.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cull.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cull.srt.h"
@@ -1033,7 +1033,13 @@ STRUCT(HeightOccParams)
 
 
     float4 arm2;
-#line 78
+
+
+
+
+
+    float4 lod;
+#line 84
 };
 
 STRUCT(CullParams)
@@ -1070,7 +1076,7 @@ STRUCT(CullParams)
 
 
     float4 cellOwn;
-#line 114
+#line 120
 };
 #line 26 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cull.srt.h"
 
@@ -1275,6 +1281,14 @@ bool heightOccluded(float3 c_rel, float effR)
 
 uint cullLodOffset(float effR, float dist2)
 {
+
+    const float4 L = gHeightOccParams.lod;
+    if (L.x > 0.0f && L.z >= 1.0f) {
+        const float q = dist2 / max(L.x * L.x * effR * effR, 1.0e-12f);
+        if (q < 1.0f) { return 0u; }
+        const uint l = min((uint)floor(0.5f * log2(q)) + 1u, (uint)L.z);
+        return l * (uint)L.y;
+    }
     const float k = gHeightOccParams.arm2.z;
     if (!(k > 0.0f)) { return 0u; }
     return (effR * effR < k * k * dist2) ? (uint)gHeightOccParams.arm2.w : 0u;
@@ -1442,4 +1456,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     }
     return;
 }
-#line 1177 "FSL/shaders.list"
+#line 1183 "FSL/shaders.list"

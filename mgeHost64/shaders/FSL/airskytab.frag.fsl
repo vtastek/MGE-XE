@@ -1,0 +1,31 @@
+// mgeHost64 — THE AIR'S SKY TABLE (skydome.h.fsl "THE AIR'S SKY TABLE", E2 2026-12-14).
+//
+// Fullscreen over the kAirTabW x kAirTabH table, paired with shadowatlasview.vert, drawn once per frame
+// with the MAIN view's PerFrame set right after the aerial-perspective volume (host airSkyTableUpdate):
+//   SV_Target0 = rgb: apSkyMatchSky(dir) — the hazed sky the air fog saturates to, in this direction;
+//                a:   the native -> scene scale it was cooked at (skyZenith.x). Readers take the table only
+//                     when a equals their own view's scale, so a = 0 (unbound, or the knob's cleared table)
+//                     keeps the per-pixel path.
+// Same includes as the colour passes up to skydome.h.fsl, so both evaluate one definition.
+
+#include "opaque.srt.h"
+#include "tonemap.h.fsl"
+#include "linearize.h.fsl"
+#include "scenecolor.h.fsl"
+#include "fog.h.fsl"
+#include "skydome.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4, Position, SV_Position);
+    DATA(float2, Uv,       TEXCOORD0);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    const float2 c   = saturate((In.Position.xy - 0.5f) / float2(kAirTabW - 1.0f, kAirTabH - 1.0f));
+    const float3 dir = airTabDir(c);
+    RETURN(float4(apSkyMatchSky(dir), gFrameData.skyZenith.x));
+}

@@ -75,6 +75,12 @@ STRUCT(HeightOccParams)
     //     on top of effR + one texel: the instance is itself in the field, so without it every
     //     object reports itself occluded by its own roof. z/w spare.
     DATA(float4, arm2,  None);
+    // STATICS LOD CHAIN (exteriors pay for pixels B2, 12-14; heightocclusion.h.fsl cullLodOffset). x = A: level l
+    // (1..L) is taken once distance >= A * 2^(l-1) * effR, i.e. once its error budget (e0 * 2^(l-1) of the mesh
+    // extent <= 2 effR) projects under lodErrPx at this VIEW's pixels per radian (A = 2 e0 pxPerRad / errPx; the
+    // mirror's is its own). y = the block stride (subsets per level), z = L. x = 0 = no chain (arm2.zw's single
+    // level, or none). The cbuffer is 256 bytes, so this lane was already there and zeroed.
+    DATA(float4, lod,   None);
 };
 
 STRUCT(CullParams)

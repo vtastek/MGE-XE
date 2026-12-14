@@ -488,6 +488,8 @@ namespace Atmosphere {
     namespace detail {
         inline Params s_row  = kWeatherTable[0];
         inline Live   s_live = {};
+        // The two rows s_row was blended from (overrides applied), for atmosphereAt's quantised arm.
+        inline Params s_rowA = kWeatherTable[0], s_rowB = kWeatherTable[0];
         // Per-weather aerosol, the panel's override of each row's mieScale (forgerender.cpp
         // g_atmosMieW, sliders "Air: AEROSOL <weather>"). nullptr = the table. The user judges the
         // clear range against the fog / overcast range here (2026-11-17), and the values that survive
@@ -577,6 +579,7 @@ namespace Atmosphere {
             lv.cur = lv.next = -1;
             detail::s_live = lv;
             detail::s_row  = kWeatherTable[0];
+            detail::s_rowA = detail::s_rowB = kWeatherTable[0];
             return;
         }
         lv.thunderFlash = w.thunderFlash;
@@ -608,6 +611,8 @@ namespace Atmosphere {
 
         detail::s_live = lv;
         detail::s_row  = row;
+        detail::s_rowA = ra;
+        detail::s_rowB = rb;
     }
 
     // ⚠ THE ONE SAMPLER. Every consumer of the atmosphere — the LUT cooks, the froxel march, the
@@ -625,6 +630,24 @@ namespace Atmosphere {
     inline Params atmosphereAt(float worldX, float worldY) {
         (void)worldX; (void)worldY;   // S6: sample the advected weather map here.
         return detail::s_row;
+    }
+    // ...the same medium with MW's weather TRANSITION quantised to 1/transitionSteps (0 = exact, the
+    // overload above). For the LUT chain's cache only (knob atmosTransSteps): a weather fade moves
+    // the transition every frame, so the cache key moved every frame and the ~1 ms chain rebuilt on
+    // all of them (docks 12-14: 300 builds in 300 frames, the Mie row climbing ~9% per 5 s). Stepped,
+    // it rebuilds transitionSteps times over a whole fade.
+    inline Params atmosphereAt(float worldX, float worldY, float transitionSteps) {
+        const Live& lv = detail::s_live;
+        if (!(transitionSteps > 0.0f) || !lv.valid || lv.cur == lv.next) { return atmosphereAt(worldX, worldY); }
+        const float t = std::round(lv.transition * transitionSteps) / transitionSteps;
+        Params row = detail::lerpRow(detail::s_rowA, detail::s_rowB, std::max(0.0f, std::min(1.0f, t)));
+        const Params& cur = detail::s_row;   // MW's own scalars ride along unquantised (unconsumed lanes)
+        row.mwCloudsMaxPercent = cur.mwCloudsMaxPercent;
+        row.mwCloudsSpeed      = cur.mwCloudsSpeed;
+        row.mwWindSpeed        = cur.mwWindSpeed;
+        row.mwLandFogDay       = cur.mwLandFogDay;
+        row.mwLandFogNight     = cur.mwLandFogNight;
+        return row;
     }
 
     // The frame-scoped half: weather identity, transition, and the engine counters that belong to

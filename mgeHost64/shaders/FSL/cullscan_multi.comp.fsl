@@ -1,0 +1,147 @@
+// mgeHost64 — Stage B (B3) GPU statics cull, PASS 2 of 3: PREFIX-SUM, MULTI-GROUP variant (knob cullScanMulti).
+//
+// Same contract as cullscan.comp / cullscan_wave.comp: gSubsetCount -> gSubsetOffset (exclusive prefix),
+// gSubsetCursor reset, compacted IndirectDrawIndexArguments in sid order, tail zeroed, draw count at
+// gArgs[subsetCount*5]. Three dispatches instead of one group:
+//   SCAN_PASS 0  REDUCE  numTiles groups: each sums its 1,024 subsets' instances and non-empty subsets.
+//   SCAN_PASS 1  TILES   1 group: exclusive prefix over the tile sums (<= 1,024 tiles), the draw count.
+//   SCAN_PASS 2  APPLY   numTiles groups: each re-scans its own tile from its base and writes it, and
+//                        zeroes its own slice of the args tail.
+// WHY (exteriors pay for pixels B2, 12-14): cullscan_wave walks every tile in ONE group, so its cost
+// follows the subset count. The LOD chain made the table 5x (18,971 -> 94,855) and the scan went
+// 0.05 -> 0.26 ms on the camera lane, 0.19 -> 0.44 on the sun's, eating the chain's win. Here the
+// tiles run side by side; the serial part is ~100 tile sums.
+// SCRATCH: the tile sums live AFTER the draw-count word, gArgs[subsetCount*5 + 1 + t] (instances) and
+// [... + numTiles + t] (draws); the host sizes every args buffer for it (cullArgsWords). The indirect
+// execute never reads past the count word.
+
+#include "cull.srt.h"
+
+#define SCAN_GROUP 256u
+#define PER_THREAD 4u
+#define TILE (SCAN_GROUP * PER_THREAD)
+#define MAX_WAVES 32u   // 256 / 8: any wave size >= 8
+
+GroupShared(uint, g_waveC[MAX_WAVES]);
+GroupShared(uint, g_waveD[MAX_WAVES]);
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(256, 1, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+    const uint tid = GroupThreadID.x;
+    const uint subsetCount = (uint)gCullParams.misc.y;
+    const uint numTiles = (subsetCount + TILE - 1u) / TILE;
+    const uint scratch  = subsetCount * 5u + 1u;
+    const uint lanes  = WaveGetLaneCount();
+    const uint waveId = tid / lanes;
+    const uint nWaves = SCAN_GROUP / lanes;
+
+#if SCAN_PASS == 1
+    // TILES: the same in-group scan as below, over the tile sums instead of the subsets.
+    const uint t0 = tid * PER_THREAD;
+    uint c[PER_THREAD], d[PER_THREAD];
+    uint sumC = 0u, sumD = 0u;
+    UNROLL
+    for (uint j = 0u; j < PER_THREAD; ++j)
+    {
+        const uint t = t0 + j;
+        c[j] = (t < numTiles) ? gArgs[scratch + t] : 0u;
+        d[j] = (t < numTiles) ? gArgs[scratch + numTiles + t] : 0u;
+        sumC += c[j];
+        sumD += d[j];
+    }
+#else
+    const uint tile = GroupID.x;
+    const uint sid0 = tile * TILE + tid * PER_THREAD;
+    uint c[PER_THREAD];
+    uint sumC = 0u, sumD = 0u;
+    UNROLL
+    for (uint j = 0u; j < PER_THREAD; ++j)
+    {
+        const uint sid = sid0 + j;
+        c[j] = (sid < subsetCount) ? gSubsetCount[sid] : 0u;
+        sumC += c[j];
+        sumD += (c[j] != 0u) ? 1u : 0u;
+    }
+#endif
+
+    const uint inWaveC = WavePrefixSum(sumC);
+    const uint inWaveD = WavePrefixSum(sumD);
+    if (WaveGetLaneIndex() == lanes - 1u)
+    {
+        g_waveC[waveId] = inWaveC + sumC;
+        g_waveD[waveId] = inWaveD + sumD;
+    }
+    GroupMemoryBarrier();
+    uint preC = 0u, preD = 0u, totC = 0u, totD = 0u;
+    for (uint w = 0u; w < nWaves; ++w)
+    {
+        const uint wc = g_waveC[w];
+        const uint wd = g_waveD[w];
+        if (w < waveId) { preC += wc; preD += wd; }
+        totC += wc; totD += wd;
+    }
+
+#if SCAN_PASS == 0
+    if (tid == 0u)
+    {
+        gArgs[scratch + tile] = totC;
+        gArgs[scratch + numTiles + tile] = totD;
+    }
+#elif SCAN_PASS == 1
+    // Exclusive prefixes in place; every thread reads its own entries before writing them, and the
+    // reads above all happened before the barrier.
+    uint offC = preC + inWaveC, offD = preD + inWaveD;
+    UNROLL
+    for (uint j = 0u; j < PER_THREAD; ++j)
+    {
+        const uint t = t0 + j;
+        if (t < numTiles)
+        {
+            gArgs[scratch + t] = offC;
+            gArgs[scratch + numTiles + t] = offD;
+        }
+        offC += c[j];
+        offD += d[j];
+    }
+    if (tid == 0u)
+        gArgs[subsetCount * 5u] = totD;   // the count buffer (host: kCullDrawCountWord)
+#else
+    const uint drawTotal = gArgs[subsetCount * 5u];
+    uint off  = gArgs[scratch + tile] + preC + inWaveC;
+    uint draw = gArgs[scratch + numTiles + tile] + preD + inWaveD;
+    UNROLL
+    for (uint j = 0u; j < PER_THREAD; ++j)
+    {
+        const uint sid = sid0 + j;
+        if (sid < subsetCount)
+        {
+            gSubsetOffset[sid] = off;
+            gSubsetCursor[sid] = 0u;
+            if (c[j] != 0u)
+            {
+                StaticsSubset s = gStaticsSubsets[sid];
+                const uint a = draw * 5u;
+                gArgs[a + 0u] = s.indexCount;     // IndexCountPerInstance
+                gArgs[a + 1u] = c[j];             // InstanceCount
+                gArgs[a + 2u] = s.ibBase;         // StartIndexLocation
+                gArgs[a + 3u] = s.vbBase;         // BaseVertexLocation
+                gArgs[a + 4u] = off;              // StartInstanceLocation
+                draw += 1u;
+            }
+            // The TAIL: command slot `sid` past the packed list is zeroed by whichever tile owns that
+            // index, so a full-length execute draws nothing there. Packed slots are < drawTotal, so the
+            // two kinds of write never meet.
+            if (sid >= drawTotal)
+            {
+                const uint z = sid * 5u;
+                gArgs[z + 0u] = 0u; gArgs[z + 1u] = 0u; gArgs[z + 2u] = 0u; gArgs[z + 3u] = 0u; gArgs[z + 4u] = 0u;
+            }
+        }
+        off += c[j];
+    }
+#endif
+    RETURN();
+}

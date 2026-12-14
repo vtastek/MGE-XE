@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1133 "FSL/shaders.list"
+#line 1139 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1978,6 +1978,10 @@ STRUCT(LightData)
 
 
 
+        Tex2D(float4) gAirSkyTab :  register(t208,space1);
+
+
+
 
         CBUFFER(LightData) gLights :  register(b0,space3);
 
@@ -1991,7 +1995,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 887 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 891 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -2005,7 +2009,7 @@ STRUCT(LightData)
 
         Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 914 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 918 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 
@@ -2064,4 +2068,4 @@ PSOutput PS_MAIN( VSOutput In )
     if (any != 0u) { discard; }
     return (Out);
 }
-#line 1134 "FSL/shaders.list"
+#line 1140 "FSL/shaders.list"

@@ -337,14 +337,69 @@ float3 apSkyMatchWith(float3 worldPosRel, float3 L, float3 Lsky)
     const float3 Lfar = apSampleFar(worldPosRel);
     return Lsky * saturate(L / max(Lfar, f3(1.0e-6f)));
 }
+
+// ─── THE AIR'S SKY TABLE (E2, 2026-12-14; host airSkyTableUpdate, knob airSkyTab) ──────────────────
+// apSkyMatchSky per pixel was ~4.7% of the distant land's colour pass (docks trace 12-14: terrain.frag
+// 2.1%, statics.frag 2.6%): two sky-view taps, the haze's exps and the sun-angle fold, for a value that
+// depends on the DIRECTION ONLY. More: on two numbers only. Above the eye plane the sky-view LUT, the
+// haze transmittance and the haze's horizon hue see the elevation z and the horizontal angle to the sun
+// (the LUT's own lightViewCos); below it the ray folds onto the horizon at the same angle to the sun
+// (atmosHorizonDirSameAngle), i.e. z = 0 and lightViewCos = dot(d, s) / |s_h|. So one small 2D table
+// cooked per frame (airskytab.frag, main PerFrame set, right after the AP volume) holds it for every
+// view, the water mirror included (skyZenith.y only moves the ray's origin, not the function).
+// Axes as the sky-view LUT spends them: u = sqrt(0.5 - 0.5 lvc) (rows toward the sun's bearing, where
+// the aerosol lobe moves fastest), v = sqrt(z) (the horizon, where the haze's air mass moves fastest).
+// No acos/asin on the read side. Grid point i at coordinate i / (N - 1): the edges are exact samples.
+// ⚠ a = THE SCALE IT WAS COOKED AT. A reader takes the table only when a == this view's skyZenith.x,
+// so an unbound slot (a = 0), the knob's cleared table, or a view whose native->scene scale differs
+// (a probe capture face) all evaluate per pixel: never a wrong value, at worst the old cost.
+#define kAirTabW 256.0f
+#define kAirTabH 128.0f
+float2 airTabSunHz()
+{
+    const float2 s = gAtmosParams.sunDir.xy;
+    const float  l = dot(s, s);
+    return (l > 1.0e-8f) ? s * rsqrt(l) : float2(1.0f, 0.0f);   // sun overhead: every bearing is the same
+}
+// Grid coordinate (0..1 per axis) -> an upward unit direction with that (lightViewCos, z).
+float3 airTabDir(float2 c)
+{
+    const float2 sh  = airTabSunHz();
+    const float  lvc = 1.0f - 2.0f * c.x * c.x;
+    const float  z   = c.y * c.y;
+    const float2 hz  = lvc * sh + sqrt(max(0.0f, 1.0f - lvc * lvc)) * float2(-sh.y, sh.x);
+    return float3(hz * sqrt(max(0.0f, 1.0f - z * z)), z);
+}
+// Unit view direction (either hemisphere) -> the table's sample uv. The thresholds are the LUT's
+// (atmosSkyViewUvFromDir) and the fold's (atmosHorizonDirSameAngle): 1e-4 on the horizontal lengths.
+float2 airTabUv(float3 dir)
+{
+    const float3 s   = gAtmosParams.sunDir.xyz;
+    const float  sH2 = dot(s.xy, s.xy);
+    float z = 0.0f, lvc = 1.0f;
+    if (dir.z < 0.0f) {
+        if (sH2 > 1.0e-8f) { lvc = clamp(dot(dir, s) * rsqrt(sH2), -1.0f, 1.0f); }
+    } else {
+        z = dir.z;
+        const float dH2 = dot(dir.xy, dir.xy);
+        if (sH2 > 1.0e-8f && dH2 > 1.0e-8f) { lvc = clamp(dot(dir.xy, s.xy) * rsqrt(sH2 * dH2), -1.0f, 1.0f); }
+    }
+    const float2 c = float2(sqrt(saturate(0.5f - 0.5f * lvc)), sqrt(saturate(z)));
+    return (c * float2(kAirTabW - 1.0f, kAirTabH - 1.0f) + 0.5f) / float2(kAirTabW, kAirTabH);
+}
+// Lsky for unit `dir`: one tap where the table holds this view's scale, else the evaluation.
+float3 apSkyMatchSkyAt(float3 dir)
+{
+    const float4 t = SampleLvlTex2D(gAirSkyTab, gSamplerBilinearClamp, airTabUv(dir), 0);
+    if (t.a == gFrameData.skyZenith.x) { return t.rgb; }
+    return apSkyMatchSky(dir);
+}
+
 float3 apSkyMatch(float3 worldPosRel, float3 L)
 {
-    const float  scale = gFrameData.skyZenith.x;
-    const float  r     = gAtmosParams.planet.w;
     const float3 ray   = worldPosRel - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
-    float3 dir = ray * rsqrt(max(dot(ray, ray), 1.0e-12f));
-    if (dir.z < 0.0f) { dir = atmosHorizonDirSameAngle(dir); }
-    const float3 Lsky = atmosSkyHazedAt(dir, atmosSkyRadianceNative(dir, r) * scale, r, scale);
+    const float3 dir   = ray * rsqrt(max(dot(ray, ray), 1.0e-12f));
+    const float3 Lsky  = apSkyMatchSkyAt(dir);
     const float3 Lfar = apSampleFar(worldPosRel);
     // The clamp sits on L/Lfar — how much of the column's far in-scatter this fragment has reached,
     // in [0,1] since in-scatter only grows along a column — never on Lsky/Lfar, which is unbounded:
@@ -606,8 +661,7 @@ float3 apDomeTarget(float3 worldPosRel)
     const float  hW    = -waterFogPlaneRelZ();            // eye height above the water plane
     if (dir.z >= 0.0f || gFrameData.skyZenith.y != 0.0f || !(hW > 0.0f) || !waterFogActive())
     {
-        const float3 d = (dir.z < 0.0f) ? atmosHorizonDirSameAngle(dir) : dir;
-        return atmosSkyHazedAt(d, atmosSkyRadianceNative(d, r) * scale, r, scale);
+        return apSkyMatchSkyAt(dir);   // apSkyMatchSky(dir), from the table where it holds this view's scale
     }
     const float3 hit  = dir * (hW / max(-dir.z, 1.0e-6f));
     float Fr;

@@ -854,6 +854,10 @@ BEGIN_SRT_NO_AB(SrtData)
         // seaSkyMeltReflect). Bound ONLY into the main pPerFrameSet; read only while gShadowParams.apFog2.zw > 0.
         // Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(float4), gSkyStreak)
+        // THE AIR'S SKY TABLE (airskytab.frag; skydome.h.fsl "THE AIR'S SKY TABLE", E2 12-14): apSkyMatchSky
+        // over (lightViewCos, z), kAirTabW x kAirTabH RGBA32F, a = the scale it was cooked at. Bound into the
+        // main, FP and both mirror PerFrame sets; unbound reads a = 0 -> the per-pixel path. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float4), gAirSkyTab)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

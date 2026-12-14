@@ -120,6 +120,12 @@
 #include "seaskytab.frag.fsl"
 #end
 
+// The air's sky table (skydome.h.fsl "THE AIR'S SKY TABLE", E2): apSkyMatchSky over (lightViewCos, z),
+// fullscreen over 256x128, paired with shadowatlasview.vert, drawn with the main PerFrame set after the AP volume.
+#frag airskytab.frag
+#include "airskytab.frag.fsl"
+#end
+
 // SUN shadow moments for DL STATICS (the PRIMARY caster proxy — casts off-screen into the near
 // scene). Pairs with statics.vert's VSOutput; statics bindless sample + 133/255 cutout.
 #frag sunshadow_statics.frag
@@ -1184,6 +1190,22 @@
 // PREFIX-SUM, wave variant (knob cullScanWave): WavePrefixSum, 1,024 subsets per tile, one barrier per tile.
 #comp cullscan_wave.comp
 #include "cullscan_wave.comp.fsl"
+#end
+
+// PREFIX-SUM, multi-group variant (knob cullScanMulti): reduce per tile -> scan the tile sums -> apply per tile.
+#comp cullscan_multi0.comp
+#define SCAN_PASS 0
+#include "cullscan_multi.comp.fsl"
+#end
+
+#comp cullscan_multi1.comp
+#define SCAN_PASS 1
+#include "cullscan_multi.comp.fsl"
+#end
+
+#comp cullscan_multi2.comp
+#define SCAN_PASS 2
+#include "cullscan_multi.comp.fsl"
 #end
 
 // Statics LAYER draw list (camera lane, after the scan): one fixed slot per multi-map layer subset,

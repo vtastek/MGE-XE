@@ -213,6 +213,14 @@ bool heightOccluded(float3 c_rel, float effR)
 // same arguments, or the count and the scatter disagree about which subset an instance fills.
 uint cullLodOffset(float effR, float dist2)
 {
+    // The chain (cullparams.h.fsl `lod`): the coarsest level whose error budget is sub-pixel here.
+    const float4 L = gHeightOccParams.lod;
+    if (L.x > 0.0f && L.z >= 1.0f) {
+        const float q = dist2 / max(L.x * L.x * effR * effR, 1.0e-12f);   // (dist / (A effR))^2
+        if (q < 1.0f) { return 0u; }
+        const uint l = min((uint)floor(0.5f * log2(q)) + 1u, (uint)L.z);
+        return l * (uint)L.y;
+    }
     const float k = gHeightOccParams.arm2.z;
     if (!(k > 0.0f)) { return 0u; }
     return (effR * effR < k * k * dist2) ? (uint)gHeightOccParams.arm2.w : 0u;
