@@ -13,6 +13,8 @@
 #include "renderprocess.h"
 #include "mge_tracy.h"
 #include "statusoverlay.h"
+#include <unordered_set>
+#include <cstdio>
 
 
 
@@ -1473,6 +1475,53 @@ bool DistantLand::inspectIndexedPrimitive(int sceneCount, const RenderedState* r
     // never reach here. This gate stays as the belt: frames with no classify at all (traversal
     // not installed / declined), and blended leaves the coverage classifier conservatively
     // keeps displaying (decal/multi-map/untextured) that our host pass doesn't draw either.
+    // [mwalpha] DIAG (12-05, the effects save's orb: MW's core 255 vs Forge ~105). While MW draws the frame
+    // itself (seam off, e.g. orbshot's MW shots), log each distinct blended DIP's fixed-function inputs ONCE:
+    // what MW lit it with is the reference the host's cached shells have to reproduce.
+    if (sceneCount >= 1 && rs->blendEnable && !RenderProcess::forgeOwnsFrame()) {
+        static std::uint32_t s_mwaLines = 0;
+        static std::unordered_set<std::uint64_t> s_mwaSeen;
+        const std::uint64_t key = ((std::uint64_t)(std::uintptr_t)rs->vb << 20) ^ (std::uint64_t)(std::uintptr_t)rs->texture
+                                ^ ((std::uint64_t)rs->startIndex << 1);
+        if (s_mwaLines < 60 && s_mwaSeen.insert(key).second) {
+            ++s_mwaLines;
+            const D3DXMATRIX& w = rs->worldTransforms[0];
+            const D3DXVECTOR3 wp(w._41, w._42, w._43);
+            auto tn = [](IDirect3DTexture9* t) -> const char* {
+                const char* n = t ? MGE::GeometryCache::resolveTextureName(t) : nullptr;
+                return n ? n : (t ? "?" : "-");
+            };
+            const auto& m = frs->material;
+            char lb[256]; int lo = 0; lb[0] = 0;
+            int nl = 0;
+            for (DWORD li : lightrs->active) {
+                auto it = lightrs->lights.find(li);
+                if (it == lightrs->lights.end() || nl >= 3) { continue; }
+                const LightState::Light& L = it->second;
+                if (L.type == D3DLIGHT_DIRECTIONAL) {
+                    lo += std::snprintf(lb + lo, sizeof(lb) - lo, " dir(%.2f,%.2f,%.2f)", L.diffuse.r, L.diffuse.g, L.diffuse.b);
+                } else {
+                    const D3DXVECTOR3 lp(L.position.x, L.position.y, L.position.z);
+                    const D3DXVECTOR3 d = lp - wp;
+                    lo += std::snprintf(lb + lo, sizeof(lb) - lo, " pt(%.2f,%.2f,%.2f k=%.2f,%.4f,%.6f d=%.0f)",
+                                        L.diffuse.r, L.diffuse.g, L.diffuse.b, L.falloff.x, L.falloff.y, L.falloff.z,
+                                        D3DXVec3Length(&d));
+                }
+                if (lo >= (int)sizeof(lb)) { lo = (int)sizeof(lb) - 1; }
+                ++nl;
+            }
+            LOG::logline(">> [mwalpha] tex=%s|%s|%s blend=%u/%u lit=%u cv=%u srcE=%u srcD=%u devAmb=(%.2f,%.2f,%.2f) "
+                         "E=(%.2f,%.2f,%.2f) D=(%.2f,%.2f,%.2f,a%.2f) A=(%.2f,%.2f,%.2f) pos-eye=(%.0f,%.0f,%.0f) tris=%u "
+                         "lights=%zu%s",
+                         tn(rs->stageTexture[0]), tn(rs->stageTexture[1]), tn(rs->stageTexture[2]),
+                         (unsigned)rs->srcBlend, (unsigned)rs->destBlend, (unsigned)rs->useLighting,
+                         (unsigned)rs->colorVertex, (unsigned)rs->matSrcEmissive, (unsigned)rs->matSrcDiffuse,
+                         lightrs->deviceAmbient.r, lightrs->deviceAmbient.g, lightrs->deviceAmbient.b,
+                         m.emissive.r, m.emissive.g, m.emissive.b, m.diffuse.r, m.diffuse.g, m.diffuse.b, m.diffuse.a,
+                         m.ambient.r, m.ambient.g, m.ambient.b,
+                         wp.x - eyePos.x, wp.y - eyePos.y, wp.z - eyePos.z, rs->primCount, lightrs->active.size(), lb);
+        }
+    }
     if (sceneCount >= 1 && rs->blendEnable && RenderProcess::forgeOwnsFrame()) {
         // AT3: before rejecting, capture MW's already-billboarded blended DIP (NiParticles smoke/
         // flames + multimap/decal/untextured blends the host cache pass doesn't own) so the Forge

@@ -223,7 +223,11 @@ def dump(src, name, blob):
         if t == "NiMaterialProperty":
             gloss, alpha = struct.unpack_from("<ff", blob, e - 8)
             emis = struct.unpack_from("<3f", blob, e - 20)
-            print(f"        emissive=({emis[0]:.3f},{emis[1]:.3f},{emis[2]:.3f}) "
+            amb = struct.unpack_from("<3f", blob, e - 56)
+            dif = struct.unpack_from("<3f", blob, e - 44)
+            print(f"        ambient=({amb[0]:.3f},{amb[1]:.3f},{amb[2]:.3f}) "
+                  f"diffuse=({dif[0]:.3f},{dif[1]:.3f},{dif[2]:.3f}) "
+                  f"emissive=({emis[0]:.3f},{emis[1]:.3f},{emis[2]:.3f}) "
                   f"gloss={gloss:g} alpha={alpha:g}")
         if t == "NiFloatData":
             n, interp = struct.unpack_from("<II", blob, s)
