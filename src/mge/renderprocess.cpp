@@ -3957,8 +3957,16 @@ namespace {
             }
             const std::uint32_t batchCount = (std::uint32_t)parts.size();
             if (batchCount == 0) { break; }   // safety (each entry <= window by construction)
+            // An upload that hit MaxWait is still out, and the host may yet read its blob: refilling
+            // the window now would hand it half old, half new. Keep everything for a later flush.
+            if (g_client->geomUploadBusy()) {
+                std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                requeueTexEntries(entries);
+                return;
+            }
             total += bytes;
-            std::uint32_t uploaded = 0;
+            constexpr std::uint32_t kNoAnswer = 0xFFFFFFFEu;   // the RPC never completed (MaxWait / refused / not assigned)
+            std::uint32_t uploaded = kNoAnswer;
             const double tAssign0 = nowMs();
             const bool assigned = g_texVec->assign_gather(parts.data(), partSizes.data(), batchCount);
             assignMs += nowMs() - tAssign0;
@@ -3977,6 +3985,23 @@ namespace {
                 requeueTexEntries(entries);
                 return;
             }
+            // NO ANSWER is not a drop. A host busy past MaxWait (first-run PSO compiles under Proton: one
+            // texflush waited 91 s, 2026-12-16) built nothing YET, and consuming the batch left those slots
+            // WHITE for the session. Keep it, as flushGeometry keeps its chunk; bounded like it, so a
+            // batch the channel never takes is dropped rather than re-sent forever.
+            static std::uint32_t s_noAnswerStreak = 0;
+            if (uploaded == kNoAnswer) {
+                if (++s_noAnswerStreak < 8u) {
+                    LOG::logline("!! [texflush] host did not answer (%u tex, %.0f ms) — keeping them for retry",
+                                 batchCount, nowMs() - tFlush0);
+                    std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                    requeueTexEntries(entries);
+                    return;
+                }
+                LOG::logline("!! [texflush] host did not answer %u times running — DROPPING %u tex", s_noAnswerStreak, batchCount);
+                uploaded = 0;
+            }
+            s_noAnswerStreak = 0;
             // The host returns how many it actually BUILT. Anything less is a silent drop —
             // unsupported DDS, an out-of-range slot, a flip slice whose bucket refused it — and the
             // only symptom downstream is geometry drawing white with nothing in either log saying

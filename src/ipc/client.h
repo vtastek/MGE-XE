@@ -460,6 +460,10 @@ namespace IPC {
 		*/
 		bool geomUploadBlocking(VecId blob, std::uint32_t partCount, std::uint32_t byteCount, std::uint32_t* outUploaded = nullptr);
 		bool texUploadBlocking(VecId blob, std::uint32_t texCount, std::uint32_t byteCount, std::uint32_t* outUploaded = nullptr);
+		// True while a geometry-channel upload the host has not answered is still out (one that hit
+		// MaxWait). Polls without blocking, so a completion that landed since clears it. Until it
+		// clears, the host may still be reading that upload's blob: do not refill it.
+		bool geomUploadBusy() { return m_geomRpcPending && waitGeomCompletion(0) != WakeReason::Complete; }
 
 		// Async stream lane (third channel). Kick refuses while a batch is in flight. Poll never
 		// blocks: false = still in flight (or nothing pending); true = the batch completed and
