@@ -137,6 +137,7 @@ namespace IPC {
 			LOG::winerror("Failed to map IPC parameters shared memory");
 			return false;
 		}
+		ForgeRender::setPsoShared(&m_ipcParameters->psoBuilt, &m_ipcParameters->psoTotal, &m_ipcParameters->psoPhase);
 
 		// Map the dedicated geometry channel's Parameters, if the host was launched with one.
 		if (m_geomSharedMem != nullptr) {

@@ -152,6 +152,14 @@ namespace IPC {
 
 		bool startServer(const char* executable);
 		bool isServerActive();
+		// The host's startup build (IPC::Parameters psoBuilt / psoTotal / psoPhase), read straight from shared
+		// memory: no RPC, so it answers while the host is busy compiling. Returns the phase (0 none, 1 building, 2 done).
+		std::uint32_t startupBuild(std::uint32_t* built, std::uint32_t* total) const {
+			if (!m_ipcParameters) { return 0; }
+			if (built) { *built = m_ipcParameters->psoBuilt; }
+			if (total) { *total = m_ipcParameters->psoTotal; }
+			return m_ipcParameters->psoPhase;
+		}
 		// True once a started host process has exited. Unlike isServerActive it keeps the handle open:
 		// m_process is also slot 0 of the RPC wait arrays, so closing it under them would break every wait.
 		bool serverExited() const {

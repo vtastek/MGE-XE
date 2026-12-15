@@ -1589,6 +1589,47 @@ void initOnLoad() {
         StatusOverlay::setStatus("MGE XE serious error condition. Exit Morrowind and check mgeXE.log for details.", StatusOverlay::PriorityError);
     }
 
+    // THE STARTUP BUILD ON THIS BAR. DistantLand::init's last step started the host's startup build (DlPrewarm: the
+    // opaque path's pipelines + the distant-land resident load). Under Proton the first launch after a shader or driver
+    // change compiles for minutes there (1660S, 2026-12-16: 321 pipelines, ~220 s), and the game then sat on a black
+    // or frozen screen. Hold this bar instead, with the count and its fill, until the host is done. A warm cache builds
+    // dozens of pipelines a second: then the build is left to overlap the save load as before (S1, startup-time.md).
+    if (RenderProcess::hostStartupBuild(nullptr, nullptr) == 1u) {
+        const double tWait0 = LOG::sinceLaunchMs();
+        unsigned built0 = 0, built = 0, total = 0;
+        RenderProcess::hostStartupBuild(&built0, nullptr);
+        bool held = false;
+        unsigned phase = 1u;
+        while ((phase = RenderProcess::hostStartupBuild(&built, &total)) == 1u) {
+            const double waited = LOG::sinceLaunchMs() - tWait0;
+            if (!held) {
+                if (waited < 1000.0) { Sleep(50); continue; }
+                if (built - built0 >= 20u) { break; }   // warm: a fast build, nothing to show
+                held = true;
+                RenderProcess::setStartupHold(true);   // MW draws and presents this bar itself (takeover included)
+                LOG::logline(">> [startup] host compiling shaders (%u built in %.1f s): holding the bar", built - built0,
+                             waited / 1000.0);
+            }
+            char text[128];
+            if (total > built) {
+                std::snprintf(text, sizeof(text), "%s compiling shaders %u / %u", buffer, built, total);
+            } else {
+                std::snprintf(text, sizeof(text), "%s compiling shaders %u", buffer, built);
+            }
+            const float fill = total > 0 ? 100.0f * (float)std::min(built, total) / (float)total : 95.0f;
+            mwBridge->showLoadingBar(text, fill);
+            // Look at the queue without dispatching: the window stays "responding" (5 s rule) and no input reaches MW mid-init.
+            MSG msg;
+            PeekMessageA(&msg, nullptr, 0, 0, PM_NOREMOVE);
+            Sleep(100);
+        }
+        if (held) {
+            RenderProcess::setStartupHold(false);
+            LOG::logline(">> [startup] host startup build %s after %.1f s on the bar (%u pipelines)",
+                         phase == 2u ? "done" : "ENDED (host gone?)", (LOG::sinceLaunchMs() - tWait0) / 1000.0, built);
+        }
+    }
+
     // Clean up loading bar menu, otherwise it persists in the background
     mwBridge->destroyLoadingBar();
 

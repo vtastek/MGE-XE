@@ -466,6 +466,9 @@ namespace IPC {
 	bool Client::dlPrewarm() {
 		WAIT_FOR_PREVIOUS_COMMAND;
 
+		// The startup build is "building" from the moment it is sent: this call does not wait for the host's ack, and
+		// the "Loading MGE XE..." bar reads the phase right after it. The host sets 2 when dlPrewarm ends, any way out.
+		m_ipcParameters->psoPhase = 1;
 		return beginRpc(Command::DlPrewarm);
 	}
 

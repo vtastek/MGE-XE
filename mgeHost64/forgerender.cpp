@@ -119,14 +119,16 @@ static TextureCreationFlags streamedTexFlags(uint64_t ddsBytes) {
 // PIPELINE COUNTER. Every addPipeline in this file goes through here (the #define below): count, time, and
 // name the slow ones. Under Proton the first launch after a shader change compiles every pipeline through
 // vkd3d-proton and the driver (2026-12-16: minutes, once; the driver cache makes the next launch fast), and the
-// player saw a frozen load with no reason given. psoProgress is called after each build; it is where the
-// "compiling shaders n / total" screen is drawn.
+// player saw a frozen load with no reason given. The count goes to shared memory, where the client's
+// "Loading MGE XE..." bar shows it while the startup build (dlPrewarm) runs.
 namespace psocount {
 static std::atomic<uint32_t> g_built{0};
 static double g_ms = 0.0, g_slowMs = 0.0;
-static void (*g_progress)() = nullptr;   // set once the host can present a progress frame
-static uint32_t g_lastTotal = 0;          // the previous session's count (psocount.txt): the screen's "/ total"
-static double g_firstSlowMs = 0.0;        // when the slow builds began (the screen's "s so far")
+static uint32_t g_lastTotal = 0;          // the previous session's count (mgeHost64-pipelines.txt)
+// The client's "Loading MGE XE..." bar reads these (IPC::Parameters psoBuilt / psoTotal / psoPhase; setPsoShared).
+static volatile uint32_t* g_sBuilt = nullptr;
+static volatile uint32_t* g_sTotal = nullptr;
+static volatile uint32_t* g_sPhase = nullptr;
 static double nowMs() {
     LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
     return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
@@ -143,7 +145,7 @@ static void countedAddPipeline(Renderer* R, const PipelineDesc* d, Pipeline** pp
         LOG::logline(">> [pso] #%u %.0f ms %s (%.1f s in pipelines so far)", n, ms, (d && d->pName) ? d->pName : "(unnamed)",
                      psocount::g_ms / 1000.0);
     }
-    if (psocount::g_progress) { psocount::g_progress(); }
+    if (psocount::g_sBuilt) { *psocount::g_sBuilt = n; }
 }
 #define addPipeline countedAddPipeline
 namespace vramledger {
@@ -38612,7 +38614,6 @@ namespace {
 }
 
 namespace ForgeRender {
-    void presentCompileProgress();   // the first-launch compile screen (defined with renderUiOnly)
     void terrainNearUpdate(Renderer* R, const float eyeAbs[3]);   // near full-res land textures (defined with the terrain residency)
 
 // M1 4d follow-up: the ReShade/overlay surface. Declared up here because init() calls all three and
@@ -39181,13 +39182,6 @@ void destroyHostWindow(Renderer* R);
         // Dev overlay: Forge IUI rendered into pRT each frame. UI is single-sample and matches
         // pRT's B8G8R8A8 (no MSAA UI pipeline). Failure here is non-fatal — the scene still renders.
         initDevUI(R, width, height, (uint32_t)g_live.pRT->mFormat);
-        // The compile screen can draw from here on (the font is up). Its "/ total" is the last session's count.
-        if (FILE* f = std::fopen("mgeHost64-pipelines.txt", "r")) {
-            unsigned t = 0;
-            if (std::fscanf(f, "%u", &t) == 1) { psocount::g_lastTotal = t; }
-            std::fclose(f);
-        }
-        psocount::g_progress = presentCompileProgress;
 
         // ── SAVED PANEL SETTINGS, AND THE ORDER IS THE WHOLE DESIGN ───────────────────────────
         // HERE and not beside applyEnvOverrides, for two reasons that both point the same way:
@@ -39538,9 +39532,7 @@ void destroyHostWindow(Renderer* R);
     // ⚠ NO MESSAGE PUMP HERE, deliberately — it used to be, and that was the bug. The pump lives on
     // the window's own thread (hostWindowThreadMain), because a queue drained only while the client
     // is feeding frames is a queue that stops exactly when the window is asked for input.
-    // First use brings the host swapchain up: on MW's own window (hostPresentDirect) or the child. Shared by the
-    // per-frame present and the first-launch compile screen, which can need it before any frame exists.
-    void ensureHostWindowSwapchain() {
+    void presentHostWindow() {
         if (g_hostPresent && !g_hostPresentTried && g_hostWndCreated.load(std::memory_order_acquire)
             && g_live.pRT) {
             g_hostPresentTried = true;
@@ -39554,10 +39546,6 @@ void destroyHostWindow(Renderer* R);
                 initHostWindowSwapchain(g_live.pRenderer, g_live.pRT->mWidth, g_live.pRT->mHeight);
             }
         }
-    }
-
-    void presentHostWindow() {
-        ensureHostWindowSwapchain();
         if (!g_hostWindowReady || !g_pHostSwapChain) { return; }
         // The warm hold (pgiWarm): MW's Present is skipped while it is on (mged3d8device.cpp), and in full takeover this
         // present IS the screen's, so it holds too: the screen keeps the last frame shown while the new room's GI and
@@ -39733,106 +39721,6 @@ void destroyHostWindow(Renderer* R);
             LOG::logline(">> [hostui] UI-only frame #%u: %u verts, %u indices", s_n, g_lastUiVerts, g_lastUiIdx);
         }
         return true;
-    }
-
-    // ─── THE FIRST-LAUNCH COMPILE SCREEN (full takeover only: the host owns the present). Under Proton the first launch
-    // after a shader change spends minutes in addPipeline while the game waits on the host (2026-12-16, 1660S: 318
-    // pipelines, 226 s, single ones up to 13 s; the driver's cache makes the next launch ~6 s). Between two pipelines
-    // this presents black + "compiling shaders n / total", so the wait says what it is. The total is the last session's
-    // count (psocount.txt beside the exe); the first session ever shows the count alone. The queue is drained first,
-    // as renderUiOnly does: the font ring buffers and this slot's allocator are then free to reuse.
-    void drawCompileProgressFrame() {
-        ensureHostWindowSwapchain();
-        if (!g_hostWindowReady || !g_pHostSwapChain) { return; }
-        Renderer* R = g_live.pRenderer;
-        waitQueueIdle(g_live.pQueue);
-        const uint32_t s = g_hostWndSlot;
-        g_hostWndSlot = (g_hostWndSlot + 1u) % kHostWndRing;
-        CmdPool* pool  = g_pHostWndPool[s];
-        Cmd*     cmd   = g_pHostWndCmd[s];
-        Fence*   fence = g_pHostWndFence[s];
-        uint32_t idx = 0;
-        acquireNextImage(R, g_pHostSwapChain, nullptr, fence, &idx);
-        if (idx >= g_pHostSwapChain->mImageCount) { return; }
-        RenderTarget* rt = g_pHostSwapChain->ppRenderTargets[idx];
-        if (!rt) { return; }
-        if (g_hostWndSubmitted[s]) { waitForFences(R, 1, &fence); }
-        resetCmdPool(R, pool);
-        beginCmd(cmd);
-        RenderTargetBarrier b = {};
-        b.pRenderTarget = rt;
-        b.mCurrentState = RESOURCE_STATE_PRESENT;
-        b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
-        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        BindRenderTargetsDesc bind = {};
-        bind.mRenderTargetCount = 1;
-        bind.mRenderTargets[0] = { rt, LOAD_ACTION_CLEAR };
-        bind.mRenderTargets[0].mClearValue = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-        bind.mRenderTargets[0].mOverrideClearValue = 1;
-        cmdBindRenderTargets(cmd, &bind);
-        cmdSetViewport(cmd, 0.0f, 0.0f, (float)rt->mWidth, (float)rt->mHeight, 0.0f, 1.0f);
-        cmdSetScissor(cmd, 0, 0, rt->mWidth, rt->mHeight);
-        char line1[160], line2[160];
-        const uint32_t n = psocount::g_built.load();
-        if (psocount::g_lastTotal > n) {
-            std::snprintf(line1, sizeof(line1), "MGE XE: compiling shaders  %u / %u", n, psocount::g_lastTotal);
-        } else {
-            std::snprintf(line1, sizeof(line1), "MGE XE: compiling shaders  %u", n);
-        }
-        std::snprintf(line2, sizeof(line2), "First launch after an update or a driver change only. %.0f s so far.",
-                      (psocount::nowMs() - psocount::g_firstSlowMs) / 1000.0);
-        const float scale = (float)rt->mHeight / 1080.0f;
-        FontDrawDesc fd = {};
-        fd.mFontID = g_uiFontId;
-        auto centred = [&](const char* text, float size, float y, uint32_t colour) {
-            fd.pText = text;
-            fd.mFontSize = size * scale;
-            const float2 ext = fntMeasureFontText(text, &fd);
-            const float x = 0.5f * ((float)rt->mWidth - ext.x);
-            fd.mFontColor = 0xff000000u;   // shadow (A8B8G8R8)
-            cmdDrawTextWithFont(cmd, float2(x + 2.0f, y + 2.0f), &fd);
-            fd.mFontColor = colour;
-            cmdDrawTextWithFont(cmd, float2(x, y), &fd);
-        };
-        centred(line1, 40.0f, 0.44f * (float)rt->mHeight, 0xffe6e6e6u);
-        centred(line2, 24.0f, 0.44f * (float)rt->mHeight + 60.0f * scale, 0xff9a9a9au);
-        cmdBindRenderTargets(cmd, nullptr);
-        b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
-        b.mNewState     = RESOURCE_STATE_PRESENT;
-        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        endCmd(cmd);
-        QueueSubmitDesc sub = {};
-        sub.mCmdCount = 1;
-        sub.ppCmds = &cmd;
-        sub.pSignalFence = fence;
-        sub.mSubmitDone = true;
-        queueSubmit(g_live.pQueue, &sub);
-        g_hostWndSubmitted[s] = true;
-        QueuePresentDesc pres = {};
-        pres.pSwapChain = g_pHostSwapChain;
-        pres.mIndex = (uint8_t)idx;
-        pres.mSubmitDone = true;
-        queuePresent(g_live.pQueue, &pres);
-    }
-
-    // Called after every pipeline build (countedAddPipeline). Shows only when the builds are SLOW: a warm cache makes
-    // all of them in seconds and should never flash a screen. Re-entry guard: the swapchain bring-up may build too.
-    void presentCompileProgress() {
-        static bool s_in = false;
-        static double s_last = -1.0e9;
-        if (s_in || !g_hostPresent || !g_hostPresentDirect || !g_uiInited || !g_live.pRenderer || !g_live.pQueue) { return; }
-        if (psocount::g_ms < 2000.0) { return; }
-        const double now = psocount::nowMs();
-        if (psocount::g_firstSlowMs == 0.0) {
-            psocount::g_firstSlowMs = now - psocount::g_ms;   // the wait began about when the pipeline time did
-            LOG::logline(">> [pso] slow builds (%.1f s in %u pipelines): showing the compile screen", psocount::g_ms / 1000.0,
-                         psocount::g_built.load());
-        }
-        if (now - s_last < 100.0) { return; }
-        s_in = true;
-        s_last = now;
-        drawCompileProgressFrame();
-        s_in = false;
     }
 
     void destroyHostWindow(Renderer* R) {
@@ -73152,7 +73040,27 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
+    void setPsoShared(volatile unsigned* built, volatile unsigned* total, volatile unsigned* phase) {
+        psocount::g_sBuilt = built; psocount::g_sTotal = total; psocount::g_sPhase = phase;
+        if (FILE* f = std::fopen("mgeHost64-pipelines.txt", "r")) {
+            unsigned t = 0;
+            if (std::fscanf(f, "%u", &t) == 1) { psocount::g_lastTotal = t; }
+            std::fclose(f);
+        }
+        *built = psocount::g_built.load();
+        *total = psocount::g_lastTotal;
+    }
+
     void dlPrewarm() {
+        // The startup build ends here whichever way this leaves: the client holds its "Loading MGE XE..." bar on phase 1
+        // (set by the server before the ack) and must never be left waiting on it.
+        struct PhaseDone {
+            ~PhaseDone() {
+                if (psocount::g_sPhase) { *psocount::g_sPhase = 2u; }
+                LOG::logline(">> [pso] startup build done: %u pipelines, %.1f s in addPipeline", psocount::g_built.load(),
+                             psocount::g_ms / 1000.0);
+            }
+        } phaseDone;
         Renderer* R = g_live.pRenderer;
         if (!R || g_dlLiveInit) { return; }
         const double t0 = hostNowMs();

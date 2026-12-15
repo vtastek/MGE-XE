@@ -91,6 +91,9 @@ namespace ForgeRender {
     // not on the first exterior frame. Idempotent; the first-frame call stays for a session that
     // never sent it.
     void dlPrewarm();
+    // The startup build's count for the client's "Loading MGE XE..." bar: the three fields after the main
+    // channel's union (IPC::Parameters psoBuilt / psoTotal / psoPhase). Also reads the last session's total.
+    void setPsoShared(volatile unsigned* built, volatile unsigned* total, volatile unsigned* phase);   // uint32_t (this header has no <cstdint>)
 
     // The exported NT shared-RT handle of frame slot `slot` (0/1) — valid in the HOST process. Null
     // until a successful init(). The IPC server DuplicateHandles both into MW's process. The host

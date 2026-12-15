@@ -824,6 +824,12 @@ namespace IPC {
             NearRefsParameters nearRefsParams;
             StreamUploadParameters streamUploadParams;
         } params;
+        // THE STARTUP BUILD, outside the union and outside any RPC: the host writes these while it compiles (main
+        // channel's block only), the client reads them to keep MW's "Loading MGE XE..." bar up with the count.
+        // Phase: 0 = no startup build, 1 = building (the client, as it sends DlPrewarm), 2 = done (the host).
+        volatile std::uint32_t psoBuilt;
+        volatile std::uint32_t psoTotal;   // the last session's count (0 = unknown)
+        volatile std::uint32_t psoPhase;
 	};
 }
 #pragma pack(pop)

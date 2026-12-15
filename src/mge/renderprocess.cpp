@@ -81,6 +81,7 @@ namespace {
     UINT  g_rw = 640, g_rh = 360;             // current internal render size (<= g_w/g_h)
 
     IPC::Client* g_client = nullptr;
+    bool g_startupHold = false;   // setStartupHold: MW draws its own "Loading MGE XE..." bar while the host compiles
     bool   g_initOk  = false;
     bool   g_enabled = true;           // composite ON by default; F11 toggles it OFF/ON
     IDirect3DTexture9* g_sunDX9Texture = nullptr;  // real tex MW binds for the sun disc; set by the
@@ -12338,8 +12339,20 @@ namespace RenderProcess {
         // owns opaque world, distant land, sky, water and depth; MW's own draws for all of it are
         // overwritten by the composite, so MGE suppresses them. F11 off (or a dead host / failed
         // seam → g_initOk false) releases every suppression and MW renders vanilla.
-        return g_initOk && g_enabled;
+        // The startup hold (see the header) is the same vanilla release, for the "Loading MGE XE..." bar only.
+        return g_initOk && g_enabled && !g_startupHold;
     }
+
+    unsigned hostStartupBuild(unsigned* built, unsigned* total) {
+        if (!g_client || !g_client->isServerActive()) { return 0u; }
+        std::uint32_t b = 0, t = 0;
+        const std::uint32_t phase = g_client->startupBuild(&b, &t);
+        if (built) { *built = b; }
+        if (total) { *total = t; }
+        return phase;
+    }
+
+    void setStartupHold(bool on) { g_startupHold = on; }
 
     bool parkFiresLater() {
         return forgeOwnsFrame() && g_produceMode == 3;

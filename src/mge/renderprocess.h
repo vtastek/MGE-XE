@@ -172,6 +172,12 @@ namespace RenderProcess {
     // renders its own scene. That vanilla-Morrowind fallback is also what a dead host or a
     // failed seam falls back to (g_initOk false), and it is the ONLY fallback.
     bool forgeOwnsFrame();
+    // THE STARTUP BUILD (first launch after a shader or driver change under Proton: minutes of pipeline compiles).
+    // hostStartupBuild reads the host's count from shared memory (phase 0 none, 1 building, 2 done; no RPC).
+    // While the hold is on, forgeOwnsFrame() is false: MW draws and presents its own "Loading MGE XE..." bar,
+    // takeover included, instead of handing the frame to a host that cannot answer until the build ends.
+    unsigned hostStartupBuild(unsigned* built, unsigned* total);
+    void setStartupHold(bool on);
     // A Forge composite reached the backbuffer this frame (compositeBlitMainTex). Read by the
     // software gamma (swgamma.h) to choose per-UI-draw gamma vs one full-screen pass; cleared at Present.
     bool compositedThisFrame();
