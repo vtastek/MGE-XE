@@ -85887,6 +85887,10 @@ namespace ForgeRender {
     }
 
     void shutdown() {
+        // Both lines are flushed: under Proton the driver and vkd3d-proton write their shader caches only when the
+        // device goes down cleanly, so a host killed mid-teardown shows as BEGIN without DONE (a cold compile next run).
+        const double tShut0 = hostNowMs();
+        LOG::logline(">> [shutdown] BEGIN"); LOG::flush();
         // The stream worker first: its copies run on its own queue and must settle before anything
         // below goes, and a finished-but-uninstalled batch is freed here (see stopStreamWorker).
         stopStreamWorker();
@@ -86907,5 +86911,6 @@ namespace ForgeRender {
         forgeTearDown(R, g_live.pQueue);
         g_live = LiveRenderer{};
         std::printf("[forge] live shutdown complete\n");
+        LOG::logline(">> [shutdown] DONE in %.0f ms (device released)", hostNowMs() - tShut0); LOG::flush();
     }
 }

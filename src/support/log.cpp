@@ -104,9 +104,14 @@ namespace LOG {
     bool verbose() { return !quiet; }
 
 
+    // MGE_LOG_TIMES=1: every logline starts with the local wall clock (HH:MM:SS.mmm). Wall time, not time since
+    // launch, so the client and host logs line up against each other (who waited on whom, and for how long).
+    static bool stampTimes = false;
+
     bool open(const char* filename) {
         close();
         quiet = (GetFileAttributesA(kVerboseMarker) == INVALID_FILE_ATTRIBUTES);
+        { char v[4] = {}; stampTimes = GetEnvironmentVariableA("MGE_LOG_TIMES", v, sizeof(v)) > 0 && v[0] == '1'; }
         for (auto& c : tagCount) { c = 0; }
         noticeWritten = 0;
         for (auto& t : tagLastMs) { t = 0; }
@@ -177,7 +182,15 @@ namespace LOG {
             std::strcpy(buf, "LOG::log(null)\r\n");
         }
 
-        if (admit(buf)) { write(buf); }
+        if (admit(buf)) {
+            if (stampTimes) {
+                SYSTEMTIME t; GetLocalTime(&t);
+                char ts[24];
+                std::snprintf(ts, sizeof(ts), "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+                write(ts);
+            }
+            write(buf);
+        }
 
         va_end(args);
         return result;
