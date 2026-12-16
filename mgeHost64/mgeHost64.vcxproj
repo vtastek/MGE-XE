@@ -234,6 +234,10 @@
     <!-- The knob registry (tasks/forge-host-decomposition.md Phase 1). Same default-ABI
          arrangement as terrain.cpp: POD across knobs.h, containers stay inside knobs.cpp. -->
     <ClCompile Include="knobs.cpp" />
+    <!-- The startup pipeline build on worker threads (psoprefetch.h). Default ABI, plain D3D12 types. -->
+    <ClCompile Include="psoprefetch.cpp">
+      <ExcludedFromBuild Condition="'$(Platform)'=='Win32'">true</ExcludedFromBuild>
+    </ClCompile>
     <!-- Host-owned terrain: the ESM/LAND loader. Kept on the host's DEFAULT MSVC ABI (not The
          Forge's no-exceptions/IMemory one) so its containers stay on the CRT allocator; it talks
          to forgerender.cpp through terrain.h's POD-only surface. -->
@@ -712,6 +716,7 @@
     <ClInclude Include="scenecal.h" />
     <ClInclude Include="forgerender.h" />
     <ClInclude Include="upscale.h" />
+    <ClInclude Include="psoprefetch.h" />
     <ClInclude Include="..\src\ipc\bridge.h" />
     <ClInclude Include="..\src\ipc\weatherwire.h" />
     <ClInclude Include="..\src\ipc\dlshare.h" />

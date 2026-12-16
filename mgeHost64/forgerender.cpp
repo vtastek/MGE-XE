@@ -69,6 +69,7 @@
 // replacing the sky model could not be confused with moving the calibration (tasks/forge-
 // atmosphere.md S2f). hosek.h and hosek_data.h are gone; the medium is atmosphere.h + the LUTs.
 #include "scenecal.h"
+#include "psoprefetch.h"   // the startup pipeline build on worker threads
 #include "atmosphere.h"   // MW's weather -> one participating medium (tasks/forge-atmosphere.md)
 // M1 step 4b: THE UPSCALER SEAM (tasks/forge-upscale.md). Declarations only — IUpscaler, its input
 // struct and the two factory functions; every Forge type it names is forward-declared, so this
@@ -145,7 +146,8 @@ static void countedAddPipeline(Renderer* R, const PipelineDesc* d, Pipeline** pp
         LOG::logline(">> [pso] #%u %.0f ms %s (%.1f s in pipelines so far)", n, ms, (d && d->pName) ? d->pName : "(unnamed)",
                      psocount::g_ms / 1000.0);
     }
-    if (psocount::g_sBuilt) { *psocount::g_sBuilt = n; }
+    // The workers (psoprefetch) may be ahead of this thread: the bar shows whichever is further.
+    if (psocount::g_sBuilt) { *psocount::g_sBuilt = std::max<uint32_t>(n, PsoPrefetch::done()); }
 }
 #define addPipeline countedAddPipeline
 namespace vramledger {
@@ -38938,6 +38940,8 @@ void destroyHostWindow(Renderer* R);
             g_live = LiveRenderer{};
             return false;
         }
+        // The root signatures exist now: start building the last session's pipelines on worker threads.
+        PsoPrefetch::start(R->mDx.pDevice, R->mDx.pGraphicsRootSignature, R->mDx.pComputeRootSignature);
 
         // Shared D3D12 render target per the D3D9Ex-ingestion rules (see
         // renderTriangleShared for the why): SHARED heap, B8G8R8A8_UNORM,
@@ -73048,7 +73052,8 @@ void destroyHostWindow(Renderer* R);
             std::fclose(f);
         }
         *built = psocount::g_built.load();
-        *total = psocount::g_lastTotal;
+        *total = std::max<uint32_t>(psocount::g_lastTotal, PsoPrefetch::total());
+        PsoPrefetch::setProgressSink(built);
     }
 
     void dlPrewarm() {
@@ -85957,6 +85962,8 @@ namespace ForgeRender {
         if (psocount::g_built.load() > psocount::g_lastTotal) {
             if (FILE* f = std::fopen("mgeHost64-pipelines.txt", "w")) { std::fprintf(f, "%u\n", psocount::g_built.load()); std::fclose(f); }
         }
+        // The pipeline workers: a compile in flight finishes first (they hold the device), then the recipe is written.
+        PsoPrefetch::stop(true);
         // The stream worker first: its copies run on its own queue and must settle before anything
         // below goes, and a finished-but-uninstalled batch is freed here (see stopStreamWorker).
         stopStreamWorker();
