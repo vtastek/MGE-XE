@@ -1298,6 +1298,10 @@ HRESULT _stdcall MGEProxyDevice::Clear(DWORD a, const D3DRECT* b, DWORD c, D3DCO
     if (isMainView && sceneCount >= 1 && (c & D3DCLEAR_ZBUFFER) && !(c & D3DCLEAR_TARGET)) {
         RenderProcess::noteFPZClear();
     }
+    // The whole back buffer's colour cleared: a UI-only frame shows that colour, not the kept world (RenderProcess).
+    if (rendertargetNormal && (c & D3DCLEAR_TARGET) && (a == 0 || !b)) {
+        RenderProcess::noteBackBufferClear(d);
+    }
     // Zone the clear during the scene-0 sky window — a Clear is a classic
     // point at which the CPU blocks on GPU backpressure, and that wait would
     // otherwise hide inside the "MW sky" zone.

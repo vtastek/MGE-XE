@@ -80,6 +80,8 @@ namespace {
     float g_renderScale = 1.0f;               // live, panel-driven; [kMin..kMax]
     UINT  g_bbW = 640, g_bbH = 360;           // backbuffer (composite destination)
     UINT  g_rw = 640, g_rh = 360;             // current internal render size (<= g_w/g_h)
+    // MW's full colour clear of its back buffer since the last Present (0 = none): IPC RenderFrameParameters::uiClear.
+    std::uint32_t g_mwBackClear = 0;
 
     IPC::Client* g_client = nullptr;
     bool   g_initOk  = false;
@@ -12013,6 +12015,9 @@ namespace RenderProcess {
         D3DXMATRIX wvp;
         D3DXMatrixMultiply(&wvp, &rs->worldViewTransforms[0], (const D3DXMATRIX*)proj);
         const D3DXMATRIX& world = rs->worldTransforms[0];
+        // D3D9 -> D3D10+ rasterisation: D3D9 puts pixel i's centre at i, D3D10+ at i + 0.5, so a D3D9 position x draws
+        // where D3D10+ draws x + 0.5: half a pixel RIGHT and DOWN (+hx, -hy in NDC). The opposite sign (12-16) drew the
+        // whole UI one pixel up-left and left the last column and row uncovered (a loading screen's right/bottom edge).
         const float hx = g_bbW ? 1.0f / (float)g_bbW : 0.0f, hy = g_bbH ? 1.0f / (float)g_bbH : 0.0f;
 
         const UINT stride = src.stride;
@@ -12037,8 +12042,8 @@ namespace RenderProcess {
                 // applies (hx, hy are one pixel's half-width in NDC). w = 1/rhw keeps the interpolation perspective.
                 const float* f = (const float*)v;
                 const float w = (f[3] != 0.0f) ? 1.0f / f[3] : 1.0f;
-                const float nx = (g_bbW ? f[0] * 2.0f / (float)g_bbW : 0.0f) - 1.0f - hx;
-                const float ny = 1.0f - (g_bbH ? f[1] * 2.0f / (float)g_bbH : 0.0f) + hy;
+                const float nx = (g_bbW ? f[0] * 2.0f / (float)g_bbW : 0.0f) - 1.0f + hx;
+                const float ny = 1.0f - (g_bbH ? f[1] * 2.0f / (float)g_bbH : 0.0f) - hy;
                 o.x = nx * w; o.y = ny * w; o.z = f[2] * w; o.w = w;
             } else {
                 D3DXVECTOR4 c4;
@@ -12051,7 +12056,7 @@ namespace RenderProcess {
                     c4.y = w - (2.0f * (float)g_uiVp.y * w + (w - y) * (float)g_uiVp.h) / H;
                     c4.z = g_uiVp.minZ * w + z * (g_uiVp.maxZ - g_uiVp.minZ);
                 }
-                o.x = c4.x - c4.w * hx; o.y = c4.y + c4.w * hy; o.z = c4.z; o.w = c4.w;   // D3D9 half pixel
+                o.x = c4.x + c4.w * hx; o.y = c4.y - c4.w * hy; o.z = c4.z; o.w = c4.w;   // D3D9 half pixel
             }
             const std::uint32_t vc = hasCol ? *(const std::uint32_t*)(v + colOff) : 0xFFFFFFFFu;
             if (rs->useLighting && !rhw) {
@@ -12248,6 +12253,8 @@ namespace RenderProcess {
             g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
         }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
+        const std::uint32_t mwClear = g_mwBackClear;   // this Present's frame; the next one starts uncleared
+        g_mwBackClear = 0;
         // A Present with no kick RIGHT AFTER one with a kick is not a loading screen: it is a single frame MW presents
         // without rendering the world (one follows the first world frames of a load). Drawn as a UI-only frame it
         // showed the last KEPT frame, which can be many frames old (after a load: the first world frame, before MW
@@ -12264,7 +12271,17 @@ namespace RenderProcess {
         // returns, so every earlier copy out of it must have executed first, and it is presented with no fence wait.
         const bool d3d11 = D3D11Present::enabled();
         if (d3d11) { D3D11Present::waitAllCopies(); }
-        const bool ok = g_client->renderUiOnlyBlocking();
+        {
+            static std::uint32_t s_lastBg = 1;   // neither 0 nor a clear value: the first UI-only frame logs
+            static std::uint32_t s_said = 0;
+            if (mwClear != s_lastBg && s_said < 64) {
+                ++s_said;
+                if (mwClear) { LOG::logline(">> [hostui] UI-only background: MW cleared its back buffer to %06X", mwClear & 0xFFFFFFu); }
+                else         { LOG::logline(">> [hostui] UI-only background: MW did not clear: the newest kept world"); }
+            }
+            s_lastBg = mwClear;
+        }
+        const bool ok = g_client->renderUiOnlyBlocking(mwClear);
         if (ok && d3d11) {
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, 0, 0);
@@ -12470,6 +12487,8 @@ namespace RenderProcess {
     // Clear (z-only clear in scenes >= 1 → arm) and SetTransform (first view+proj submitted
     // while armed → latch, disarm when both landed). Self-gates on wantsFPCapture so it's
     // inert unless the FP pass is live.
+    void noteBackBufferClear(D3DCOLOR colour) { g_mwBackClear = 0xFF000000u | (colour & 0xFFFFFFu); }
+
     void noteFPZClear() {
         if (!wantsFPCapture()) {
             return;

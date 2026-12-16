@@ -629,7 +629,7 @@ namespace IPC {
 		return params.bytesWritten > 0;
 	}
 
-	bool Client::renderUiOnlyBlocking() {
+	bool Client::renderUiOnlyBlocking(std::uint32_t uiClear) {
 		WAIT_FOR_PREVIOUS_COMMAND;
 		auto& params = m_ipcParameters->params.renderFrameParams;
 		// No world list of any kind: the server's uiOnly branch runs before the scene test, and nothing else is read.
@@ -644,6 +644,7 @@ namespace IPC {
 		params.uiRectBytes = m_uiRectBytes;
 		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0; m_uiRectBytes = 0;
 		params.uiOnly = 1;
+		params.uiClear = uiClear;
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
 		const bool begun = beginRpc(Command::RenderFrame);

@@ -289,6 +289,8 @@ namespace RenderProcess {
     // view/proj it SUBMITS (post camEffects/proj-edit — exactly what rasterizes the native
     // arms). buildFPFrame diffs the latched pair against the built fpView/fpProj and logs.
     void noteFPZClear();
+    // MW cleared its back buffer's colour (whole target): the next UI-only frame's background (IPC uiClear).
+    void noteBackBufferClear(D3DCOLOR colour);
     void noteFPSceneTransform(bool isProj, const D3DMATRIX* m);
 
     // Called from the cache upload path (scenegraph_geometry_cache.cpp) for each

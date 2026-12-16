@@ -777,6 +777,13 @@ namespace IPC {
         // screenshot with UI).
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t keepFrame;
+
+        // A UI-only frame's background (D3D11 present): MW's back buffer keeps its contents unless MW clears it, so
+        // 0 = MW did not clear its back buffer since the last Present (the host draws the UI over the newest kept world:
+        // a save's frames); else 0xFF000000 | MW's clear colour (RGB): the UI over that colour (Bink, whose tiles leave
+        // the right and bottom edges to the clear, loading screens, menus).
+        // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        IN std::uint32_t uiClear;
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

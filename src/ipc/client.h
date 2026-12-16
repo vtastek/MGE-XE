@@ -377,7 +377,7 @@ namespace IPC {
 		bool renderFrameBlocking(std::uint32_t frameIndex, std::uint32_t targetIndex, double* outRenderMs = nullptr);
 		// P3.5: a frame with no world (loading screen, load menu): the host presents black + the UI list set by
 		// setNextUiList. Blocking (loading is not a hot path). Host must be presenting (hostPresent).
-		bool renderUiOnlyBlocking();
+		bool renderUiOnlyBlocking(std::uint32_t uiClear);   // uiClear: RenderFrameParameters::uiClear
 
 		/**
 		* @brief M1c: render the cached opaque scene into the shared RT.

@@ -34073,7 +34073,7 @@ namespace {
     }
 
     // The UI list into `rt` (BGRA8, MW's size), LOAD (over the world) or CLEAR to black (a UI-only frame).
-    void drawHostUiInto(Cmd* cmd, RenderTarget* rt, uint32_t w, uint32_t h, bool clearBlack) {
+    void drawHostUiInto(Cmd* cmd, RenderTarget* rt, uint32_t w, uint32_t h, bool clearBlack, uint32_t clearRgb = 0) {
         g_lastUiVerts = g_lastUiIdx = 0;
         const bool haveList = g_uiBlob && g_uiVertBytes >= sizeof(IPC::UiVertexWire) && g_uiIdxBytes >= 3 * sizeof(uint16_t);
         if (!haveList && !clearBlack) { return; }
@@ -34085,7 +34085,8 @@ namespace {
             bind.mDepthStencil = { g_pUiDepth, LOAD_ACTION_CLEAR };   // a fresh depth per UI pass
         }
         if (clearBlack) {
-            bind.mRenderTargets[0].mClearValue = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+            bind.mRenderTargets[0].mClearValue = { { ((clearRgb >> 16) & 0xFFu) / 255.0f, ((clearRgb >> 8) & 0xFFu) / 255.0f,
+                                                     (clearRgb & 0xFFu) / 255.0f, 1.0f } };
             bind.mRenderTargets[0].mOverrideClearValue = 1;
         }
         if (!haveList || !g_pUiPipeline) {   // nothing to draw: the clear alone
@@ -39647,7 +39648,7 @@ void destroyHostWindow(Renderer* R);
     // frame goes into SHARED SLOT 0 instead of a host swapchain, finished before the RPC returns; the client then copies
     // and presents it. The client waited for every copy out of slot 0 before the RPC. Black + MW's UI, as the swapchain
     // version draws with no kept frame (this mode keeps none: the UI is drawn into the world frame's slot).
-    bool renderUiOnlyShared() {
+    bool renderUiOnlyShared(uint32_t uiClear) {
         RenderTarget* rt = g_live.pRTs[0];
         if (!rt || !g_live.pAuxCmd || !g_live.pAuxCmdPool || !g_live.pAuxFence) { return false; }
         Renderer* R = g_live.pRenderer;
@@ -39657,10 +39658,11 @@ void destroyHostWindow(Renderer* R);
         resetCmdPool(R, g_live.pAuxCmdPool);
         Cmd* cmd = g_live.pAuxCmd;
         beginCmd(cmd);
-        // The background: the newest clean world (the kept texture), as the swapchain version uses the last kept frame.
-        // A save presents frames with no world kick; over black they flashed (user 12-16). Before the first keep (startup,
-        // the main menu, whose art is full-screen) it stays black.
-        const bool bg = g_live.pKeptRes && g_live.keptWritten && rt->pTexture && rt->pTexture->mDx.pResource;
+        // The background follows MW's back buffer: it keeps its contents unless MW clears it. Cleared since the last
+        // Present (uiClear != 0: Bink, whose tiles leave the right/bottom edges to the clear; loading screens; menus) =
+        // that colour. Not cleared (a save's frames, no world kick; over black they flashed, user 12-16) = the newest
+        // clean world (the kept texture); before the first keep, black.
+        const bool bg = uiClear == 0 && g_live.pKeptRes && g_live.keptWritten && rt->pTexture && rt->pTexture->mDx.pResource;
         RenderTargetBarrier b = {};
         b.pRenderTarget = rt;
         if (bg) {
@@ -39682,7 +39684,7 @@ void destroyHostWindow(Renderer* R);
         }
         b.mCurrentState = RESOURCE_STATE_COMMON; b.mNewState = RESOURCE_STATE_RENDER_TARGET;
         cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, !bg);
+        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, !bg, uiClear & 0xFFFFFFu);
         b.mCurrentState = RESOURCE_STATE_RENDER_TARGET; b.mNewState = RESOURCE_STATE_COMMON;
         cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
         endCmd(cmd);
@@ -39700,8 +39702,8 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
-    bool renderUiOnly() {
-        if (!g_hostPresent && clientPresentEnv()) { return renderUiOnlyShared(); }
+    bool renderUiOnly(unsigned uiClear) {
+        if (!g_hostPresent && clientPresentEnv()) { return renderUiOnlyShared(uiClear); }
         if (!g_hostPresent) { return false; }
         if (!g_hostPresentTried || !g_hostWindowReady || !g_pHostSwapChain) {
             presentHostWindow();   // first use brings the swapchain up (it presents pRT once; harmless)
