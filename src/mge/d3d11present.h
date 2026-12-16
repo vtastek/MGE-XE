@@ -6,7 +6,8 @@
 // takeover Morrowind's own process presents, through a plain D3D11 flip swapchain on its window, and it is the
 // window's ONLY presenter for the whole session (DXVK presents into the hidden device window, mgedirect3d8.cpp):
 //   - world frames: the host renders world + UI into its two shared slots (P1 mode, no hostPresent); here a GPU wait
-//     on the host's shared frame fence, one copy, Present (presentHostFrame);
+//     on the host's shared frame fence, one copy, Present (presentHostFrame). When the render rect differs from the
+//     back buffer (render scale, SSAA, DLSS output size) the copy is a bilinear fullscreen-triangle draw instead;
 //   - UI-only frames (loading screens, main menu, Bink): the host draws them into shared slot 0 and finishes before
 //     its RPC returns; presented the same way with no wait;
 //   - frames with no host at all (before its first frame, after it died): Morrowind's own back buffer, read back on

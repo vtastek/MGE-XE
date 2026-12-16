@@ -4,6 +4,7 @@
 #include "support/log.h"
 
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <dxgi1_6.h>
 
 #include <algorithm>
@@ -45,6 +46,19 @@ namespace {
     ID3D11Texture2D* s_kept = nullptr;
     ID3D11Texture2D* s_keptStage = nullptr;
     UINT             s_keptStageW = 0, s_keptStageH = 0;
+    UINT             s_slotW = 0, s_slotH = 0;   // the slot textures' size (>= the render rect)
+
+    // SCALING (render rect != back buffer: render scale, SSAA, DLSS output size): one fullscreen triangle into the back
+    // buffer sampling the slot bilinearly (the composite blit's StretchRect filter). Shaders compiled once with the
+    // system d3dcompiler_47.dll; if that fails the presenter keeps the 1:1 copy and says so.
+    bool                      s_scaleTried = false, s_scaleReady = false;
+    ID3D11VertexShader*       s_vs = nullptr;
+    ID3D11PixelShader*        s_ps = nullptr;
+    ID3D11SamplerState*       s_linear = nullptr;
+    ID3D11Buffer*             s_cb = nullptr;
+    ID3D11RenderTargetView*   s_bbRtv = nullptr;   // flip model: buffer 0 is always the current back buffer
+    ID3D11ShaderResourceView* s_slotSrv[2] = {};
+    UINT                      s_loggedRw = 0, s_loggedRh = 0, s_loggedBw = 0, s_loggedBh = 0;
 
     template <class T> void rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -100,7 +114,9 @@ namespace {
         if (!hwnd || !w || !h) { return false; }
         if (s_swap && hwnd == s_hwnd && w == s_bbW && h == s_bbH) { return true; }
         if (s_swap && hwnd == s_hwnd) {
-            s_ctx->ClearState(); s_ctx->Flush();
+            s_ctx->ClearState();
+            rel(s_bbRtv);   // ResizeBuffers needs every back-buffer reference gone
+            s_ctx->Flush();
             const HRESULT hr = s_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
             if (SUCCEEDED(hr)) {
                 LOG::logline(">> [d3d11present] swapchain resized %ux%u -> %ux%u", s_bbW, s_bbH, w, h);
@@ -110,6 +126,7 @@ namespace {
             logFail("ResizeBuffers", hr);
             rel(s_swap);
         }
+        rel(s_bbRtv);
         rel(s_swap);
         DXGI_SWAP_CHAIN_DESC1 sd = {};
         sd.Width = w; sd.Height = h;
@@ -135,6 +152,89 @@ namespace {
         return true;
     }
 
+    // uv = pixel / backbuffer * (render rect / slot); clamped half a texel inside the rect so the bilinear tap never
+    // reads the slot beyond the rendered rect.
+    const char kScaleHlsl[] =
+        "cbuffer C : register(b0) { float2 uvScale; float2 uvMax; float2 uvMin; float2 pad; };\n"
+        "Texture2D<float4> T : register(t0); SamplerState S : register(s0);\n"
+        "void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0) {\n"
+        "  uv = float2((id << 1) & 2, id & 2); pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
+        "float4 ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  return float4(T.SampleLevel(S, clamp(uv * uvScale, uvMin, uvMax), 0).rgb, 1); }\n";
+
+    using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
+                                            UINT, UINT, ID3DBlob**, ID3DBlob**);
+
+    bool buildScaler() {
+        if (s_scaleTried) { return s_scaleReady; }
+        s_scaleTried = true;
+        HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
+        auto compile = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
+        if (!compile) { logFail("loading d3dcompiler_47.dll (scaling off: render rect copied 1:1)", E_FAIL); return false; }
+        ID3DBlob* code[2] = {};
+        const char* entry[2] = { "vs", "ps" };
+        const char* target[2] = { "vs_5_0", "ps_5_0" };
+        for (int i = 0; i < 2; ++i) {
+            ID3DBlob* err = nullptr;
+            const HRESULT hr = compile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "d3d11present_scale", nullptr, nullptr,
+                                       entry[i], target[i], D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &err);
+            if (FAILED(hr) || !code[i]) {
+                LOG::logline("!! [d3d11present] D3DCompile %s failed (0x%08X): %s", entry[i], (unsigned)hr,
+                             err ? (const char*)err->GetBufferPointer() : "");
+                rel(err); rel(code[0]); rel(code[1]);
+                return false;
+            }
+            rel(err);
+        }
+        HRESULT hr = s_dev->CreateVertexShader(code[0]->GetBufferPointer(), code[0]->GetBufferSize(), nullptr, &s_vs);
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[1]->GetBufferPointer(), code[1]->GetBufferSize(), nullptr, &s_ps); }
+        rel(code[0]); rel(code[1]);
+        if (FAILED(hr)) { logFail("CreateVertexShader / CreatePixelShader (scaling)", hr); return false; }
+        D3D11_SAMPLER_DESC sd = {};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        hr = s_dev->CreateSamplerState(&sd, &s_linear);
+        if (FAILED(hr)) { logFail("CreateSamplerState (scaling)", hr); return false; }
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        hr = s_dev->CreateBuffer(&bd, nullptr, &s_cb);
+        if (FAILED(hr)) { logFail("CreateBuffer (scaling constants)", hr); return false; }
+        s_scaleReady = true;
+        LOG::logline(">> [d3d11present] scaler ready (fullscreen triangle, bilinear clamp)");
+        return true;
+    }
+
+    // The slot's render rect stretched over the whole back buffer. False = not possible (caller copies 1:1).
+    bool drawScaled(ID3D11Texture2D* bb, std::uint32_t slot) {
+        if (!buildScaler() || !s_slotW || !s_slotH) { return false; }
+        if (!s_slotSrv[slot]) {
+            const HRESULT hr = s_dev->CreateShaderResourceView(s_rt[slot], nullptr, &s_slotSrv[slot]);
+            if (FAILED(hr) || !s_slotSrv[slot]) { logFail("CreateShaderResourceView (host slot)", hr); s_scaleReady = false; return false; }
+        }
+        if (!s_bbRtv) {
+            const HRESULT hr = s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv);
+            if (FAILED(hr) || !s_bbRtv) { logFail("CreateRenderTargetView (back buffer)", hr); s_scaleReady = false; return false; }
+        }
+        const float rw = (float)s_rw, rh = (float)s_rh, tw = (float)s_slotW, th = (float)s_slotH;
+        const float c[8] = { rw / tw, rh / th, (rw - 0.5f) / tw, (rh - 0.5f) / th, 0.5f / tw, 0.5f / th, 0.f, 0.f };
+        s_ctx->UpdateSubresource(s_cb, 0, nullptr, c, 0, 0);
+        const D3D11_VIEWPORT vp = { 0.f, 0.f, (float)s_bbW, (float)s_bbH, 0.f, 1.f };
+        s_ctx->IASetInputLayout(nullptr);
+        s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        s_ctx->VSSetShader(s_vs, nullptr, 0);
+        s_ctx->PSSetShader(s_ps, nullptr, 0);
+        s_ctx->PSSetConstantBuffers(0, 1, &s_cb);
+        s_ctx->PSSetSamplers(0, 1, &s_linear);
+        s_ctx->PSSetShaderResources(0, 1, &s_slotSrv[slot]);
+        s_ctx->RSSetViewports(1, &vp);
+        s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
+        s_ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* none = nullptr;
+        s_ctx->PSSetShaderResources(0, 1, &none);
+        return true;
+    }
+
     bool openHost() {
         if (s_hostOpen) { return true; }
         if (s_hostFailed || !s_rtHandle[0] || !s_rtHandle[1] || !s_fenceHandle) { return false; }
@@ -146,10 +246,8 @@ namespace {
         if (FAILED(hr) || !s_hostFence) { logFail("OpenSharedFence (host frame fence)", hr); s_hostFailed = true; return false; }
         D3D11_TEXTURE2D_DESC td = {};
         s_rt[0]->GetDesc(&td);
+        s_slotW = td.Width; s_slotH = td.Height;
         LOG::logline(">> [d3d11present] host slots open: %ux%u fmt %u, render %ux%u", td.Width, td.Height, (unsigned)td.Format, s_rw, s_rh);
-        if (s_rw != s_bbW || s_rh != s_bbH) {
-            LOG::logline("!! [d3d11present] render %ux%u != back buffer %ux%u: copied 1:1 (no scaling yet)", s_rw, s_rh, s_bbW, s_bbH);
-        }
         s_hostOpen = true;
         return true;
     }
@@ -196,9 +294,18 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
     if (hostFenceValue) { s_ctx->Wait(s_hostFence, hostFenceValue); }   // GPU-side: the CPU never blocks here
     ID3D11Texture2D* bb = nullptr;
     if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
-    D3D11_BOX box = { 0, 0, 0, std::min(s_rw, s_bbW), std::min(s_rh, s_bbH), 1 };
-    s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
+    const bool scale = s_rw != s_bbW || s_rh != s_bbH;
+    const bool scaled = scale && drawScaled(bb, slot & 1u);
+    if (!scaled) {
+        D3D11_BOX box = { 0, 0, 0, std::min(s_rw, s_bbW), std::min(s_rh, s_bbH), 1 };
+        s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
+    }
     bb->Release();
+    if (s_rw != s_loggedRw || s_rh != s_loggedRh || s_bbW != s_loggedBw || s_bbH != s_loggedBh) {
+        s_loggedRw = s_rw; s_loggedRh = s_rh; s_loggedBw = s_bbW; s_loggedBh = s_bbH;
+        LOG::logline(">> [d3d11present] render %ux%u -> back buffer %ux%u: %s", s_rw, s_rh, s_bbW, s_bbH,
+                     scaled ? "scaled draw (bilinear)" : scale ? "copied 1:1 (scaler unavailable: cropped)" : "copy 1:1");
+    }
     ++s_copyValue;
     s_ctx->Signal(s_copyFence, s_copyValue);
     s_rec[1] = s_rec[0];
@@ -271,7 +378,9 @@ bool readKept(std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch)
 void releaseHost() {
     if (s_ctx) { waitAllCopies(); }
     rel(s_kept);   // the HANDLE stays: configureHost calls this on a slot change; the seam clears it (configureKept)
+    rel(s_slotSrv[0]); rel(s_slotSrv[1]);
     rel(s_hostFence); rel(s_rt[0]); rel(s_rt[1]);
+    s_slotW = s_slotH = 0;
     s_rtHandle[0] = s_rtHandle[1] = s_fenceHandle = nullptr;
     s_hostOpen = false;
     s_rec[0] = s_rec[1] = CopyRec{};
@@ -281,6 +390,8 @@ void shutdown() {
     releaseHost();
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
+    rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_linear); rel(s_cb);
+    s_scaleTried = s_scaleReady = false;
     rel(s_swap); rel(s_copyFence); rel(s_ctx); rel(s_dev); rel(s_factory);
     if (s_copyEvent) { CloseHandle(s_copyEvent); s_copyEvent = nullptr; }
     s_devReady = false;
