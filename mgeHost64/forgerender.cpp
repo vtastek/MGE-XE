@@ -168,6 +168,41 @@ static void dump(const char* why, const std::vector<Row>& v) {
     LOG::logline(">> [mem-ledger]   + %lld names under 1 MB: %lld MB in %lld allocations",
                  (long long)smallNames, (long long)(smallB >> 20), (long long)smallN);
 }
+// The table by FEATURE, one line, for the heartbeat: what a budget decision trades against. Prefix rules,
+// first match wins; a new resource that matches none lands in "other" (and shows in the full table).
+static void groups(const std::vector<Row>& v, char* out, size_t cap) {
+    struct G { const char* label; const char* prefixes[12]; int64_t b; };
+    static G gs[] = {
+        { "terrain",      { "terrain" } },
+        { "nearTex",      { "mwTexture", "mwParamTexture", "mwFlipBook", "mwTexStream" } },
+        { "DL statics",   { "statics" } },
+        { "GI",           { "pgi", "localVis", "localDir", "specVis", "skyVis", "bent" } },
+        { "scene RTs",    { "scene", "sunMoments", "addGroup", "linearDepth", "hiz", "portal", "hostUi", "sky", "mv", "motionVec" } },
+        { "DoF/MB/bloom/AO/resolve", { "dof", "motionBlur", "mbVel", "bloom", "ao", "msaaup", "resolve" } },
+        { "geometry arena", { "arena", "geom", "meshBuf" } },
+        { "shadows",      { "shadow", "sunCull", "grassSun", "goboArray" } },
+        { "water",        { "water", "ripple", "caustic", "reflect", "refract", "seaSky" } },
+        { "staging",      { "temporary staging" } },
+    };
+    int64_t other = 0, total = 0;
+    for (G& g : gs) { g.b = 0; }
+    for (const Row& r : v) {
+        total += r.e.bytes;
+        bool hit = false;
+        for (G& g : gs) {
+            for (const char* p : g.prefixes) {
+                if (p && r.name.compare(0, std::strlen(p), p) == 0) { g.b += r.e.bytes; hit = true; break; }
+            }
+            if (hit) { break; }
+        }
+        if (!hit) { other += r.e.bytes; }
+    }
+    int len = std::snprintf(out, cap, "%lld MB =", (long long)(total >> 20));
+    for (const G& g : gs) {
+        if (len < (int)cap) { len += std::snprintf(out + len, cap - (size_t)len, " %s %lld |", g.label, (long long)(g.b >> 20)); }
+    }
+    if (len < (int)cap) { std::snprintf(out + len, cap - (size_t)len, " other %lld", (long long)(other >> 20)); }
+}
 }  // namespace vramledger
 #if defined(ENABLE_GRAPHICS_VALIDATION)
 // ID3D12InfoQueue (break-on-severity control). d3d12.h is already pulled in by
@@ -4794,8 +4829,10 @@ namespace {
     // for a buffer it can't give us — The-Forge's addBuffer null-derefs on a failed
     // CreateCommittedResource (host AV = the interior black screens of 2026-07-10), so the
     // failed allocation must never be attempted.
-    constexpr uint64_t kArenaVBBytes    = 256ull << 20;   // 256 MB
-    constexpr uint64_t kArenaIBBytes    = 64ull << 20;    // 64 MB
+    // START sizes (12-16): a town walk used 28 MB of the 256 + 64 MB reserved, and on an 8 GB card that idle
+    // 290 MB pushed the near textures over budget. They double on demand (one queue wait per grow).
+    constexpr uint64_t kArenaVBBytes    = 64ull << 20;    // 64 MB
+    constexpr uint64_t kArenaIBBytes    = 16ull << 20;    // 16 MB
     constexpr uint64_t kArenaVBMaxBytes = 3072ull << 20;  // 3 GB
     constexpr uint64_t kArenaIBMaxBytes = 768ull << 20;   // 768 MB
 
@@ -46979,6 +47016,9 @@ void destroyHostWindow(Renderer* R);
                                             if (len > 900) { break; }
                                         }
                                         LOG::logline(">> [forge-hb] mem top: %s", top);
+                                        char grp[640];
+                                        vramledger::groups(rows, grp, sizeof(grp));
+                                        LOG::logline(">> [forge-hb] mem groups: %s", grp);
                                         // Baseline at the same settle as "mem other"; then per-name growth
                                         // and the outside remainder are alarms.
                                         static bool    s_ledgerBase = false;

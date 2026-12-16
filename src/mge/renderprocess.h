@@ -35,6 +35,7 @@ namespace RenderProcess {
     // MGEProxyDevice::Present keeps MW's last image on screen (its loading screen or fade) instead of showing the frame.
     // The host ends it at pgiWarmMaxMs; this side lets go after 5 s of one unbroken hold whatever the host says.
     bool giHold();
+    bool loadHold();   // the picture waits for a new cell's textures (g_loadHoldT0)
 
     // Drive the host + composite the Forge layer into MW's frame. Called from EndScene at the
     // end of scene 0 (after renderStageBlend, before scene 1) so Forge's opaque world lands

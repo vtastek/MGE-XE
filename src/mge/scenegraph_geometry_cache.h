@@ -37,6 +37,9 @@ namespace MGE::GeometryCache {
         // entries keep the bone-derived sphere bound for light selection.
         float    aabbMin[3];
         float    aabbMax[3];
+        // Mip streaming meter (tasks/forge-mip-streaming.md): UV set 0 units per MODEL unit, the max over the mesh's
+        // non-sliver triangles (area >= 0.25 x mean) of sqrt(uvArea / modelArea). 0 = unknown (no UVs / skinned).
+        float    uvDensity = 0.0f;
         uint16_t revisionID;            // GeometryData::revisionID at last upload
         // Forge-mode "already shipped to host" sentinel. In default Forge play the dead DX9
         // mirror VB (e.vb) is no longer built (needMirror() false), so its pointer can no

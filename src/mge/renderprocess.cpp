@@ -258,6 +258,14 @@ namespace {
     double   g_lfPace = 0.0, g_lfPresent = 0.0;
     double   g_lfPaceSum = 0.0, g_lfPresSum = 0.0, g_lfPresMax = 0.0;
     unsigned g_lfPresN = 0;
+    // [hb] frame spikes: whole-frame time (Present to Present), not only our feed. A frame whose dt
+    // jumps while feed stays small lost its time in MW's own work or in DXVK (MW's device), which the
+    // [spike] line (feed >= kSpikeMs) never sees. lost = the sum of dt above the running mean.
+    struct FrameSpikes {
+        double emaDt = 0.0; unsigned n25 = 0, n50 = 0; double lostMs = 0.0;
+        double wDt = 0.0, wFeed = 0.0, wMwPre = 0.0, wPresent = 0.0, wPace = 0.0, wHost = 0.0; unsigned wFrame = 0;
+        double totalLostMs = 0.0; unsigned totalN = 0;
+    } g_fspk;
 
     // Frame-ahead observability: last-frame values shipped to the host Stats panel via
     // DevInput each kickoff (bridge.h DevInput frame-ahead fields). Set at the collect
@@ -277,6 +285,14 @@ namespace {
     IPC::HostFrameTimings g_lastHostTimings{};
     // VRAM TIERS state (see updateVramFull / evictStaleTextures).
     bool g_vramFull = false;
+    // LOAD HOLD (user 12-16: "hold the frame for loading, no need for a stutter; we can wait a few more ms"). From
+    // the first produced frame of a new cell (door, teleport, load) the picture is held, like the GI warm hold, until
+    // the new cell's textures have streamed in (or kLoadHoldMaxMs): the first frames' upload hitches and placeholders
+    // happen behind the last image instead of on screen. MW's simulation runs on; only the picture waits.
+    DWORD    g_loadHoldT0 = 0;          // 0 = no hold; else GetTickCount at the cell change
+    unsigned g_loadHoldFrames = 0;      // presents held so far
+    constexpr DWORD    kLoadHoldMaxMs = 1500;
+    constexpr unsigned kLoadHoldMinFrames = 3;   // the new cell's first sights queue over the first frames
     bool g_quietEpisode = false;   // a load or a menu freeze since the last eviction pass (noteLoadingBar, discardPendingCaptures)
     struct EvictedTex { double ms; std::uint32_t bytes; };
     std::unordered_map<std::string, EvictedTex> g_evictedAt;   // name -> when it was evicted (churn: re-sighted soon after)
@@ -1649,6 +1665,20 @@ namespace {
         TexIoHandle   io;     // its full-file read, once the stream lane has asked for it (P1)
     };
     std::deque<TexStreamJob>                  g_texStreamQueue;
+    // Mip streaming meter (tasks/forge-mip-streaming.md): the top-mip width and mip count of every texture whose FULL
+    // file was staged (placeholders are not in it). Guarded by g_texResidencyMx.
+    struct TexFullDims { std::uint16_t w = 0, h = 0; std::uint8_t mips = 0; };
+    std::unordered_map<std::string, TexFullDims> g_texFullDims;
+    void noteFullDims(const std::string& name, const void* dds, std::size_t size) {
+        if (!dds || size < 128) { return; }
+        const std::uint8_t* b = static_cast<const std::uint8_t*>(dds);
+        if (b[0] != 'D' || b[1] != 'D' || b[2] != 'S' || b[3] != ' ') { return; }
+        std::uint32_t h = 0, w = 0, m = 0;
+        std::memcpy(&h, b + 12, 4); std::memcpy(&w, b + 16, 4); std::memcpy(&m, b + 28, 4);
+        TexFullDims d; d.w = (std::uint16_t)std::min<std::uint32_t>(w, 65535u); d.h = (std::uint16_t)std::min<std::uint32_t>(h, 65535u);
+        d.mips = (std::uint8_t)std::max<std::uint32_t>(1u, std::min<std::uint32_t>(m, 16u));
+        g_texFullDims[name] = d;
+    }
     // A streamed texture's full file goes into a FRESH slot, not over its placeholder: the host is
     // 2-deep, so frames that draw with the placeholder are usually still executing when the full file
     // lands, and rewriting their slot's descriptor under them is a race the host could only avoid by
@@ -3125,6 +3155,10 @@ namespace {
         // G-Sync prototype (d3d11present.h): Morrowind's process presents the host's finished frame through D3D11
         // instead of copying it into DXVK's back buffer (probe bits 1|2 skip the blit and MW's own Present).
         if (D3D11Present::enabled() && !g_readbackCopy) {
+            // The holds (GI warm hold, load hold): here, not at MW's Present. In the takeover MW's own Present is always
+            // skipped (probe bit 4), so a hold tested there never ran; the host's frame reaches the screen only here.
+            // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
+            if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             return D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
         }
@@ -3805,6 +3839,7 @@ namespace {
         }
         g_slotLastUsed[slot] = g_frame;
         g_slotBytes[slot] = size;
+        if (!deferred) { noteFullDims(name, data, size); }
         const bool havePlaceholder = (data != nullptr);
         bool staged;
         if (deferred && !havePlaceholder) {
@@ -4228,7 +4263,9 @@ namespace {
     //   < 0.92            normal: unused 10 s+ and no live part in the active grid names it;
     //   0.92 .. 0.97      PRESSURE: oldest first, unused 10 s+, the active grid still pins;
     //   >= 0.97           FULL: the old rule (unused 2 s, only shadow-caster samplers pin), bigger passes, and the
-    //                     full-file stream PAUSES (placeholders stay) until use drops below 0.93;
+    //                     full-file stream is PACED (one file every kFullPaceFrames frames) until use drops below
+    //                     0.93. Not paused: a pause left placeholders on screen for minutes (user 12-16: no low-res
+    //                     textures, a slower stream is fine);
     //   quiet moment      a load or a menu (rest, wait, inventory) just ended and use >= 0.80: one TRIM, oldest first,
     //                     down to 0.78, at the first produced frame (the load hitch / the fade back in).
     // (state: g_vramFull, g_quietEpisode, g_evictedAt and the re-sight counters sit by g_lastHostTimings)
@@ -4239,9 +4276,12 @@ namespace {
         else if (g_vramFull && f < 0.93f) { g_vramFull = false; }
         if (was != g_vramFull) {
             LOG::logline("%s [tex-stream] VRAM %s (use %.0f%% of budget): full-file streaming %s", g_vramFull ? "!!" : ">>",
-                         g_vramFull ? "FULL" : "ok again", f * 100.0f, g_vramFull ? "PAUSED (placeholders stay)" : "resumes");
+                         g_vramFull ? "FULL" : "ok again", f * 100.0f, g_vramFull ? "PACED (1 file per 4 frames)" : "at full rate");
         }
     }
+    constexpr std::uint32_t kFullPaceFrames = 4;
+    // FULL: this frame may stage one file (and only one); otherwise the stream waits.
+    bool fullPaceFrame() { return !g_vramFull || g_loadHoldT0 != 0 || (g_frame % kFullPaceFrames) == 0; }   // a held picture streams at full rate
 
     void streamPendingTexturesAsync();
 
@@ -4250,8 +4290,8 @@ namespace {
             return;
         }
         updateVramFull();
-        if (g_vramFull && !(g_texStreamAsync && g_texStreamVec)) {
-            return;   // FULL: no new full files (the async path below still takes its receipts)
+        if (!fullPaceFrame() && !(g_texStreamAsync && g_texStreamVec)) {
+            return;   // FULL, off-pace frame (the async path below still takes its receipts)
         }
         if (g_texStreamAsync && g_texStreamVec) {
             streamPendingTexturesAsync();
@@ -4267,7 +4307,7 @@ namespace {
         std::unique_lock<std::mutex> lk(g_texResidencyMx);
         retireStreamedPlaceholders();
         const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
-        while (!g_texStreamQueue.empty() && (shipped == 0 || staged < budget)) {
+        while (!g_texStreamQueue.empty() && (shipped == 0 || (staged < budget && !g_vramFull))) {
             TexStreamJob job = std::move(g_texStreamQueue.front());
             g_texStreamQueue.pop_front();
             // Evicted or recycled while it waited: the slot means something else now.
@@ -4323,6 +4363,7 @@ namespace {
                     ++g_texInPlaceStreams;
                 }
                 g_slotBytes[slot] = size;
+                noteFullDims(job.name, data, size);
                 staged += size;
                 ++shipped;
                 ++g_texStreamed;
@@ -4455,12 +4496,12 @@ namespace {
         }
 
         // --- 2. The next batch ---
-        if (!notReady && !g_vramFull && !g_client->streamUploadPending() && g_texStreamFlight.empty()) {
+        if (!notReady && fullPaceFrame() && !g_client->streamUploadPending() && g_texStreamFlight.empty()) {
             MGE_ZoneScopedN("tex:stream stage");
             const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
             std::size_t windowUsed = 0;
             while (!g_texStreamQueue.empty() && g_texStreamFlight.size() < IPC::kMaxStreamBatch
-                   && (shipped + inPlace == 0 || staged < budget)) {
+                   && (shipped + inPlace == 0 || (staged < budget && !g_vramFull))) {
                 TexStreamJob& head = g_texStreamQueue.front();
                 if (head.slot >= g_slotName.size() || g_slotName[head.slot] != head.name) {
                     g_texStreamQueue.pop_front();   // drops its read too (abandoned if not started)
@@ -4517,6 +4558,7 @@ namespace {
                                                   | coldBit(job.slot), size, 0u };
                     if (stageTexUpload(hdr, data, size)) {
                         g_slotBytes[job.slot] = size;
+                        noteFullDims(job.name, data, size);
                         staged += size;   // the same per-frame budget as the async entries
                         ++inPlace;
                         ++g_texInPlaceStreams;
@@ -4527,6 +4569,7 @@ namespace {
                 }
                 const IPC::TexUploadWire hdr{ slot | (job.data ? IPC::kTexUploadData : 0u)
                                               | IPC::kTexUploadCold, size, 0u };
+                noteFullDims(job.name, data, size);
                 s_entries.push_back(BatchEntry{ hdr, job.io });
                 g_slotLastUsed[slot] = 0xFFFFFFFFu;   // RESERVED: no name, out of the free list and the LRU
                 g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data });
@@ -5036,6 +5079,80 @@ namespace {
     // frames of low-res on arrival. On the load's first produced build, first sights take the full
     // file at once, and so do the kTexSyncWindowFrames after it (texSyncWindow): those frames run late, every
     // later frame is sharp. (g_texSyncFrame is declared with the streaming globals; set in checkCellEpochAndPurge.)
+
+    // MIP STREAMING METER (tasks/forge-mip-streaming.md, phase 1: numbers only). Every 60 produced frames: for every
+    // cached part naming a full-file texture, the coarsest mip that still out-resolves the screen at the part's
+    // nearest point, with one mip of margin; per texture the finest any part needs. Logs what the full-file textures
+    // hold against what they would hold at their needed level. Unknown density (skinned, no UVs) needs mip 0.
+    void meterMipNeed() {
+        static std::uint32_t s_last = 0;
+        if (g_frame - s_last < 60) { return; }
+        s_last = g_frame;
+        const float f = DistantLand::mwProj._22 * 0.5f * (float)g_rh;   // pixels per world unit at distance 1
+        if (!(f > 0.0f)) { return; }
+        const float ex = DistantLand::eyePos.x, ey = DistantLand::eyePos.y, ez = DistantLand::eyePos.z;
+        static std::vector<std::uint8_t> s_need;   // per slot: finest level needed (255 = no part)
+        s_need.assign(IPC::kMaxTextures, 255u);
+        const auto& cacheMap = MGE::GeometryCache::cache();
+        // Pass 1 without the lock: per part, the ratio of mip-0 texels to screen pixels per model unit.
+        struct Need { std::uint32_t slot; float ratio; };   // ratio <= 0 = needs mip 0
+        static std::vector<Need> s_parts;
+        s_parts.clear();
+        for (const auto& kv : g_keySlot) {
+            const SlotInfo& si = kv.second;
+            if (si.baseSlot == 0 && si.paramSlot == 0) { continue; }
+            const auto it = cacheMap.find(kv.first);
+            if (it == cacheMap.end()) { continue; }
+            const auto& e = it->second;
+            const float* m = e.worldTransformD3D;
+            const float scale = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+            const float cx = e.boundsCenter[0] * m[0] + e.boundsCenter[1] * m[4] + e.boundsCenter[2] * m[8] + m[12];
+            const float cy = e.boundsCenter[0] * m[1] + e.boundsCenter[1] * m[5] + e.boundsCenter[2] * m[9] + m[13];
+            const float cz = e.boundsCenter[0] * m[2] + e.boundsCenter[1] * m[6] + e.boundsCenter[2] * m[10] + m[14];
+            const float dx = cx - ex, dy = cy - ey, dz = cz - ez;
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz) - e.boundsRadius * scale;
+            // texels per pixel at mip 0 = (uvDensity * W) / (f * scale / d); W is applied per slot below
+            const float r = (e.uvDensity > 0.0f && scale > 0.0f && d > 1.0f) ? e.uvDensity * d / (f * scale) : 0.0f;
+            if (si.baseSlot && si.baseSlot < IPC::kMaxTextures)   { s_parts.push_back({ si.baseSlot, r }); }
+            if (si.paramSlot && si.paramSlot < IPC::kMaxTextures) { s_parts.push_back({ si.paramSlot, r }); }
+        }
+        double fullMB = 0.0, needMB = 0.0;
+        unsigned nFull = 0, nCoarser = 0, hist[5] = {};
+        {
+            std::lock_guard<std::mutex> lk(g_texResidencyMx);
+            if (g_slotName.size() != IPC::kMaxTextures) { return; }
+            for (const Need& p : s_parts) {
+                const std::string& n = g_slotName[p.slot];
+                if (n.empty()) { continue; }
+                const auto d = g_texFullDims.find(n);
+                if (d == g_texFullDims.end() || d->second.w == 0) { continue; }
+                std::uint8_t lvl = 0;
+                const float ratio = p.ratio * (float)std::max(d->second.w, d->second.h);
+                if (ratio >= 4.0f) {   // floor(log2(ratio)) - 1 margin, so level >= 1 needs ratio >= 4
+                    lvl = (std::uint8_t)std::min<int>((int)std::floor(std::log2(ratio)) - 1, d->second.mips - 1);
+                }
+                if (lvl < s_need[p.slot]) { s_need[p.slot] = lvl; }
+            }
+            for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
+                if (s_need[sl] == 255u) { continue; }
+                const double mb = (double)g_slotBytes[sl] / (1024.0 * 1024.0);
+                ++nFull;
+                fullMB += mb;
+                const unsigned k = s_need[sl];
+                needMB += mb / std::pow(4.0, (double)k);
+                if (k) { ++nCoarser; }
+                ++hist[std::min(k, 4u)];
+            }
+        }
+        static std::uint32_t s_logged = 0;
+        if (nFull && (g_frame - s_logged >= 300)) {
+            s_logged = g_frame;
+            LOG::logline(">> [mip-need] %u full-file textures named by parts: %.0f MB at full, %.0f MB at their needed"
+                         " level (-%.0f MB) | needs mip 0:%u 1:%u 2:%u 3:%u 4+:%u",
+                         nFull, fullMB, needMB, fullMB - needMB, hist[0], hist[1], hist[2], hist[3], hist[4]);
+        }
+        (void)nCoarser;
+    }
 
     void evictStaleTextures() {
         static bool s_envRead = false;
@@ -8239,6 +8356,32 @@ namespace RenderProcess {
         return true;
     }
 
+    bool loadHold() {
+        if (!g_loadHoldT0) { return false; }
+        if (!(g_client && g_initOk && g_enabled)) {
+            LOG::logline("!! [load-hold] dropped: client %d init %d enabled %d", (int)!!g_client, (int)g_initOk, (int)g_enabled);
+            g_loadHoldT0 = 0; return false;
+        }
+        if (g_loadHoldFrames == 0) { LOG::logline(">> [load-hold] first check %lu ms after arming", (unsigned long)(GetTickCount() - g_loadHoldT0)); }
+        std::size_t queued = 0, flight = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_texResidencyMx);
+            queued = g_texStreamQueue.size();
+            flight = g_texStreamFlight.size();
+        }
+        const DWORD ms = GetTickCount() - g_loadHoldT0;
+        const bool busy = queued || flight;
+        if (ms < kLoadHoldMaxMs && (g_loadHoldFrames < kLoadHoldMinFrames || busy)) {
+            ++g_loadHoldFrames;
+            return true;
+        }
+        LOG::logline(">> [load-hold] picture held %lu ms (%u frames) after the cell change: %s", (unsigned long)ms,
+                     g_loadHoldFrames, busy ? "TIMED OUT with textures still streaming" : "textures in");
+        if (busy) { LOG::logline("   [load-hold] still queued %zu, in flight %zu", queued, flight); }
+        g_loadHoldT0 = 0;
+        return false;
+    }
+
     // The new device with the host kept: the host's slots, fence, vecs, distant land and residency all stay valid
     // (the shared handles are the host's, the presenter keeps its swapchain). Only what came from the old device goes,
     // and the render rect follows the new back buffer. The world is released and re-fed by the load purge MGE's
@@ -8836,6 +8979,23 @@ namespace RenderProcess {
             FrameTrace::span("client main", "finish wait", fr.tWait0,     fr.tRender,    fv);
         }
         g_hb.copy += (fr.tCopy - fr.tRender); g_hb.evwait += g_lastEventWaitMs; g_hb.blit += blitMs; g_hb.dt += ks.dtPresent;
+        {   // frame spikes (see g_fspk)
+            const double dt = ks.dtPresent;
+            if (dt > 0.0) {
+                if (g_fspk.emaDt <= 0.0) { g_fspk.emaDt = dt; }
+                if (dt >= 25.0 && dt >= 1.5 * g_fspk.emaDt) {
+                    ++g_fspk.n25; ++g_fspk.totalN;
+                    if (dt >= 50.0) { ++g_fspk.n50; }
+                    g_fspk.lostMs += dt - g_fspk.emaDt; g_fspk.totalLostMs += dt - g_fspk.emaDt;
+                    if (dt > g_fspk.wDt) {
+                        g_fspk.wDt = dt; g_fspk.wFeed = feed; g_fspk.wMwPre = g_pendingMwStart; g_fspk.wPresent = g_lfPresent;
+                        g_fspk.wPace = g_lfPace; g_fspk.wHost = fr.hostMs; g_fspk.wFrame = ks.frame;
+                    }
+                } else {
+                    g_fspk.emaDt += 0.05 * (dt - g_fspk.emaDt);   // spikes do not move the mean
+                }
+            }
+        }
         g_hb.mwstart += g_pendingMwStart; g_pendingMwStart = 0.0;   // A0 Cut-4 probe (1-frame skew on deferred frames)
         g_hb.captured += ks.capturedCount;
         // [alpha-dedup] window min/max. A steady count is a real duplicate being suppressed every
@@ -8870,6 +9030,18 @@ namespace RenderProcess {
                          g_hb.maxFeed, g_hb.maxDt,
                          g_hb.dt > 0.0 ? 1000.0 * g_hb.n / g_hb.dt : 0.0);
             FrameTrace::dump("mgeXE-trace.csv", "client");
+            if (g_fspk.n25) {
+                // worst: ours = our feed; mwPre = Present return -> BeginScene (MW input/sim/AI);
+                // present = the engine Present call; rest = MW's scene work + its DXVK calls + anything unzoned.
+                const double rest = g_fspk.wDt - g_fspk.wFeed - g_fspk.wMwPre - g_fspk.wPresent - g_fspk.wPace;
+                LOG::logline("!! [hb] frame spikes: %u >= 1.5x mean (%u >= 50 ms), lost %.0f ms this window | worst frame %u dt=%.1f"
+                             " (mean %.1f): ours=%.1f mwPre=%.1f present=%.1f pace=%.1f rest(MW scene + DXVK)=%.1f host=%.1f"
+                             " | session %u spikes, %.1f s lost",
+                             g_fspk.n25, g_fspk.n50, g_fspk.lostMs, g_fspk.wFrame, g_fspk.wDt, g_fspk.emaDt, g_fspk.wFeed,
+                             g_fspk.wMwPre, g_fspk.wPresent, g_fspk.wPace, rest, g_fspk.wHost,
+                             g_fspk.totalN, g_fspk.totalLostMs / 1000.0);
+            }
+            g_fspk.n25 = g_fspk.n50 = 0; g_fspk.lostMs = 0.0; g_fspk.wDt = 0.0;
             if (g_copyThreaded) {
                 // The copy thread's side of the window. lock = its wait on DXVK's queue drain (MW's present
                 // included) — the wait the main thread used to pay; late = composites that went past the
@@ -8987,7 +9159,7 @@ namespace RenderProcess {
                     LOG::logline(">> [hb] tex churn: resident %.0f MB of DDS | VRAM %.0f%% of %.0f MB%s | re-sighted within 60 s"
                                  " of eviction: %llu = %.0f MB this session", (double)residentBytes / (1024.0 * 1024.0),
                                  g_lastHostTimings.vramUseFrac * 100.0f, g_lastHostTimings.vramBudgetMB,
-                                 g_vramFull ? " FULL (stream paused)" : "", (unsigned long long)g_resightCount,
+                                 g_vramFull ? " FULL (stream paced)" : "", (unsigned long long)g_resightCount,
                                  (double)g_resightBytes / (1024.0 * 1024.0));
                 }
                 LOG::logline(">> [hb] tex stream: placeholders %llu, param maps deferred %llu | streamed %llu"
@@ -9340,6 +9512,10 @@ namespace RenderProcess {
                 LOG::logline(">> [startup] first world scene at %.1f ms since launch", LOG::sinceLaunchMs());
             }
             g_texSyncFrame = g_frame;   // this build's first sights load full files (see g_texSyncFrame)
+            if (!firstEval) {   // see g_loadHoldT0
+                g_loadHoldT0 = GetTickCount() | 1u; g_loadHoldFrames = 0;
+                LOG::logline(">> [load-hold] armed at frame %u", frame);
+            }
             contentProbeWindowEnd(frame);   // MGE_GEOM_CONTENT_PROBE: the window up to this load
             aliasWindowEnd(frame);          // geometry dedup: the same window
             if (!firstEval) {
@@ -9574,6 +9750,7 @@ namespace RenderProcess {
         // (buildDrawList queued their DDS via resolveTextureSlot). Lazy: only first-seen textures.
         releaseMorrowindDroppedTextures();   // mirror first: what Morrowind freed goes now
         evictStaleTextures();   // after the geometry flush (see its comment), before the tex flush
+        meterMipNeed();         // numbers only (tasks/forge-mip-streaming.md phase 1)
         const std::uint32_t texCount = g_texPendingCount;          // snapshot (flush clears it)
         const std::size_t   texBytes = g_texPendingBytes;
         {

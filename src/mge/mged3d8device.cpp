@@ -968,7 +968,8 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
         // MGE_SEAM_PROBE bit 2: measurement only. THE WARM HOLD (host knob pgiWarm): a new interior whose probe GI is still
         // building is not shown, so the screen keeps MW's last image (its loading screen or fade); MW's frame, input and
         // simulation run on, only the picture waits.
-        const bool skip = RenderProcess::forgeOwnsFrame() && ((RenderProcess::seamProbe() & 4u) || RenderProcess::giHold());
+        const bool skip = RenderProcess::forgeOwnsFrame() && ((RenderProcess::seamProbe() & 4u) || RenderProcess::giHold()
+                                                              || (!D3D11Present::enabled() && RenderProcess::loadHold()));
         // D3D11 present (d3d11present.h): Morrowind's process is the window's only presenter. A frame with no host
         // behind it (before the host's first frame, after it died) shows MW's own picture through it; DXVK's own
         // Present would only reach the hidden device window.

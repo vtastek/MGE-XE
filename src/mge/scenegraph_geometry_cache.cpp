@@ -2187,6 +2187,33 @@ namespace MGE::GeometryCache {
                 }
                 e.aabbMin[0] = mn[0]; e.aabbMin[1] = mn[1]; e.aabbMin[2] = mn[2];
                 e.aabbMax[0] = mx[0]; e.aabbMax[1] = mx[1]; e.aabbMax[2] = mx[2];
+                // Mip streaming meter: UV density (see CachedGeometry::uvDensity).
+                e.uvDensity = 0.0f;
+                if (uvs && triCount) {
+                    if (const auto* tl = reinterpret_cast<const uint16_t*>(data->getTriList())) {
+                        auto areaOf = [&](uint32_t t, float* uvA) {
+                            const uint16_t i0 = tl[t * 3], i1 = tl[t * 3 + 1], i2 = tl[t * 3 + 2];
+                            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) { *uvA = 0.0f; return 0.0f; }
+                            const float ax = mv[i1].x - mv[i0].x, ay = mv[i1].y - mv[i0].y, az = mv[i1].z - mv[i0].z;
+                            const float bx = mv[i2].x - mv[i0].x, by = mv[i2].y - mv[i0].y, bz = mv[i2].z - mv[i0].z;
+                            const float cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+                            const float u1 = uvs[i1].x - uvs[i0].x, v1 = uvs[i1].y - uvs[i0].y;
+                            const float u2 = uvs[i2].x - uvs[i0].x, v2 = uvs[i2].y - uvs[i0].y;
+                            *uvA = 0.5f * std::fabs(u1 * v2 - u2 * v1);
+                            return 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
+                        };
+                        double sum = 0.0;
+                        float uvA = 0.0f;
+                        for (uint32_t t = 0; t < triCount; ++t) { sum += areaOf(t, &uvA); }
+                        const float floorA = 0.25f * (float)(sum / (double)triCount);
+                        float best = 0.0f;
+                        for (uint32_t t = 0; t < triCount; ++t) {
+                            const float a = areaOf(t, &uvA);
+                            if (a > 0.0f && a >= floorA) { best = std::max(best, std::sqrt(uvA / a)); }
+                        }
+                        e.uvDensity = best;
+                    }
+                }
                 // SK3 cloud scroll baseline: the UVs baked into THIS upload. The per-frame sky
                 // walk diffs the live UVs against these to derive the scroll offset (sky VBs
                 // never re-upload, so the baseline stays valid for the entry's lifetime).
