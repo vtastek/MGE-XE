@@ -7,6 +7,7 @@
 #include "support/log.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 
 
@@ -15,6 +16,7 @@ extern void* CreateInputWrapper(void*);
 
 static FARPROC getProc1(const char* lib, const char* funcname);
 static void setDPIScalingAware();
+static void applyRenderMode();
 
 static const char* welcomeMessage = XE_VERSION_STRING;
 static bool isMW;
@@ -53,6 +55,10 @@ extern "C" BOOL _stdcall DllMain(HANDLE hModule, DWORD reason, void* unused) {
         if (Configuration.MGEFlags & MGE_DISABLED) {
             // Signal that DirectX proxies should not load
             isMW = false;
+        }
+
+        if (isMW) {
+            applyRenderMode();
         }
 
         // Early startup patches
@@ -140,4 +146,24 @@ void setDPIScalingAware() {
     if (SetProcessDPIAware) {
         SetProcessDPIAware();
     }
+}
+
+// MGE.ini [Global Graphics] Render Mode -> the process environment, before anything reads it or spawns the host (which
+// inherits it: forgerender.cpp reads MGE_D3D11_PRESENT). Takeover = MGE_HOST_UI=1 + MGE_D3D11_PRESENT=1 (the host draws
+// the UI, Morrowind's process presents through D3D11, d3d11present.h). A variable already in the environment wins, so a
+// dev launcher can still A/B. _putenv_s updates the CRT copy (std::getenv readers) and the Win32 block (children).
+static void applyRenderMode() {
+    const bool takeover = Configuration.RenderMode == RENDER_MODE_TAKEOVER;
+    if (takeover) {
+        static const char* const kVars[] = { "MGE_HOST_UI", "MGE_D3D11_PRESENT" };
+        for (const char* name : kVars) {
+            char v[8] = {};
+            if (GetEnvironmentVariableA(name, v, sizeof(v)) == 0) {
+                _putenv_s(name, "1");
+            } else {
+                LOG::logline("Render Mode: %s=%s from the environment (overrides MGE.ini)", name, v);
+            }
+        }
+    }
+    LOG::logline("Render Mode: %s", takeover ? "Takeover (D3D11 present)" : "Composite (dev A/B, F11)");
 }

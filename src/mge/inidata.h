@@ -69,6 +69,13 @@ const tdictent dictentUpscaler [] = {
 };
 const tdictionary dictUpscaler = {countof(dictentUpscaler), dictentUpscaler};
 
+// Render Mode: RENDER_MODE_* (configuration.h).
+const tdictent dictentRenderMode [] = {
+    {"Takeover", 0},
+    {"Composite", 1}
+};
+const tdictionary dictRenderMode = {countof(dictentRenderMode), dictentRenderMode};
+
 const tdictent dictentZBuf [] = {
     {"D24S8", 75},
     {"D24X8", 77},
@@ -186,6 +193,7 @@ const iniSetting iniSettings[] = {
     {&Configuration.RefreshRate, t_uint8, 1, siniGlobGraph, "Refresh Rate", "Default", &dictRefrRate, MINMAX|DONT_SAVE, 0, 240},
     {&Configuration.FPSLimit, t_int32, 1, siniGlobGraph, "FPS Limit", "0", NULL, MINMAX|DONT_SAVE, 0, 1000},
     {&Configuration.Borderless, t_bool, 1, siniGlobGraph, "Borderless Window", "True", &dictBool, DICTONLY|DONT_SAVE, 0, 0},
+    {&Configuration.RenderMode, t_uint8, 1, siniGlobGraph, "Render Mode", "Takeover", &dictRenderMode, DICTONLY|DONT_SAVE, 0, 0},
     {&Configuration.AnisoLevel, t_uint8, 1, siniRendState, "Anisotropic Filtering Level", "Off", &dictAnisoLvl, DICTONLY|DONT_SAVE, 0, 0},
     {&Configuration.ScreenFOV, t_float, 1, siniRendState, "Horizontal Screen FOV", "75", NULL, MINMAX, 5, 150},
     {&Configuration.FogMode, t_uint8, 1, siniRendState, "Fog Mode", "Depth pixel", &dictFogMode, DICTONLY, 0, 0},
