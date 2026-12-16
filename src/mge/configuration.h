@@ -99,6 +99,10 @@ struct ConfigurationStruct {
     // forcing Morrowind.ini Max FPS high, so this is the sole pacer.
     int FPSLimit;
     bool Borderless;
+    // Morrowind's window size (MGE.ini [Global Graphics] Screen Width/Height), answered to MW's registry reads
+    // (mwinitpatch.cpp). 0 = not set yet: seeded once from the registry (or the desktop) at startup.
+    int ScreenWidth, ScreenHeight;
+    bool SaveScreenSize();
     // Render Mode (RENDER_MODE_*): Takeover = the Forge host draws world + UI and Morrowind's own process presents it
     // through D3D11 (G-Sync, d3d11present.h); Composite = the dev A/B mode, host frame composited over MW's DX9 frame
     // through DXVK + Vulkan interop, F11 flips Forge/vanilla.

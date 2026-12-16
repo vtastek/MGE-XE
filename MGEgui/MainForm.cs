@@ -369,6 +369,10 @@ namespace MGEgui {
         private static INIFile.INIVariableDef iniVWait = new INIFile.INIVariableDef("VWait", siniGlobGraph, "VWait", INIFile.INIVariableType.Dictionary, "Immediate", vWaitDict);
         private static INIFile.INIVariableDef iniRefresh = new INIFile.INIVariableDef("Refresh", siniGlobGraph, "Refresh Rate", INIFile.INIVariableType.Byte, "Default", refreshDict, 0, 240);
         private static INIFile.INIVariableDef iniBorderless = new INIFile.INIVariableDef("Borderless", siniGlobGraph, "Borderless Window", INIFile.INIBoolType.Text, "True");
+        // Morrowind's window size lives in MGE.ini, not the registry (mgecore answers MW's registry reads from it,
+        // mwinitpatch.cpp). 0 = not set yet: seeded once from the registry, else the screen.
+        private static INIFile.INIVariableDef iniScreenWidth = new INIFile.INIVariableDef("ScreenWidth", siniGlobGraph, "Screen Width", INIFile.INIVariableType.Int32, "0", 0, 16384);
+        private static INIFile.INIVariableDef iniScreenHeight = new INIFile.INIVariableDef("ScreenHeight", siniGlobGraph, "Screen Height", INIFile.INIVariableType.Int32, "0", 0, 16384);
         // MGE-owned frame limiter target (fps); 0 = off. The runtime paces to this
         // (MGE.ini "FPS Limit"); the engine's own Max FPS limiter is neutralized by
         // forcing Morrowind.ini "Max FPS" high in SaveMWINI.
@@ -449,7 +453,7 @@ namespace MGEgui {
             // Main
             iniVersion, iniTipSpeed, iniLanguage, iniAutoLang,
             // Graphics
-            iniAntiAlias, iniUpscaler, iniAnisoLvl, iniTransparencyAA, iniVWait, iniRefresh, iniBorderless, iniFPSLimit,
+            iniAntiAlias, iniUpscaler, iniAnisoLvl, iniTransparencyAA, iniVWait, iniRefresh, iniBorderless, iniScreenWidth, iniScreenHeight, iniFPSLimit,
             iniFOVAuto, iniFOV, iniUIScaleAuto, iniUIScale, iniWindowAlignX, iniWindowAlignY,
             iniFogMode, iniHWShader, iniHDRTime, iniFPSCount, iniReduceTexMemUse,
             iniSSFormat, iniSSSuffix, iniSSName, iniSSDir, iniUseSharedMemory,
@@ -519,7 +523,12 @@ namespace MGEgui {
             if (tbRefreshRate.Text == "0") {
                 tbRefreshRate.Text = "Default";
             }
-            cbBorderless.Checked = (iniFile.getKeyValue("Borderless") == 1);
+            // Borderless only (12-16): no exclusive fullscreen, no framed window.
+            cbWindowed.Checked = true;
+            cbWindowed.Enabled = false;
+            cbBorderless.Checked = true;
+            cbBorderless.Enabled = false;
+            LoadScreenSize(iniFile);
             cbHWShader.Checked = (iniFile.getKeyValue("HWShader") == 1);
             cbFPSCounter.Checked = (iniFile.getKeyValue("FPSCount") == 1);
             cbReduceTextureMemUse.Checked = (iniFile.getKeyValue("ReduceTexMemUse") == 1);
@@ -606,7 +615,9 @@ namespace MGEgui {
             iniFile.setKey("VWait", cmbVWait.SelectedIndex);
             iniFile.setKey("FPSLimit", (int)udFPSLimit.Value);
             iniFile.setKey("Refresh", tbRefreshRate.Text);
-            iniFile.setKey("Borderless", cbBorderless.Checked);
+            iniFile.setKey("Borderless", true);
+            iniFile.setKey("ScreenWidth", screenWidth);
+            iniFile.setKey("ScreenHeight", screenHeight);
             iniFile.setKey("AnisoLvl", cmbAnisoLevel.SelectedIndex);
             iniFile.setKey("HWShader", cbHWShader.Checked);
             iniFile.setKey("FPSCount", cbFPSCounter.Checked);
@@ -982,31 +993,36 @@ namespace MGEgui {
             SaveInputSettings();
         }
 
+        private int screenWidth, screenHeight;
+
+        // MGE.ini Screen Width / Height; when unset, seeded from Morrowind's registry values (read only), else the
+        // screen. The seeded size is written to MGE.ini at the next save.
+        private void LoadScreenSize(INIFile iniFile) {
+            screenWidth = (int)iniFile.getKeyValue("ScreenWidth");
+            screenHeight = (int)iniFile.getKeyValue("ScreenHeight");
+            if (screenWidth <= 0 || screenHeight <= 0) {
+                screenWidth = screenHeight = 0;
+                try {
+                    using (RegistryKey key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw)) {
+                        if (key != null) {
+                            screenWidth = (int)key.GetValue("Screen Width", 0);
+                            screenHeight = (int)key.GetValue("Screen Height", 0);
+                        }
+                    }
+                } catch {
+                    screenWidth = screenHeight = 0;
+                }
+                if (screenWidth <= 0 || screenHeight <= 0) {
+                    Rectangle screen = Screen.FromControl(this).Bounds;
+                    screenWidth = screen.Width;
+                    screenHeight = screen.Height;
+                }
+            }
+            tbResolution.Text = screenWidth.ToString() + " x " + screenHeight.ToString();
+            CalcAspectRatio(screenWidth, screenHeight);
+        }
+
         private void LoadSettings() {
-            RegistryKey key = Registry.LocalMachine.CreateSubKey(Statics.reg_mw);
-            int width, height;
-            try {
-                width = (int)key.GetValue("Screen Width");
-                height = (int)key.GetValue("Screen Height");
-            } catch {
-                // If Morrowind hasn't run yet, no keys exist
-                Rectangle screen = Screen.FromControl(this).Bounds;
-                width = screen.Width;
-                height = screen.Height;
-                key.SetValue("Screen Width", width);
-                key.SetValue("Screen Height", height);
-                key.SetValue("Refresh Rate", 0);
-                key.SetValue("Fullscreen", new byte[] { (byte)1 });
-            }
-            tbResolution.Text = width.ToString() + " x " + height.ToString();
-            CalcAspectRatio(width, height);
-            try {
-                cbWindowed.Checked = !Convert.ToBoolean(((byte[])key.GetValue("Fullscreen"))[0]);
-            } catch {
-                MessageBox.Show(strings["RegWinMode"], Statics.strings["Error"]);
-                cbWindowed.Checked = false;
-            }
-            key.Close();
 
             // First run on this install = no MGE.ini yet (LoadGraphicsSettings creates it, so ask first).
             bool firstRun = !File.Exists(Statics.fn_inifile);
@@ -1089,17 +1105,8 @@ namespace MGEgui {
         }
 
         private void cbWindowed_CheckedChanged(object sender, EventArgs e) {
-            RegistryKey key = null;
-            try {
-                key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw, true);
-                if (key != null) {
-                    key.SetValue("Fullscreen", new byte [] { Convert.ToByte(!cbWindowed.Checked) });
-                    key.Close();
-                }
-                cbBorderless.Enabled = cbWindowed.Checked;
-            } catch {
-                MessageBox.Show(strings["RegNotWrit"], Statics.strings["Error"]);
-            }
+            // Borderless only: the box is fixed checked and disabled (LoadGraphicsSettings); mgecore answers MW's
+            // "Fullscreen" registry read with 0.
         }
 
         private void bExport_Click(object sender, EventArgs e) {
@@ -1140,7 +1147,9 @@ namespace MGEgui {
             System.Drawing.Point p;
             int refresh;
 
-            if (ResolutionForm.ShowDialog(out p, out refresh, cbWindowed.Checked)) {
+            if (ResolutionForm.ShowDialog(out p, out refresh, cbWindowed.Checked, screenWidth, screenHeight, RefreshFromText())) {
+                screenWidth = p.X;
+                screenHeight = p.Y;
                 tbResolution.Text = p.X.ToString() + " x " + p.Y.ToString();
                 tbRefreshRate.Text = (refresh == 0) ? "Default" : refresh.ToString();
                 CalcAspectRatio(p.X, p.Y);
@@ -1473,11 +1482,9 @@ namespace MGEgui {
         private void UpdateFOV() {
             if (cbAutoFOV.Checked) {
                 try {
-                    RegistryKey key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw);
-
                     // Morrowind standard horizontal FOV is 75 degrees at 4:3 aspect ratio
                     const double basefov = 75.0 * Math.PI / 180.0;
-                    double aspect = (double)(int)key.GetValue("Screen Width") / (double)(int)key.GetValue("Screen Height");
+                    double aspect = (double)screenWidth / (double)screenHeight;
                     double x = 2.0 * Math.Atan((aspect / (4.0 / 3.0)) * Math.Tan(0.5 * basefov));
 
                     udFOV.Value = (Decimal)(x * 180.0 / Math.PI);
@@ -1494,8 +1501,7 @@ namespace MGEgui {
             udUIScale.Enabled = !cbAutoUIScale.Checked;
             if (cbAutoUIScale.Checked) {
                 try {
-                    RegistryKey key = Registry.LocalMachine.OpenSubKey(Statics.reg_mw);
-                    double h = (double)(int)key.GetValue("Screen Height");
+                    double h = (double)screenHeight;
                     decimal s = (decimal)Math.Round(h / 768.0, 2);
                     udUIScale.Value = Math.Max(udUIScale.Minimum, Math.Min(udUIScale.Maximum, s));
                 } catch {
@@ -1547,6 +1553,11 @@ namespace MGEgui {
                 }
             }
             (new DistantLand.DistantLandForm(exists)).ShowDialog();
+        }
+
+        private int RefreshFromText() {
+            int r;
+            return int.TryParse(tbRefreshRate.Text, out r) ? r : 0;
         }
 
         private void CalcAspectRatio(int x, int y) {

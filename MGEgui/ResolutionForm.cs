@@ -242,19 +242,12 @@ namespace MGEgui {
             }
         }
 
-        public static bool ShowDialog(out Point p, out int refresh, bool Windowed) {
-            // Fetch data from the registry
-            RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\Bethesda Softworks\Morrowind");
-            if (key != null) {
-                sWidth = (int)key.GetValue("Screen Width", 1280);
-                sHeight = (int)key.GetValue("Screen Height", 720);
-                sRefresh = (int)key.GetValue("Refresh Rate", 0);
-                key.Close();
-            } else {
-                sWidth = 1280;
-                sHeight = 720;
-                sRefresh = 0;
-            }
+        // The current size comes from the caller (MGE.ini via MainForm) and the choice goes back to it; nothing is
+        // written to the registry (mgecore answers Morrowind's registry reads from MGE.ini).
+        public static bool ShowDialog(out Point p, out int refresh, bool Windowed, int width, int height, int refreshRate) {
+            sWidth = width > 0 ? width : 1280;
+            sHeight = height > 0 ? height : 720;
+            sRefresh = refreshRate;
             Adaptor = DirectX.DXMain.Adapter;
             Fullscreen = !Windowed;
 
@@ -268,24 +261,9 @@ namespace MGEgui {
             // Show the dialog
             ResolutionForm rf = new ResolutionForm();
             if (rf.ShowDialog() == DialogResult.OK) {
-                // Write new data to the registry
-                try {
-                    key = Registry.LocalMachine.OpenSubKey(@"Software\Bethesda Softworks\Morrowind", true);
-                    if (key == null) {
-                        throw new ArgumentNullException();
-                    }
-
-                    key.SetValue("Screen Width", sWidth);
-                    key.SetValue("Screen Height", sHeight);
-                    key.SetValue("Refresh Rate", sRefresh);
-                    key.Close();
-
-                    p = new Point(sWidth, sHeight);
-                    refresh = sRefresh;
-                    return true;
-                } catch {
-                    MessageBox.Show(Statics.strings["UnableToWriteReg"], Statics.strings["Error"]);
-                }
+                p = new Point(sWidth, sHeight);
+                refresh = sRefresh;
+                return true;
             }
             p = new Point();
             refresh = 0;

@@ -39,44 +39,122 @@ static void _stdcall onUIScaleInit() {
     mwBridge->setUIScale(Configuration.UIScale);
 }
 
-// ─── GAMMA FROM MGE.ini, NOT THE REGISTRY ──────────────────────────────────────────────────────
-// Morrowind reads and writes its gamma as the DWORD value "Gamma" (a float's bits) under
-// Software\Bethesda Softworks\Morrowind. Under UAC a normal run cannot write HKLM, so Windows
-// redirects it to the per-user VirtualStore copy: an elevated run and a normal run each keep their
-// OWN gamma. The game's imports of RegQueryValueExA / RegSetValueExA are redirected here, and the
-// value named "Gamma" is answered from / saved to MGE.ini [Rendering State] Gamma. Every other value
-// passes straight through — only gamma moved.
+// ─── GAMMA AND THE DISPLAY SETTINGS FROM MGE.ini, NOT THE REGISTRY ──────────────────────────────
+// Morrowind reads and writes its settings under Software\Bethesda Softworks\Morrowind. Under UAC a normal run
+// cannot write HKLM, so Windows redirects it to the per-user VirtualStore copy: an elevated run and a normal run each
+// keep their OWN values. The game's imports of RegQueryValueExA / RegSetValueExA are redirected here:
+//   - "Gamma" (a float's bits in a DWORD) <-> MGE.ini [Rendering State] Gamma;
+//   - "Screen Width" / "Screen Height" (DWORD) <-> MGE.ini [Global Graphics] Screen Width / Height, seeded once from
+//     the registry (else the desktop) when MGE.ini has none (12-16, step 4);
+//   - "Fullscreen" (1 byte) is always 0 and "Refresh Rate" always 0: borderless only (user 12-16), so MW opens a
+//     window and MGE makes it borderless (Borderless Window). Writes of both are swallowed.
+// Every other value passes straight through, and its name is logged once ([registry]).
 typedef LONG (WINAPI *RegQueryValueExA_t)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 typedef LONG (WINAPI *RegSetValueExA_t)(HKEY, LPCSTR, DWORD, DWORD, const BYTE*, DWORD);
 static RegQueryValueExA_t s_realQuery = nullptr;
 static RegSetValueExA_t   s_realSet = nullptr;
 
+// Answer a query with `n` bytes of `src`, by the RegQueryValueEx size protocol.
+static LONG answerValue(DWORD regType, const void* src, DWORD n, LPDWORD type, LPBYTE data, LPDWORD cb) {
+    if (type) { *type = regType; }
+    if (!cb) { return data ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS; }
+    if (!data) { *cb = n; return ERROR_SUCCESS; }
+    if (*cb < n) { *cb = n; return ERROR_MORE_DATA; }
+    std::memcpy(data, src, n);
+    *cb = n;
+    return ERROR_SUCCESS;
+}
+
+// Every name Morrowind reads or writes that MGE does not answer, logged once each.
+static void noteRegName(const char* verb, LPCSTR name) {
+    static char seen[48][40];
+    static int nSeen = 0;
+    if (!name) { return; }
+    for (int i = 0; i < nSeen; ++i) { if (_stricmp(seen[i], name) == 0) { return; } }
+    if (nSeen < 48) { strncpy_s(seen[nSeen++], name, _TRUNCATE); }
+    LOG::logline(">> [registry] MW %s \"%s\" (passed through to the registry)", verb, name);
+}
+
 static LONG WINAPI hookRegQueryValueExA(HKEY k, LPCSTR name, LPDWORD reserved, LPDWORD type, LPBYTE data, LPDWORD cb) {
-    if (name && _stricmp(name, "Gamma") == 0) {
-        if (type) { *type = REG_DWORD; }
-        if (!cb) { return data ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS; }
-        if (!data) { *cb = sizeof(float); return ERROR_SUCCESS; }
-        if (*cb < sizeof(float)) { *cb = sizeof(float); return ERROR_MORE_DATA; }
-        std::memcpy(data, &Configuration.Gamma, sizeof(float));
-        *cb = sizeof(float);
-        return ERROR_SUCCESS;
+    if (name) {
+        if (_stricmp(name, "Gamma") == 0) {
+            return answerValue(REG_DWORD, &Configuration.Gamma, sizeof(float), type, data, cb);
+        }
+        if (_stricmp(name, "Screen Width") == 0) {
+            const DWORD v = (DWORD)Configuration.ScreenWidth;
+            return answerValue(REG_DWORD, &v, sizeof(v), type, data, cb);
+        }
+        if (_stricmp(name, "Screen Height") == 0) {
+            const DWORD v = (DWORD)Configuration.ScreenHeight;
+            return answerValue(REG_DWORD, &v, sizeof(v), type, data, cb);
+        }
+        if (_stricmp(name, "Fullscreen") == 0) {
+            const BYTE v = 0;
+            return answerValue(REG_BINARY, &v, 1, type, data, cb);
+        }
+        if (_stricmp(name, "Refresh Rate") == 0) {
+            const DWORD v = 0;
+            return answerValue(REG_DWORD, &v, sizeof(v), type, data, cb);
+        }
     }
+    noteRegName("reads", name);
     return s_realQuery(k, name, reserved, type, data, cb);
 }
 
 static LONG WINAPI hookRegSetValueExA(HKEY k, LPCSTR name, DWORD reserved, DWORD type, const BYTE* data, DWORD cb) {
-    if (name && _stricmp(name, "Gamma") == 0) {
-        if (data && cb >= sizeof(float)) {
-            float g;
-            std::memcpy(&g, data, sizeof(float));
-            if (g != Configuration.Gamma) {
-                Configuration.Gamma = g;
-                Configuration.SaveGamma();
+    if (name) {
+        if (_stricmp(name, "Gamma") == 0) {
+            if (data && cb >= sizeof(float)) {
+                float g;
+                std::memcpy(&g, data, sizeof(float));
+                if (g != Configuration.Gamma) {
+                    Configuration.Gamma = g;
+                    Configuration.SaveGamma();
+                }
             }
+            return ERROR_SUCCESS;
         }
-        return ERROR_SUCCESS;
+        const bool w = _stricmp(name, "Screen Width") == 0, h = _stricmp(name, "Screen Height") == 0;
+        if (w || h) {
+            if (data && cb >= sizeof(DWORD)) {
+                DWORD v;
+                std::memcpy(&v, data, sizeof(v));
+                int& dst = w ? Configuration.ScreenWidth : Configuration.ScreenHeight;
+                if ((int)v != dst && v > 0) { dst = (int)v; Configuration.SaveScreenSize(); }
+            }
+            return ERROR_SUCCESS;
+        }
+        if (_stricmp(name, "Fullscreen") == 0 || _stricmp(name, "Refresh Rate") == 0) {
+            return ERROR_SUCCESS;   // borderless only: nothing to keep
+        }
     }
+    noteRegName("writes", name);
     return s_realSet(k, name, reserved, type, data, cb);
+}
+
+// First run with MGE.ini holding no window size: take Morrowind's registry values once (the launcher's or MGEgui's
+// old choice), else the desktop size, and write them to MGE.ini. From then on MGE.ini is the only source.
+static void seedScreenSize() {
+    if (Configuration.ScreenWidth > 0 && Configuration.ScreenHeight > 0) {
+        LOG::logline(">> [registry] window %dx%d from MGE.ini", Configuration.ScreenWidth, Configuration.ScreenHeight);
+        return;
+    }
+    DWORD w = 0, h = 0, cb = sizeof(DWORD);
+    const char* from = "the registry";
+    const char* key = "Software\\Bethesda Softworks\\Morrowind";
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, key, "Screen Width", RRF_RT_REG_DWORD, nullptr, &w, &cb) != ERROR_SUCCESS) { w = 0; }
+    cb = sizeof(DWORD);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, key, "Screen Height", RRF_RT_REG_DWORD, nullptr, &h, &cb) != ERROR_SUCCESS) { h = 0; }
+    if (!w || !h) {
+        w = (DWORD)GetSystemMetrics(SM_CXSCREEN);
+        h = (DWORD)GetSystemMetrics(SM_CYSCREEN);
+        from = "the desktop";
+    }
+    Configuration.ScreenWidth = (int)w;
+    Configuration.ScreenHeight = (int)h;
+    const bool saved = Configuration.SaveScreenSize();
+    LOG::logline(">> [registry] MGE.ini had no window size: %ux%u seeded from %s%s", w, h, from,
+                 saved ? "" : " (MGE.ini NOT WRITTEN)");
 }
 
 // Point one of Morrowind.exe's ADVAPI32 import slots at a hook. By NAME when the import has its
@@ -114,7 +192,7 @@ static void* patchImport(const char* func, void* hook) {
     return nullptr;
 }
 
-static void hookGammaRegistry() {
+static void hookRegistry() {
     s_realQuery = (RegQueryValueExA_t)patchImport("RegQueryValueExA", (void*)&hookRegQueryValueExA);
     s_realSet   = (RegSetValueExA_t)patchImport("RegSetValueExA", (void*)&hookRegSetValueExA);
     if (!s_realQuery || !s_realSet) {
@@ -122,7 +200,7 @@ static void hookGammaRegistry() {
         // split gamma between two stores, the exact bug this exists to remove.
         if (s_realQuery) { patchImport("RegQueryValueExA", (void*)s_realQuery); s_realQuery = nullptr; }
         if (s_realSet)   { patchImport("RegSetValueExA",   (void*)s_realSet);   s_realSet = nullptr; }
-        LOG::logline("!! [gamma] could not hook Morrowind's registry imports — gamma stays in the registry");
+        LOG::logline("!! [registry] could not hook Morrowind's registry imports — gamma and the window size stay in the registry");
         return;
     }
 }
@@ -130,7 +208,8 @@ static void hookGammaRegistry() {
 void MWInitPatch::patch() {
     auto mwBridge = MWBridge::get();
 
-    hookGammaRegistry();
+    seedScreenSize();
+    hookRegistry();
 
     if ((Configuration.MGEFlags & MGE_DISABLED) || Configuration.OnlyProxyD3D8To9) {
         // User interface still needs to be scaled, normally done by the D3DDevice proxy

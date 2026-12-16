@@ -20,6 +20,14 @@ bool ConfigurationStruct::SaveGamma() {
     return WritePrivateProfileString(siniRendState, "Gamma", buffer, mgeini) != 0;
 }
 
+bool ConfigurationStruct::SaveScreenSize() {
+    char w[16], h[16];
+    std::snprintf(w, sizeof(w), "%d", ScreenWidth);
+    std::snprintf(h, sizeof(h), "%d", ScreenHeight);
+    return WritePrivateProfileString(siniGlobGraph, "Screen Width", w, mgeini) != 0
+        && WritePrivateProfileString(siniGlobGraph, "Screen Height", h, mgeini) != 0;
+}
+
 double getSettingValue(char* sval, const iniSetting& set) {
     const tdictionary* dict = set.dictionary;
 
