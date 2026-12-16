@@ -1231,7 +1231,19 @@ namespace {
     std::unordered_map<IDirect3DTexture9*, UiTex> g_uiTex;
     std::uint32_t g_uiTexSerial = 0, g_uiRejects = 0;
     // [verts][uint16 indices][uint16 x,y,w,h rects] into the UI vec, and its three byte counts for the next render RPC.
+    // HUD COST (12-16, "only the realtime HUD matters for fps"): MW's CPU time inside the four capture entry points (the
+    // VB/IB locks included: that part is the D3D9 runtime's, DXVK or native) and the per-kick pack. Reported every 300
+    // world frames by endUiFrame, split into frames with no menu (the HUD) and frames with one.
+    struct UiCost { double capMs = 0.0, packMs = 0.0; std::uint32_t draws = 0; };
+    UiCost g_uiCostFrame;
+    struct UiCapTimer {
+        double t0 = nowMs();
+        ~UiCapTimer() { g_uiCostFrame.capMs += nowMs() - t0; ++g_uiCostFrame.draws; }
+    };
+
     void packUiList() {
+        const double tPack0 = nowMs();
+        struct PackTime { double t0; ~PackTime() { g_uiCostFrame.packMs += nowMs() - t0; } } packTime{ tPack0 };
         const std::uint32_t vb = (std::uint32_t)(g_uiReady.size() * sizeof(IPC::UiVertexWire));
         const std::uint32_t ib = (std::uint32_t)(g_uiReadyIdx.size() * sizeof(std::uint16_t));
         const std::uint32_t rb = (std::uint32_t)(g_uiReadyRects.size() * sizeof(std::uint16_t));
@@ -12176,6 +12188,7 @@ namespace RenderProcess {
 
     void captureUiDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
                        const D3DMATRIX* proj) {
+        const UiCapTimer uiCapTimer;
         if (!rs->vb || !rs->ib || rs->vbStride == 0) {
             if (g_uiRejects++ < 48) { LOG::logline("!! [hostui] draw dropped (no vb/ib): DIP"); }
             return;
@@ -12198,6 +12211,7 @@ namespace RenderProcess {
 
     void captureUiDrawPrim(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
                            D3DPRIMITIVETYPE prim, UINT startVertex, UINT primCount) {
+        const UiCapTimer uiCapTimer;
         if (!rs->vb || rs->vbStride == 0) { return; }
         void* pVerts = nullptr;
         if (FAILED(rs->vb->Lock(rs->vbOffset, 0, &pVerts, D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK))) { return; }
@@ -12211,6 +12225,7 @@ namespace RenderProcess {
 
     void captureUiDrawUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs, const D3DMATRIX* proj,
                          D3DPRIMITIVETYPE prim, UINT primCount, const void* verts, UINT stride) {
+        const UiCapTimer uiCapTimer;
         UiSrc src;
         src.verts = (const BYTE*)verts; src.stride = stride;
         src.minIndex = 0; src.vertCount = uiPrimVerts(prim, primCount);
@@ -12221,6 +12236,7 @@ namespace RenderProcess {
     void captureUiDrawIndexedUP(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
                                 const D3DMATRIX* proj, D3DPRIMITIVETYPE prim, UINT minIndex, UINT numVerts,
                                 UINT primCount, const void* idx, bool is16, const void* verts, UINT stride) {
+        const UiCapTimer uiCapTimer;
         UiSrc src;
         src.verts = (const BYTE*)verts; src.stride = stride;
         src.minIndex = minIndex; src.vertCount = numVerts;
@@ -12251,6 +12267,33 @@ namespace RenderProcess {
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
         const std::uint32_t mwClear = g_mwBackClear;   // this Present's frame; the next one starts uncleared
         g_mwBackClear = 0;
+        {   // HUD COST report (UiCost): world frames only, HUD (no menu) and menu frames apart.
+            struct Acc { double cap = 0.0, capMax = 0.0, pack = 0.0; std::uint64_t draws = 0, verts = 0; std::uint32_t n = 0; };
+            static Acc s_acc[2];   // [0] HUD, [1] a menu is open
+            static std::uint32_t s_frames = 0;
+            if (kicked) {
+                auto* mwbr = MWBridge::get();
+                Acc& a = s_acc[(mwbr && mwbr->IsLoaded() && mwbr->IsMenu()) ? 1 : 0];
+                a.cap += g_uiCostFrame.capMs; a.capMax = std::max(a.capMax, g_uiCostFrame.capMs);
+                a.pack += g_uiCostFrame.packMs; a.draws += g_uiCostFrame.draws; a.verts += g_uiReady.size(); ++a.n;
+                if (++s_frames >= 300u) {
+                    char part[2][160] = {};
+                    for (int k = 0; k < 2; ++k) {
+                        const Acc& c = s_acc[k];
+                        if (c.n) {
+                            std::snprintf(part[k], sizeof(part[k]), "%u frames: capture avg %.3f max %.3f ms, pack %.3f ms, %.0f draws %.0f verts",
+                                          c.n, c.cap / c.n, c.capMax, c.pack / c.n, (double)c.draws / c.n, (double)c.verts / c.n);
+                        } else {
+                            std::snprintf(part[k], sizeof(part[k]), "none");
+                        }
+                    }
+                    LOG::logline(">> [hud] client UI cost per world frame | HUD: %s | menu: %s", part[0], part[1]);
+                    s_acc[0] = s_acc[1] = Acc{};
+                    s_frames = 0;
+                }
+            }
+            g_uiCostFrame = UiCost{};
+        }
         // A Present with no kick RIGHT AFTER one with a kick is not a loading screen: it is a single frame MW presents
         // without rendering the world (one follows the first world frames of a load). Drawn as a UI-only frame it
         // showed the last KEPT frame, which can be many frames old (after a load: the first world frame, before MW

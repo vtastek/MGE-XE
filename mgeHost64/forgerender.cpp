@@ -2394,6 +2394,7 @@ namespace {
     Buffer*      g_pUiIB = nullptr;
     bool         g_uiPathFailed = false;
     uint32_t     g_lastUiVerts = 0, g_lastUiIdx = 0;
+    double       g_lastHudRecMs = 0.0;           // CPU record of the last frame's host UI pass ([hud] line)
     // Run the full alpha classification beside the sampled one and log disagreements (classifyAlpha).
     bool         g_texClassifyVerify = false;
     // Async texture stream: fail every Nth streamed entry on purpose (0 = never), so the client's
@@ -5251,6 +5252,7 @@ namespace {
            kGpuPhaseReflTerrain,
            kGpuPhaseReflStatDepth,   // the mirror's statics late-Z half (before its terrain)
            kGpuPhaseReflStatics,     // ...and its statics colour draw (after its terrain)
+           kGpuPhaseHud,             // inside Resolve: the host-drawn UI (HUD, menus) over the frame (drawHostUi)
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -43041,6 +43043,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseDlTerrain, "dl terrain" }, { kGpuPhaseDlStatDepth, "dl statics depth" },
             { kGpuPhaseDlStatColor, "dl statics colour" }, { kGpuPhaseReflTerrain, "refl terrain" },
             { kGpuPhaseReflStatDepth, "refl statics depth" }, { kGpuPhaseReflStatics, "refl statics colour" },
+            { kGpuPhaseHud, "hud" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -47989,6 +47992,9 @@ void destroyHostWindow(Renderer* R);
                              g_lastGpuPhaseMs[kGpuPhaseColorFP],
                              g_lastGpuPhaseMs[kGpuPhaseObjVelFP],
                              g_lastGpuPhaseMs[kGpuPhaseObjVel]);
+                // The host-drawn UI (12-16, the HUD's share of a frame): GPU inside Resolve, and its CPU record.
+                LOG::logline(">> [hud] host UI pass: gpu %.3f ms (inside resolve), record %.3f ms, %u verts %u indices",
+                             g_lastGpuPhaseMs[kGpuPhaseHud], g_lastHudRecMs, g_lastUiVerts, g_lastUiIdx);
             }
 
             // ===== WHICH PHASE IS BURSTY, OR IS IT NONE OF THEM? ================================
@@ -59408,7 +59414,11 @@ void destroyHostWindow(Renderer* R);
                 rb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; rb.mNewState = RESOURCE_STATE_RENDER_TARGET;
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
             }
+            gpuPhaseBegin(kGpuPhaseHud);
+            const double tHud0 = hostNowMs();
             drawHostUi();
+            g_lastHudRecMs = hostNowMs() - tHud0;
+            gpuPhaseEnd(kGpuPhaseHud);
             drawDevUI();
         };
 
