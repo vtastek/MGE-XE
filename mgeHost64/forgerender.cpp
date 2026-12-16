@@ -2389,6 +2389,16 @@ namespace {
     bool         g_hostZcFrame = false;      // this frame records into swapchain image g_hostZcIdx
     // P3.1: the client asked for this frame in the shared RT (a menu is open, a screenshot, every 8th frame), so it can
     // serve MW's back-buffer reads (save picture, screenshot) with a recent frame. g_frameKept = it went there.
+    // MGE_D3D11_PRESENT=1 (inherited from Morrowind): the client presents through D3D11 (renderUiOnlyShared, kept texture).
+    bool clientPresentEnv() {
+        static int s_on = -1;
+        if (s_on < 0) {
+            char v[4] = {};
+            s_on = (GetEnvironmentVariableA("MGE_D3D11_PRESENT", v, sizeof(v)) > 0 && v[0] == '1') ? 1 : 0;
+            if (s_on) { LOG::logline(">> [hostui] MGE_D3D11_PRESENT=1: UI-only frames go into shared slot 0 (the client presents)"); }
+        }
+        return s_on == 1;
+    }
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
     bool         g_frameKeptUi = false;      // ...with the UI drawn into the shared RT (MGE's screenshot with UI)
@@ -2866,6 +2876,12 @@ namespace {
         RenderTarget*   pRTs[kFrameSlots] = {};
         ID3D12Resource* pSharedResS[kFrameSlots] = {};
         HANDLE          ntHandles[kFrameSlots] = {};   // host-process NT shared handles, one per RT
+        // D3D11 PRESENT (client presents, MGE_D3D11_PRESENT=1): the KEPT FRAME, a third shared texture. The frame slots
+        // hold world + UI in that mode, so a clean world for MW's save picture / the no-UI screenshot is copied here
+        // just before the UI on a keep request (bridge keepFrame 1). Same format and size as the slots.
+        ID3D12Resource* pKeptRes = nullptr;
+        HANDLE          ntKeptHandle = nullptr;
+        bool            keptWritten = false;   // a clean world is in it: the UI-only frames' background
         HANDLE          hFrameEvents[kFrameSlots] = {};
         // Tier 1 (tasks/forge-host-gpu-lane.md): a SHARED, monotonic D3D12 fence signalled on the
         // frame submit, exported as an NT handle for the client to import as a Vulkan semaphore.
@@ -38944,6 +38960,19 @@ void destroyHostWindow(Renderer* R);
             }
             std::printf("[forge] live shared NT handle[%u] = %p\n", s, (void*)g_live.ntHandles[s]);
         }
+        if (clientPresentEnv()) {
+            hr = pDevice->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_SHARED, &resDesc,
+                                                  D3D12_RESOURCE_STATE_COMMON, &clearVal, IID_PPV_ARGS(&g_live.pKeptRes));
+            if (SUCCEEDED(hr) && g_live.pKeptRes) {
+                hr = pDevice->CreateSharedHandle(g_live.pKeptRes, nullptr, GENERIC_ALL, nullptr, &g_live.ntKeptHandle);
+            }
+            if (FAILED(hr) || !g_live.ntKeptHandle) {
+                LOG::logline("!! [forge] kept-frame shared texture FAILED (0x%08lX): save pictures read the frame slot (with UI)",
+                             (unsigned long)hr);
+                if (g_live.pKeptRes) { g_live.pKeptRes->Release(); g_live.pKeptRes = nullptr; }
+                g_live.ntKeptHandle = nullptr;
+            }
+        }
 
         // Tier 1 probe/mechanism: a SHARED monotonic fence alongside the shared RT. D3D12_FENCE_FLAG_SHARED
         // is required for CreateSharedHandle, and the client imports the NT handle as a Vulkan TIMELINE
@@ -39367,6 +39396,7 @@ void destroyHostWindow(Renderer* R);
     }
 
     bool initHostWindowSwapchain(Renderer* R, uint32_t w, uint32_t h);
+    void hostPresentCadence(bool uiOnly);   // G-Sync pass: present intervals + flip stats (defined after the pace state)
 
     void createHostWindow(Renderer* R) {
         if (g_hostPresent) { g_hostWindow = true; }
@@ -39518,6 +39548,7 @@ void destroyHostWindow(Renderer* R);
             zp.mIndex = (uint8_t)g_hostZcIdx;
             zp.mSubmitDone = true;
             queuePresent(g_live.pQueue, &zp);
+            hostPresentCadence(false);
             return;
         }
         Renderer* R = g_live.pRenderer;
@@ -39600,6 +39631,7 @@ void destroyHostWindow(Renderer* R);
         pres.mIndex = (uint8_t)idx;
         pres.mSubmitDone = true;
         queuePresent(g_live.pQueue, &pres);
+        hostPresentCadence(false);
         // Left IN FLIGHT on purpose. The wait for this slot happens at the top of the call that
         // reuses it, kHostWndRing frames from now.
     }
@@ -39610,7 +39642,66 @@ void destroyHostWindow(Renderer* R);
     // into a swapchain image on the overlay ring (presentHostWindow's), so the world frame's command list and pRT
     // are never touched. The queue is drained first: g_pUiVB is single-buffered and a world frame may still read it.
     // Not a hot path (loading), so the drain is the simple, safe choice.
+    // D3D11 PRESENT (client, MGE_D3D11_PRESENT=1, inherited from Morrowind's environment; mgecore d3d11present.h): the
+    // client is the window's only presenter (G-Sync engages only for the window's own process, 12-16), so a UI-only
+    // frame goes into SHARED SLOT 0 instead of a host swapchain, finished before the RPC returns; the client then copies
+    // and presents it. The client waited for every copy out of slot 0 before the RPC. Black + MW's UI, as the swapchain
+    // version draws with no kept frame (this mode keeps none: the UI is drawn into the world frame's slot).
+    bool renderUiOnlyShared() {
+        RenderTarget* rt = g_live.pRTs[0];
+        if (!rt || !g_live.pAuxCmd || !g_live.pAuxCmdPool || !g_live.pAuxFence) { return false; }
+        Renderer* R = g_live.pRenderer;
+        waitQueueIdle(g_live.pQueue);
+        fbSlotReset(g_live.recSlot);   // the UI VB/IB are FrameBufs (see renderUiOnly)
+        g_hostZcFrame = false;
+        resetCmdPool(R, g_live.pAuxCmdPool);
+        Cmd* cmd = g_live.pAuxCmd;
+        beginCmd(cmd);
+        // The background: the newest clean world (the kept texture), as the swapchain version uses the last kept frame.
+        // A save presents frames with no world kick; over black they flashed (user 12-16). Before the first keep (startup,
+        // the main menu, whose art is full-screen) it stays black.
+        const bool bg = g_live.pKeptRes && g_live.keptWritten && rt->pTexture && rt->pTexture->mDx.pResource;
+        RenderTargetBarrier b = {};
+        b.pRenderTarget = rt;
+        if (bg) {
+            ID3D12GraphicsCommandList* kl = cmd->mDx.pCmdList;
+            D3D12_RESOURCE_BARRIER kb[2] = {};
+            for (D3D12_RESOURCE_BARRIER& x : kb) {
+                x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            }
+            kb[0].Transition.pResource = g_live.pKeptRes;
+            kb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON; kb[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            kb[1].Transition.pResource = rt->pTexture->mDx.pResource;
+            kb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON; kb[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            kl->ResourceBarrier(2, kb);
+            kl->CopyResource(rt->pTexture->mDx.pResource, g_live.pKeptRes);
+            kb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; kb[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+            kb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;   kb[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+            kl->ResourceBarrier(2, kb);
+        }
+        b.mCurrentState = RESOURCE_STATE_COMMON; b.mNewState = RESOURCE_STATE_RENDER_TARGET;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
+        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, !bg);
+        b.mCurrentState = RESOURCE_STATE_RENDER_TARGET; b.mNewState = RESOURCE_STATE_COMMON;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
+        endCmd(cmd);
+        QueueSubmitDesc sub = {};
+        sub.mCmdCount = 1;
+        sub.ppCmds = &cmd;
+        sub.pSignalFence = g_live.pAuxFence;
+        sub.mSubmitDone = true;
+        frameSubmit(&sub);
+        waitForFences(R, 1, &g_live.pAuxFence);   // finished before the RPC returns: the client copies with no wait
+        static uint32_t s_n = 0;
+        if (s_n++ % 120 == 0) {
+            LOG::logline(">> [hostui] UI-only frame #%u into shared slot 0: %u verts, %u indices", s_n, g_lastUiVerts, g_lastUiIdx);
+        }
+        return true;
+    }
+
     bool renderUiOnly() {
+        if (!g_hostPresent && clientPresentEnv()) { return renderUiOnlyShared(); }
         if (!g_hostPresent) { return false; }
         if (!g_hostPresentTried || !g_hostWindowReady || !g_pHostSwapChain) {
             presentHostWindow();   // first use brings the swapchain up (it presents pRT once; harmless)
@@ -39675,6 +39766,7 @@ void destroyHostWindow(Renderer* R);
         pres.mIndex = (uint8_t)idx;
         pres.mSubmitDone = true;
         queuePresent(g_live.pQueue, &pres);
+        hostPresentCadence(true);
         static uint32_t s_n = 0;
         if (s_n++ % 120 == 0) {
             LOG::logline(">> [hostui] UI-only frame #%u: %u verts, %u indices", s_n, g_lastUiVerts, g_lastUiIdx);
@@ -39843,6 +39935,7 @@ void destroyHostWindow(Renderer* R);
     void* sharedHandle(unsigned slot) {
         return slot < kFrameSlots ? (void*)g_live.ntHandles[slot] : nullptr;
     }
+    void* keptHandle() { return (void*)g_live.ntKeptHandle; }
 
     void* sharedFenceHandle() {
         return (void*)g_live.ntFenceHandle;
@@ -43274,6 +43367,84 @@ void destroyHostWindow(Renderer* R);
             s_n = 0; s_wait = s_ahead = 0.0; g_paceLatAcc = g_paceLatMax = 0.0; g_paceLatN = 0;
         }
     }
+    // ═══ PRESENT CADENCE (G-Sync pass, 2026-12-16) ═══════════════════════════════════════════════════════
+    // What the screen is fed under the full takeover: the CPU interval between the host's presents (world
+    // frames, zero-copy or copied, and UI-only frames) and, from DXGI's frame statistics, the interval the
+    // flips actually landed at. Statistics exist only while the window is in INDEPENDENT FLIP (direct scanout,
+    // where G-Sync runs); composed by DWM they fail, and the line says "composed". Every ~2 s:
+    //   >> [cadence] host present: n, dt p50/p95/max, steady% (dts within 10% of p50), >33 / >100 ms counts,
+    //                UI-only share, GPU frame ema | flips: interval avg/max over the presents they covered.
+    // G-Sync's low-framerate lock (the old "stuck at 24 fps") reads as p50 ~41.7 ms, steady ~100%, with a GPU
+    // frame far shorter: that combination is flagged with "!! [cadence] LOCK?". A single present gap > 250 ms is
+    // logged on its own line (a load, a hold), so a lock that starts right after one can be placed.
+    struct CadenceWin {
+        double   tLast = 0.0, t0 = 0.0;
+        float    dts[2048];
+        uint32_t n = 0, uiOnly = 0, over33 = 0, over100 = 0;
+        UINT     lastPc = 0;  LARGE_INTEGER lastSync = {};
+        double   flipAcc = 0.0, flipMax = 0.0; uint32_t flipN = 0, statFail = 0;
+        // DXGI_FRAME_PRESENTATION_MODE of each present (IDXGISwapChainMedia): 0 composed, 1 overlay (= independent
+        // flip / MPO: direct scanout, where VRR runs), 2 none, 3 composition failure; 4 = the query failed.
+        uint32_t mode[5] = {};
+    };
+    CadenceWin g_cad;
+    void hostPresentCadence(bool uiOnly) {
+        const double now = FrameTrace::qpcMs();
+        CadenceWin& c = g_cad;
+        if (c.tLast > 0.0) {
+            const double dt = now - c.tLast;
+            if (dt > 250.0) {
+                LOG::logline(">> [cadence] present gap %.0f ms (%s frame after it)", dt, uiOnly ? "UI-only" : "world");
+            } else if (c.n < 2048u) {
+                c.dts[c.n++] = (float)dt;
+                if (dt > 33.0)  { ++c.over33; }
+                if (dt > 100.0) { ++c.over100; }
+                if (uiOnly)     { ++c.uiOnly; }
+            }
+        } else { c.t0 = now; }
+        c.tLast = now;
+        // Flip times: SyncQPCTime of the latest present DXGI saw reach the screen.
+        if (g_pHostSwapChain && g_pHostSwapChain->mDx.pSwapChain) {
+            DXGI_FRAME_STATISTICS fs = {};
+            if (SUCCEEDED(g_pHostSwapChain->mDx.pSwapChain->GetFrameStatistics(&fs))) {
+                if (c.lastPc && fs.PresentCount > c.lastPc && c.lastSync.QuadPart) {
+                    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+                    const double ms = (double)(fs.SyncQPCTime.QuadPart - c.lastSync.QuadPart) * 1000.0 / (double)f.QuadPart
+                                    / (double)(fs.PresentCount - c.lastPc);
+                    c.flipAcc += ms; c.flipMax = std::max(c.flipMax, ms); ++c.flipN;
+                }
+                if (fs.PresentCount != c.lastPc) { c.lastPc = fs.PresentCount; c.lastSync = fs.SyncQPCTime; }
+            } else { ++c.statFail; c.lastPc = 0; }
+            IDXGISwapChainMedia* med = nullptr;
+            if (SUCCEEDED(g_pHostSwapChain->mDx.pSwapChain->QueryInterface(IID_PPV_ARGS(&med))) && med) {
+                DXGI_FRAME_STATISTICS_MEDIA fm = {};
+                const uint32_t m = SUCCEEDED(med->GetFrameStatisticsMedia(&fm)) ? std::min<uint32_t>((uint32_t)fm.CompositionMode, 3u) : 4u;
+                ++c.mode[m];
+                med->Release();
+            } else { ++c.mode[4]; }
+        }
+        if (now - c.t0 < 2000.0 || c.n < 8u) { return; }
+        std::sort(c.dts, c.dts + c.n);
+        const float p50 = c.dts[c.n / 2], p95 = c.dts[(c.n * 95u) / 100u], mx = c.dts[c.n - 1];
+        uint32_t steady = 0;
+        for (uint32_t i = 0; i < c.n; ++i) { if (std::fabs(c.dts[i] - p50) <= 0.1f * p50) { ++steady; } }
+        const double steadyPct = 100.0 * steady / c.n;
+        char flip[96];
+        if (c.flipN) { std::snprintf(flip, sizeof(flip), "flips avg %.2f max %.2f ms (%u)", c.flipAcc / c.flipN, c.flipMax, c.flipN); }
+        else         { std::snprintf(flip, sizeof(flip), "flips: none (composed? stat fails %u)", c.statFail); }
+        LOG::logline(">> [cadence] host present: n=%u dt p50 %.2f p95 %.2f max %.2f ms | steady %.0f%% | >33ms %u >100ms %u"
+                     " | UI-only %u | gpu ema %.2f | %s | mode composed %u overlay %u none %u failed %u n/a %u",
+                     c.n, p50, p95, mx, steadyPct, c.over33, c.over100, c.uiOnly, g_paceGpuEmaMs, flip,
+                     c.mode[0], c.mode[1], c.mode[2], c.mode[3], c.mode[4]);
+        if (p50 > 38.0f && p50 < 45.0f && steadyPct > 80.0 && g_paceGpuEmaMs > 0.0 && g_paceGpuEmaMs < 25.0) {
+            LOG::logline("!! [cadence] LOCK? presents pinned at %.1f ms while the GPU frame is %.1f ms", p50, g_paceGpuEmaMs);
+        }
+        LOG::flush();
+        const double tl = c.tLast;
+        c = CadenceWin{};
+        c.tLast = tl; c.t0 = now;
+    }
+
     // A retired frame: its GPU frame span [b, e] in timestamp ticks.
     void paceAnchor(uint64_t serial, uint64_t b, uint64_t e) {
         if (!(e > b) || !g_live.pQueue || !g_live.pQueue->mDx.pQueue || g_live.gpuTickFreq <= 0.0) { return; }
@@ -43679,6 +43850,9 @@ void destroyHostWindow(Renderer* R);
         g_aplSetIdx        = s;
         hostZeroCopyAcquire();
         g_frameKept = g_hostPresent && !g_hostZcFrame;   // in the shared RT, the UI drawn only on the presented copy
+        // D3D11 present: the slot holds world + UI, so only a REQUESTED keep counts: 2 = this slot (UI included),
+        // 1 = the clean world copied into the kept texture before the UI (drawn in the frame, see drawHostUi's site).
+        if (!g_hostPresent && clientPresentEnv()) { g_frameKept = g_keepFrameReq != 0u && (g_keepFrameReq == 2u || g_live.pKeptRes); }
         g_frameKeptUi = g_frameKept && g_keepFrameReq == 2u;
         if (g_frameKept) { g_lastKeptSlot = (int32_t)g_live.recSlot; }
     }
@@ -59576,6 +59750,29 @@ void destroyHostWindow(Renderer* R);
 
             // P3.1: a kept frame (in the shared RT under the host present) gets its UI on the PRESENTED copy instead
             // (presentHostWindow), so the shared RT is the clean world MW's save picture wants.
+            // D3D11 present: a clean keep copies the world into the kept texture first (the slot gets the UI as always).
+            if (g_frameKept && !g_frameKeptUi && !g_hostPresent && g_live.pKeptRes && g_live.pRT
+                && g_live.pRT->pTexture && g_live.pRT->pTexture->mDx.pResource) {
+                RenderTargetBarrier rb = {};
+                rb.pRenderTarget = g_live.pRT;
+                rb.mCurrentState = RESOURCE_STATE_RENDER_TARGET; rb.mNewState = RESOURCE_STATE_COPY_SOURCE;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+                ID3D12GraphicsCommandList* kl = g_live.pCmd->mDx.pCmdList;
+                D3D12_RESOURCE_BARRIER kb = {};
+                kb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                kb.Transition.pResource = g_live.pKeptRes;
+                kb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                kb.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+                kb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                kl->ResourceBarrier(1, &kb);
+                kl->CopyResource(g_live.pKeptRes, g_live.pRT->pTexture->mDx.pResource);
+                g_live.keptWritten = true;
+                kb.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                kb.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+                kl->ResourceBarrier(1, &kb);
+                rb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; rb.mNewState = RESOURCE_STATE_RENDER_TARGET;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+            }
             if (!(g_frameKept && g_hostWindowReady) || g_frameKeptUi) { drawHostUi(); }
             drawDevUI();
         };
@@ -86887,6 +87084,8 @@ namespace ForgeRender {
         if (g_live.pPipeline) { removePipeline(R, g_live.pPipeline); }
         if (g_live.ntFenceHandle) { CloseHandle(g_live.ntFenceHandle); }
         if (g_live.pSharedFence)  { g_live.pSharedFence->Release(); }
+        if (g_live.ntKeptHandle) { CloseHandle(g_live.ntKeptHandle); g_live.ntKeptHandle = nullptr; }
+        if (g_live.pKeptRes)     { g_live.pKeptRes->Release(); g_live.pKeptRes = nullptr; }
         for (uint32_t s = 0; s < kFrameSlots; ++s) {
             if (g_live.ntHandles[s])    { CloseHandle(g_live.ntHandles[s]); }
             if (g_live.hFrameEvents[s]) { CloseHandle(g_live.hFrameEvents[s]); }

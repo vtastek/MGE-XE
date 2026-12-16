@@ -1,4 +1,5 @@
 #include "renderprocess.h"
+#include "d3d11present.h"
 #include "configuration.h"
 #include "ipc/client.h"
 #include "ipc/geomwire.h"
@@ -1897,6 +1898,7 @@ namespace {
     // whether the import actually worked: a resolved vkImportSemaphoreWin32HandleKHR pointer is
     // not proof the extension was enabled at vkCreateDevice (loaders hand those out regardless).
     HANDLE      g_fenceHandle = nullptr;          // duplicated host fence NT handle (we own it)
+    HANDLE      g_keptHandle = nullptr;           // D3D11 present: the host's kept-frame texture (we own it)
     VkSemaphore g_frameSem    = VK_NULL_HANDLE;   // owned
     bool        g_frameSemOk  = false;
     // Tier 1 EVENT handoff — the fallback when the semaphore import is unavailable (Wine/Proton).
@@ -2369,6 +2371,10 @@ namespace {
     // Copy thread: a copy of an OLDER frame than F-1 that is not submitted yet is CANCELLED rather than
     // waited for — it may sit behind DXVK's lock for a whole present, and its frame is superseded anyway.
     void waitCopyForSlotReuse() {
+        if (D3D11Present::enabled()) {   // the D3D11 copy of F-2 must have executed (d3d11present.h)
+            D3D11Present::waitSlotReuse(g_lastFinishedFence.load());
+            return;
+        }
         if (!g_copySemOk || (g_seamProbe & 8u)) {   // MGE_SEAM_PROBE bit 3: measurement only
             return;
         }
@@ -2655,6 +2661,9 @@ namespace {
             if (g_hostHandle[i]) { CloseHandle(g_hostHandle[i]); g_hostHandle[i] = nullptr; }
             if (g_frameEvent[i]) { CloseHandle(g_frameEvent[i]); g_frameEvent[i] = nullptr; }
         }
+        D3D11Present::releaseHost();   // before the handles it opened are closed; the window's swapchain stays
+        if (g_keptHandle) { CloseHandle(g_keptHandle); g_keptHandle = nullptr; }
+        D3D11Present::configureKept(nullptr);
         if (g_fenceHandle) { CloseHandle(g_fenceHandle); g_fenceHandle = nullptr; }
         g_frameEventOk = false;
         if (g_vki)         { g_vki->Release(); g_vki = nullptr; }
@@ -2824,7 +2833,8 @@ namespace {
         const std::uint32_t anisoLevel = (std::uint32_t)Configuration.AnisoLevel;
         const bool initOk = g_client->renderInitBlocking(g_w, g_h, sampleCount, anisoLevel, nullptr, nullptr,
                                                          &hostHandle[0], &hostFence, &hostEvent[0],
-                                                         &hostHandle[1], &hostEvent[1], upscaleMode);
+                                                         &hostHandle[1], &hostEvent[1], upscaleMode, &g_keptHandle);
+        D3D11Present::configureKept(g_keptHandle);
         // Adopt everything we were handed first, so releaseAll() closes it on any failure below.
         for (unsigned i = 0; i < 2; ++i) {
             g_hostHandle[i] = hostHandle[i];
@@ -2943,6 +2953,12 @@ namespace {
                              (g_seamProbe & 4u) ? "UI + Present SKIPPED " : "",
                              (g_seamProbe & 8u) ? "slot-reuse copy wait SKIPPED (may tear)" : "");
             }
+            // G-Sync prototype: the client presents through D3D11, so MW's own Present, its back-buffer UI and the
+            // composite blit go (bits 2 and 1, the takeover's), and the copy is replaced (copyHostRtToDst).
+            if (D3D11Present::enabled()) {
+                g_seamProbe |= 6u;
+                LOG::logline(">> [seam] MGE_D3D11_PRESENT=1: probe bits 1|2 set (no blit, no MW Present) -> %u", g_seamProbe);
+            }
             // MGE_FRAME_AHEAD=0: boot with frame-ahead OFF — the third numpad-* state, which the
             // harness cannot reach by key. Exists so the OFF path gets tested at all (it once froze).
             if (GetEnvironmentVariableA("MGE_FRAME_AHEAD", v, sizeof(v)) > 0) {
@@ -3020,7 +3036,14 @@ namespace {
     OwedCopy g_owedCopy;
     unsigned g_owedCopies = 0, g_owedRetries = 0;   // [menu] accounting
 
+    bool g_readbackCopy = false;   // the kept-frame readback's copy (P3.1): always the Vulkan copy into g_dstTex
     bool copyHostRtToDst(std::uint64_t hostFenceValue, std::uint32_t rtSlot) {
+        // G-Sync prototype (d3d11present.h): Morrowind's process presents the host's finished frame through D3D11
+        // instead of copying it into DXVK's back buffer (probe bits 1|2 skip the blit and MW's own Present).
+        if (D3D11Present::enabled() && !g_readbackCopy) {
+            D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+            return D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
+        }
         if (g_copyThreaded) {
             return postCopyJob(hostFenceValue, rtSlot);   // the copy thread does the lock + submit
         }
@@ -8366,6 +8389,8 @@ namespace RenderProcess {
         if (r.ok && hostT.frameKept > 0.5f) {
             KeptFrame& k = hostT.frameKept > 1.5f ? g_lastKeptUi : g_lastKept;
             k.valid = true; k.fence = frameFence; k.rtSlot = rtSlot; k.frame = g_frame;
+            // D3D11 present: a clean keep is in the kept-frame texture ("slot 2"), the frame's own slot has the UI.
+            if (hostT.frameKept < 1.5f && D3D11Present::enabled() && g_keptHandle) { k.rtSlot = 2u; }
         }
         if (r.ok) {
             g_lastFinishedFence.store(frameFence);   // F-1 for the next kickoff's slot guard
@@ -12235,7 +12260,15 @@ namespace RenderProcess {
         collectDeferredFinish(nullptr);
         flushTextures();   // the UI's first-sight textures (a loading screen's splash) before the frame names them
         if (!g_uiReady.empty() && !g_uiReadyIdx.empty()) { packUiList(); }
+        // D3D11 present (d3d11present.h): the host draws this frame into shared slot 0 and finishes before the RPC
+        // returns, so every earlier copy out of it must have executed first, and it is presented with no fence wait.
+        const bool d3d11 = D3D11Present::enabled();
+        if (d3d11) { D3D11Present::waitAllCopies(); }
         const bool ok = g_client->renderUiOnlyBlocking();
+        if (ok && d3d11) {
+            D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+            D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, 0, 0);
+        }
         static std::uint32_t s_n = 0;
         if (s_n++ % 120 == 0) {
             LOG::logline(">> [hostui] UI-only frame #%u (no world kick since the last Present): %zu verts, %s",
@@ -12257,6 +12290,32 @@ namespace RenderProcess {
         return false;
     }
 
+    // D3D11 present: the kept-frame texture (the clean world) into a D3D9 texture the readback stretches from. CPU path
+    // (D3D11 staging -> a SYSTEMMEM texture -> UpdateTexture): it runs on a save or a screenshot, never per frame.
+    IDirect3DTexture9* keptTextureD3D11(IDirect3DDevice9* dev, std::uint64_t fence) {
+        static IDirect3DTexture9* s_sys = nullptr;
+        static IDirect3DTexture9* s_def = nullptr;
+        static UINT s_w = 0, s_h = 0;
+        const UINT w = g_rw, h = g_rh;
+        if (!w || !h) { return nullptr; }
+        if (!s_sys || !s_def || s_w != w || s_h != h) {
+            if (s_sys) { s_sys->Release(); s_sys = nullptr; }
+            if (s_def) { s_def->Release(); s_def = nullptr; }
+            if (FAILED(dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &s_sys, nullptr))
+                || FAILED(dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s_def, nullptr))) {
+                LOG::logline("!! [readback] kept-frame D3D9 textures %ux%u FAILED", w, h);
+                return nullptr;
+            }
+            s_w = w; s_h = h;
+        }
+        D3DLOCKED_RECT lr = {};
+        if (FAILED(s_sys->LockRect(0, &lr, nullptr, 0))) { return nullptr; }
+        const bool ok = D3D11Present::readKept(fence, w, h, lr.pBits, (UINT)lr.Pitch);
+        s_sys->UnlockRect(0);
+        if (!ok || FAILED(dev->UpdateTexture(s_sys, s_def))) { return nullptr; }
+        return s_def;
+    }
+
     bool fillBackBufferFromHost(IDirect3DDevice9* dev, bool withUi) {
         return fillSurfaceFromHost(dev, nullptr, withUi, false);
     }
@@ -12275,9 +12334,16 @@ namespace RenderProcess {
         const bool noWait = g_menuCopyNoWait;
         const unsigned skip = g_unpinSkipLeft;
         g_seamProbe &= ~1u; g_menuCopyNoWait = false; g_unpinSkipLeft = 0;
-        const bool copied = copyHostRtToDst(kf.fence, kf.rtSlot);
+        IDirect3DTexture9* src = nullptr;
+        if (kf.rtSlot == 2u) {
+            src = keptTextureD3D11(dev, kf.fence);   // D3D11 present: the clean world from the kept-frame texture
+        } else {
+            g_readbackCopy = true;
+            const bool copied = copyHostRtToDst(kf.fence, kf.rtSlot);
+            g_readbackCopy = false;
+            src = copied ? compositeSource() : nullptr;
+        }
         g_seamProbe = probe; g_menuCopyNoWait = noWait; g_unpinSkipLeft = skip;
-        IDirect3DTexture9* src = copied ? compositeSource() : nullptr;
         IDirect3DSurface9* s0 = nullptr;
         IDirect3DSurface9* bb = nullptr;
         bool ok = false;

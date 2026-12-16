@@ -495,6 +495,7 @@ namespace IPC {
 		params.frameEventHandle = nullptr;    // Tier 1 frame-complete event (client-process value)
 		params.framebufferHandle1 = nullptr;  // P3: slot 1's shared RT ...
 		params.frameEventHandle1 = nullptr;   // ... and its frame event
+		params.keptFrameHandle = nullptr;     // D3D11 present: the kept-frame texture
 		params.ok = false;
 
 		if (Rec::active()) {
@@ -561,8 +562,18 @@ namespace IPC {
 			}
 		}
 
+		// D3D11 present: the kept-frame texture, best-effort (null = save pictures read the frame slot).
+		HANDLE clientKept = nullptr;
+		if (HANDLE hostKept = static_cast<HANDLE>(ForgeRender::keptHandle())) {
+			if (!DuplicateHandle(GetCurrentProcess(), hostKept, m_clientProcess, &clientKept, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+				LOG::winerror("[seam] failed to duplicate the kept-frame handle to client");
+				clientKept = nullptr;
+			}
+		}
+
 #pragma warning(push)
 #pragma warning(disable: 4244 4302 4311)
+		params.keptFrameHandle = static_cast<HANDLE32>(clientKept);
 		params.framebufferHandle = static_cast<HANDLE32>(clientHandle);
 		params.frameFenceHandle = static_cast<HANDLE32>(clientFence);
 		params.frameEventHandle = static_cast<HANDLE32>(clientEvent[0]);

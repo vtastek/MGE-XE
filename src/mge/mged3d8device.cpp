@@ -12,6 +12,7 @@
 #include <vector>
 #include <tlhelp32.h>
 #include "mgeversion.h"
+#include "d3d11present.h"
 #include "configuration.h"
 #include "distantland.h"
 #include "mwbridge.h"
@@ -676,6 +677,52 @@ MGEProxyDevice::MGEProxyDevice(IDirect3DDevice9* real, ProxyD3D* d3d) : ProxyDev
 
 // Present - End of MW frame
 // MGE end of frame processing
+
+// MW's own back buffer into the D3D11 presenter (the frames with no host). Resolved to single sample if needed, read
+// back on the CPU (GetRenderTargetData) and uploaded: a few ms, on frames that are rare by design (startup, a dead host).
+static bool presentOwnFrameD3D11(IDirect3DDevice9* dev) {
+    static IDirect3DSurface9* s_rt = nullptr;
+    static IDirect3DSurface9* s_sys = nullptr;
+    static UINT s_w = 0, s_h = 0;
+    static D3DFORMAT s_fmt = D3DFMT_UNKNOWN;
+    static HWND s_wnd = nullptr;
+    if (!s_wnd) {
+        D3DDEVICE_CREATION_PARAMETERS cp = {};
+        if (SUCCEEDED(dev->GetCreationParameters(&cp))) { s_wnd = cp.hFocusWindow; }
+    }
+    IDirect3DSurface9* back = nullptr;
+    if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back) { return false; }
+    D3DSURFACE_DESC bd = {};
+    back->GetDesc(&bd);
+    if (bd.Format != D3DFMT_X8R8G8B8 && bd.Format != D3DFMT_A8R8G8B8) {
+        static bool s_said = false;
+        if (!s_said) { s_said = true; LOG::logline("!! [d3d11present] back buffer format %u is not BGRX8: MW's own frames not shown", (unsigned)bd.Format); }
+        back->Release();
+        return false;
+    }
+    if (bd.Width != s_w || bd.Height != s_h || bd.Format != s_fmt || !s_sys) {
+        if (s_rt) { s_rt->Release(); s_rt = nullptr; }
+        if (s_sys) { s_sys->Release(); s_sys = nullptr; }
+        s_w = bd.Width; s_h = bd.Height; s_fmt = bd.Format;
+        dev->CreateRenderTarget(s_w, s_h, s_fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &s_rt, nullptr);
+        dev->CreateOffscreenPlainSurface(s_w, s_h, s_fmt, D3DPOOL_SYSTEMMEM, &s_sys, nullptr);
+    }
+    bool ok = false;
+    IDirect3DSurface9* src = back;
+    if (bd.MultiSampleType != D3DMULTISAMPLE_NONE) {
+        src = (s_rt && SUCCEEDED(dev->StretchRect(back, nullptr, s_rt, nullptr, D3DTEXF_NONE))) ? s_rt : nullptr;
+    }
+    if (src && s_sys && SUCCEEDED(dev->GetRenderTargetData(src, s_sys))) {
+        D3DLOCKED_RECT lr = {};
+        if (SUCCEEDED(s_sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+            ok = D3D11Present::presentPixels(s_wnd, lr.pBits, (UINT)lr.Pitch, s_w, s_h);
+            s_sys->UnlockRect();
+        }
+    }
+    back->Release();
+    return ok;
+}
+
 HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, const RGNDATA* d) {
     auto mwBridge = MWBridge::get();
 
@@ -922,7 +969,12 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
         // building is not shown, so the screen keeps MW's last image (its loading screen or fade); MW's frame, input and
         // simulation run on, only the picture waits.
         const bool skip = RenderProcess::forgeOwnsFrame() && ((RenderProcess::seamProbe() & 4u) || RenderProcess::giHold());
-        hr = skip ? D3D_OK : ProxyDevice::Present(a, b, c, d);
+        // D3D11 present (d3d11present.h): Morrowind's process is the window's only presenter. A frame with no host
+        // behind it (before the host's first frame, after it died) shows MW's own picture through it; DXVK's own
+        // Present would only reach the hidden device window.
+        if (skip) { hr = D3D_OK; }
+        else if (D3D11Present::enabled() && presentOwnFrameD3D11(realDevice)) { hr = D3D_OK; }
+        else { hr = ProxyDevice::Present(a, b, c, d); }
     }
     QueryPerformanceCounter(&qPres1);
     {

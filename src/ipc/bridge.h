@@ -340,6 +340,11 @@ namespace IPC {
         // 3 Balanced, 4 Performance, 5 Ultra Performance — mgeHost64/upscale.h). Non-zero arms
         // the NGX backend; the client sends sampleCount 1 with it. Appended: rebuild both binaries.
         IN std::uint32_t upscaleMode;
+
+        // D3D11 present (client MGE_D3D11_PRESENT=1, mgecore d3d11present.h): the KEPT-FRAME shared texture
+        // (client-process value, null when the mode is off). The frame slots hold world + UI in that mode; the host
+        // copies the clean world here on a keepFrame 1 request. Appended: rebuild both binaries.
+        OUT HANDLE32 keptFrameHandle;
     };
 
     // Dev overlay input snapshot forwarded client -> host each frame (Stage 2). Mouse is in host

@@ -538,7 +538,7 @@ namespace IPC {
 	bool Client::renderInitBlocking(std::uint32_t width, std::uint32_t height, std::uint32_t sampleCount,
 		std::uint32_t anisoLevel, HANDLE sharedTexture0, HANDLE sharedTexture1, HANDLE* outFramebufferHandle,
 		HANDLE* outFrameFenceHandle, HANDLE* outFrameEventHandle,
-		HANDLE* outFramebufferHandle1, HANDLE* outFrameEventHandle1, std::uint32_t upscaleMode) {
+		HANDLE* outFramebufferHandle1, HANDLE* outFrameEventHandle1, std::uint32_t upscaleMode, HANDLE* outKeptHandle) {
 		WAIT_FOR_PREVIOUS_COMMAND;
 
 		auto& params = m_ipcParameters->params.renderInitParams;
@@ -557,6 +557,7 @@ namespace IPC {
 		params.frameEventHandle = nullptr;
 		params.framebufferHandle1 = nullptr;
 		params.frameEventHandle1 = nullptr;
+		params.keptFrameHandle = nullptr;
 		params.ok = false;
 		if (!beginRpc(Command::RenderInit)) {
 			return false;
@@ -580,6 +581,9 @@ namespace IPC {
 		}
 		if (params.ok && outFrameEventHandle1) {
 			*outFrameEventHandle1 = static_cast<HANDLE>(params.frameEventHandle1);
+		}
+		if (params.ok && outKeptHandle) {
+			*outKeptHandle = static_cast<HANDLE>(params.keptFrameHandle);
 		}
 		return params.ok;
 	}

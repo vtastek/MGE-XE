@@ -96,6 +96,7 @@ namespace ForgeRender {
     // until a successful init(). The IPC server DuplicateHandles both into MW's process. The host
     // renders frame N into slot (N & 1)'s RT so the client can still copy N while N+1 is drawn.
     void* sharedHandle(unsigned slot);
+    void* keptHandle();   // D3D11 present: the kept-frame shared texture (null otherwise)
 
     // Tier 1 (tasks/forge-host-gpu-lane.md): the exported NT handle of the SHARED, monotonic
     // D3D12 fence the host signals on each frame submit — valid in the HOST process, null until

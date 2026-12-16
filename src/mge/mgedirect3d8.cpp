@@ -13,6 +13,43 @@
 
 static const UINT MorrowindRequiredD3DVersion = 120;
 
+// ─── THE TAKEOVER KEEPS DXVK OFF MORROWIND'S WINDOW (G-Sync pass, 2026-12-16) ─────────────────────────────
+// In the full takeover (MGE_HOST_UI=1) the host presents into Morrowind's window from its own process. DXVK
+// used to build its Vulkan swapchain on that same window and present there until the host took over: the DXVK
+// HUD at startup, a black flash at the handover, and a second presenter on the window for the whole session.
+// With G-Sync on, the indicator went out at the handover (PresentMon 12-16: MW "Composed: Copy with GPU GDI"
+// with the indicator, then the host "Hardware Composed: Independent Flip" without it). So under the takeover the
+// device window is a HIDDEN window of our own: DXVK's swapchain lives there, Morrowind's window keeps only the
+// host's. The focus window (input, DirectInput, the imgui panel's hwnd) stays Morrowind's. The host's window
+// lookup skips hidden windows, so it still finds Morrowind's. MGE_DXVK_WINDOW=1 = the old behaviour (A/B).
+static HWND takeoverDeviceWindow(UINT w, UINT h) {
+    static int s_on = -1;
+    static HWND s_wnd = nullptr;
+    if (s_on < 0) {
+        char v[4] = {};
+        const bool takeover = GetEnvironmentVariableA("MGE_HOST_UI", v, sizeof(v)) > 0 && v[0] == '1';
+        v[0] = 0;
+        const bool optOut = GetEnvironmentVariableA("MGE_DXVK_WINDOW", v, sizeof(v)) > 0 && v[0] == '1';
+        s_on = (takeover && !optOut) ? 1 : 0;
+    }
+    if (s_on != 1) { return nullptr; }
+    if (!s_wnd) {
+        WNDCLASSA wc = {};
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = GetModuleHandleA(nullptr);
+        wc.lpszClassName = "MGEXE_DxvkSink";
+        RegisterClassA(&wc);   // fails harmlessly if already registered
+        s_wnd = CreateWindowExA(WS_EX_TOOLWINDOW, wc.lpszClassName, "MGE XE device sink", WS_POPUP,
+                                0, 0, (int)std::max<UINT>(w, 1u), (int)std::max<UINT>(h, 1u),
+                                nullptr, nullptr, wc.hInstance, nullptr);   // never shown
+        LOG::logline(s_wnd ? ">> [takeover] DXVK device window = hidden sink %p (%ux%u); Morrowind's window is the host's alone"
+                           : "!! [takeover] hidden device window FAILED (%p) — DXVK stays on Morrowind's window",
+                     (void*)s_wnd, w, h);
+        if (!s_wnd) { s_on = 0; }
+    }
+    return s_wnd;
+}
+
 MGEProxyD3D::MGEProxyD3D(IDirect3D9* real) : ProxyD3D(real, MorrowindRequiredD3DVersion) {
     // Force pixel shaders off, to simplify water override
     d3d8Caps.VertexShaderVersion = 0;
@@ -68,6 +105,7 @@ void translatePresentParams8to9(D3DPRESENT_PARAMETERS8* e, bool isEx,
     pp.MultiSampleQuality = msaaQuality;
     pp.SwapEffect = e->SwapEffect;
     pp.hDeviceWindow = e->hDeviceWindow;
+    if (HWND sink = takeoverDeviceWindow(e->BackBufferWidth, e->BackBufferHeight)) { pp.hDeviceWindow = sink; }
     pp.Windowed = e->Windowed;
     pp.Flags = e->Flags;
     pp.EnableAutoDepthStencil = e->EnableAutoDepthStencil;

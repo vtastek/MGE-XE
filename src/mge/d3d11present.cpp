@@ -1,0 +1,288 @@
+// D3D11 PRESENT FROM MORROWIND'S PROCESS — see d3d11present.h.
+#include "d3d11present.h"
+
+#include "support/log.h"
+
+#include <d3d11_4.h>
+#include <dxgi1_6.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace D3D11Present {
+namespace {
+    using PFN_CreateDevice  = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*,
+                                                UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+    using PFN_CreateFactory = HRESULT(WINAPI*)(UINT, REFIID, void**);
+
+    // The swapchain is B8G8R8A8: MW's back buffer (X8R8G8B8) and the host's slots (B8G8R8A8_UNORM, 87) are both it.
+    constexpr DXGI_FORMAT kFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    int   s_enabled = -1;
+    bool  s_devFailed = false, s_devReady = false;
+    HWND  s_hwnd = nullptr;
+    UINT  s_bbW = 0, s_bbH = 0;
+
+    ID3D11Device5*        s_dev = nullptr;
+    ID3D11DeviceContext4* s_ctx = nullptr;
+    IDXGIFactory6*        s_factory = nullptr;
+    IDXGISwapChain1*      s_swap = nullptr;
+    UINT                  s_presentFlags = 0;
+    bool                  s_tearing = false;
+    ID3D11Fence*          s_copyFence = nullptr;   // ours: one signal per copy out of a host slot
+    HANDLE                s_copyEvent = nullptr;
+    std::uint64_t         s_copyValue = 0;
+    struct CopyRec { std::uint64_t hostFence = 0, value = 0; };
+    CopyRec               s_rec[2];   // [0] = newest copy, [1] = the one before
+
+    // The host's side: opened lazily, dropped when the host goes.
+    HANDLE           s_rtHandle[2] = {}, s_fenceHandle = nullptr;
+    UINT             s_rw = 0, s_rh = 0;
+    bool             s_hostOpen = false, s_hostFailed = false;
+    ID3D11Texture2D* s_rt[2] = {};
+    ID3D11Fence*     s_hostFence = nullptr;
+    HANDLE           s_keptHandle = nullptr;
+    ID3D11Texture2D* s_kept = nullptr;
+    ID3D11Texture2D* s_keptStage = nullptr;
+    UINT             s_keptStageW = 0, s_keptStageH = 0;
+
+    template <class T> void rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+    void logFail(const char* what, HRESULT hr) {
+        LOG::logline("!! [d3d11present] %s failed (0x%08X)", what, (unsigned)hr);
+        LOG::flush();
+    }
+
+    bool buildDevice() {
+        HMODULE d3d11 = LoadLibraryA("d3d11.dll");
+        HMODULE dxgi  = LoadLibraryA("dxgi.dll");
+        auto createDevice  = d3d11 ? (PFN_CreateDevice)GetProcAddress(d3d11, "D3D11CreateDevice") : nullptr;
+        auto createFactory = dxgi ? (PFN_CreateFactory)GetProcAddress(dxgi, "CreateDXGIFactory2") : nullptr;
+        if (!createDevice || !createFactory) { logFail("loading d3d11/dxgi", E_FAIL); return false; }
+        HRESULT hr = createFactory(0, __uuidof(IDXGIFactory6), (void**)&s_factory);
+        if (FAILED(hr) || !s_factory) { logFail("CreateDXGIFactory2 (IDXGIFactory6)", hr); return false; }
+        // The shared slots live on the host's GPU: on a hybrid laptop the discrete one (also DXVK's here).
+        IDXGIAdapter1* ad = nullptr;
+        hr = s_factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1), (void**)&ad);
+        if (FAILED(hr) || !ad) { logFail("EnumAdapterByGpuPreference", hr); return false; }
+        DXGI_ADAPTER_DESC1 adesc = {};
+        ad->GetDesc1(&adesc);
+        ID3D11Device* dev = nullptr;
+        ID3D11DeviceContext* ctx = nullptr;
+        const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+        hr = createDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl, 2,
+                          D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+        rel(ad);
+        if (FAILED(hr) || !dev) { logFail("D3D11CreateDevice", hr); return false; }
+        hr = dev->QueryInterface(__uuidof(ID3D11Device5), (void**)&s_dev);
+        const HRESULT hr2 = ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&s_ctx);
+        rel(dev); rel(ctx);
+        if (FAILED(hr) || FAILED(hr2)) { logFail("ID3D11Device5 / ID3D11DeviceContext4", FAILED(hr) ? hr : hr2); return false; }
+        hr = s_dev->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void**)&s_copyFence);
+        if (FAILED(hr) || !s_copyFence) { logFail("CreateFence (copy fence)", hr); return false; }
+        s_copyEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        BOOL tearing = FALSE;
+        s_factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing));
+        s_tearing = tearing != FALSE;
+        char name[128] = {};
+        WideCharToMultiByte(CP_UTF8, 0, adesc.Description, -1, name, sizeof(name) - 1, nullptr, nullptr);
+        LOG::logline(">> [d3d11present] device on %s, tearing %s", name, s_tearing ? "yes" : "no");
+        return true;
+    }
+
+    // The window's swapchain, at the back buffer's size. Built once; resized in place if MW's size changes.
+    bool ensureSwapchain(HWND hwnd, UINT w, UINT h) {
+        if (s_devFailed) { return false; }
+        if (!s_devReady) {
+            if (!buildDevice()) { s_devFailed = true; return false; }
+            s_devReady = true;
+        }
+        if (!hwnd || !w || !h) { return false; }
+        if (s_swap && hwnd == s_hwnd && w == s_bbW && h == s_bbH) { return true; }
+        if (s_swap && hwnd == s_hwnd) {
+            s_ctx->ClearState(); s_ctx->Flush();
+            const HRESULT hr = s_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+            if (SUCCEEDED(hr)) {
+                LOG::logline(">> [d3d11present] swapchain resized %ux%u -> %ux%u", s_bbW, s_bbH, w, h);
+                s_bbW = w; s_bbH = h;
+                return true;
+            }
+            logFail("ResizeBuffers", hr);
+            rel(s_swap);
+        }
+        rel(s_swap);
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = w; sd.Height = h;
+        sd.Format = kFmt;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        sd.Flags = s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        const HRESULT hr = s_factory->CreateSwapChainForHwnd(s_dev, hwnd, &sd, nullptr, nullptr, &s_swap);
+        if (FAILED(hr) || !s_swap) {
+            logFail("CreateSwapChainForHwnd (Morrowind's window)", hr);
+            s_devFailed = true;   // nothing else can present into this window: say so once, stop trying
+            return false;
+        }
+        s_factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        s_presentFlags = s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        s_hwnd = hwnd; s_bbW = w; s_bbH = h;
+        LOG::logline(">> [d3d11present] swapchain on Morrowind's window %p: %ux%u B8G8R8A8, flip-discard, tearing %s",
+                     (void*)hwnd, w, h, s_tearing ? "yes" : "no");
+        LOG::flush();
+        return true;
+    }
+
+    bool openHost() {
+        if (s_hostOpen) { return true; }
+        if (s_hostFailed || !s_rtHandle[0] || !s_rtHandle[1] || !s_fenceHandle) { return false; }
+        for (int i = 0; i < 2; ++i) {
+            const HRESULT hr = s_dev->OpenSharedResource1(s_rtHandle[i], __uuidof(ID3D11Texture2D), (void**)&s_rt[i]);
+            if (FAILED(hr) || !s_rt[i]) { logFail("OpenSharedResource1 (host slot)", hr); s_hostFailed = true; return false; }
+        }
+        const HRESULT hr = s_dev->OpenSharedFence(s_fenceHandle, __uuidof(ID3D11Fence), (void**)&s_hostFence);
+        if (FAILED(hr) || !s_hostFence) { logFail("OpenSharedFence (host frame fence)", hr); s_hostFailed = true; return false; }
+        D3D11_TEXTURE2D_DESC td = {};
+        s_rt[0]->GetDesc(&td);
+        LOG::logline(">> [d3d11present] host slots open: %ux%u fmt %u, render %ux%u", td.Width, td.Height, (unsigned)td.Format, s_rw, s_rh);
+        if (s_rw != s_bbW || s_rh != s_bbH) {
+            LOG::logline("!! [d3d11present] render %ux%u != back buffer %ux%u: copied 1:1 (no scaling yet)", s_rw, s_rh, s_bbW, s_bbH);
+        }
+        s_hostOpen = true;
+        return true;
+    }
+
+    void present() {
+        const HRESULT hr = s_swap->Present(0, s_presentFlags);
+        static std::uint32_t s_bad = 0;
+        if (FAILED(hr) && s_bad++ < 8) { LOG::logline("!! [d3d11present] Present 0x%08X", (unsigned)hr); }
+    }
+
+    void waitCopyValue(std::uint64_t v) {
+        if (v == 0 || !s_copyFence || s_copyFence->GetCompletedValue() >= v) { return; }
+        s_copyFence->SetEventOnCompletion(v, s_copyEvent);
+        WaitForSingleObject(s_copyEvent, 1000);
+    }
+}
+
+bool enabled() {
+    if (s_enabled < 0) {
+        char v[4] = {};
+        const bool on = GetEnvironmentVariableA("MGE_D3D11_PRESENT", v, sizeof(v)) > 0 && v[0] == '1';
+        v[0] = 0;
+        const bool ui = GetEnvironmentVariableA("MGE_HOST_UI", v, sizeof(v)) > 0 && v[0] == '1';
+        s_enabled = (on && ui) ? 1 : 0;
+        if (on && !ui) { LOG::logline("!! [d3d11present] MGE_D3D11_PRESENT=1 needs MGE_HOST_UI=1 (the host draws the UI) — off"); }
+        if (s_enabled) { LOG::logline(">> [d3d11present] armed: Morrowind's process is the window's only presenter (D3D11)"); }
+    }
+    return s_enabled == 1;
+}
+
+void configureHost(HANDLE rt0, HANDLE rt1, HANDLE hostFence, UINT renderW, UINT renderH) {
+    if (rt0 != s_rtHandle[0] || rt1 != s_rtHandle[1] || hostFence != s_fenceHandle) {
+        releaseHost();
+        s_rtHandle[0] = rt0; s_rtHandle[1] = rt1; s_fenceHandle = hostFence;
+        s_hostFailed = false;
+    }
+    s_rw = renderW; s_rh = renderH;
+}
+
+bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot) {
+    if (!window) { window = s_hwnd; }   // a UI-only frame before the first world kick: the window the own frames used
+    if (!ensureSwapchain(window, backW, backH) || !openHost()) { return false; }
+    ID3D11Texture2D* src = s_rt[slot & 1u];
+    if (hostFenceValue) { s_ctx->Wait(s_hostFence, hostFenceValue); }   // GPU-side: the CPU never blocks here
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
+    D3D11_BOX box = { 0, 0, 0, std::min(s_rw, s_bbW), std::min(s_rh, s_bbH), 1 };
+    s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
+    bb->Release();
+    ++s_copyValue;
+    s_ctx->Signal(s_copyFence, s_copyValue);
+    s_rec[1] = s_rec[0];
+    s_rec[0] = { hostFenceValue, s_copyValue };
+    present();
+    return true;
+}
+
+bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h) {
+    if (!bgrx || !ensureSwapchain(window, w, h)) { return false; }
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
+    s_ctx->UpdateSubresource(bb, 0, nullptr, bgrx, pitch, 0);
+    bb->Release();
+    present();
+    static std::uint32_t s_n = 0;
+    if (s_n++ % 300 == 0) { LOG::logline(">> [d3d11present] Morrowind's own frame #%u (no host frame): %ux%u", s_n, w, h); }
+    return true;
+}
+
+void waitSlotReuse(std::uint64_t f1) {
+    if (!s_copyFence) { return; }
+    waitCopyValue((f1 != 0 && s_rec[0].hostFence == f1) ? s_rec[1].value : s_rec[0].value);
+}
+
+void waitAllCopies() {
+    if (!s_copyFence) { return; }
+    s_ctx->Flush();
+    waitCopyValue(s_copyValue);
+}
+
+void configureKept(HANDLE kept) {
+    if (kept != s_keptHandle) { rel(s_kept); s_keptHandle = kept; }
+}
+
+bool readKept(std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch) {
+    if (!s_devReady || !s_keptHandle || !dst || !w || !h || !openHost()) {
+        static std::uint32_t s_said = 0;
+        if (s_said++ < 4) {
+            LOG::logline("!! [d3d11present] kept frame unreadable: device %d, handle %p, %ux%u, host slots %d",
+                         (int)s_devReady, (void*)s_keptHandle, w, h, (int)s_hostOpen);
+        }
+        return false;
+    }
+    if (!s_kept) {
+        const HRESULT hr = s_dev->OpenSharedResource1(s_keptHandle, __uuidof(ID3D11Texture2D), (void**)&s_kept);
+        if (FAILED(hr) || !s_kept) { logFail("OpenSharedResource1 (kept frame)", hr); return false; }
+    }
+    if (!s_keptStage || s_keptStageW != w || s_keptStageH != h) {
+        rel(s_keptStage);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1; td.Format = kFmt;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        const HRESULT hr = s_dev->CreateTexture2D(&td, nullptr, &s_keptStage);
+        if (FAILED(hr) || !s_keptStage) { logFail("CreateTexture2D (kept staging)", hr); return false; }
+        s_keptStageW = w; s_keptStageH = h;
+    }
+    if (hostFence) { s_ctx->Wait(s_hostFence, hostFence); }
+    D3D11_BOX box = { 0, 0, 0, w, h, 1 };
+    s_ctx->CopySubresourceRegion(s_keptStage, 0, 0, 0, 0, s_kept, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (FAILED(s_ctx->Map(s_keptStage, 0, D3D11_MAP_READ, 0, &m))) { return false; }   // waits for the copy
+    for (UINT y = 0; y < h; ++y) {
+        std::memcpy((std::uint8_t*)dst + (size_t)y * dstPitch, (const std::uint8_t*)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4u);
+    }
+    s_ctx->Unmap(s_keptStage, 0);
+    return true;
+}
+
+void releaseHost() {
+    if (s_ctx) { waitAllCopies(); }
+    rel(s_kept);   // the HANDLE stays: configureHost calls this on a slot change; the seam clears it (configureKept)
+    rel(s_hostFence); rel(s_rt[0]); rel(s_rt[1]);
+    s_rtHandle[0] = s_rtHandle[1] = s_fenceHandle = nullptr;
+    s_hostOpen = false;
+    s_rec[0] = s_rec[1] = CopyRec{};
+}
+
+void shutdown() {
+    releaseHost();
+    rel(s_keptStage);
+    if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
+    rel(s_swap); rel(s_copyFence); rel(s_ctx); rel(s_dev); rel(s_factory);
+    if (s_copyEvent) { CloseHandle(s_copyEvent); s_copyEvent = nullptr; }
+    s_devReady = false;
+}
+}
