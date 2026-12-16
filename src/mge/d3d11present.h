@@ -33,10 +33,11 @@ namespace D3D11Present {
     // f1 = the newest finished host frame (as the Vulkan path's waitCopyForSlotReuse).
     void waitSlotReuse(std::uint64_t f1);
     void waitAllCopies();   // before a UI-only frame overwrites slot 0
-    // The KEPT FRAME (host keptHandle, the clean world for MW's save picture / the no-UI screenshot): the host frame
-    // `hostFence` wrote it; read its top-left w x h into `dst` (B8G8R8A8 rows). Blocking (rare: a save, a screenshot).
+    // Read back a host picture: slot 0/1 (a frame with its UI, the screenshot with UI) or 2 = the KEPT FRAME (host
+    // keptHandle, the clean world for MW's save picture / the no-UI screenshot). The host frame `hostFence` wrote it;
+    // its top-left w x h goes into `dst` (B8G8R8A8 rows). Blocking (rare: a save, a screenshot).
     void configureKept(HANDLE kept);
-    bool readKept(std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch);
+    bool readSlot(std::uint32_t slot, std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch);
     void releaseHost();     // the host is gone (or the seam restarts): slots + fence only, the swapchain stays
     void shutdown();        // everything (process exit)
 }

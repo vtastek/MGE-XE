@@ -341,16 +341,17 @@ void configureKept(HANDLE kept) {
     if (kept != s_keptHandle) { rel(s_kept); s_keptHandle = kept; }
 }
 
-bool readKept(std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch) {
-    if (!s_devReady || !s_keptHandle || !dst || !w || !h || !openHost()) {
+bool readSlot(std::uint32_t slot, std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch) {
+    const bool kept = slot == 2u;
+    if (!s_devReady || slot > 2u || (kept && !s_keptHandle) || !dst || !w || !h || !openHost()) {
         static std::uint32_t s_said = 0;
         if (s_said++ < 4) {
-            LOG::logline("!! [d3d11present] kept frame unreadable: device %d, handle %p, %ux%u, host slots %d",
-                         (int)s_devReady, (void*)s_keptHandle, w, h, (int)s_hostOpen);
+            LOG::logline("!! [d3d11present] slot %u unreadable: device %d, kept handle %p, %ux%u, host slots %d",
+                         slot, (int)s_devReady, (void*)s_keptHandle, w, h, (int)s_hostOpen);
         }
         return false;
     }
-    if (!s_kept) {
+    if (kept && !s_kept) {
         const HRESULT hr = s_dev->OpenSharedResource1(s_keptHandle, __uuidof(ID3D11Texture2D), (void**)&s_kept);
         if (FAILED(hr) || !s_kept) { logFail("OpenSharedResource1 (kept frame)", hr); return false; }
     }
@@ -365,7 +366,7 @@ bool readKept(std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch)
     }
     if (hostFence) { s_ctx->Wait(s_hostFence, hostFence); }
     D3D11_BOX box = { 0, 0, 0, w, h, 1 };
-    s_ctx->CopySubresourceRegion(s_keptStage, 0, 0, 0, 0, s_kept, 0, &box);
+    s_ctx->CopySubresourceRegion(s_keptStage, 0, 0, 0, 0, kept ? s_kept : s_rt[slot], 0, &box);
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (FAILED(s_ctx->Map(s_keptStage, 0, D3D11_MAP_READ, 0, &m))) { return false; }   // waits for the copy
     for (UINT y = 0; y < h; ++y) {

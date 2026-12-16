@@ -2747,6 +2747,9 @@ namespace {
         LOG::logline(">> [seam] device re-creation: reset client residency (epoch=%u)", g_cellEpoch);
     }
 
+    bool initVulkanCopy();
+    void lazyInitTail();
+
     // Seam bring-up (called from RenderProcess::init, under the loading bar / live by menu).
     void lazyInit(IDirect3DDevice9* device) {
         // Seam already up ⇒ this is a RE-init on a re-created device (resolution/mode change). Drop all
@@ -2756,21 +2759,30 @@ namespace {
             resetResidencyForReinit();
             RenderProcess::dropPendingCopy();  // its fence/slot name the OLD host's frame
         }
-        if (FAILED(device->QueryInterface(__uuidof(ID3D9VkInteropDevice), (void**)&g_vki)) || !g_vki) {
-            LOG::logline("!! [seam] main device is not DXVK (no ID3D9VkInteropDevice) — seam disabled");
-            return;
-        }
-        g_vki->GetVulkanHandles(&g_inst, &g_phys, &g_dev);
-        uint32_t queueIndex = 0;
-        g_vki->GetSubmissionQueue(&g_queue, &queueIndex, &g_qFamily);
-        if (!g_inst || !g_phys || !g_dev || !g_queue) {
-            LOG::logline("!! [seam] DXVK returned null Vulkan handles — seam disabled");
-            releaseAll();
-            return;
-        }
-        if (!loadVulkan()) {
-            releaseAll();
-            return;
+        // THE TAKEOVER NEEDS NO VULKAN (step 3, 12-16): Morrowind's process presents the host's slots through D3D11
+        // (d3d11present.h), screenshots and save pictures read them through D3D11 too, and UI textures are read back
+        // by a D3D9 draw (readbackTexDraw). So the DXVK interop (slot import, dst textures, copy infrastructure,
+        // semaphore) is brought up only for the composite (Render Mode = Composite), and MW's device may be any D3D9.
+        const bool vulkanSeam = !D3D11Present::enabled();
+        if (vulkanSeam) {
+            if (FAILED(device->QueryInterface(__uuidof(ID3D9VkInteropDevice), (void**)&g_vki)) || !g_vki) {
+                LOG::logline("!! [seam] main device is not DXVK (no ID3D9VkInteropDevice) — seam disabled");
+                return;
+            }
+            g_vki->GetVulkanHandles(&g_inst, &g_phys, &g_dev);
+            uint32_t queueIndex = 0;
+            g_vki->GetSubmissionQueue(&g_queue, &queueIndex, &g_qFamily);
+            if (!g_inst || !g_phys || !g_dev || !g_queue) {
+                LOG::logline("!! [seam] DXVK returned null Vulkan handles — seam disabled");
+                releaseAll();
+                return;
+            }
+            if (!loadVulkan()) {
+                releaseAll();
+                return;
+            }
+        } else {
+            LOG::logline(">> [seam] D3D11 takeover: no Vulkan interop (MW's device needs no DXVK)");
         }
 
         // Size the ALLOCATION to ceiling render-scale x backbuffer (the shared RT + imported
@@ -2859,6 +2871,36 @@ namespace {
         }
         LOG::logline(">> [seam] host shared-RT NT handles (this process) = %p %p", hostHandle[0], hostHandle[1]);
 
+        if (vulkanSeam && !initVulkanCopy()) {
+            releaseAll();
+            return;
+        }
+        if (!vulkanSeam) {
+            LOG::logline(">> [seam][tier1] D3D11 takeover: the presenter GPU-waits the host's shared fence");
+        }
+        // No semaphore ⇒ fall back to the host's frame EVENT: a CPU wait before the copy instead of
+        // a GPU one, but it still frees the host from settling its own frame. Needs the fence too —
+        // the event is only ever set by that fence's SetEventOnCompletion.
+        g_frameEventOk = !g_frameSemOk && g_frameEvent[0] != nullptr && g_frameEvent[1] != nullptr
+                      && g_fenceHandle != nullptr;
+        {   // MGE_TIER1_EVENT=0: force the old blocking contract, for A/B against the event handoff.
+            char v[4] = {};
+            if (g_frameEventOk && GetEnvironmentVariableA("MGE_TIER1_EVENT", v, sizeof(v)) > 0 && v[0] == '0') {
+                g_frameEventOk = false;
+                LOG::logline(">> [seam][tier1] MGE_TIER1_EVENT=0 — event handoff declined");
+            }
+        }
+        g_client->setClientSyncsOnFence(g_frameSemOk ? 1u : g_frameEventOk ? 2u : 0u);
+        LOG::logline(">> [seam][tier1] host frame overlap %s",
+                     g_frameSemOk   ? "ENABLED (client GPU-waits the shared fence before each RT copy)"
+                     : g_frameEventOk ? "ENABLED via EVENT (client CPU-waits the host's frame event before each RT copy)"
+                                      : "DISABLED (no semaphore, no event — host keeps its own fence wait)");
+        lazyInitTail();
+    }
+
+    // The composite's Vulkan side: import the host's two slots, the DXVK dst texture(s), the copy infrastructure and
+    // (opt-in) the copy thread, then the shared-fence semaphore probe. False = the seam is disabled.
+    bool initVulkanCopy() {
         // Cross-vendor: pick the first external handle type the GPU can import.
         const VkExternalMemoryHandleTypeFlagBits candidates[] = {
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT,
@@ -2870,23 +2912,19 @@ namespace {
         }
         if (!picked) {
             LOG::logline("!! [seam] GPU reports no importable D3D12/D3D11 external image type — seam disabled");
-            releaseAll();
-            return;
+            return false;
         }
         LOG::logline(">> [seam] importing host RT as external handle type %d", (int)g_htype);
 
         if (!importHostImage(0) || !importHostImage(1)) {
-            releaseAll();
-            return;
+            return false;
         }
         if (!createDstTexture(0)) {
-            releaseAll();
-            return;
+            return false;
         }
         if (!createCopyInfra()) {
             LOG::logline("!! [seam] failed to create Vulkan copy infrastructure — seam disabled");
-            releaseAll();
-            return;
+            return false;
         }
         // The copy thread (g_copyThreaded) needs the copy timeline, the two further dst textures, every
         // one with its read query, and its own command buffers; short of any of it, the inline path.
@@ -2931,23 +2969,11 @@ namespace {
         // its own frame once we have said we can wait it ourselves, so an import failure silently
         // degrades to the old blocking behaviour instead of to a torn composite.
         probeSharedFenceSemaphore();
-        // No semaphore ⇒ fall back to the host's frame EVENT: a CPU wait before the copy instead of
-        // a GPU one, but it still frees the host from settling its own frame. Needs the fence too —
-        // the event is only ever set by that fence's SetEventOnCompletion.
-        g_frameEventOk = !g_frameSemOk && g_frameEvent[0] != nullptr && g_frameEvent[1] != nullptr
-                      && g_fenceHandle != nullptr;
-        {   // MGE_TIER1_EVENT=0: force the old blocking contract, for A/B against the event handoff.
-            char v[4] = {};
-            if (g_frameEventOk && GetEnvironmentVariableA("MGE_TIER1_EVENT", v, sizeof(v)) > 0 && v[0] == '0') {
-                g_frameEventOk = false;
-                LOG::logline(">> [seam][tier1] MGE_TIER1_EVENT=0 — event handoff declined");
-            }
-        }
-        g_client->setClientSyncsOnFence(g_frameSemOk ? 1u : g_frameEventOk ? 2u : 0u);
-        LOG::logline(">> [seam][tier1] host frame overlap %s",
-                     g_frameSemOk   ? "ENABLED (client GPU-waits the shared fence before each RT copy)"
-                     : g_frameEventOk ? "ENABLED via EVENT (client CPU-waits the host's frame event before each RT copy)"
-                                      : "DISABLED (no semaphore, no event — host keeps its own fence wait)");
+        return true;
+    }
+
+    // The rest of the seam bring-up, both modes: env switches, then the seam is up.
+    void lazyInitTail() {
         {   // MGE_COPY_AT_BLIT=0|1: the harness's switch for the 1-ahead vs 1.5-ahead A/B (numpad-*
             // cycles it live). Read here so every seam bring-up starts from the environment's choice.
             char v[4] = {};
@@ -2979,7 +3005,8 @@ namespace {
         }
 
         g_initOk = true;
-        LOG::logline(">> [seam] DXVK Vulkan-interop seam ready (%ux%u). F11 toggles the composite.", g_w, g_h);
+        LOG::logline(">> [seam] %s seam ready (%ux%u). F11 toggles Forge / vanilla.",
+                     D3D11Present::enabled() ? "D3D11 takeover" : "DXVK Vulkan-interop", g_w, g_h);
 
         // M1b/M1c: bring up the geometry upload + per-frame draw-list channels.
         initSceneVecs();
@@ -11558,113 +11585,87 @@ namespace RenderProcess {
         return g_hostUiEnv == 1 && forgeOwnsFrame() && g_uiVec.has_value();
     }
 
-    // Every mip of a DEFAULT-pool texture, read back once through DXVK's Vulkan image (Morrowind fills
-    // these from SYSTEMMEM twins it then drops, so there is nothing left to Lock). BGRA8 and BC1-3 only
-    // — the formats the UI census found. Synchronous: first sight of a UI texture, a few per session.
-    bool readbackTexVk(IDirect3DTexture9* tex, std::vector<std::uint8_t>& bytes) {
-        if (!g_vki || !g_dev || !vk.CreateBuffer || !vk.CmdCopyImageToBuffer || !vk.MapMemory) { return false; }
-        ID3D9VkInteropTexture* vt = nullptr;
-        if (FAILED(tex->QueryInterface(__uuidof(ID3D9VkInteropTexture), (void**)&vt)) || !vt) { return false; }
-        VkImage img = VK_NULL_HANDLE; VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL;
-        VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-        const HRESULT hr = vt->GetVulkanImageInfo(&img, &layout, &ci);
-        vt->Release();
-        if (FAILED(hr) || !img) { return false; }
-        std::uint32_t blockBytes = 0; bool bc = false;
-        switch (ci.format) {
-            case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: blockBytes = 4; break;
-            case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
-            case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:  case VK_FORMAT_BC1_RGB_SRGB_BLOCK: blockBytes = 8; bc = true; break;
-            case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK:
-            case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK: blockBytes = 16; bc = true; break;
-            default: return false;
-        }
-        const std::uint32_t levels = std::max(1u, ci.mipLevels);
-        std::vector<VkBufferImageCopy> regions(levels);
-        VkDeviceSize total = 0;
-        for (std::uint32_t lv = 0; lv < levels; ++lv) {
-            const std::uint32_t w = std::max(1u, ci.extent.width >> lv), h = std::max(1u, ci.extent.height >> lv);
-            const VkDeviceSize sz = bc ? (VkDeviceSize)std::max(1u, (w + 3) / 4) * std::max(1u, (h + 3) / 4) * blockBytes
-                                       : (VkDeviceSize)w * h * 4;
-            VkBufferImageCopy& r = regions[lv];
-            r = {};
-            r.bufferOffset = total;
-            r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1 };
-            r.imageExtent = { w, h, 1 };
-            total += sz;
-        }
-        VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-        bi.size = total; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VkBuffer buf = VK_NULL_HANDLE;
-        if (vk.CreateBuffer(g_dev, &bi, nullptr, &buf) != VK_SUCCESS) { return false; }
-        VkMemoryRequirements mr = {};
-        vk.GetBufferMemoryRequirements(g_dev, buf, &mr);
-        VkPhysicalDeviceMemoryProperties mp = {};
-        vk.GetPhysicalDeviceMemoryProperties(g_phys, &mp);
-        std::uint32_t mt = UINT32_MAX;
-        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (std::uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
-            if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) { mt = i; break; }
-        }
-        VkDeviceMemory mem = VK_NULL_HANDLE;
-        VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
-        ai.allocationSize = mr.size; ai.memoryTypeIndex = mt;
-        if (mt == UINT32_MAX || vk.AllocateMemory(g_dev, &ai, nullptr, &mem) != VK_SUCCESS) { vk.DestroyBuffer(g_dev, buf, nullptr); return false; }
-        vk.BindBufferMemory(g_dev, buf, mem, 0);
-
-        static VkCommandPool s_pool = VK_NULL_HANDLE;
-        static VkCommandBuffer s_cmd = VK_NULL_HANDLE;
-        static VkFence s_fence = VK_NULL_HANDLE;
-        bool ok = true;
-        if (!s_pool) {
-            VkCommandPoolCreateInfo pci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-            pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pci.queueFamilyIndex = g_qFamily;
-            ok = vk.CreateCommandPool(g_dev, &pci, nullptr, &s_pool) == VK_SUCCESS;
-            VkCommandBufferAllocateInfo cai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-            cai.commandPool = s_pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
-            ok = ok && vk.AllocateCommandBuffers(g_dev, &cai, &s_cmd) == VK_SUCCESS;
-            VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-            ok = ok && vk.CreateFence(g_dev, &fci, nullptr, &s_fence) == VK_SUCCESS;
-        }
+    // Every mip of a DEFAULT-pool texture as 32-bit BGRA, read back through D3D9 itself: Morrowind fills these from
+    // SYSTEMMEM twins it then drops, so there is nothing left to Lock, and D3D9 cannot read a texture that is not a
+    // render target. So each level is DRAWN 1:1 (point sampling, MAXMIPLEVEL = the level) into a render target and
+    // read with GetRenderTargetData. Works on DXVK and native D3D9 alike (no Vulkan; the takeover's step 3). A BC
+    // texture comes back decoded. Synchronous: first sight of a UI texture, a few per session.
+    bool readbackTexDraw(IDirect3DTexture9* tex, std::vector<std::uint8_t>& bytes) {
+        IDirect3DDevice9* dev = nullptr;
+        if (FAILED(tex->GetDevice(&dev)) || !dev) { return false; }
+        IDirect3DStateBlock9* sb = nullptr;
+        IDirect3DSurface9* oldRt = nullptr;
+        IDirect3DSurface9* oldDs = nullptr;
+        bool ok = SUCCEEDED(dev->CreateStateBlock(D3DSBT_ALL, &sb)) && sb;
+        ok = ok && SUCCEEDED(dev->GetRenderTarget(0, &oldRt));
+        dev->GetDepthStencilSurface(&oldDs);   // may be none
+        const bool ownScene = ok && SUCCEEDED(dev->BeginScene());   // fails when MW is mid-scene: draw in its scene
         if (ok) {
-            // DXVK may still hold the texture's upload in its own queue: get it submitted and done.
-            g_vki->FlushRenderingCommands();
-            g_vki->WaitForResource(tex, 0);
-            vk.ResetCommandBuffer(s_cmd, 0);
-            VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-            cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vk.BeginCommandBuffer(s_cmd, &cbi);
-            VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
-            b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            b.oldLayout = layout; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 };
-            vk.CmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                                  0, nullptr, 0, nullptr, 1, &b);
-            vk.CmdCopyImageToBuffer(s_cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, levels, regions.data());
-            b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.newLayout = layout;
-            vk.CmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-                                  0, nullptr, 0, nullptr, 1, &b);
-            vk.EndCommandBuffer(s_cmd);
-            VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-            si.commandBufferCount = 1; si.pCommandBuffers = &s_cmd;
-            g_vki->LockSubmissionQueue();
-            ok = vk.QueueSubmit(g_queue, 1, &si, s_fence) == VK_SUCCESS;
-            g_vki->ReleaseSubmissionQueue();
-            if (ok) {
-                vk.WaitForFences(g_dev, 1, &s_fence, VK_TRUE, UINT64_MAX);
-                vk.ResetFences(g_dev, 1, &s_fence);
-                void* p = nullptr;
-                ok = vk.MapMemory(g_dev, mem, 0, total, 0, &p) == VK_SUCCESS && p;
-                if (ok) {
-                    bytes.assign((const std::uint8_t*)p, (const std::uint8_t*)p + total);
-                    vk.UnmapMemory(g_dev, mem);
-                }
-            }
+            dev->SetDepthStencilSurface(nullptr);
+            dev->SetVertexShader(nullptr); dev->SetPixelShader(nullptr);
+            dev->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
+            const DWORD rs[][2] = {
+                { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE },
+                { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_LIGHTING, FALSE },
+                { D3DRS_FOGENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE },
+                { D3DRS_COLORWRITEENABLE, 0xFu }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPING, FALSE },
+            };
+            for (const auto& r : rs) { dev->SetRenderState((D3DRENDERSTATETYPE)r[0], r[1]); }
+            dev->SetTexture(0, tex);
+            dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+            dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+            dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+            dev->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
+            dev->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+            dev->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+            dev->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+            dev->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            dev->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+            dev->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, 0);
+            dev->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            dev->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            dev->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
         }
-        vk.DestroyBuffer(g_dev, buf, nullptr);
-        vk.FreeMemory(g_dev, mem, nullptr);
+        const DWORD levels = tex->GetLevelCount();
+        bytes.clear();
+        for (DWORD lv = 0; ok && lv < levels; ++lv) {
+            D3DSURFACE_DESC d = {};
+            tex->GetLevelDesc(lv, &d);
+            IDirect3DSurface9* rt = nullptr;
+            IDirect3DSurface9* sys = nullptr;
+            ok = SUCCEEDED(dev->CreateRenderTarget(d.Width, d.Height, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, &rt, nullptr))
+              && SUCCEEDED(dev->CreateOffscreenPlainSurface(d.Width, d.Height, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, nullptr));
+            if (ok) {
+                dev->SetRenderTarget(0, rt);   // also sets the viewport to the level
+                dev->SetSamplerState(0, D3DSAMP_MAXMIPLEVEL, lv);
+                // D3D9 pixel centres are at integers: the quad's edges at -0.5 put texel i on pixel i.
+                const float x1 = (float)d.Width - 0.5f, y1 = (float)d.Height - 0.5f;
+                const float q[4][6] = { { -0.5f, -0.5f, 0.f, 1.f, 0.f, 0.f }, { x1, -0.5f, 0.f, 1.f, 1.f, 0.f },
+                                        { -0.5f, y1, 0.f, 1.f, 0.f, 1.f }, { x1, y1, 0.f, 1.f, 1.f, 1.f } };
+                ok = SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(q[0])))
+                  && SUCCEEDED(dev->GetRenderTargetData(rt, sys));
+            }
+            D3DLOCKED_RECT lr = {};
+            if (ok && SUCCEEDED(sys->LockRect(&lr, nullptr, D3DLOCK_READONLY))) {
+                for (UINT y = 0; y < d.Height; ++y) {
+                    const std::uint8_t* row = (const std::uint8_t*)lr.pBits + (size_t)y * lr.Pitch;
+                    bytes.insert(bytes.end(), row, row + (size_t)d.Width * 4u);
+                }
+                sys->UnlockRect();
+            } else {
+                ok = false;
+            }
+            if (sys) { sys->Release(); }
+            if (rt) { rt->Release(); }
+        }
+        if (oldRt) { dev->SetRenderTarget(0, oldRt); oldRt->Release(); }
+        dev->SetDepthStencilSurface(oldDs);
+        if (oldDs) { oldDs->Release(); }
+        if (sb) { sb->Apply(); sb->Release(); }   // after SetRenderTarget: that reset the viewport the block restores
+        if (ownScene) { dev->EndScene(); }
+        dev->Release();
         return ok;
     }
 
@@ -11697,10 +11698,15 @@ namespace RenderProcess {
         if (d0.Pool == D3DPOOL_DEFAULT) {
             if (!dxt && d0.Format != D3DFMT_A8R8G8B8 && d0.Format != D3DFMT_X8R8G8B8) { return false; }
             std::vector<std::uint8_t> raw;
-            if (!readbackTexVk(tex, raw)) { return false; }
-            if (d0.Format == D3DFMT_X8R8G8B8) { for (size_t i = 3; i < raw.size(); i += 4) { raw[i] = 255; } }
+            if (!readbackTexDraw(tex, raw)) { return false; }
+            if (dxt) {   // decoded by the draw: rewrite the header's pixel format to 32-bit BGRA
+                w32(80, 0x40u | 0x1u);
+                w32(84, 0u);
+                w32(88, 32u);
+                w32(92, 0x00FF0000u); w32(96, 0x0000FF00u); w32(100, 0x000000FFu); w32(104, 0xFF000000u);
+            }
             out.insert(out.end(), raw.begin(), raw.end());
-            w32(20, dxt ? std::max(1u, (d0.Width + 3) / 4) * std::max(1u, (d0.Height + 3) / 4) * blockBytes : d0.Width * 4u);
+            w32(20, d0.Width * 4u);
             return true;
         }
         for (DWORD lv = 0; lv < levels; ++lv) {
@@ -12346,9 +12352,10 @@ namespace RenderProcess {
         return false;
     }
 
-    // D3D11 present: the kept-frame texture (the clean world) into a D3D9 texture the readback stretches from. CPU path
-    // (D3D11 staging -> a SYSTEMMEM texture -> UpdateTexture): it runs on a save or a screenshot, never per frame.
-    IDirect3DTexture9* keptTextureD3D11(IDirect3DDevice9* dev, std::uint64_t fence) {
+    // D3D11 present: a host picture (slot 2 = the kept-frame texture, the clean world; 0/1 = a frame with its UI) into a
+    // D3D9 texture the readback stretches from. CPU path (D3D11 staging -> a SYSTEMMEM texture -> UpdateTexture): it
+    // runs on a save or a screenshot, never per frame, and touches no Vulkan.
+    IDirect3DTexture9* keptTextureD3D11(IDirect3DDevice9* dev, std::uint64_t fence, std::uint32_t slot) {
         static IDirect3DTexture9* s_sys = nullptr;
         static IDirect3DTexture9* s_def = nullptr;
         static UINT s_w = 0, s_h = 0;
@@ -12366,7 +12373,7 @@ namespace RenderProcess {
         }
         D3DLOCKED_RECT lr = {};
         if (FAILED(s_sys->LockRect(0, &lr, nullptr, 0))) { return nullptr; }
-        const bool ok = D3D11Present::readKept(fence, w, h, lr.pBits, (UINT)lr.Pitch);
+        const bool ok = D3D11Present::readSlot(slot, fence, w, h, lr.pBits, (UINT)lr.Pitch);
         s_sys->UnlockRect(0);
         if (!ok || FAILED(dev->UpdateTexture(s_sys, s_def))) { return nullptr; }
         return s_def;
@@ -12391,8 +12398,8 @@ namespace RenderProcess {
         const unsigned skip = g_unpinSkipLeft;
         g_seamProbe &= ~1u; g_menuCopyNoWait = false; g_unpinSkipLeft = 0;
         IDirect3DTexture9* src = nullptr;
-        if (kf.rtSlot == 2u) {
-            src = keptTextureD3D11(dev, kf.fence);   // D3D11 present: the clean world from the kept-frame texture
+        if (D3D11Present::enabled()) {
+            src = keptTextureD3D11(dev, kf.fence, kf.rtSlot);   // D3D11 present: kept texture (2) or the frame's slot
         } else {
             g_readbackCopy = true;
             const bool copied = copyHostRtToDst(kf.fence, kf.rtSlot);
