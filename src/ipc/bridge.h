@@ -92,6 +92,9 @@ namespace IPC {
     // Sized to the GPU side as well: entries land in the water pass's spare worlds[] matrices, 4
     // ripples per float4x4, so 64 is exactly 16 slots out of ~1012 free.
     constexpr std::uint32_t kMaxActorRipples = 64;
+    // Mip feedback slots (RenderFrameParameters mipFeedbackW): one per bindless texture slot; equals
+    // geomwire.h kMaxTextures (static_assert where both are visible: renderprocess.cpp / forgerender.cpp).
+    constexpr std::uint32_t kMipFeedbackSlots = 4064;
 
     static inline void CleanupHandle(HANDLE& h) {
         if (h != INVALID_HANDLE_VALUE && h != NULL) {
@@ -784,6 +787,13 @@ namespace IPC {
         // the right and bottom edges to the clear, loading screens, menus).
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t uiClear;
+
+        // MIP FEEDBACK (tasks/forge-mip-streaming.md): the texel width each near texture slot was SAMPLED at by the GPU
+        // (dims x 2^-LOD, max over the window's pixels; 0 = not sampled), from the host's last completed feedback
+        // window. mipFeedbackSerial counts windows (0 = none yet); the array is valid when the serial is new.
+        // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
+        OUT std::uint32_t mipFeedbackSerial;
+        OUT std::uint16_t mipFeedbackW[kMipFeedbackSlots];
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

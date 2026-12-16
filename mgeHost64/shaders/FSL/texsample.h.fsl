@@ -150,6 +150,31 @@ float4 sampleBaseGrad(uint texIdx, uint clampModeIn, float2 uv, float2 dx, float
 // alphaParams.y = 1 when the host's "alpha draws at 2x AF" toggle is on. A draw qualifies if it is
 // alpha-TESTED (alphaRef > 0 — cutout foliage/grates in the opaque + prepass + shadow paths) or it
 // is in the alpha-BLENDED pass (which passes alphaBlended = true unconditionally).
+// MIP FEEDBACK (tasks/forge-mip-streaming.md): record the texel width this pixel samples texIdx at, independent of what
+// the slot holds now (dims x 2^-LOD, unclamped: a placeholder 256 px sampled at LOD -2 records 1024). Max per slot over
+// the host's window, one atomic per wave when the wave agrees on the slot. Only on frames with alphaParams.w bit 2
+// (one in eight); colour passes only, so shadow and depth views do not count as "seen".
+#define MIP_FEEDBACK_BIT 4u
+void mipFeedback(uint texIdx, float2 uv)
+{
+    if ((((uint)(gFrameData.alphaParams.w + 0.5f)) & MIP_FEEDBACK_BIT) == 0u) { return; }
+    if (texIdx == 0u || isFlipSlot(texIdx) || texIdx >= MAX_TEXTURES) { return; }
+    uint w = 0u, h = 0u;
+    gTextures[texIdx].GetDimensions(w, h);
+    const float lod  = gTextures[texIdx].CalculateLevelOfDetailUnclamped(gSamplerAnisotropic, uv);
+    const uint  need = (uint)clamp((float)max(w, h) * exp2(-lod), 1.0f, 65535.0f);
+    uint prev;
+    if (WaveActiveAllEqual(texIdx))
+    {
+        const uint m = WaveActiveMax(need);
+        if (WaveIsFirstLane()) { InterlockedMax(gMipFeedback[texIdx], m, prev); }
+    }
+    else
+    {
+        InterlockedMax(gMipFeedback[texIdx], need, prev);
+    }
+}
+
 bool useLowAF(float alphaRef, bool alphaBlended)
 {
     return (gFrameData.alphaParams.y > 0.5f) && (alphaBlended || (alphaRef > 0.0f));

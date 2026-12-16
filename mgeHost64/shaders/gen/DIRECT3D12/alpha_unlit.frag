@@ -2008,8 +2008,12 @@ STRUCT(LightData)
 
 
         Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
+
+
+
+        RWBuffer(uint) gMipFeedback :  register(u4209,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 918 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 922 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphaout.h.fsl"
@@ -2238,6 +2242,31 @@ float4 sampleBaseGrad(uint texIdx, uint clampModeIn, float2 uv, float2 dx, float
 
 
 
+
+
+
+
+
+
+void mipFeedback(uint texIdx, float2 uv)
+{
+    if ((((uint)(gFrameData.alphaParams.w + 0.5f)) &  4u ) == 0u) { return; }
+    if (texIdx == 0u || isFlipSlot(texIdx) || texIdx >=  4064 ) { return; }
+    uint w = 0u, h = 0u;
+    gTextures[texIdx].GetDimensions(w, h);
+    const float lod = gTextures[texIdx].CalculateLevelOfDetailUnclamped(gSamplerAnisotropic, uv);
+    const uint need = (uint)clamp((float)max(w, h) * exp2(-lod), 1.0f, 65535.0f);
+    uint prev;
+    if (WaveActiveAllEqual(texIdx))
+    {
+        const uint m = WaveActiveMax(need);
+        if (WaveIsFirstLane()) { InterlockedMax(gMipFeedback[texIdx], m, prev); }
+    }
+    else
+    {
+        InterlockedMax(gMipFeedback[texIdx], need, prev);
+    }
+}
 
 bool useLowAF(float alphaRef, bool alphaBlended)
 {
@@ -7578,12 +7607,13 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
 
     float4 albedo = sampleBase(In.TexIndex, clampMode, In.Uv, useLowAF(In.AlphaRef, true));
+    mipFeedback(In.TexIndex, In.Uv);
 
 
     if (albedo.a < In.AlphaRef) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 401 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 402 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -7598,6 +7628,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
             uint op = (sw >> 18u) & 0x3u;
             uint scl = (sw >> 20u) & 0x3u;
             float4 t = sampleBase(tex, scl, In.Uv, useLowAF(In.AlphaRef, true));
+            mipFeedback(tex, In.Uv);
 
             if (op == 1u) { albedo.rgb *= t.rgb; }
             else if (op == 2u) { albedo.rgb *= mod2xStage(t.rgb); }
@@ -7617,7 +7648,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
-#line 454 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 456 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if ((In.ClampMode & 16u) != 0u)
     {
 
@@ -7641,14 +7672,14 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= encG;
     c *= gFrameData.dbgScales.w;
-#line 496 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 498 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
 
 
     const uint dbg = 0u;
-#line 505 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 507 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

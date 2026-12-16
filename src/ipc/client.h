@@ -5,6 +5,7 @@
 #include "ipc/view.h"
 
 #include <atomic>
+#include <mutex>
 #include <cassert>
 #include <optional>
 #include <string>
@@ -60,7 +61,10 @@ namespace IPC {
 		bool m_frameWindowOpen;
 		// THE WARM HOLD (bridge.h giHold): the last completed RenderFrame's flag — the host is still building a new
 		// interior's probe GI, so the frame is not shown.
-		std::atomic<bool> m_giHold{ false };   // written by the finish (a worker under off-main produce), read at Present
+		std::atomic<bool> m_giHold{ false };
+		std::mutex                 m_mipMx;
+		std::atomic<std::uint32_t> m_mipSerial{ 0 };
+		std::uint16_t              m_mipW[kMipFeedbackSlots] = {};   // written by the finish (a worker under off-main produce), read at Present
 		// Cumulative count of RPCs refused because the window was open (either channel).
 		// Must stay 0 — nonzero means an unaudited call site fired mid-window (surfaced
 		// as refuse= in the client's [hb] heartbeat, critical under frame-ahead where
@@ -449,6 +453,15 @@ namespace IPC {
 
 		// The warm hold (bridge.h giHold) of the last RenderFrame that completed.
 		bool giHold() const { return m_giHold.load(std::memory_order_relaxed); }
+		// Mip feedback (bridge.h mipFeedbackW): the last window's sampled widths. Returns the window serial (0 = none);
+		// copies into out (kMipFeedbackSlots entries) only when it differs from haveSerial.
+		std::uint32_t mipFeedback(std::uint32_t haveSerial, std::uint16_t* out) {
+			const std::uint32_t s = m_mipSerial.load(std::memory_order_acquire);
+			if (s == 0u || s == haveSerial) { return s; }
+			std::lock_guard<std::mutex> lk(m_mipMx);
+			std::memcpy(out, m_mipW, sizeof(m_mipW));
+			return m_mipSerial.load(std::memory_order_relaxed);
+		}
 
 		/**
 		* @brief M1b: upload a batch of static opaque meshes to the Forge host.

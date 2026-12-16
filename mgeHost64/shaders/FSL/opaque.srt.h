@@ -901,6 +901,10 @@ BEGIN_SRT_NO_AB(SrtData)
         // The mirror's water mask (reflmask.srt.h): prefix count of the water azimuth bins, plus the
         // pad at [N+1]. Appended LAST so every offset above is unchanged; only reflmaskfill reads it.
         DECL_BUFFER(Persistent, Buffer(uint), gReflMaskPrefix)
+        // MIP FEEDBACK (tasks/forge-mip-streaming.md): per bindless slot, the texel width the colour passes sampled it at
+        // (max over the window). Written by mipFeedback() (texsample.h.fsl) on frames with alphaParams.w bit 2; appended
+        // LAST so every offset above is unchanged.
+        DECL_RWBUFFER(Persistent, RWBuffer(uint), gMipFeedback)
     END_SRT_SET(Persistent)
     BEGIN_SRT_SET(PerBatch)
         DECL_CBUFFER(PerBatch, CBUFFER(BatchData), gBatch)

@@ -2187,29 +2187,46 @@ namespace MGE::GeometryCache {
                 }
                 e.aabbMin[0] = mn[0]; e.aabbMin[1] = mn[1]; e.aabbMin[2] = mn[2];
                 e.aabbMax[0] = mx[0]; e.aabbMax[1] = mx[1]; e.aabbMax[2] = mx[2];
-                // Mip streaming meter: UV density (see CachedGeometry::uvDensity).
+                // Mip streaming meter: UV density (see CachedGeometry::uvDensity). Per triangle the MAX stretch of its
+                // UV mapping (largest singular value of the 2x2 Jacobian, UV per model unit along the triangle's plane):
+                // the square root of the area ratio averaged a strip's two axes and read trim textures 4-9 mips coarse
+                // against the GPU's own LOD (12-16 mip feedback). Degenerate 3D triangles (< 5% of the mean area) skip.
                 e.uvDensity = 0.0f;
                 if (uvs && triCount) {
                     if (const auto* tl = reinterpret_cast<const uint16_t*>(data->getTriList())) {
-                        auto areaOf = [&](uint32_t t, float* uvA) {
+                        double sum = 0.0;
+                        for (uint32_t t = 0; t < triCount; ++t) {
                             const uint16_t i0 = tl[t * 3], i1 = tl[t * 3 + 1], i2 = tl[t * 3 + 2];
-                            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) { *uvA = 0.0f; return 0.0f; }
+                            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) { continue; }
                             const float ax = mv[i1].x - mv[i0].x, ay = mv[i1].y - mv[i0].y, az = mv[i1].z - mv[i0].z;
                             const float bx = mv[i2].x - mv[i0].x, by = mv[i2].y - mv[i0].y, bz = mv[i2].z - mv[i0].z;
                             const float cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
-                            const float u1 = uvs[i1].x - uvs[i0].x, v1 = uvs[i1].y - uvs[i0].y;
-                            const float u2 = uvs[i2].x - uvs[i0].x, v2 = uvs[i2].y - uvs[i0].y;
-                            *uvA = 0.5f * std::fabs(u1 * v2 - u2 * v1);
-                            return 0.5f * std::sqrt(cx * cx + cy * cy + cz * cz);
-                        };
-                        double sum = 0.0;
-                        float uvA = 0.0f;
-                        for (uint32_t t = 0; t < triCount; ++t) { sum += areaOf(t, &uvA); }
-                        const float floorA = 0.25f * (float)(sum / (double)triCount);
+                            sum += 0.5 * std::sqrt((double)(cx * cx + cy * cy + cz * cz));
+                        }
+                        const float floorA = 0.05f * (float)(sum / (double)triCount);
                         float best = 0.0f;
                         for (uint32_t t = 0; t < triCount; ++t) {
-                            const float a = areaOf(t, &uvA);
-                            if (a > 0.0f && a >= floorA) { best = std::max(best, std::sqrt(uvA / a)); }
+                            const uint16_t i0 = tl[t * 3], i1 = tl[t * 3 + 1], i2 = tl[t * 3 + 2];
+                            if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) { continue; }
+                            const float ax = mv[i1].x - mv[i0].x, ay = mv[i1].y - mv[i0].y, az = mv[i1].z - mv[i0].z;
+                            const float bx = mv[i2].x - mv[i0].x, by = mv[i2].y - mv[i0].y, bz = mv[i2].z - mv[i0].z;
+                            const float la = std::sqrt(ax * ax + ay * ay + az * az);
+                            if (la <= 0.0f) { continue; }
+                            // Plane frame: X along edge a; P = [a b] in it.
+                            const float p1x = la;
+                            const float p2x = (ax * bx + ay * by + az * bz) / la;
+                            const float cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+                            const float p2y = std::sqrt(cx * cx + cy * cy + cz * cz) / la;   // = 2 area / |a|
+                            if (0.5f * p1x * p2y < floorA || p2y <= 0.0f) { continue; }
+                            // J * P = UV  ->  J = UV * P^-1, P = [[p1x, p2x], [0, p2y]].
+                            const float u1 = uvs[i1].x - uvs[i0].x, v1 = uvs[i1].y - uvs[i0].y;
+                            const float u2 = uvs[i2].x - uvs[i0].x, v2 = uvs[i2].y - uvs[i0].y;
+                            const float j00 = u1 / p1x, j10 = v1 / p1x;
+                            const float j01 = (u2 - j00 * p2x) / p2y, j11 = (v2 - j10 * p2x) / p2y;
+                            // Largest singular value of J.
+                            const float a2 = j00 * j00 + j10 * j10, b2 = j01 * j01 + j11 * j11, ab = j00 * j01 + j10 * j11;
+                            const float tr = 0.5f * (a2 + b2), det = std::sqrt(0.25f * (a2 - b2) * (a2 - b2) + ab * ab);
+                            best = std::max(best, std::sqrt(tr + det));
                         }
                         e.uvDensity = best;
                     }

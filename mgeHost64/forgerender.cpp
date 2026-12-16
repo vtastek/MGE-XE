@@ -10064,6 +10064,18 @@ namespace {
     uint64_t g_texReleased = 0;   // slots the client evicted (IPC::kTexUploadRelease), session total
     // Flip-book arrays are allocated WHOLE at their first slice and live for the session.
     uint64_t g_flipArrayBytes = 0;
+    // MIP FEEDBACK (tasks/forge-mip-streaming.md; opaque.srt.h gMipFeedback, texsample.h.fsl mipFeedback). The colour
+    // passes record, per slot, the texel width they sampled at, on one frame in kMipFbEvery. Every kMipFbWindow frames the
+    // buffer is copied out and cleared at the top of the frame's command list; the copy is read kMipFbSettle frames later
+    // (well past the frames in flight) and goes to the client in the RenderFrame reply (bridge.h mipFeedbackW).
+    Buffer*  g_mipFb = nullptr;
+    Buffer*  g_mipFbReset = nullptr;
+    Buffer*  g_mipFbRead = nullptr;
+    uint32_t g_mipFbFrame = 0;        // frames counted at the frame cbuffer fill
+    uint32_t g_mipFbCopiedAt = 0;     // g_mipFbFrame of the last copy-out (0 = none waiting)
+    uint32_t g_mipFbSerial = 0;
+    uint16_t g_mipFbW[MAX_TEXTURES] = {};
+    constexpr uint32_t kMipFbEvery = 8, kMipFbWindow = 64, kMipFbSettle = 8;
 
     // ---- MEMORY ALARMS: the envelope for compact DL + 100 m streaming -------------------------
     // Each prints `!! [mem] ...` at heartbeat cadence while violated and changes NOTHING it measures.
@@ -14114,6 +14126,46 @@ namespace {
                 fd.mCount = MAX_FLIP_BUCKETS;
                 fd.ppTextures = g_live.pFlipArrays;
                 updateDescriptorSet(R, 0, g_live.pPersistentSet, 1, &fd);
+            }
+            {   // MIP FEEDBACK buffers (see g_mipFb). Always bound: no Persistent descriptor may stay unwritten.
+                BufferLoadDesc bd = {};
+                bd.mDesc.mDescriptors  = DESCRIPTOR_TYPE_RW_BUFFER;
+                bd.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+                bd.mDesc.mFormat       = TinyImageFormat_R32_UINT;
+                bd.mDesc.mStructStride = sizeof(uint32_t);
+                bd.mDesc.mElementCount = MAX_TEXTURES;
+                bd.mDesc.mSize         = sizeof(uint32_t) * MAX_TEXTURES;
+                bd.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
+                bd.mDesc.pName         = "mipFeedback";
+                bd.ppBuffer            = &g_mipFb;
+                addResource(&bd, nullptr);
+                BufferLoadDesc rd = {};   // no mDescriptors on the staging pair (see the mvFieldStats note)
+                rd.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                rd.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                rd.mDesc.mSize        = sizeof(uint32_t) * MAX_TEXTURES;
+                rd.mDesc.mStartState  = RESOURCE_STATE_GENERIC_READ;
+                rd.mDesc.pName        = "mipFeedbackReset";
+                rd.ppBuffer           = &g_mipFbReset;
+                addResource(&rd, nullptr);
+                BufferLoadDesc bb = {};
+                bb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+                bb.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                bb.mDesc.mSize        = sizeof(uint32_t) * MAX_TEXTURES;
+                bb.mDesc.mStartState  = RESOURCE_STATE_COPY_DEST;
+                bb.mDesc.pName        = "mipFeedbackReadback";
+                bb.ppBuffer           = &g_mipFbRead;
+                addResource(&bb, nullptr);
+                waitForAllResourceLoads();
+                if (g_mipFbReset && fbw(g_mipFbReset)) { std::memset(fbw(g_mipFbReset), 0, sizeof(uint32_t) * MAX_TEXTURES); }
+                if (g_mipFb) {
+                    DescriptorData md = {};
+                    md.mIndex = SRT_RES_IDX(SrtData, Persistent, gMipFeedback);
+                    md.mCount = 1;
+                    md.ppBuffers = &g_mipFb;
+                    updateDescriptorSet(R, 0, g_live.pPersistentSet, 1, &md);
+                }
+                LOG::logline(">> [mip-fb] feedback buffer %s (every %u frames, window %u)",
+                             (g_mipFb && g_mipFbReset && g_mipFbRead) ? "ready" : "FAILED", kMipFbEvery, kMipFbWindow);
             }
         }
 
@@ -39738,6 +39790,11 @@ void destroyHostWindow(Renderer* R);
         return g_pgiWarmS.on;
     }
 
+    unsigned mipFeedback(unsigned short* w) {
+        if (g_mipFbSerial) { std::memcpy(w, g_mipFbW, sizeof(g_mipFbW)); }
+        return g_mipFbSerial;
+    }
+
     // 0 when the host has no shared fence — the client reads that as "no sync object, don't
     // overlap" and keeps the old blocking contract.
     unsigned long long lastFrameFenceValue() {
@@ -49745,7 +49802,10 @@ void destroyHostWindow(Renderer* R);
             // alphaParams.w (79): bitmask read as (uint)(v + 0.5f) in alpha.frag —
             //   bit0 = receive point-light shadows, bit1 = two-sided eye-facing normal flip.
             dp[78] = g_alphaTransmitStrength;
-            dp[79] = (float)((g_alphaReceiveShadows ? 1u : 0u) | (g_alphaTwoSidedLight ? 2u : 0u));
+            // bit2 = mip feedback this frame (texsample.h.fsl mipFeedback; g_mipFb), one frame in kMipFbEvery.
+            ++g_mipFbFrame;
+            dp[79] = (float)((g_alphaReceiveShadows ? 1u : 0u) | (g_alphaTwoSidedLight ? 2u : 0u)
+                             | ((g_mipFb && (g_mipFbFrame % kMipFbEvery) == 0u) ? 4u : 0u));
             // alphaShadowParams.x (float index 124): SEPARATE (lower) opacity threshold for alpha
             // SHADOW RECEPTION — sheets at/above it write the dedicated shadow-receive depth. Kept
             // apart from alphaParams.x (0.95 fold-fix) so a paper curtain receives its own shadow
@@ -52978,6 +53038,33 @@ void destroyHostWindow(Renderer* R);
         if (g_live.pComputePool[g_live.recSlot]) { resetCmdPool(R, g_live.pComputePool[g_live.recSlot]); }
         g_aoAsyncFrame = false;
         beginCmd(g_live.pCmd);
+        // MIP FEEDBACK window (see g_mipFb): read a settled copy, then at a window boundary copy out and clear.
+        if (g_mipFb && g_mipFbReset && g_mipFbRead) {
+            if (g_mipFbCopiedAt && g_mipFbFrame - g_mipFbCopiedAt >= kMipFbSettle) {
+                if (const uint32_t* src = (const uint32_t*)fbr(g_mipFbRead)) {
+                    for (uint32_t i = 0; i < MAX_TEXTURES; ++i) { g_mipFbW[i] = (uint16_t)std::min<uint32_t>(src[i], 65535u); }
+                    ++g_mipFbSerial;
+                }
+                g_mipFbCopiedAt = 0;
+            }
+            if ((g_mipFbFrame % kMipFbWindow) == 0u && g_mipFbCopiedAt == 0) {
+                ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
+                BufferBarrier b = {};
+                b.pBuffer = g_mipFb;
+                b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                b.mNewState     = RESOURCE_STATE_COPY_SOURCE;
+                cmdResourceBarrier(g_live.pCmd, 1, &b, 0, nullptr, 0, nullptr);
+                cl->CopyBufferRegion(g_mipFbRead->mDx.pResource, 0, g_mipFb->mDx.pResource, 0, sizeof(uint32_t) * MAX_TEXTURES);
+                b.mCurrentState = RESOURCE_STATE_COPY_SOURCE;
+                b.mNewState     = RESOURCE_STATE_COPY_DEST;
+                cmdResourceBarrier(g_live.pCmd, 1, &b, 0, nullptr, 0, nullptr);
+                cl->CopyBufferRegion(g_mipFb->mDx.pResource, 0, g_mipFbReset->mDx.pResource, 0, sizeof(uint32_t) * MAX_TEXTURES);
+                b.mCurrentState = RESOURCE_STATE_COPY_DEST;
+                b.mNewState     = RESOURCE_STATE_UNORDERED_ACCESS;
+                cmdResourceBarrier(g_live.pCmd, 1, &b, 0, nullptr, 0, nullptr);
+                g_mipFbCopiedAt = g_mipFbFrame;
+            }
+        }
         if (g_devGpuBurn) {   // TEST ONLY (setDevGpuBurn): GPU time on cue, A -> B only (buffers promote from COMMON)
             if (!g_burnBuf[0]) {
                 D3D12_HEAP_PROPERTIES hp = {}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;

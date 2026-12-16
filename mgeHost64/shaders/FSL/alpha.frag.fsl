@@ -377,6 +377,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
 
     float4 albedo = sampleBase(In.TexIndex, clampMode, In.Uv, useLowAF(In.AlphaRef, true));
+    mipFeedback(In.TexIndex, In.Uv);
 
     // Alpha test (some blended shapes ALSO alpha-test). Same GREATEREQUAL approximation.
     if (albedo.a < In.AlphaRef) { discard; }
@@ -412,6 +413,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
             uint op    = (sw >> 18u) & 0x3u;
             uint scl   = (sw >> 20u) & 0x3u;
             float4 t = sampleBase(tex, scl, In.Uv, useLowAF(In.AlphaRef, true));
+            mipFeedback(tex, In.Uv);
             // Step 5: MOD2X's literal 2 is a display-space number (multimap.frag carries the reasoning).
             if (op == 1u)      { albedo.rgb *= t.rgb; }             // MODULATE
             else if (op == 2u) { albedo.rgb *= mod2xStage(t.rgb); } // MODULATE2X

@@ -838,6 +838,11 @@ namespace IPC {
 			*outRtSlot = params.rtSlot & 1u;   // masked: it indexes a 2-entry array on this side
 		}
 		m_giHold = params.giHold != 0u;
+		if (params.mipFeedbackSerial != 0u && params.mipFeedbackSerial != m_mipSerial.load(std::memory_order_relaxed)) {
+			std::lock_guard<std::mutex> lk(m_mipMx);
+			std::memcpy(m_mipW, params.mipFeedbackW, sizeof(m_mipW));
+			m_mipSerial.store(params.mipFeedbackSerial, std::memory_order_release);
+		}
 		return params.bytesWritten > 0;
 	}
 

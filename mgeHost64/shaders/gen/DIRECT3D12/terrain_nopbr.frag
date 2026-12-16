@@ -2008,8 +2008,12 @@ STRUCT(LightData)
 
 
         Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
+
+
+
+        RWBuffer(uint) gMipFeedback :  register(u4209,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 918 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 922 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 32 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/texsample.h.fsl"
@@ -2106,6 +2110,31 @@ float4 sampleBaseGrad(uint texIdx, uint clampModeIn, float2 uv, float2 dx, float
 
 
 
+
+
+
+
+
+
+void mipFeedback(uint texIdx, float2 uv)
+{
+    if ((((uint)(gFrameData.alphaParams.w + 0.5f)) &  4u ) == 0u) { return; }
+    if (texIdx == 0u || isFlipSlot(texIdx) || texIdx >=  4064 ) { return; }
+    uint w = 0u, h = 0u;
+    gTextures[texIdx].GetDimensions(w, h);
+    const float lod = gTextures[texIdx].CalculateLevelOfDetailUnclamped(gSamplerAnisotropic, uv);
+    const uint need = (uint)clamp((float)max(w, h) * exp2(-lod), 1.0f, 65535.0f);
+    uint prev;
+    if (WaveActiveAllEqual(texIdx))
+    {
+        const uint m = WaveActiveMax(need);
+        if (WaveIsFirstLane()) { InterlockedMax(gMipFeedback[texIdx], m, prev); }
+    }
+    else
+    {
+        InterlockedMax(gMipFeedback[texIdx], need, prev);
+    }
+}
 
 bool useLowAF(float alphaRef, bool alphaBlended)
 {

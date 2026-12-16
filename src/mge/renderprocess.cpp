@@ -1669,6 +1669,20 @@ namespace {
     // file was staged (placeholders are not in it). Guarded by g_texResidencyMx.
     struct TexFullDims { std::uint16_t w = 0, h = 0; std::uint8_t mips = 0; };
     std::unordered_map<std::string, TexFullDims> g_texFullDims;
+    // The top-mip width of what each slot holds NOW (placeholder or full file), for the GPU feedback check.
+    std::vector<std::uint16_t> g_slotCurW;
+    std::uint16_t ddsWidth(const void* dds, std::size_t size) {
+        if (!dds || size < 128) { return 0; }
+        const std::uint8_t* b = static_cast<const std::uint8_t*>(dds);
+        if (b[0] != 'D' || b[1] != 'D' || b[2] != 'S' || b[3] != ' ') { return 0; }
+        std::uint32_t w = 0, h = 0;
+        std::memcpy(&h, b + 12, 4); std::memcpy(&w, b + 16, 4);
+        return (std::uint16_t)std::min<std::uint32_t>(std::max(w, h), 65535u);
+    }
+    void noteSlotW(std::uint32_t slot, const void* dds, std::size_t size) {
+        if (g_slotCurW.size() != IPC::kMaxTextures) { g_slotCurW.assign(IPC::kMaxTextures, 0u); }
+        if (slot < IPC::kMaxTextures) { g_slotCurW[slot] = ddsWidth(dds, size); }
+    }
     void noteFullDims(const std::string& name, const void* dds, std::size_t size) {
         if (!dds || size < 128) { return; }
         const std::uint8_t* b = static_cast<const std::uint8_t*>(dds);
@@ -3840,6 +3854,7 @@ namespace {
         g_slotLastUsed[slot] = g_frame;
         g_slotBytes[slot] = size;
         if (!deferred) { noteFullDims(name, data, size); }
+        noteSlotW(slot, data, size);   // the placeholder's width when deferred
         const bool havePlaceholder = (data != nullptr);
         bool staged;
         if (deferred && !havePlaceholder) {
@@ -4364,6 +4379,7 @@ namespace {
                 }
                 g_slotBytes[slot] = size;
                 noteFullDims(job.name, data, size);
+                noteSlotW(slot, data, size);
                 staged += size;
                 ++shipped;
                 ++g_texStreamed;
@@ -4559,6 +4575,7 @@ namespace {
                     if (stageTexUpload(hdr, data, size)) {
                         g_slotBytes[job.slot] = size;
                         noteFullDims(job.name, data, size);
+                        noteSlotW(job.slot, data, size);
                         staged += size;   // the same per-frame budget as the async entries
                         ++inPlace;
                         ++g_texInPlaceStreams;
@@ -4570,6 +4587,7 @@ namespace {
                 const IPC::TexUploadWire hdr{ slot | (job.data ? IPC::kTexUploadData : 0u)
                                               | IPC::kTexUploadCold, size, 0u };
                 noteFullDims(job.name, data, size);
+                noteSlotW(slot, data, size);
                 s_entries.push_back(BatchEntry{ hdr, job.io });
                 g_slotLastUsed[slot] = 0xFFFFFFFFu;   // RESERVED: no name, out of the free list and the LRU
                 g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data });
@@ -5116,6 +5134,17 @@ namespace {
             if (si.baseSlot && si.baseSlot < IPC::kMaxTextures)   { s_parts.push_back({ si.baseSlot, r }); }
             if (si.paramSlot && si.paramSlot < IPC::kMaxTextures) { s_parts.push_back({ si.paramSlot, r }); }
         }
+        // The GPU's answer (bridge.h mipFeedbackW): the width each slot was actually sampled at.
+        static std::uint16_t s_gpuW[IPC::kMipFeedbackSlots] = {};
+        static std::uint32_t s_gpuSerial = 0;
+        static_assert(IPC::kMipFeedbackSlots == IPC::kMaxTextures, "mip feedback covers every slot");
+        const std::uint32_t gs = g_client ? g_client->mipFeedback(s_gpuSerial, s_gpuW) : 0u;
+        const bool haveGpu = gs != 0u;
+        s_gpuSerial = gs;
+        unsigned nGpu = 0, nLow = 0, nUnsafe = 0;
+        double gpuFullMB = 0.0, gpuNeedMB = 0.0;   // sampled full-file slots: as held vs at the GPU's level + 1 mip margin
+        float worstLow = 0.0f, worstUnsafe = 0.0f;
+        std::string worstLowName, worstUnsafeName;
         double fullMB = 0.0, needMB = 0.0;
         unsigned nFull = 0, nCoarser = 0, hist[5] = {};
         {
@@ -5132,6 +5161,41 @@ namespace {
                     lvl = (std::uint8_t)std::min<int>((int)std::floor(std::log2(ratio)) - 1, d->second.mips - 1);
                 }
                 if (lvl < s_need[p.slot]) { s_need[p.slot] = lvl; }
+            }
+            if (haveGpu && g_slotCurW.size() == IPC::kMaxTextures) {
+                for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
+                    const float gw = (float)s_gpuW[sl];
+                    if (gw <= 0.0f || g_slotName[sl].empty()) { continue; }
+                    ++nGpu;
+                    // VISIBLE LOW-RES: sampled finer than the slot holds (more than half a mip short), where the slot holds
+                    // LESS than its file (a placeholder, or later a reduced level). A small original magnified up close is
+                    // not a streaming problem and is not counted.
+                    const float cur = (float)g_slotCurW[sl];
+                    const auto fd = g_texFullDims.find(g_slotName[sl]);
+                    const bool holdsLess = fd == g_texFullDims.end() || cur < (float)std::max(fd->second.w, fd->second.h);
+                    if (holdsLess && cur > 0.0f && gw > cur * 1.41f) {
+                        ++nLow;
+                        const float short_ = std::log2(gw / cur);
+                        if (short_ > worstLow) { worstLow = short_; worstLowName = g_slotName[sl]; }
+                    }
+                    if (fd != g_texFullDims.end() && fd->second.w && !holdsLess) {
+                        const float fw = (float)std::max(fd->second.w, fd->second.h);
+                        const int k = std::max(0, (int)std::floor(std::log2(fw / std::max(gw, 1.0f))) - 1);
+                        const double mb = (double)g_slotBytes[sl] / (1024.0 * 1024.0);
+                        gpuFullMB += mb;
+                        gpuNeedMB += mb / std::pow(4.0, (double)std::min(k, (int)fd->second.mips - 1));
+                    }
+                    // CPU ESTIMATE UNSAFE: the meter's level would hold less than the GPU sampled.
+                    const auto d = g_texFullDims.find(g_slotName[sl]);
+                    if (s_need[sl] != 255u && d != g_texFullDims.end() && d->second.w) {
+                        const float lvlW = (float)(std::max(d->second.w, d->second.h) >> s_need[sl]);
+                        if (gw > lvlW * 1.41f && gw <= (float)std::max(d->second.w, d->second.h) * 1.41f) {
+                            ++nUnsafe;
+                            const float short_ = std::log2(gw / lvlW);
+                            if (short_ > worstUnsafe) { worstUnsafe = short_; worstUnsafeName = g_slotName[sl]; }
+                        }
+                    }
+                }
             }
             for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
                 if (s_need[sl] == 255u) { continue; }
@@ -5150,6 +5214,13 @@ namespace {
             LOG::logline(">> [mip-need] %u full-file textures named by parts: %.0f MB at full, %.0f MB at their needed"
                          " level (-%.0f MB) | needs mip 0:%u 1:%u 2:%u 3:%u 4+:%u",
                          nFull, fullMB, needMB, fullMB - needMB, hist[0], hist[1], hist[2], hist[3], hist[4]);
+            if (haveGpu) {
+                LOG::logline("%s [mip-gpu] window %u: %u slots sampled | VISIBLE LOW-RES %u (worst %.1f mips short: %s)"
+                             " | CPU estimate coarser than the GPU sampled: %u (worst %.1f mips: %s)"
+                             " | sampled full files %.0f MB, at the GPU's level + 1 mip %.0f MB",
+                             (nLow || nUnsafe) ? "!!" : ">>", gs, nGpu, nLow, worstLow, worstLowName.c_str(),
+                             nUnsafe, worstUnsafe, worstUnsafeName.c_str(), gpuFullMB, gpuNeedMB);
+            }
         }
         (void)nCoarser;
     }

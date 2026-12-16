@@ -119,6 +119,9 @@ namespace ForgeRender {
     // THE WARM HOLD (knob pgiWarm): true while a new interior's probe GI is still being built (the RenderFrame reply's giHold;
     // the client keeps MW's last loading image on screen meanwhile).
     bool giHold();
+    // Mip feedback (bridge.h mipFeedbackW): the last completed window's serial (0 = none); fills w (kMipFeedbackSlots
+    // entries) when the serial differs from the one the reply already carries.
+    unsigned mipFeedback(unsigned short* w);
 
     // Tier 1: the value signalled on that shared fence for the frame renderScene just submitted.
     // Monotonic, one increment per submitted frame. The server puts it in the RenderFrame reply so

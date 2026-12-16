@@ -678,6 +678,9 @@ float4 PS_MAIN( VSOutput In )
     } else {
         albedo = sampleBase(In.TexIndex, In.ClampMode, In.Uv, useLowAF(In.AlphaRef, false));
     }
+    mipFeedback(In.TexIndex, In.Uv);   // tasks/forge-mip-streaming.md (one frame in eight)
+    if (In.ParamIndex != 0u)   { mipFeedback(In.ParamIndex, In.Uv); }
+    if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
 
     // Terrain DECAL_1 splat — replicates cacheTerrainLitColor (XE Mod Landscape Lit.fx):
     //   albedo = lerp(base, overlay, vcol.a)   (overlay shares uv0; vcol ALPHA = AlphaGrid).
