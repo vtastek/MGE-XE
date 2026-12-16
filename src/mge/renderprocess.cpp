@@ -275,6 +275,13 @@ namespace {
     // x86/x64 struct actually arrived intact: its numbers must match mgeHost64.log's own
     // `host split` / `gpu split` for the same frames. Garbage or zeros here = layout mismatch.
     IPC::HostFrameTimings g_lastHostTimings{};
+    // VRAM TIERS state (see updateVramFull / evictStaleTextures).
+    bool g_vramFull = false;
+    bool g_quietEpisode = false;   // a load or a menu freeze since the last eviction pass (noteLoadingBar, discardPendingCaptures)
+    struct EvictedTex { double ms; std::uint32_t bytes; };
+    std::unordered_map<std::string, EvictedTex> g_evictedAt;   // name -> when it was evicted (churn: re-sighted soon after)
+    std::uint64_t g_resightCount = 0, g_resightBytes = 0;      // session: evicted, then needed again within 60 s
+    constexpr double kResightWindowMs = 60000.0;
     double g_lastMwStartStat = 0.0;    // last Present-return → BeginScene(0) gap
 
     // --- Feeding-side spike logging --------------------------------------------------
@@ -3789,6 +3796,13 @@ namespace {
         const std::uint32_t cold = coldBit(slot);
         g_texSlot[name] = slot;
         g_slotName[slot] = name;
+        if (!g_evictedAt.empty()) {
+            auto ev = g_evictedAt.find(name);
+            if (ev != g_evictedAt.end()) {
+                if (nowMs() - ev->second.ms < kResightWindowMs) { ++g_resightCount; g_resightBytes += ev->second.bytes; }
+                g_evictedAt.erase(ev);
+            }
+        }
         g_slotLastUsed[slot] = g_frame;
         g_slotBytes[slot] = size;
         const bool havePlaceholder = (data != nullptr);
@@ -4207,11 +4221,37 @@ namespace {
         }
     }
 
+    // ─── VRAM TIERS (12-16, tasks/forge-memory-shape.md "CHURN") ─────────────────────────────────────────────────
+    // A 14 GB textures folder streamed 21 GB and evicted 30 GB in one session of interior/exterior walking: the
+    // pressure rule (2 s unused = gone) evicted what was merely behind the camera, and streaming (16 MB/frame) refilled
+    // faster than eviction (256 MB per 30 frames) emptied, so the host sat at 101-103% of budget (paging, 17 fps).
+    //   < 0.92            normal: unused 10 s+ and no live part in the active grid names it;
+    //   0.92 .. 0.97      PRESSURE: oldest first, unused 10 s+, the active grid still pins;
+    //   >= 0.97           FULL: the old rule (unused 2 s, only shadow-caster samplers pin), bigger passes, and the
+    //                     full-file stream PAUSES (placeholders stay) until use drops below 0.93;
+    //   quiet moment      a load or a menu (rest, wait, inventory) just ended and use >= 0.80: one TRIM, oldest first,
+    //                     down to 0.78, at the first produced frame (the load hitch / the fade back in).
+    // (state: g_vramFull, g_quietEpisode, g_evictedAt and the re-sight counters sit by g_lastHostTimings)
+    void updateVramFull() {
+        const float f = g_lastHostTimings.vramUseFrac;
+        const bool was = g_vramFull;
+        if (!g_vramFull && f >= 0.97f) { g_vramFull = true; }
+        else if (g_vramFull && f < 0.93f) { g_vramFull = false; }
+        if (was != g_vramFull) {
+            LOG::logline("%s [tex-stream] VRAM %s (use %.0f%% of budget): full-file streaming %s", g_vramFull ? "!!" : ">>",
+                         g_vramFull ? "FULL" : "ok again", f * 100.0f, g_vramFull ? "PAUSED (placeholders stay)" : "resumes");
+        }
+    }
+
     void streamPendingTexturesAsync();
 
     void streamPendingTextures() {
         if (g_texStreamBudgetMB == 0 || !g_texVec) {
             return;
+        }
+        updateVramFull();
+        if (g_vramFull && !(g_texStreamAsync && g_texStreamVec)) {
+            return;   // FULL: no new full files (the async path below still takes its receipts)
         }
         if (g_texStreamAsync && g_texStreamVec) {
             streamPendingTexturesAsync();
@@ -4415,7 +4455,7 @@ namespace {
         }
 
         // --- 2. The next batch ---
-        if (!notReady && !g_client->streamUploadPending() && g_texStreamFlight.empty()) {
+        if (!notReady && !g_vramFull && !g_client->streamUploadPending() && g_texStreamFlight.empty()) {
             MGE_ZoneScopedN("tex:stream stage");
             const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
             std::size_t windowUsed = 0;
@@ -4774,6 +4814,7 @@ namespace {
     // VRAM pressure (evictStaleTextures): age floor 120 frames (~2 s), at most 256 MB of DDS per 30-frame pass.
     constexpr std::uint32_t kPressureAgeFrames    = 120;
     constexpr std::uint64_t kPressureBytesPerPass = 256ull << 20;
+    constexpr std::uint32_t kPressureCalmAgeFrames = 600;   // 0.92 .. 0.97 (VRAM TIERS): unused 10 s
 
     // A part may still NAME a slot just released, in a SlotInfo whose fast path would hand it back
     // unchecked — and the slot is about to be reused for another texture. Forget the cached value, so
@@ -5011,7 +5052,12 @@ namespace {
             return;
         }
         static std::uint32_t s_lastPass = 0;
-        if (g_frame - s_lastPass < kTexEvictPeriodFrames) {
+        // QUIET-MOMENT TRIM (VRAM TIERS above): the first produced frame after a load or a menu, over 0.80 of budget.
+        const float useFrac = g_lastHostTimings.vramUseFrac;
+        const float budgetMB = g_lastHostTimings.vramBudgetMB;
+        const bool trim = g_quietEpisode && useFrac >= 0.80f && budgetMB > 0.0f;
+        if (g_quietEpisode && !trim) { g_quietEpisode = false; }   // nothing to trim this time
+        if (!trim && g_frame - s_lastPass < kTexEvictPeriodFrames) {
             return;
         }
         // A geometry release still queued (or unshipped) means a departed key's host shadow-caster
@@ -5029,6 +5075,8 @@ namespace {
         // test, emissive carve) keep their pin, and the age rule still decides what is unused. Hysteresis
         // 0.92 on / 0.85 off.
         static bool s_pressure = false;
+        updateVramFull();
+        const bool full = g_vramFull;   // >= 0.97: the old 2 s rule; below it the active grid keeps its textures
         {
             const float f = g_lastHostTimings.vramUseFrac;
             const bool was = s_pressure;
@@ -5058,7 +5106,7 @@ namespace {
             const SlotInfo& si = kv.second;
             const bool pins = (interior || !si.cellKnown
                 || (std::abs(si.cellX - gx) <= kActiveGridRadius && std::abs(si.cellY - gy) <= kActiveGridRadius))
-                && (!s_pressure || si.casterSamples);
+                && (!full || si.casterSamples);
             if (!pins) { continue; }
             // Flip slots are >= 0x8000 and never evicted, so the bound drops them too.
             const std::uint32_t held[3] = { si.baseSlot, si.ovSlot, si.paramSlot };
@@ -5083,25 +5131,35 @@ namespace {
             // kPressureBytesPerPass, so what was drawn 2 s ago (behind the camera: emission is frustum-limited)
             // goes only when everything older is already gone. vramUseFrac refreshes every 30 host frames, so
             // the loop corrects itself and pressure exits below 0.85.
-            const std::uint32_t ageFloor = s_pressure ? std::min(g_texEvictAgeFrames, kPressureAgeFrames)
-                                                      : g_texEvictAgeFrames;
+            // FULL: the old 2 s floor. PRESSURE: 10 s (and the active grid pins, above). TRIM: no floor (the pins
+            // protect what the new place draws; the old place's textures are 1 frame old at the first frame back).
+            const std::uint32_t ageFloor = trim ? 1u
+                                         : full ? std::min(g_texEvictAgeFrames, kPressureAgeFrames)
+                                         : s_pressure ? std::min(g_texEvictAgeFrames, kPressureCalmAgeFrames)
+                                         : g_texEvictAgeFrames;
+            const bool oldestFirst = s_pressure || full || trim;
+            // Bytes this pass may release: the trim's need down to 0.78 of budget; FULL twice the pressure pass.
+            const std::uint64_t passBytes = trim ? (std::uint64_t)std::max(0.0, ((double)useFrac - 0.78) * budgetMB) << 20
+                                          : full ? 2 * kPressureBytesPerPass : kPressureBytesPerPass;
+            const std::uint32_t passSlots = (trim || full) ? IPC::kMaxTextures : kMaxTexEvictPerPass;
             static std::vector<std::uint32_t> s_cand;
             s_cand.clear();
             for (std::uint32_t s = 1; s < g_nextTexSlot && s < cap; ++s) {
                 if (g_slotName[s].empty()) { continue; }   // already free
                 if (g_frame - g_slotLastUsed[s] < ageFloor) { continue; }
                 if (s_ref[s]) { ++heldStale; continue; }     // a live part still names it
-                if (!s_pressure && g_gridTexPins.count(g_slotName[s])) { ++heldStale; continue; }   // grid prefetch set
+                if (!s_pressure && !full && !trim && g_gridTexPins.count(g_slotName[s])) { ++heldStale; continue; }   // grid prefetch set
                 s_cand.push_back(s);
             }
-            if (s_pressure) {
+            if (oldestFirst) {
                 std::sort(s_cand.begin(), s_cand.end(),
                           [](std::uint32_t a, std::uint32_t b) { return g_slotLastUsed[a] < g_slotLastUsed[b]; });
             }
             for (std::uint32_t s : s_cand) {
-                if (released >= kMaxTexEvictPerPass) { break; }   // next pass
-                if (s_pressure && bytes >= kPressureBytesPerPass) { break; }
+                if (released >= passSlots) { break; }   // next pass
+                if (oldestFirst && bytes >= passBytes) { break; }
                 const std::uint32_t cold = coldBit(s);   // before the age resets below
+                g_evictedAt[g_slotName[s]] = { nowMs(), g_slotBytes[s] };   // churn: is it needed again soon?
                 g_texSlot.erase(g_slotName[s]);
                 g_slotName[s].clear();
                 g_slotLastUsed[s] = 0;
@@ -5117,10 +5175,23 @@ namespace {
             g_texEvictedBytes += bytes;
         }
         if (released) { forgetReleasedSlots(s_gone); }
-        if (released) {
+        if (trim) {
+            g_quietEpisode = false;
+            LOG::logline(">> [tex-evict] quiet-moment trim at %.0f%% of %.0f MB: released %u slots (%.1f MB of DDS), target"
+                         " 78%%; %u stale slots held by live parts", useFrac * 100.0f, budgetMB, released,
+                         (double)bytes / (1024.0 * 1024.0), heldStale);
+        } else if (released) {
             LOG::logline("-- [tex-evict] released %u slots (%.1f MB of DDS); %u stale slots held by"
                          " live parts%s", released, (double)bytes / (1024.0 * 1024.0), heldStale,
-                         s_pressure ? " [VRAM pressure]" : "");
+                         full ? " [VRAM FULL]" : s_pressure ? " [VRAM pressure]" : "");
+        }
+        // The churn map only needs the last minute.
+        if (g_evictedAt.size() > 4096) {
+            std::lock_guard<std::mutex> lk(g_texResidencyMx);   // stageFirstSight reads it under this lock
+            const double now = nowMs();
+            for (auto it = g_evictedAt.begin(); it != g_evictedAt.end();) {
+                it = (now - it->second.ms > kResightWindowMs) ? g_evictedAt.erase(it) : std::next(it);
+            }
         }
     }
 
@@ -8907,6 +8978,18 @@ namespace RenderProcess {
                              (unsigned long long)recycles, (unsigned long long)thrashes, epoch,
                              hot, stale30s, stale5m, (unsigned long long)evictions,
                              (double)evictedBytes / (1024.0 * 1024.0));
+                {   // CHURN (VRAM TIERS): what the host holds of the client range, and what eviction cost us back.
+                    std::uint64_t residentBytes = 0;
+                    {
+                        std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                        for (std::uint32_t b : g_slotBytes) { residentBytes += b; }
+                    }
+                    LOG::logline(">> [hb] tex churn: resident %.0f MB of DDS | VRAM %.0f%% of %.0f MB%s | re-sighted within 60 s"
+                                 " of eviction: %llu = %.0f MB this session", (double)residentBytes / (1024.0 * 1024.0),
+                                 g_lastHostTimings.vramUseFrac * 100.0f, g_lastHostTimings.vramBudgetMB,
+                                 g_vramFull ? " FULL (stream paused)" : "", (unsigned long long)g_resightCount,
+                                 (double)g_resightBytes / (1024.0 * 1024.0));
+                }
                 LOG::logline(">> [hb] tex stream: placeholders %llu, param maps deferred %llu | streamed %llu"
                              " = %.0f MB | queued now %zu",
                              (unsigned long long)placeholders, (unsigned long long)deferredData,
@@ -12583,7 +12666,7 @@ namespace RenderProcess {
             LOG::logline(">> [loadbar] up — reload purge ARMED");
         }
         s_prev = loading;
-        if (loading) { g_sawLoadingBar = true; }
+        if (loading) { g_sawLoadingBar = true; g_quietEpisode = true; }
     }
 
     bool loadPending() {
@@ -12591,6 +12674,7 @@ namespace RenderProcess {
     }
 
     void discardPendingCaptures() {
+        g_quietEpisode = true;   // a menu freeze: the next produced frame may trim (evictStaleTextures)
         // Menu freeze: no produce runs, so swapCaptureBuffers() — the ONLY place the incoming
         // capture buffers are cleared — never fires, while captureAlphaDraw keeps appending for
         // every blended world DIP MW still issues behind the menu. Left alone these grow for as

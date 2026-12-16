@@ -306,13 +306,16 @@ static uint64_t vramNow(Renderer* R)
     return info.CurrentUsage;
 }
 
-// Local-segment usage / budget (1.0 = at the DXGI budget; the driver pages above it). < 0 = no reading.
-static float vramUseFrac(Renderer* R)
+// Local-segment usage / budget (1.0 = at the DXGI budget; the driver pages above it). < 0 = no reading. *budgetMB
+// gets the budget itself (0 = no reading).
+static float vramUseFrac(Renderer* R, float* budgetMB = nullptr)
 {
+    if (budgetMB) { *budgetMB = 0.0f; }
     IDXGIAdapter3* ad = forgeVramAdapter(R);
     if (!ad) { return -1.0f; }
     DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
     if (FAILED(ad->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) || info.Budget == 0) { return -1.0f; }
+    if (budgetMB) { *budgetMB = (float)((double)info.Budget / (1024.0 * 1024.0)); }
     return (float)((double)info.CurrentUsage / (double)info.Budget);
 }
 
@@ -61588,9 +61591,11 @@ void destroyHostWindow(Renderer* R);
         out.hostLeadMs     = (float)g_paceHostLeadMs;
         // The client's texture-pressure eviction reads this; a DXGI query is cheap but not free, so every 30th frame.
         static float s_vramFrac = -1.0f;
+        static float s_vramBudgetMB = 0.0f;
         static unsigned s_vramN = 0;
-        if (s_vramN++ % 30u == 0u) { s_vramFrac = vramUseFrac(g_live.pRenderer); }
+        if (s_vramN++ % 30u == 0u) { s_vramFrac = vramUseFrac(g_live.pRenderer, &s_vramBudgetMB); }
         out.vramUseFrac    = s_vramFrac;
+        out.vramBudgetMB   = s_vramBudgetMB;
     }
 
     unsigned lastDrawn() { return g_lastDrawn; }
