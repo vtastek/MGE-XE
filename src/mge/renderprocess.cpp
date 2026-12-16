@@ -2749,6 +2749,24 @@ namespace {
 
     bool initVulkanCopy();
     void lazyInitTail();
+    bool g_keepHostPending = false;   // keepHostForNewDevice said yes: init() re-attaches (reattachNewDevice)
+    IDirect3DTexture9* g_keptSys = nullptr;   // keptTextureD3D11's pair, on MW's CURRENT device (releaseOldDeviceObjects)
+    IDirect3DTexture9* g_keptDef = nullptr;
+    UINT g_keptW = 0, g_keptH = 0;
+
+    // Every object this file holds from MW's D3D9 device: on a device re-creation they belong to the dead one. The UI
+    // memo's references also kept the old device alive (its textures hold it). Host slots named after them age out.
+    void releaseOldDeviceObjects() {
+        for (auto& kv : g_uiTex) { kv.first->Release(); }
+        g_uiTex.clear();
+        g_capTexMemo.clear();
+        g_capInTexMemo.clear();
+        g_sunDX9Texture = nullptr;
+        if (g_keptSys) { g_keptSys->Release(); g_keptSys = nullptr; }
+        if (g_keptDef) { g_keptDef->Release(); g_keptDef = nullptr; }
+        g_keptW = g_keptH = 0;
+    }
+
 
     // Seam bring-up (called from RenderProcess::init, under the loading bar / live by menu).
     void lazyInit(IDirect3DDevice9* device) {
@@ -2756,6 +2774,7 @@ namespace {
         // stale residency BEFORE the fresh renderInit so the new host gets a complete re-feed.
         if (g_initOk) {
             g_initOk = false;                  // a failed re-init must report the seam down, not stale-up
+            releaseOldDeviceObjects();
             resetResidencyForReinit();
             RenderProcess::dropPendingCopy();  // its fence/slot name the OLD host's frame
         }
@@ -2821,6 +2840,22 @@ namespace {
             }
             g_w = (UINT)(g_bbW * g_maxRenderScale + 0.5f);
             g_h = (UINT)(g_bbH * g_maxRenderScale + 0.5f);
+            // D3D11 takeover: the slots are sized to the window's monitor (borderless only, so the window never
+            // exceeds it) and a later resolution change is only a render-rect change: keepHostForNewDevice. Not with
+            // an upscaler: it writes the whole slot, so its output size must be the back buffer.
+            if (D3D11Present::enabled() && Configuration.Upscaler == 0) {
+                UINT monW = 0, monH = 0;
+                D3DDEVICE_CREATION_PARAMETERS cp = {};
+                if (SUCCEEDED(device->GetCreationParameters(&cp))) {
+                    MONITORINFO mi = { sizeof(mi) };
+                    if (GetMonitorInfoA(MonitorFromWindow(cp.hFocusWindow, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+                        monW = (UINT)(mi.rcMonitor.right - mi.rcMonitor.left);
+                        monH = (UINT)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+                    }
+                }
+                g_w = std::max(g_w, (UINT)(monW * g_maxRenderScale + 0.5f));
+                g_h = std::max(g_h, (UINT)(monH * g_maxRenderScale + 0.5f));
+            }
             // MGE_RENDER_SCALE is read above, before the sizing. It exists so a resolution sweep can
             // be SCRIPTED: the scale is otherwise reachable only through the panel slider, and the
             // perf harness runs minimized with no one at the keyboard — without it, "measure at 3
@@ -8128,6 +8163,30 @@ namespace RenderProcess {
         return true;
     }
 
+    // The new device with the host kept: the host's slots, fence, vecs, distant land and residency all stay valid
+    // (the shared handles are the host's, the presenter keeps its swapchain). Only what came from the old device goes,
+    // and the render rect follows the new back buffer. The world is released and re-fed by the load purge MGE's
+    // loading bar arms (noteLoadingBar), as at any load; Morrowind's dropped textures release theirs as always.
+    void reattachNewDevice(IDirect3DDevice9* device) {
+        const double t0 = LOG::sinceLaunchMs();
+        RenderProcess::dropPendingCopy();
+        releaseOldDeviceObjects();
+        const UINT oldW = g_bbW, oldH = g_bbH;
+        IDirect3DSurface9* bb = nullptr;
+        if (SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
+            D3DSURFACE_DESC sd = {};
+            if (SUCCEEDED(bb->GetDesc(&sd)) && sd.Width && sd.Height) {
+                g_bbW = sd.Width;
+                g_bbH = sd.Height;
+            }
+            bb->Release();
+        }
+        recomputeRenderSize();
+        LOG::logline(">> [seam] re-attached to the running host: back buffer %ux%u -> %ux%u, render %ux%u in slots %ux%u"
+                     " (%.1f ms, at %.1f ms since launch)", oldW, oldH, g_bbW, g_bbH, g_rw, g_rh, g_w, g_h,
+                     LOG::sinceLaunchMs() - t0, LOG::sinceLaunchMs());
+    }
+
     void init(IPC::Client* client, IDirect3DDevice9* device) {
         if (!Configuration.UseRenderProcess) {
             return;
@@ -8137,10 +8196,37 @@ namespace RenderProcess {
             LOG::logline("!! [seam] no device at init; seam disabled");
             return;
         }
+        if (g_keepHostPending) {
+            g_keepHostPending = false;
+            reattachNewDevice(device);
+            return;
+        }
         // Bring up the seam NOW, under the "...MGE XE..." loading bar (this runs inside
         // DistantLand::init()), so the shared texture is live by the main menu.
         lazyInit(device);
     }
+
+    bool keepHostForNewDevice(IDirect3DDevice9* device) {
+        g_keepHostPending = false;
+        if (!g_initOk || !device || !g_client || !D3D11Present::enabled() || !g_client->isServerActive()) {
+            return false;
+        }
+        UINT w = 0, h = 0;
+        IDirect3DSurface9* bb = nullptr;
+        if (SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
+            D3DSURFACE_DESC sd = {};
+            if (SUCCEEDED(bb->GetDesc(&sd))) { w = sd.Width; h = sd.Height; }
+            bb->Release();
+        }
+        const bool fits = w && h && w <= g_w && h <= g_h;
+        const bool upscalerOk = Configuration.Upscaler == 0 || (w == g_w && h == g_h);
+        g_keepHostPending = fits && upscalerOk;
+        LOG::logline(">> [seam] new device %ux%u, host slots %ux%u%s: %s", w, h, g_w, g_h,
+                     Configuration.Upscaler ? " (upscaler on)" : "",
+                     g_keepHostPending ? "KEEP the host (re-attach, no restart)" : "restart the host");
+        return g_keepHostPending;
+    }
+
 
     // --- Device-reset seam hooks (see header) -----------------------------------------
     void preDeviceReset(IDirect3DDevice9* device) {
@@ -9159,8 +9245,8 @@ namespace RenderProcess {
             // startup walk just captured, for nothing. There is no old cell to leave yet. (s_haveEye
             // is false exactly once, which is the same condition the teleport test already uses.)
             const bool firstEval = !s_haveEye;
-            LOG::logline(">> [cell-purge] epoch=%u frame=%u interiorChanged=%d teleport=%d reloaded=%d first=%d cached=%u",
-                         g_cellEpoch, frame, (int)(interiorCell != s_lastInteriorCell), (int)teleport,
+            LOG::logline(">> [cell-purge] at %.1f ms since launch: epoch=%u frame=%u interiorChanged=%d teleport=%d reloaded=%d first=%d cached=%u",
+                         LOG::sinceLaunchMs(), g_cellEpoch, frame, (int)(interiorCell != s_lastInteriorCell), (int)teleport,
                          (int)reloaded, (int)firstEval, (unsigned)MGE::GeometryCache::cache().size());
             if (firstEval) {
                 LOG::logline(">> [startup] first world scene at %.1f ms since launch", LOG::sinceLaunchMs());
@@ -12356,9 +12442,10 @@ namespace RenderProcess {
     // D3D9 texture the readback stretches from. CPU path (D3D11 staging -> a SYSTEMMEM texture -> UpdateTexture): it
     // runs on a save or a screenshot, never per frame, and touches no Vulkan.
     IDirect3DTexture9* keptTextureD3D11(IDirect3DDevice9* dev, std::uint64_t fence, std::uint32_t slot) {
-        static IDirect3DTexture9* s_sys = nullptr;
-        static IDirect3DTexture9* s_def = nullptr;
-        static UINT s_w = 0, s_h = 0;
+        IDirect3DTexture9*& s_sys = g_keptSys;
+        IDirect3DTexture9*& s_def = g_keptDef;
+        UINT& s_w = g_keptW;
+        UINT& s_h = g_keptH;
         const UINT w = g_rw, h = g_rh;
         if (!w || !h) { return nullptr; }
         if (!s_sys || !s_def || s_w != w || s_h != h) {

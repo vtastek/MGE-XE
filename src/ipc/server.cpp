@@ -703,6 +703,7 @@ namespace IPC {
 			const std::uint32_t uiVert = (std::min)(params.uiVertBytes, uiBytes);
 			const std::uint32_t uiIdx = (std::min)(params.uiIdxBytes, uiBytes - uiVert);
 			ForgeRender::setUiList(L.ptr[kListUi], uiVert, uiIdx, (std::min)(params.uiRectBytes, uiBytes - uiVert - uiIdx));
+			ForgeRender::setRenderSize(params.renderWidth, params.renderHeight);   // the UI lands in the delivered rect
 			ForgeRender::renderUiOnly(params.uiClear);
 			ForgeRender::setUiList(nullptr, 0, 0, 0);
 			QueryPerformanceCounter(&s_lastExit);

@@ -190,7 +190,7 @@ bool DistantLand::init() {
         return false;
     }
 
-    LOG::logline(">> Starting Distant Land init");
+    LOG::logline(">> Starting Distant Land init at %.1f ms since launch", LOG::sinceLaunchMs());
     // [startup] timeline: each stage's own ms and where it ends on the since-launch clock, so
     // startup work can be priced before it is retired (tasks/startup-time.md).
     double tStage = LOG::sinceLaunchMs();
@@ -205,10 +205,16 @@ bool DistantLand::init() {
     BSA::init();
     stage("cache + BSA");
 
-    if (Configuration.UseSharedMemory && !initIpc()) {
+    // A resolution change in the D3D11 takeover keeps the running host (RenderProcess::keepHostForNewDevice): its
+    // process, shared vecs, distant statics and resident distant land all stay, so no restart, no re-send, no
+    // prewarm; RenderProcess::init re-attaches the seam to this device.
+    const bool keepHost = Configuration.UseSharedMemory && RenderProcess::keepHostForNewDevice(device);
+    if (keepHost) {
+        RenderProcess::init(&ipcClient, device);
+    } else if (Configuration.UseSharedMemory && !initIpc()) {
         return false;
     }
-    stage("IPC + render process");
+    stage(keepHost ? "IPC + render process (host kept)" : "IPC + render process");
 
     if (!initShader()) {
         return false;
@@ -230,7 +236,7 @@ bool DistantLand::init() {
     }
     stage("landscape");
 
-    if (!initDistantStaticsClient()) {
+    if (!initDistantStaticsClient(keepHost)) {
         return false;
     }
     stage("distant statics");
@@ -238,7 +244,7 @@ bool DistantLand::init() {
     // S1 (tasks/startup-time.md): the host's distant-land residency (~3.1 s) loads NOW, while MW
     // loads the save, instead of inside the first exterior frame. This is the client's last init
     // RPC; the host acknowledges before it starts, so nothing here waits on it.
-    if (RenderProcess::wantsGeometryCapture()) {
+    if (RenderProcess::wantsGeometryCapture() && !keepHost) {
         ipcClient.dlPrewarm();
         LOG::logline(">> [startup] host DL prewarm sent at %.1f ms since launch", LOG::sinceLaunchMs());
     }
@@ -622,7 +628,7 @@ bool DistantLand::initShader() {
 // only thing that ever sampled texDepthFrame, the DX9 post chain's SSAO/DOF, is skipped
 // whenever the Forge seam owns the frame (the host applies its own GTAO).
 
-bool DistantLand::initDistantStaticsClient() {
+bool DistantLand::initDistantStaticsClient(bool hostKept) {
     if (FAILED(device->CreateVertexDeclaration(StaticElem, &StaticDecl))) {
         LOG::logline("!! Failed to to create static vertex declaration");
         return false;
@@ -634,7 +640,11 @@ bool DistantLand::initDistantStaticsClient() {
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
     }
 
-    if (Configuration.UseSharedMemory) {
+    if (Configuration.UseSharedMemory && hostKept) {
+        // The kept host has them; the client side under Forge is metadata only (loadStaticMeshes), and its vis
+        // groups (dynamicVisGroups) survive DistantLand::release.
+        LOG::logline("-- Distant statics: kept on the running host (device re-creation)");
+    } else if (Configuration.UseSharedMemory) {
         auto staticsId = IPC::InvalidVector;
         auto subsetsId = IPC::InvalidVector;
         {
@@ -1133,7 +1143,7 @@ void DistantLand::release() {
         return;
     }
 
-    LOG::logline("-- Renderer unloading");
+    LOG::logline("-- Renderer unloading at %.1f ms since launch", LOG::sinceLaunchMs());
 
     recordMWCount = 0;
 

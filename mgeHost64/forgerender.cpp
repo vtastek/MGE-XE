@@ -39492,7 +39492,10 @@ void destroyHostWindow(Renderer* R);
         }
         b.mCurrentState = RESOURCE_STATE_COMMON; b.mNewState = RESOURCE_STATE_RENDER_TARGET;
         cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, !bg, uiClear & 0xFFFFFFu);
+        // The delivered rect (setRenderSize): the client presents only that, and the slot may be bigger than the window.
+        const uint32_t uiW = g_live.outWidth ? g_live.outWidth : rt->mWidth;
+        const uint32_t uiH = g_live.outHeight ? g_live.outHeight : rt->mHeight;
+        drawHostUiInto(cmd, rt, uiW, uiH, !bg, uiClear & 0xFFFFFFu);
         b.mCurrentState = RESOURCE_STATE_RENDER_TARGET; b.mNewState = RESOURCE_STATE_COMMON;
         cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
         endCmd(cmd);

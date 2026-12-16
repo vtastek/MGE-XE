@@ -119,7 +119,8 @@ namespace {
             s_ctx->Flush();
             const HRESULT hr = s_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
             if (SUCCEEDED(hr)) {
-                LOG::logline(">> [d3d11present] swapchain resized %ux%u -> %ux%u", s_bbW, s_bbH, w, h);
+                LOG::logline(">> [d3d11present] swapchain resized %ux%u -> %ux%u at %.1f ms since launch", s_bbW, s_bbH, w, h,
+                             LOG::sinceLaunchMs());
                 s_bbW = w; s_bbH = h;
                 return true;
             }

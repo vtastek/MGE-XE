@@ -645,6 +645,9 @@ namespace IPC {
 		m_uiList = InvalidVector; m_uiVertBytes = 0; m_uiIdxBytes = 0; m_uiRectBytes = 0;
 		params.uiOnly = 1;
 		params.uiClear = uiClear;
+		// The delivered rect: the slots can be bigger than the window (the D3D11 takeover sizes them to the desktop).
+		params.renderWidth = m_renderWidth;
+		params.renderHeight = m_renderHeight;
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
 		const bool begun = beginRpc(Command::RenderFrame);

@@ -23,6 +23,14 @@ namespace RenderProcess {
     // bar instead of stalling the first menu frame. Needs the live device for the bring-up.
     void init(IPC::Client* client, IDirect3DDevice9* device);
 
+    // A RESOLUTION CHANGE KEEPS THE HOST (12-16, tasks/forge-device-recreation.md). Morrowind changes resolution by
+    // releasing its device and creating a new one, which re-runs DistantLand::init. In the D3D11 takeover the host's
+    // slots are sized to the desktop, so a new back buffer that fits needs no new host: true = DistantLand::init keeps
+    // the running host, its vecs and its distant land (no restart, no prewarm), and init() re-attaches the seam to
+    // the new device instead of a renderInit. False (not the takeover, no live host, a bigger back buffer, an
+    // upscaler at a different size) = the full restart. Call once per device creation, before init().
+    bool keepHostForNewDevice(IDirect3DDevice9* device);
+
     // THE WARM HOLD (bridge.h giHold, host knob pgiWarm): the host is still building a new interior's probe GI, so
     // MGEProxyDevice::Present keeps MW's last image on screen (its loading screen or fade) instead of showing the frame.
     // The host ends it at pgiWarmMaxMs; this side lets go after 5 s of one unbroken hold whatever the host says.

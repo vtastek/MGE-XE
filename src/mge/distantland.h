@@ -211,7 +211,7 @@ public:
     static bool initShader();
     static bool initLandscapeClient();
     static bool initLandscape();
-    static bool initDistantStaticsClient();
+    static bool initDistantStaticsClient(bool hostKept);
     static void loadVisGroupsClient(HANDLE h);
     template<class T, class U>
     static bool loadStaticMeshes(HANDLE h, T& distantStatics, U& distantSubsets);
