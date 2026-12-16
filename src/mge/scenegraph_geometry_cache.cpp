@@ -2346,7 +2346,7 @@ namespace MGE::GeometryCache {
                 // Single-map parts (the 99% case) keep the lean GeomVertexWire path. Landscape
                 // is excluded (uvSetCount forced to 1 above; terrain splats via d3dOverlay).
                 const bool isMultiMap = !g_walkingLandscape
-                    && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+                    && isMultiMapTex(e);
 
                 // Dedup 1b-1: a repeat instance of a memoised source aliases its block — no wire
                 // build, no hash (g_sourceMemo). Variant = the per-instance inputs to the wire bytes.
@@ -3282,8 +3282,8 @@ namespace MGE::GeometryCache {
         // Keep in exact sync with that loop; a mesh that is a candidate there MUST be a candidate here.
         bool isMoverCandidate(const CachedGeometry& e) {
             if (e.isSky || e.isFP) return false;
-            const bool isMM = !e.isLandscape && !e.blendEnable && e.d3dTexture
-                              && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+            const bool isMM = !e.isLandscape && !e.blendEnable && hasBaseTex(e)
+                              && isMultiMapTex(e);
             if (e.isSkinned) {
                 return !(e.skinnedUnsupported || e.numBones == 0);
             }
@@ -3291,7 +3291,7 @@ namespace MGE::GeometryCache {
                 return true;
             }
             if (e.isLive && !e.blendEnable && !e.isLandscape) {
-                if (!e.d3dTexture && e.isPickRoot) return false;   // collision proxies only
+                if (!hasBaseTex(e) && e.isPickRoot) return false;   // collision proxies only
                 return true;
             }
             return false;
@@ -5319,7 +5319,7 @@ namespace MGE::GeometryCache {
                              e.matAmbient[0], e.matAmbient[1], e.matAmbient[2],
                              (unsigned)e.vColSource, e.hasVertexColor ? 1 : 0,
                              (unsigned)e.revisionID,
-                             (e.d3dDark || e.d3dDetail || e.d3dGlow) ? 1 : 0,
+                             isMultiMapTex(e) ? 1 : 0,
                              e.textureName ? e.textureName : "(none)");
             }
         }
@@ -6071,8 +6071,8 @@ namespace MGE::GeometryCache {
                         const float dz = e.worldTransformD3D[14] - DistantLand::eyePos.z;
                         constexpr float kNearStaticCasterR = 3072.0f;  // 2048 emit + ~1 sweep travel
                         if (dx*dx + dy*dy + dz*dz <= kNearStaticCasterR * kNearStaticCasterR) {
-                            const bool isMM = e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow);
-                            const bool collisionProxy = (!e.d3dTexture && e.isPickRoot);
+                            const bool isMM = hasBaseTex(e) && isMultiMapTex(e);
+                            const bool collisionProxy = (!hasBaseTex(e) && e.isPickRoot);
                             // Reject sky/FP/skinned/landscape first (they are neither static nor
                             // alpha-over occluders), then classify the rest.
                             if (!(e.isSky || e.isFP || e.isSkinned || e.isLandscape)) {

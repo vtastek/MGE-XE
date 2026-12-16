@@ -449,6 +449,20 @@ namespace MGE::GeometryCache {
         std::vector<double> bonePaletteT;
     };
 
+    // A PART'S TEXTURES ARE ITS NAMES (12-16, tasks/forge-device-recreation.md). The host loads every map by file
+    // name (resolveCachedSlot); MW's D3D texture pointer only says whether MORROWIND has created its own copy, which
+    // it does lazily, when it draws the object. After a device re-creation (a resolution change) it has drawn nothing
+    // in the takeover, so every pointer is null: testing the pointer dropped NPC heads, necks, feet and upper arms as
+    // "textureless collision proxies" (they live under the pick root), and multi-map stages lost their dark/glow maps.
+    // A real collision proxy has no texture at all, name included.
+    inline bool hasBaseTex(const CachedGeometry& e)   { return e.d3dTexture || e.textureName; }
+    inline bool hasDarkTex(const CachedGeometry& e)   { return e.d3dDark || e.darkTextureName; }
+    inline bool hasDetailTex(const CachedGeometry& e) { return e.d3dDetail || e.detailTextureName; }
+    inline bool hasGlowTex(const CachedGeometry& e)   { return e.d3dGlow || e.glowTextureName; }
+    inline bool isMultiMapTex(const CachedGeometry& e) {
+        return hasDarkTex(e) || hasDetailTex(e) || hasGlowTex(e);
+    }
+
     // Must be called once before onFrameReady, with the D3D9 device.
     void init(IDirect3DDevice9* device);
 

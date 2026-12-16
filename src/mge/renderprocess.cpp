@@ -53,6 +53,11 @@ namespace RenderProcess {
 }
 
 namespace {
+    using MGE::GeometryCache::hasBaseTex;
+    using MGE::GeometryCache::isMultiMapTex;
+    using MGE::GeometryCache::hasDarkTex;
+    using MGE::GeometryCache::hasDetailTex;
+    using MGE::GeometryCache::hasGlowTex;
     // Seam ALLOCATION size. Set at bring-up to ceiling render-scale x backbuffer (the host's
     // Forge render target + the imported VkImage + g_mainTex are all created at THIS size).
     // Falls back to 640x360 if the backbuffer can't be queried.
@@ -4622,9 +4627,9 @@ namespace {
                     s_ptrs[e.textureName] |= fresh | (!e.isSkinned && !e.isFP ? kBase : 0);
                 }
                 if (e.isLandscape && e.d3dOverlay && e.overlayTextureName) { s_ptrs[e.overlayTextureName] |= fresh; }
-                if (e.d3dDark   && e.darkTextureName)   { s_ptrs[e.darkTextureName]   |= fresh; }
-                if (e.d3dDetail && e.detailTextureName) { s_ptrs[e.detailTextureName] |= fresh; }
-                if (e.d3dGlow   && e.glowTextureName)   { s_ptrs[e.glowTextureName]   |= fresh; }
+                if (e.darkTextureName)   { s_ptrs[e.darkTextureName]   |= fresh; }
+                if (e.detailTextureName) { s_ptrs[e.detailTextureName] |= fresh; }
+                if (e.glowTextureName)   { s_ptrs[e.glowTextureName]   |= fresh; }
             }
             std::vector<GridTexJob> jobs;
             std::unordered_set<std::string> names;
@@ -5710,9 +5715,9 @@ namespace {
             Stage st[4];
             int ns = 0;
             st[ns++] = { e.textureName, e.baseUV, IPC::kMMOpBase, e.baseClamp };
-            if (e.d3dDark   && e.darkUV   < e.uvSetCount) st[ns++] = { e.darkTextureName,   e.darkUV,   IPC::kMMOpMod,   e.darkClamp };
-            if (e.d3dDetail && e.detailUV < e.uvSetCount) st[ns++] = { e.detailTextureName, e.detailUV, IPC::kMMOpMod2X, e.detailClamp };
-            if (e.d3dGlow   && e.glowUV   < e.uvSetCount) st[ns++] = { e.glowTextureName,   e.glowUV,   IPC::kMMOpAdd,   e.glowClamp };
+            if (hasDarkTex(e)   && e.darkUV   < e.uvSetCount) st[ns++] = { e.darkTextureName,   e.darkUV,   IPC::kMMOpMod,   e.darkClamp };
+            if (hasDetailTex(e) && e.detailUV < e.uvSetCount) st[ns++] = { e.detailTextureName, e.detailUV, IPC::kMMOpMod2X, e.detailClamp };
+            if (hasGlowTex(e)   && e.glowUV   < e.uvSetCount) st[ns++] = { e.glowTextureName,   e.glowUV,   IPC::kMMOpAdd,   e.glowClamp };
             // Stable insertion sort by UV ascending (<=4 stages; keeps slot order on ties).
             for (int a = 1; a < ns; ++a) {
                 Stage tmp = st[a];
@@ -6069,7 +6074,7 @@ namespace {
                 if (wantSkinned) emitSkinnedDraw(slot, e, skinnedCount);
                 return;
             }
-            if (!e.d3dTexture) {
+            if (!hasBaseTex(e)) {
                 // Textureless. Pick-root entries are worldPickObjectRoot COLLISION PROXIES that
                 // mirror each visual object and z-fight movers → still dropped (THE de-dup). But
                 // genuine textureless VISUAL geometry in the object root (e.g. ex_de_shack_02's
@@ -6100,7 +6105,7 @@ namespace {
                 // base orange x dark shape) ride the multimap vec tagged BLENDED (Route C) — the
                 // host draws them in the alpha stage with multimap_alpha.frag so the dark modulate
                 // shows (else base-map-only white via AT3). Skinned blends went to the skinned path.
-                const bool multiMap = (e.d3dDark || e.d3dDetail || e.d3dGlow);
+                const bool multiMap = isMultiMapTex(e);
                 if (wantAlpha && !multiMap) {
                     const float* w = e.worldTransformD3D;
                     const float cx = e.boundsCenter[0], cy = e.boundsCenter[1], cz = e.boundsCenter[2];
@@ -6120,7 +6125,7 @@ namespace {
                 // texture nearly every frame, so a pointer key never matched for flip books and the
                 // magelight quad was drawn twice (see alphaDedupKey). resolveCachedSlot is memoized
                 // into this SlotInfo, so the emit above/below re-reads it for free.
-                if (e.d3dTexture && e.textureName) {
+                if (e.textureName) {
                     const std::uint32_t texSlot = resolveCachedSlot(e.textureName, slot.baseNamePtr,
                                                                     slot.baseSlot, slot.baseEpoch);
                     if (texSlot != 0u) {
@@ -6132,7 +6137,7 @@ namespace {
                 }
                 return;
             }
-            if (!e.isLandscape && (e.d3dDark || e.d3dDetail || e.d3dGlow)) {
+            if (!e.isLandscape && isMultiMapTex(e)) {
                 if (wantMM) emitMultiMapDraw(slot, e, multiMapCount);
             } else if (wantStatic && portalOwned(e)) {
                 // Textured portal members and roled shapes (dwrvgratepipe's mask wears
@@ -6350,8 +6355,8 @@ namespace {
                 // Without this the freshly-culled body kept re-emitting into the colour
                 // lists until the eviction sweep (the 3rd→1st POV-switch linger).
                 if (e.suppressedFrame == cacheFrame || e.offViewFrame == cacheFrame) { ++suppressSkips; continue; }
-                const bool isMM = !e.isLandscape && !e.blendEnable && e.d3dTexture
-                                  && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+                const bool isMM = !e.isLandscape && !e.blendEnable && hasBaseTex(e)
+                                  && isMultiMapTex(e);
                 if (e.isSkinned) {
                     if (!wantSkinned || e.skinnedUnsupported || e.numBones == 0) continue;
                 } else if (isMM) {
@@ -6371,7 +6376,7 @@ namespace {
                     // every body part carries the flag — it only marks a COLLISION PROXY when
                     // the shape is also textureless (dispatch()'s exact rule, replicated here;
                     // first cut required !isPickRoot outright and skipped the whole body).
-                    if (!e.d3dTexture && e.isPickRoot) continue;   // collision proxies only
+                    if (!hasBaseTex(e) && e.isPickRoot) continue;   // collision proxies only
                     if (!wantStatic) continue;
                 } else {
                     continue;   // shadow-relevant movers only (skinned / MM heads / rigid LIVE)
@@ -6475,8 +6480,8 @@ namespace {
                     if (e.suppressedFrame == cacheFrame || e.offViewFrame == cacheFrame) continue;
                     // Precise per-frame classification (the sweep collected a padded superset).
                     if (e.isSky || e.isFP || e.isSkinned || e.isLandscape || e.blendEnable || e.isLive) continue;
-                    if (e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow)) continue;   // MM → mover loop
-                    if (!e.d3dTexture && e.isPickRoot) continue;                             // collision proxy
+                    if (hasBaseTex(e) && isMultiMapTex(e)) continue;   // MM → mover loop
+                    if (!hasBaseTex(e) && e.isPickRoot) continue;                             // collision proxy
                     D3DXVECTOR3 c; float rad;
                     cacheWorldBounds(e, c, rad);
                     const float dx = c.x - DistantLand::eyePos.x;
@@ -6523,7 +6528,7 @@ namespace {
                     if (s_visLookup.count(akey)) continue;             // already in the visible alpha set
                     if (e.suppressedFrame == cacheFrame || e.offViewFrame == cacheFrame) continue;
                     if (!e.blendEnable || e.isSky || e.isFP || e.isSkinned || e.isLandscape || e.isLive) continue;
-                    if (!e.d3dTexture) continue;                       // need a base map to mask/composite
+                    if (!hasBaseTex(e)) continue;                       // need a base map to mask/composite
                     const float* w = e.worldTransformD3D;
                     const float cx = e.boundsCenter[0], cy = e.boundsCenter[1], cz = e.boundsCenter[2];
                     const float wx = cx*w[0] + cy*w[4] + cz*w[8]  + w[12] - DistantLand::eyePos.x;
@@ -6739,7 +6744,7 @@ namespace {
                     continue;
                 }
                 if (e.isPickRoot) continue;
-                const bool isMM = e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+                const bool isMM = hasBaseTex(e) && isMultiMapTex(e);
                 if (e.blendEnable) {
                     // A blended rigid part (the held candle's flames) goes on the ALPHA list as a shadow-only
                     // caster: in 3rd person the main-view alpha draw registers it, in 1st person nothing did, so
@@ -7321,7 +7326,7 @@ namespace {
                     // step 2 — read once, never again). Same call the packer makes.
                     static const char* kClsName[] = { "OTHER", "DOME", "CLOUD", "SUN", "MOON",
                                                       "STARS", "MOONSHADOW" };
-                    const IPC::SkyClass dcls = classifySky(e.textureName, e.d3dTexture != nullptr,
+                    const IPC::SkyClass dcls = classifySky(e.textureName, hasBaseTex(e),
                                                            e.vertexCount, e.triangleCount);
                     LOG::logline(">> [sk-diag]   key=%08X tex=%s order=%u vc=%u cls=%s %s%s",
                                  skey, e.textureName ? e.textureName : "(none)",
@@ -7343,7 +7348,7 @@ namespace {
             item.slot      = c.slot;
             // Dome stays 0 (vertex-colour only → host default white); textured shapes resolve
             // their DDS to a bindless slot via the existing residency path.
-            item.texIndex  = e.d3dTexture ? resolveTextureSlot(e.textureName) : 0u;
+            item.texIndex  = e.textureName ? resolveTextureSlot(e.textureName) : 0u;
             item.srcBlend  = e.srcBlend;
             item.destBlend = e.destBlend;
             item.alphaRef  = e.alphaTest ? e.alphaRef : 0.0f;
@@ -7369,7 +7374,7 @@ namespace {
             // P2b: WHAT IS THIS SHAPE. One classification, two consumers — the host's per-class
             // treatment and the sun-disc billboard fix immediately below, which used to run its own
             // copy of the "sun" substring test.
-            const IPC::SkyClass cls = classifySky(e.textureName, e.d3dTexture != nullptr,
+            const IPC::SkyClass cls = classifySky(e.textureName, hasBaseTex(e),
                                                   e.vertexCount, e.triangleCount);
             item.skyClass = (std::uint32_t)cls;
             // ONE CLOUD IMAGE, NEVER TWO OFFSET COPIES OF IT (2026-11-17). Through a weather
@@ -7687,8 +7692,8 @@ namespace {
             // and the cost was not a missing effect but MISSING PIXELS: wantsFPSuppression culls
             // MW's whole arm root, so a part the FP pass declines is a part NOBODY draws. Same
             // shape as MB-1c, one population along. [[feedback_confirm_population_reaches_the_filter]]
-            const bool isMM = !e.isSkinned && e.d3dTexture
-                            && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+            const bool isMM = !e.isSkinned && hasBaseTex(e)
+                            && isMultiMapTex(e);
             // ⚠ AND THE **BLENDED** ONES RIDE THE SAME LIST, TAGGED. The first FP1e build dropped
             // them ("nothing on the arms is expected here") and the very next look in game came back
             // as *"weapon is partial, only hilt is rendering"* — because a glass dagger's BLADE is a
@@ -7706,7 +7711,7 @@ namespace {
                 emitMultiMapDraw(ks->second, e, fpMM, g_fpMultiMapScratch, e.blendEnable);
                 if (e.blendEnable) { ++fpMMBlend; }
             } else if (e.blendEnable && !e.isSkinned) {
-                if (!e.d3dTexture) { ++skip.blendless; continue; }   // no base to composite
+                if (!hasBaseTex(e)) { ++skip.blendless; continue; }   // no base to composite
                 // Depth key: bound-center view depth against the ARM camera (pos/dir from
                 // getRenderCameraState above) — MW's sorter criterion, FP camera's frame.
                 const float* w = e.worldTransformD3D;
@@ -7733,7 +7738,7 @@ namespace {
             } else {
                 // Same textureless rule as dispatch: collision proxies drop; genuine
                 // textureless visuals draw opaque on slot 0 (host default white).
-                if (!e.d3dTexture && e.isPickRoot) { ++skip.proxy; continue; }
+                if (!hasBaseTex(e) && e.isPickRoot) { ++skip.proxy; continue; }
                 emitStaticDraw(ks->second, e, fpDraws, g_fpDrawScratch);
             }
             // Distance of this part from the ARM camera; the heartbeat reports the max.
@@ -8014,9 +8019,9 @@ namespace {
             if (isPlayerOwned(e)) { ++skip.player; continue; }
             if (g_keySlot.find(key) == g_keySlot.end()) { ++skip.noslot; continue; }   // never uploaded
             // The dispatch's own classification; blended MULTI-MAP parts ship opaque, as the emitters' do.
-            const bool isMM = e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+            const bool isMM = hasBaseTex(e) && isMultiMapTex(e);
             if (!isMM && e.blendEnable) { ++skip.blend; continue; }
-            if (!isMM && !e.d3dTexture && e.isPickRoot) { ++skip.proxy; continue; }   // collision proxy
+            if (!isMM && !hasBaseTex(e) && e.isPickRoot) { ++skip.proxy; continue; }   // collision proxy
             D3DXVECTOR3 c; float rad;
             cacheWorldBounds(e, c, rad);
             // DIAGNOSTIC [pgi-int-far] (Narsis Guild of Mages: Commons, 2026-12-07): a part centred at the
@@ -8117,13 +8122,13 @@ namespace {
             auto ks = g_keySlot.find(key);
             if (ks == g_keySlot.end()) { ++skip.noslot; continue; }   // never uploaded
             // The dispatch's own classification (buildGeometryDrawLists / buildFPFrame).
-            const bool isMM = e.d3dTexture && (e.d3dDark || e.d3dDetail || e.d3dGlow);
+            const bool isMM = hasBaseTex(e) && isMultiMapTex(e);
             if (isMM) {
                 if (nMM >= kMaxPgiEmit) { ++skip.cap; continue; }
                 emitMultiMapDraw(ks->second, e, nMM, g_pgiEmitMMScratch, false);
             } else {
                 if (e.blendEnable) { ++skip.blend; continue; }
-                if (!e.d3dTexture && e.isPickRoot) { ++skip.gone; continue; }   // collision proxy
+                if (!hasBaseTex(e) && e.isPickRoot) { ++skip.gone; continue; }   // collision proxy
                 if (nStatic >= kMaxPgiEmit) { ++skip.cap; continue; }
                 emitStaticDraw(ks->second, e, nStatic, g_pgiEmitScratch);
             }
