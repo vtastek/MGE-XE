@@ -69021,11 +69021,27 @@ void destroyHostWindow(Renderer* R);
                                      std::string* which) -> bool {
                 const std::string stem = stemOf(nm);
                 const char* suffix[2] = { "_paramh.dds", "_paramh_np.dds" };
+                // THE COMPANION FOLLOWS ITS ALBEDO'S TREE. An albedo the texel-density pass raised from the SOURCE
+                // tree (staticsTexDensity) read its companion from the LIBRARY, at the old LOD size: the colour was
+                // sharp and the height that lights it (normals, cdblur) stayed 2-3 mips short, so a big rock's LIGHTING
+                // changed at the handover while its albedo did not (user 12-16, rocks save: "albedo looks alright, the
+                // diff is in lit"; tx_rm_rock_01 albedo 128 -> 512, _paramh stayed at the library's size). The step-down
+                // below then sizes the source companion to the raised albedo.
+                if (texFromSrcP && texFromSrcP->count(nm)) {
+                    for (int s = 0; s < 2; ++s) {
+                        const std::string f = stem + suffix[s];
+                        if (dlReadWholeFile((srcTexDir + f).c_str(), out)) {
+                            if (which) { *which = srcTexDir + f; }
+                            ++pFromSource;
+                            return true;
+                        }
+                    }
+                }
                 for (int s = 0; s < 2; ++s) {
                     const std::string f = stem + suffix[s];
-                    if (dlReadWholeFile((texDir + f).c_str(), out)) { if (which) { *which = f; } return true; }
+                    if (dlReadWholeFile((texDir + f).c_str(), out)) { if (which) { *which = texDir + f; } return true; }
                     if (dlReadWholeFile((srcTexDir + f).c_str(), out)) {
-                        if (which) { *which = f; }
+                        if (which) { *which = srcTexDir + f; }
                         ++pFromSource;
                         return true;
                     }
@@ -69113,8 +69129,8 @@ void destroyHostWindow(Renderer* R);
                     const std::string& nm = pMembers[b][layer];
                     const PPlan& pp = pPlan[nm];
                     std::vector<uint8_t> dds;
-                    if (!dlReadWholeFile((texDir + pp.file).c_str(), dds)
-                     && !dlReadWholeFile((srcTexDir + pp.file).c_str(), dds)) { continue; }
+                    // pp.file is the full path pass 1 sized the plan from (library or source tree): the same file.
+                    if (!dlReadWholeFile(pp.file.c_str(), dds)) { continue; }
                     DdsInfo info = parseDds(dds.data(), (uint32_t)dds.size());
                     if (!info.ok) { continue; }
                     const uint8_t* src    = dds.data() + info.dataOffset;
