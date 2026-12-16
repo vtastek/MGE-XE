@@ -37,6 +37,7 @@
 #include "opaque.srt.h"
 #include "texsample.h.fsl" // TEX_ADDR_MASK / the static samplers — pbrmaterial.h.fsl's prerequisite
 #include "pbrmaterial.h.fsl" // pbrPerturb / pbrSpecTerms / pbrEnvBRDF / pbrRoughness / pbrMetalness
+#include "parallax.h.fsl"    // parallaxLimitUV / parallaxApplyUV / parallaxViewTS — the shared parallax math
 #include "skyamb.h.fsl"    // skyAmbFactor() — the SH1 sky the specular environment is read from
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "a2c.h.fsl"       // a2cCoverageMask() — SHARED cutout coverage
@@ -168,6 +169,46 @@ float2 staticsGradCdblur(uint slot, float2 uv, float2 duvdx, float2 duvdy, float
     // Divided by the span it was actually taken over — two texels of level B — so the depth knob
     // stays calibrated exactly as the mesh path's.
     return float2(hR - hL, hU - hD) * (sizeB * 0.5f);
+}
+
+// ─── PARALLAX OUT TO TWICE THE SWITCH (12-16) ─────────────────────────────────────────────────────
+// The rocks save: near rocks carry the parallax offset and its Drobot self-shadow, distant ones did not, and that was
+// the measured part of the lighting step at the handover (parallax off: near detail -7%, +1-2% brightness; sky AO: no
+// change). User: "these would be less visible with a 2x handoff distance ... for things we can control". So the
+// distant statics run the SAME two terms, at full weight at the switch (lodParams.w) and fading to none at twice it,
+// where the step they leave is half as visible. The height comes from gStaticsParamArrays (FSL cannot pass a resource,
+// hence the third copy of the fetch beside parallax.h.fsl's mesh and land ones); the math is parallax.h.fsl's.
+float staticsParallaxHeight(uint slot, float2 uv, float2 dx, float2 dy)
+{
+    const uint bucket = slot >> 16u;
+    const uint layer  = slot & 0xFFFFu;
+    return SampleGradPxArray(gStaticsParamArrays[bucket], gSamplerAnisotropic, float3(uv, float(layer)), dx, dy).a;
+}
+float2 staticsParallaxOffset(uint slot, float2 uv, float3 Vts, float2 dx, float2 dy, float depth, float bias, uint steps)
+{
+    const float2 dUV = parallaxLimitUV(Vts, depth, bias);
+    float2 uvP = uv;
+    LOOP for (uint i = 0u; i < steps; ++i)
+    {
+        uvP = parallaxApplyUV(uv, staticsParallaxHeight(slot, uvP, dx, dy), dUV);
+    }
+    return uvP;
+}
+float staticsParallaxShadow(uint slot, float2 uv, float2 Lts, float2 dx, float2 dy, float soften, float scale)
+{
+    const float2 lDir = Lts * scale;
+    const float  h0 = 1.0f - staticsParallaxHeight(slot, uv, dx, dy);
+    float h = 1.0f - staticsParallaxHeight(slot, uv + 0.20f * lDir, dx, dy);
+    h = min(h, 1.0f - staticsParallaxHeight(slot, uv + 0.35f * lDir, dx, dy));
+    h = min(h, 1.0f - staticsParallaxHeight(slot, uv + 0.45f * lDir, dx, dy));
+    h = min(h, 1.0f - staticsParallaxHeight(slot, uv + 0.55f * lDir, dx, dy));
+    return min(1.0f, 1.0f - saturate((h0 - h) * soften));
+}
+// 1 at the switch (and inside it: interiors, a cut slab), 0 at twice it.
+float staticsParallaxWeight(float3 worldPos)
+{
+    const float R = max(gFrameData.lodParams.w, 1.0f);
+    return saturate((2.0f * R - distance(gFrameData.eyePos.xyz, worldPos)) / R);
 }
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -304,8 +345,31 @@ PSOut PS_MAIN( VSOutput In )
         pbrLive = (pslot != 0u);
         if (pbrLive)
         {
-            pbrMat = sampleStaticsParam(pslot, In.Uv);
-            const float2 dh = staticsGradCdblur(pslot, In.Uv, pbrDUVdx, pbrDUVdy,
+            // Parallax (see staticsParallaxWeight): the offset moves the MATERIAL and the relief, not the albedo,
+            // which was sampled (and weathered) above; at parallaxScale 0.008 x a fading weight the colour's own shift
+            // is sub-texel on a LOD texture. The self-shadow multiplies sunVis below, as opaque.frag does.
+            float2 pUv = In.Uv;
+            const float paraW = (gShadowParams.parallax.x != 0.0f) ? staticsParallaxWeight(In.WorldPos) : 0.0f;
+            if (paraW > 0.0f)
+            {
+                float3 T, B;
+                pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);
+                const uint paraSteps = (uint)gShadowParams.parallax2.x;
+                if (paraSteps > 0u)
+                {
+                    const float3 Vts = parallaxViewTS(normalize(gFrameData.eyePos.xyz - In.WorldPos), T, B, nGeom);
+                    pUv = staticsParallaxOffset(pslot, In.Uv, Vts, pbrDUVdx, pbrDUVdy,
+                                                gShadowParams.parallax.z * paraW, gShadowParams.parallax.w, paraSteps);
+                }
+                if (gShadowParams.parallax2.y != 0.0f)
+                {
+                    const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, nGeom);
+                    sunVis *= lerp(1.0f, staticsParallaxShadow(pslot, pUv, Lts.xy, pbrDUVdx, pbrDUVdy,
+                                                               gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraW);
+                }
+            }
+            pbrMat = sampleStaticsParam(pslot, pUv);
+            const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
             // pbrFrameMode is honoured so a mesh and its own distant LOD resolve relief the same way
             // — which is the entire point of this pass having a material at all. The DEPTH is the
