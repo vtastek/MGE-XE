@@ -4,6 +4,7 @@
 #include "ipc/client.h"
 #include "ipc/geomwire.h"
 #include "ipc/frametrace.h"   // MGE_FRAME_TRACE=1 timeline spans (frametrace-html.py)
+#include "support/detachingthread.h"
 #include "support/log.h"
 #include "dxvk_interop.h"
 #include "distantland.h"
@@ -1874,12 +1875,7 @@ namespace {
         UINT rw = 0, rh = 0;
     };
     bool                    g_copyThreaded = false;
-    // Normal teardown joins it (releaseAll). If that never ran, a joinable std::thread would std::terminate
-    // at unload, and joining under the loader lock can deadlock: detach, as TexIo does.
-    struct DetachingThread : std::thread {
-        using std::thread::operator=;
-        ~DetachingThread() { if (joinable()) { detach(); } }
-    };
+    // Normal teardown joins it (releaseAll); an exit that skipped it detaches (support/detachingthread.h).
     DetachingThread         g_copyThread;
     std::mutex              g_jobMx;
     std::condition_variable g_jobCv;
@@ -10868,7 +10864,7 @@ namespace RenderProcess {
                 m_cvDone.notify_one();
             }
         }
-        std::thread              m_thread;
+        DetachingThread          m_thread;   // stop() joins; an exit that skipped shutdown detaches
         std::mutex               m_mx;
         std::condition_variable  m_cvJob, m_cvDone;
         IDirect3DDevice9*        m_device = nullptr;

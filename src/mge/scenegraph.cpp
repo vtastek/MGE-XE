@@ -26,6 +26,7 @@
 #include "scenegraph.h"
 #include "distantland.h"                 // DistantLand::mwWorldSuppress (MW-ONLY-UI root cull)
 #include "scenegraph_geometry_cache.h"   // kSuppress* bits
+#include "support/detachingthread.h"
 #include "support/log.h"
 #include "ipc/geomwire.h"          // G3: fixtureIdHash / quatFromRotation / packQuatSmallest3
 #include "mge_tracy.h"
@@ -87,11 +88,11 @@ namespace MGE::SceneGraph {
         //
         // Worker thread infrastructure. Lazy-spawned on first signal
         // when UseAsyncSceneGraphWalk is on; stays parked on the
-        // condvar otherwise. Never explicitly joined — leaked at process
-        // exit, which is fine for a render plugin (no shared resources
-        // to leak; OS reclaims thread on process death).
+        // condvar otherwise. Never explicitly joined: at process exit it
+        // DETACHES (a plain joinable std::thread std::terminates in the
+        // static destructors, support/detachingthread.h).
         //
-        std::thread             g_workerThread;
+        DetachingThread         g_workerThread;
         std::mutex              g_workerSignalMtx;
         std::condition_variable g_workerCv;
         int                     g_workerPending = 0;     // collapsed walk requests

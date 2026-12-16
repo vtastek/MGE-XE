@@ -5,6 +5,7 @@
 #include "scenegraph.h"
 #include "postshaders.h"
 #include "mge_tracy.h"
+#include "support/detachingthread.h"
 #include "support/log.h"
 
 #include <Windows.h>
@@ -237,7 +238,7 @@ bool FixedFunctionShader::init(IDirect3DDevice* d, ID3DXEffectPool* pool) {
 // ResetEx — a device reset must never overlap D3DXCreateEffectFromFile on another thread (both
 // touch the same device + the shared constantPool, which D3DX does not guard). waitPrecache()
 // joins it; release() joins it too so the cacheEffects teardown can't race an in-flight compile.
-static std::thread s_precacheThread;
+static DetachingThread s_precacheThread;   // an exit with it still joinable detaches, never std::terminate
 
 void FixedFunctionShader::waitPrecache() {
     if (s_precacheThread.joinable()) {
