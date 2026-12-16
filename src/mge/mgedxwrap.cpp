@@ -17,7 +17,22 @@ void* CreateD3DWrapper(UINT version) {
     // is Vulkan-backed, so it pays no native-D3D9 cold-init stall, and — crucially — it
     // exposes ID3D9VkInteropDevice, which the present seam uses to import the Forge host's
     // shared D3D12 render target straight into DXVK's own VkDevice (see renderprocess.cpp).
-    HMODULE d3ddll = LoadLibrary("d3d9_dxvk.dll");
+    // The D3D11 takeover needs no interop (renderprocess.cpp lazyInit): env MGE_D3D9_NATIVE=1 runs MW's device on the
+    // system's own D3D9 for the DXVK-vs-native A/B (step 3). The composite cannot run without DXVK.
+    HMODULE d3ddll = nullptr;
+    char nat[4] = {};
+    if (GetEnvironmentVariableA("MGE_D3D9_NATIVE", nat, sizeof(nat)) > 0 && nat[0] == '1') {
+        char path[MAX_PATH] = {};
+        const UINT n = GetSystemDirectoryA(path, MAX_PATH);
+        if (n > 0 && n + 10 < MAX_PATH) {
+            strcat_s(path, "\\d3d9.dll");
+            d3ddll = LoadLibraryA(path);
+        }
+        LOG::logline(">> [routing] MGE_D3D9_NATIVE=1: MW's device on the system d3d9.dll (%s)", d3ddll ? "loaded" : "FAILED");
+    }
+    if (!d3ddll) {
+        d3ddll = LoadLibrary("d3d9_dxvk.dll");
+    }
     if (!d3ddll) {
         LOG::logline("!! [routing] d3d9_dxvk.dll not found; using system d3d9.dll (native, no DXVK interop seam)");
         d3ddll = LoadLibrary("d3d9.dll");
