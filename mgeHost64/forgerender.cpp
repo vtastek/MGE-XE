@@ -78,7 +78,6 @@
 #include "upscale.h"
 
 #include "OS/Interfaces/IOperatingSystem.h"
-#include <tlhelp32.h>   // hostPresent: the parent process (Morrowind) -> its window
 #include "Utilities/Interfaces/IFileSystem.h"
 #include "Utilities/Log/Log.h"
 #include "Graphics/GraphicsConfig.h"
@@ -574,7 +573,6 @@ extern "C" void uiSetExternalInput(float x, float y, float wheel, bool l, bool r
 // write is then always safe; the cost is visible (the overlap lost on that frame) and attributable.
 // At depth 1 nothing is ever in flight at a write, so the guard is a pair of fence reads.
 namespace ForgeRender { void descWriteGuard(int line); }
-namespace ForgeRender { void aplBindSwapchainSets(Renderer* R); }   // hostZeroCopy
 namespace ForgeRender { struct TerrainView; }                         // MirrorView names one
 #define updateDescriptorSet(R_, i_, set_, n_, d_) \
     (ForgeRender::descWriteGuard(__LINE__), ::updateDescriptorSet((R_), (i_), (set_), (n_), (d_)))
@@ -2367,26 +2365,6 @@ namespace {
     // ⚠ OPT-IN and OFF by default: it costs a window, a swapchain, and one extra submit+present per
     // frame, for a feature only a dev with an injected overlay wants.
     bool         g_hostWindow = false;
-    // HOST-OWNED PRESENT (tasks/forge-host-ui.md P2, spike; init-time, default OFF). The same window
-    // + swapchain machinery, but the window is a CHILD of Morrowind's (WS_DISABLED, so mouse input
-    // falls through to MW) covering its client area, and each host frame COPIES the delivered pRT
-    // into it instead of clearing — the browser-GPU-process pattern. Pair with the client's
-    // MGE_SEAM_PROBE=7 (no copy / composite / UI / Present) to measure a frame the client issues no
-    // GPU work for, with the picture actually on screen. No UI yet: that is P1.
-    bool         g_hostPresent = false;
-    // hostPresentDirect=1 (with hostPresent): the swapchain goes on MW's OWN window, no child. Tests
-    // whether DXGI lets this process own the flip chain of a foreign HWND that DXVK already made a
-    // Vulkan swapchain on (the client must not present: MGE_SEAM_PROBE=7). Child = independent-flip
-    // black (G-Sync off), so this is the remaining single-swapchain shape.
-    bool         g_hostPresentDirect = false;
-    // hostZeroCopy (with hostPresent + hostPresentDirect): the frame RESOLVES into the swapchain image
-    // it will present, instead of into pRT followed by a full-screen CopyResource on present — the
-    // copy G7 never pays, 16 MB of read + 16 MB of write at 2560x1600. beginFrameSlot acquires the
-    // image and points pRT / pSharedRes at it for the frame (PRESENT is COMMON, so the resolve's own
-    // COMMON <-> RENDER_TARGET walk applies unchanged); APL reads it through its own set instances
-    // (kFrameSlots + image). Frames with a dump near are left on pRT, which the dump reads later.
-    bool         g_hostZeroCopy = true;
-    bool         g_hostZcFrame = false;      // this frame records into swapchain image g_hostZcIdx
     // P3.1: the client asked for this frame in the shared RT (a menu is open, a screenshot, every 8th frame), so it can
     // serve MW's back-buffer reads (save picture, screenshot) with a recent frame. g_frameKept = it went there.
     // MGE_D3D11_PRESENT=1 (inherited from Morrowind): the client presents through D3D11 (renderUiOnlyShared, kept texture).
@@ -2402,10 +2380,6 @@ namespace {
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
     bool         g_frameKeptUi = false;      // ...with the UI drawn into the shared RT (MGE's screenshot with UI)
-    int32_t      g_lastKeptSlot = -1;        // pRTs[] slot of the newest kept frame: a UI-only frame's background
-    uint32_t     g_hostZcIdx = 0;
-    bool         g_hostZcSetsReady = false;  // the APL set instances for the swapchain images exist
-    uint32_t     g_aplSetIdx = 0;            // the APL instance the dispatch binds this frame
     // HOST-DRAWN UI (tasks/forge-host-ui.md P1): the client's captured UI list for this frame (a view
     // into IPC shared memory, valid for the duration of renderScene) and the one pipeline that draws
     // it into pRT after the resolve. Built on first use.
@@ -2420,8 +2394,6 @@ namespace {
     Buffer*      g_pUiIB = nullptr;
     bool         g_uiPathFailed = false;
     uint32_t     g_lastUiVerts = 0, g_lastUiIdx = 0;
-    HWND         g_mwHwnd = nullptr;
-    bool         g_hostPresentTried = false;   // the lazy swapchain create ran (success or not)
     // Run the full alpha classification beside the sampled one and log disagreements (classifyAlpha).
     bool         g_texClassifyVerify = false;
     // Async texture stream: fail every Nth streamed entry on purpose (0 = never), so the client's
@@ -2432,9 +2404,6 @@ namespace {
     // Matches the swapchain's image count: the ring exists to let the submit for frame N stay in
     // flight while frame N+1 records, so it has to be at least as deep as the back buffers it
     // presents into.
-    // THREE, not two (2026-10-08): with hostZeroCopy the frame WRITES the swapchain image, and the
-    // host keeps two frames in flight — at two images the one acquired was usually still queued for
-    // flip, and DXGI's wait for it landed inside the next GPU chunk (distant land read +0.2 ms live).
     constexpr uint32_t kHostWndRing = 3;
 
     // ─── FRAME SLOTS (tasks/forge-pipeline-depth.md) ────────────────────────────────────────────
@@ -18885,7 +18854,7 @@ namespace {
                 }
                 if (g_live.pAplPipeline) {
                     // One instance per frame slot: gAplColor is the slot's shared RT (P3).
-                    DescriptorSetDesc aset = SRT_SET_DESC(AplSrtData, PerBatch, kFrameSlots + kHostWndRing, 0);   // + hostZeroCopy images
+                    DescriptorSetDesc aset = SRT_SET_DESC(AplSrtData, PerBatch, kFrameSlots, 0);
                     addDescriptorSet(R, &aset, &g_live.pAplSet);
 
                     BufferLoadDesc acb = {};
@@ -19497,7 +19466,6 @@ namespace {
                 d[3].ppBuffers = &g_live.pAplOut;
                 updateDescriptorSet(R, s, g_live.pAplSet, 4, d);
                 }
-                ForgeRender::aplBindSwapchainSets(R);   // hostZeroCopy instances, if a swapchain already exists
             }
             // ─── MB-2: THE MOTION BLUR FILTER (tasks/forge-postprocess.md) ───────────────────────
             // Built HERE, immediately BEFORE the resolve's set instances, and the ordering is forced
@@ -29894,10 +29862,6 @@ namespace {
             // are created at all), which is why it is here and has no panel checkbox — the panel it
             // would live on is drawn into the game's frame, not this window.
             { "hostWindow",          &g_hostWindow          },
-            // Host-owned present into a child of MW's window (spike; READ AT INIT, like hostWindow).
-            { "hostPresent",         &g_hostPresent         },
-            { "hostPresentDirect",   &g_hostPresentDirect   },
-            { "hostZeroCopy",        &g_hostZeroCopy        },
             // The pyramid build itself (mip-0 fill + reduce). hizOff only stops the TEST; this stops the
             // work, so it prices what occlusion costs where it removes nothing (docks, top-down).
             { "hizPrologue",        &g_hizPrologue        },
@@ -30877,7 +30841,7 @@ namespace {
             char title[64] = {};
             HWND fg = GetForegroundWindow();
             if (fg) { GetWindowTextA(fg, title, sizeof(title)); }
-            if (fg && (fg == g_mwHwnd || std::strcmp(title, "Morrowind") == 0)) {
+            if (fg && std::strcmp(title, "Morrowind") == 0) {
                 const int next = (g_presetActive + 1 >= (int)g_presets.size()) ? -1 : g_presetActive + 1;
                 presetActivate(next, g_panelStatus);
             }
@@ -38190,7 +38154,7 @@ namespace {
                 char title[64] = {};
                 HWND fg = GetForegroundWindow();
                 if (fg) { GetWindowTextA(fg, title, sizeof(title)); }
-                if (fg && (fg == g_mwHwnd || std::strcmp(title, "Morrowind") == 0)) { g_giCapReq = true; }
+                if (fg && std::strcmp(title, "Morrowind") == 0) { g_giCapReq = true; }
             }
             s_down = down;
         }
@@ -38198,7 +38162,7 @@ namespace {
             if (!g_giCapReq) { return; }
             g_giCapReq = false;
             g_giCapStage = 1u;
-            g_giCapAt = g_renderFrame + 4u;   // the dump reads pRT: zero-copy is held off from here (hostZeroCopyAcquire)
+            g_giCapAt = g_renderFrame + 4u;
             LOG::logline(">> [gicap] requested at frame %u", g_renderFrame); LOG::flush();
             return;
         }
@@ -39282,52 +39246,8 @@ void destroyHostWindow(Renderer* R);
     // A window belongs to the thread that CREATED it — messages are delivered to that thread's
     // queue — so decoupling the pump means creating the window here too. Presenting its swapchain
     // from the render thread is unaffected: DXGI has no such affinity.
-    // Morrowind's window: the visible, unowned top-level window of the process that spawned us.
-    DWORD parentProcessId() {
-        const DWORD me = GetCurrentProcessId();
-        DWORD parent = 0;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE) { return 0; }
-        PROCESSENTRY32W pe = {};
-        pe.dwSize = sizeof(pe);
-        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-            if (pe.th32ProcessID == me) { parent = pe.th32ParentProcessID; break; }
-        }
-        CloseHandle(snap);
-        return parent;
-    }
-    HWND findMwWindow(DWORD pid) {
-        struct Ctx { DWORD pid; HWND found; } ctx = { pid, nullptr };
-        EnumWindows([](HWND h, LPARAM l) -> BOOL {
-            Ctx* c = reinterpret_cast<Ctx*>(l);
-            DWORD p = 0;
-            GetWindowThreadProcessId(h, &p);
-            if (p != c->pid || !IsWindowVisible(h) || GetWindow(h, GW_OWNER)) { return TRUE; }
-            c->found = h;
-            return FALSE;
-        }, reinterpret_cast<LPARAM>(&ctx));
-        return ctx.found;
-    }
-
     void hostWindowThreadMain() {
         g_hostWndThreadId = GetCurrentThreadId();
-        if (g_hostPresent) {
-            // Match MW's DPI handling: a child window lives in its parent's client coordinates, and
-            // a DPI-virtualised host would read (and size against) a scaled rect.
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            const DWORD pid = parentProcessId();
-            // The client spawns us around device creation; its window can lag that by a moment.
-            for (int i = 0; i < 600 && pid && !g_mwHwnd; ++i) {
-                g_mwHwnd = findMwWindow(pid);
-                if (!g_mwHwnd) { Sleep(100); }
-            }
-            if (!g_mwHwnd) {
-                g_hostWndCreateError = ERROR_NOT_FOUND;
-                g_hostWndCreated.store(true, std::memory_order_release);
-                return;
-            }
-        }
-
         WNDCLASSEXW wc = {};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = hostWndProc;
@@ -39338,30 +39258,6 @@ void destroyHostWindow(Renderer* R);
         wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
         wc.lpszClassName = L"mgeHost64Overlay";
         RegisterClassExW(&wc);   // ERROR_CLASS_ALREADY_EXISTS on a re-init is fine and expected
-        if (g_hostPresent && g_hostPresentDirect) {
-            // No window of our own: the swapchain goes straight onto MW's. Nothing to pump.
-            g_hostWndCreated.store(true, std::memory_order_release);
-            return;
-        }
-        if (g_hostPresent) {
-            // ⚠ WS_DISABLED is what keeps MW's input: a disabled child's mouse messages go to its
-            // parent, and it can never take keyboard focus. MW reads DirectInput anyway.
-            RECT cr = {};
-            GetClientRect(g_mwHwnd, &cr);
-            g_hostHwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, wc.lpszClassName, L"MGE XE host present",
-                                         WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS,
-                                         0, 0, cr.right - cr.left, cr.bottom - cr.top,
-                                         g_mwHwnd, nullptr, wc.hInstance, nullptr);
-            if (!g_hostHwnd) { g_hostWndCreateError = GetLastError(); }
-            g_hostWndCreated.store(true, std::memory_order_release);
-            if (!g_hostHwnd) { return; }
-            MSG m;
-            while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-            return;
-        }
         RECT r = { 0, 0, (LONG)kHostWindowW, (LONG)kHostWindowH };
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
         g_hostHwnd = CreateWindowExW(0, wc.lpszClassName,
@@ -39397,17 +39293,12 @@ void destroyHostWindow(Renderer* R);
     }
 
     bool initHostWindowSwapchain(Renderer* R, uint32_t w, uint32_t h);
-    void hostPresentCadence(bool uiOnly);   // G-Sync pass: present intervals + flip stats (defined after the pace state)
 
     void createHostWindow(Renderer* R) {
-        if (g_hostPresent) { g_hostWindow = true; }
         if (!g_hostWindow || !R || !g_live.pQueue) { return; }
 
         g_hostWndCreated.store(false, std::memory_order_relaxed);
         g_hostWndThread = std::thread(hostWindowThreadMain);
-        // Host present: MW's window may not exist yet, so the thread searches for it and the
-        // swapchain is made by the first presentHostWindow that finds the child window up.
-        if (g_hostPresent) { return; }
         // Bounded wait: the swapchain below needs the HWND, and a window thread that never reports
         // must not hang host startup. 2s is far beyond a CreateWindowExW that is going to succeed.
         for (int i = 0; i < 1000 && !g_hostWndCreated.load(std::memory_order_acquire); ++i) {
@@ -39423,38 +39314,10 @@ void destroyHostWindow(Renderer* R);
         initHostWindowSwapchain(R, kHostWindowW, kHostWindowH);
     }
 
-    // hostZeroCopy: APL instances kFrameSlots + i read swapchain image i (same other bindings). Called
-    // when the swapchain is made AND wherever the APL set is (re)filled: a target rebuild after the
-    // swapchain exists recreates the set with only the slot instances, and an empty instance reads
-    // ZERO — the exposure servo then runs to its rail and the frame goes white.
-    void aplBindSwapchainSets(Renderer* R) {
-        g_hostZcSetsReady = false;
-        if (!g_pHostSwapChain || !g_live.pAplSet || !g_live.pAplOut || !g_live.pAplParamsCbv || !g_live.pLinearDepth
-            || g_pHostSwapChain->mImageCount > kHostWndRing) {
-            return;
-        }
-        for (uint32_t i = 0; i < g_pHostSwapChain->mImageCount; ++i) {
-            Texture* src = g_pHostSwapChain->ppRenderTargets[i]->pTexture;
-            DescriptorData d[4] = {};
-            d[0].mIndex    = SRT_RES_IDX(AplSrtData, PerBatch, gAplParams);
-            d[0].ppBuffers = &g_live.pAplParamsCbv;
-            d[1].mIndex    = SRT_RES_IDX(AplSrtData, PerBatch, gAplColor);
-            d[1].mCount    = 1;
-            d[1].ppTextures = &src;
-            d[2].mIndex    = SRT_RES_IDX(AplSrtData, PerBatch, gAplDepth);
-            d[2].mCount    = 1;
-            d[2].ppTextures = &g_live.pLinearDepth;
-            d[3].mIndex    = SRT_RES_IDX(AplSrtData, PerBatch, gAplOut);
-            d[3].ppBuffers = &g_live.pAplOut;
-            updateDescriptorSet(R, kFrameSlots + i, g_live.pAplSet, 4, d);
-        }
-        g_hostZcSetsReady = true;
-    }
-
     bool initHostWindowSwapchain(Renderer* R, uint32_t w, uint32_t h) {
         SwapChainDesc sd = {};
         sd.mWindowHandle.type = WINDOW_HANDLE_TYPE_WIN32;
-        sd.mWindowHandle.window = (g_hostPresent && g_hostPresentDirect) ? g_mwHwnd : g_hostHwnd;
+        sd.mWindowHandle.window = g_hostHwnd;
         sd.ppPresentQueues = &g_live.pQueue;
         sd.mPresentQueueCount = 1;
         sd.mImageCount = kHostWndRing;
@@ -39473,7 +39336,6 @@ void destroyHostWindow(Renderer* R);
             LOG::flush();
             return false;
         }
-        aplBindSwapchainSets(R);
         // Its own pool/cmd/fence: the frame's primary command list is in flight when this records,
         // and a shared allocator cannot be reset under a submission it already fed (the same reason
         // pAuxCmdPool exists).
@@ -39523,35 +39385,7 @@ void destroyHostWindow(Renderer* R);
     // the window's own thread (hostWindowThreadMain), because a queue drained only while the client
     // is feeding frames is a queue that stops exactly when the window is asked for input.
     void presentHostWindow() {
-        if (g_hostPresent && !g_hostPresentTried && g_hostWndCreated.load(std::memory_order_acquire)
-            && g_live.pRT) {
-            g_hostPresentTried = true;
-            RECT cr = {};
-            if (g_mwHwnd) { GetClientRect(g_mwHwnd, &cr); }
-            LOG::logline(">> [hostpresent] MW hwnd=%p client %ldx%ld, child=%p (error %lu), pRT %ux%u fmt %u",
-                         (void*)g_mwHwnd, cr.right - cr.left, cr.bottom - cr.top, (void*)g_hostHwnd,
-                         (unsigned long)g_hostWndCreateError, g_live.pRT->mWidth, g_live.pRT->mHeight,
-                         (unsigned)g_live.pRT->mFormat);
-            if (g_hostHwnd || (g_hostPresentDirect && g_mwHwnd)) {
-                initHostWindowSwapchain(g_live.pRenderer, g_live.pRT->mWidth, g_live.pRT->mHeight);
-            }
-        }
         if (!g_hostWindowReady || !g_pHostSwapChain) { return; }
-        // The warm hold (pgiWarm): MW's Present is skipped while it is on (mged3d8device.cpp), and in full takeover this
-        // present IS the screen's, so it holds too: the screen keeps the last frame shown while the new room's GI and
-        // shadows build. A zero-copy frame's image was never presented, so the next frame resolves into it again.
-        if (g_hostPresent && pgiWarmOn()) { g_hostZcFrame = false; return; }
-        if (g_hostZcFrame) {
-            // The frame already resolved into this image and left it in PRESENT (= COMMON).
-            g_hostZcFrame = false;
-            QueuePresentDesc zp = {};
-            zp.pSwapChain = g_pHostSwapChain;
-            zp.mIndex = (uint8_t)g_hostZcIdx;
-            zp.mSubmitDone = true;
-            queuePresent(g_live.pQueue, &zp);
-            hostPresentCadence(false);
-            return;
-        }
         Renderer* R = g_live.pRenderer;
         const uint32_t s = g_hostWndSlot;
         g_hostWndSlot = (g_hostWndSlot + 1u) % kHostWndRing;
@@ -39580,44 +39414,21 @@ void destroyHostWindow(Renderer* R);
         beginCmd(cmd);
         RenderTargetBarrier b = {};
         b.pRenderTarget = rt;
-        if (g_hostPresent && g_live.pRT) {
-            // The delivered frame (pRT rests in COMMON between frames) copied 1:1 into the back
-            // buffer. Same size by construction (the swapchain was made at pRT's size).
-            RenderTargetBarrier cb[2] = {};
-            cb[0].pRenderTarget = rt;        cb[0].mCurrentState = RESOURCE_STATE_PRESENT; cb[0].mNewState = RESOURCE_STATE_COPY_DEST;
-            cb[1].pRenderTarget = g_live.pRT; cb[1].mCurrentState = RESOURCE_STATE_COMMON;  cb[1].mNewState = RESOURCE_STATE_COPY_SOURCE;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
-            cmd->mDx.pCmdList->CopyResource(rt->pTexture->mDx.pResource, g_live.pRT->pTexture->mDx.pResource);
-            // P3.1: a kept frame's UI goes on this copy only (the shared RT stays the clean world).
-            const bool uiHere = g_frameKept && !g_frameKeptUi;
-            cb[0].mCurrentState = RESOURCE_STATE_COPY_DEST;
-            cb[0].mNewState = uiHere ? RESOURCE_STATE_RENDER_TARGET : RESOURCE_STATE_PRESENT;
-            cb[1].mCurrentState = RESOURCE_STATE_COPY_SOURCE; cb[1].mNewState = RESOURCE_STATE_COMMON;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
-            if (uiHere) {
-                drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, false);
-                RenderTargetBarrier pb = {};
-                pb.pRenderTarget = rt;
-                pb.mCurrentState = RESOURCE_STATE_RENDER_TARGET; pb.mNewState = RESOURCE_STATE_PRESENT;
-                cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &pb);
-            }
-        } else {
-            b.mCurrentState = RESOURCE_STATE_PRESENT;
-            b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-            // A clear and nothing else. ReShade's overlay is drawn by ReShade, in its Present hook,
-            // on top of whatever this leaves — so the host does not need to render anything at all
-            // for the UI to appear. A flat field is also the honest picture: this window is not
-            // showing the game.
-            BindRenderTargetsDesc bind = {};
-            bind.mRenderTargetCount = 1;
-            bind.mRenderTargets[0] = { rt, LOAD_ACTION_CLEAR };
-            cmdBindRenderTargets(cmd, &bind);
-            cmdBindRenderTargets(cmd, nullptr);
-            b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
-            b.mNewState     = RESOURCE_STATE_PRESENT;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        }
+        b.mCurrentState = RESOURCE_STATE_PRESENT;
+        b.mNewState     = RESOURCE_STATE_RENDER_TARGET;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
+        // A clear and nothing else. ReShade's overlay is drawn by ReShade, in its Present hook,
+        // on top of whatever this leaves — so the host does not need to render anything at all
+        // for the UI to appear. A flat field is also the honest picture: this window is not
+        // showing the game.
+        BindRenderTargetsDesc bind = {};
+        bind.mRenderTargetCount = 1;
+        bind.mRenderTargets[0] = { rt, LOAD_ACTION_CLEAR };
+        cmdBindRenderTargets(cmd, &bind);
+        cmdBindRenderTargets(cmd, nullptr);
+        b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
+        b.mNewState     = RESOURCE_STATE_PRESENT;
+        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
         endCmd(cmd);
 
         QueueSubmitDesc sub = {};
@@ -39625,36 +39436,31 @@ void destroyHostWindow(Renderer* R);
         sub.ppCmds = &cmd;
         sub.pSignalFence = fence;
         sub.mSubmitDone = true;
-        frameSubmit(&sub);   // P3.1: a kept frame's UI is drawn here, and the UI VB/IB are FrameBufs
+        frameSubmit(&sub);
         g_hostWndSubmitted[s] = true;
         QueuePresentDesc pres = {};
         pres.pSwapChain = g_pHostSwapChain;
         pres.mIndex = (uint8_t)idx;
         pres.mSubmitDone = true;
         queuePresent(g_live.pQueue, &pres);
-        hostPresentCadence(false);
         // Left IN FLIGHT on purpose. The wait for this slot happens at the top of the call that
         // reuses it, kHostWndRing frames from now.
     }
 
-    // ─── A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): loading screens, the load menu, anything MW draws with no
-    // world frame behind it. MW's loading loop presents UI only; with the host owning the present, those frames
-    // reached nobody and the screen held the last world frame until the game loaded. Black + MW's UI list, straight
-    // into a swapchain image on the overlay ring (presentHostWindow's), so the world frame's command list and pRT
-    // are never touched. The queue is drained first: g_pUiVB is single-buffered and a world frame may still read it.
-    // Not a hot path (loading), so the drain is the simple, safe choice.
-    // D3D11 PRESENT (client, MGE_D3D11_PRESENT=1, inherited from Morrowind's environment; mgecore d3d11present.h): the
-    // client is the window's only presenter (G-Sync engages only for the window's own process, 12-16), so a UI-only
-    // frame goes into SHARED SLOT 0 instead of a host swapchain, finished before the RPC returns; the client then copies
-    // and presents it. The client waited for every copy out of slot 0 before the RPC. Black + MW's UI, as the swapchain
-    // version draws with no kept frame (this mode keeps none: the UI is drawn into the world frame's slot).
+    // ─── A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): loading screens, the load menu, Bink, anything MW draws with no
+    // world frame behind it. D3D11 PRESENT (client, MGE_D3D11_PRESENT=1, inherited from Morrowind's environment; mgecore
+    // d3d11present.h): the client is the window's only presenter (G-Sync engages only for the window's own process,
+    // 12-16), so the frame goes into SHARED SLOT 0, finished before the RPC returns; the client then copies and presents
+    // it. The client waited for every copy out of slot 0 before the RPC. The queue is drained first: g_pUiVB is
+    // single-buffered and a world frame may still read it. Not a hot path (loading), so the drain is the simple choice.
     bool renderUiOnlyShared(uint32_t uiClear) {
         RenderTarget* rt = g_live.pRTs[0];
         if (!rt || !g_live.pAuxCmd || !g_live.pAuxCmdPool || !g_live.pAuxFence) { return false; }
         Renderer* R = g_live.pRenderer;
         waitQueueIdle(g_live.pQueue);
-        fbSlotReset(g_live.recSlot);   // the UI VB/IB are FrameBufs (see renderUiOnly)
-        g_hostZcFrame = false;
+        // g_pUiVB/IB are FrameBufs: the CPU writes a shadow and only frameSubmit copies it to the GPU buffer. The queue
+        // is idle, so this slot's upload ring and its copy commands can restart here (no growth over a load).
+        fbSlotReset(g_live.recSlot);
         resetCmdPool(R, g_live.pAuxCmdPool);
         Cmd* cmd = g_live.pAuxCmd;
         beginCmd(cmd);
@@ -39702,83 +39508,12 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
+    // Only the D3D11 takeover has UI-only frames (the client presents them); the composite path draws its own.
     bool renderUiOnly(unsigned uiClear) {
-        if (!g_hostPresent && clientPresentEnv()) { return renderUiOnlyShared(uiClear); }
-        if (!g_hostPresent) { return false; }
-        if (!g_hostPresentTried || !g_hostWindowReady || !g_pHostSwapChain) {
-            presentHostWindow();   // first use brings the swapchain up (it presents pRT once; harmless)
-            if (!g_hostWindowReady || !g_pHostSwapChain) { return false; }
-        }
-        Renderer* R = g_live.pRenderer;
-        waitQueueIdle(g_live.pQueue);
-        // g_pUiVB/IB are FrameBufs: the CPU writes a shadow and only frameSubmit copies it to the GPU buffer. A plain
-        // queueSubmit drew whatever the last WORLD frame left there (nothing, on the main menu: the black screen).
-        // The queue is idle, so this slot's upload ring and its copy commands can restart here (no growth over a load).
-        fbSlotReset(g_live.recSlot);
-        g_hostZcFrame = false;
-        const uint32_t s = g_hostWndSlot;
-        g_hostWndSlot = (g_hostWndSlot + 1u) % kHostWndRing;
-        CmdPool* pool  = g_pHostWndPool[s];
-        Cmd*     cmd   = g_pHostWndCmd[s];
-        Fence*   fence = g_pHostWndFence[s];
-        uint32_t idx = 0;
-        acquireNextImage(R, g_pHostSwapChain, nullptr, fence, &idx);
-        if (idx >= g_pHostSwapChain->mImageCount) { return false; }
-        RenderTarget* rt = g_pHostSwapChain->ppRenderTargets[idx];
-        if (!rt) { return false; }
-        if (g_hostWndSubmitted[s]) { waitForFences(R, 1, &fence); }
-        resetCmdPool(R, pool);
-        beginCmd(cmd);
-        // The background: the newest kept world frame (P3.1), as MW leaves its last frame under the saving / loading
-        // bar; black before any (startup). Loading screens and the main menu draw their own full-screen picture over it.
-        RenderTarget* bg = (g_lastKeptSlot >= 0 && g_lastKeptSlot < (int32_t)kFrameSlots) ? g_live.pRTs[g_lastKeptSlot] : nullptr;
-        if (bg && (bg->mWidth != rt->mWidth || bg->mHeight != rt->mHeight || bg->mFormat != rt->mFormat)) { bg = nullptr; }
-        if (bg) {
-            RenderTargetBarrier cb[2] = {};
-            cb[0].pRenderTarget = rt; cb[0].mCurrentState = RESOURCE_STATE_PRESENT; cb[0].mNewState = RESOURCE_STATE_COPY_DEST;
-            cb[1].pRenderTarget = bg; cb[1].mCurrentState = RESOURCE_STATE_COMMON;  cb[1].mNewState = RESOURCE_STATE_COPY_SOURCE;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
-            cmd->mDx.pCmdList->CopyResource(rt->pTexture->mDx.pResource, bg->pTexture->mDx.pResource);
-            cb[0].mCurrentState = RESOURCE_STATE_COPY_DEST;   cb[0].mNewState = RESOURCE_STATE_RENDER_TARGET;
-            cb[1].mCurrentState = RESOURCE_STATE_COPY_SOURCE; cb[1].mNewState = RESOURCE_STATE_COMMON;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 2, cb);
-        } else {
-            RenderTargetBarrier b0 = {};
-            b0.pRenderTarget = rt;
-            b0.mCurrentState = RESOURCE_STATE_PRESENT;
-            b0.mNewState     = RESOURCE_STATE_RENDER_TARGET;
-            cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b0);
-        }
-        RenderTargetBarrier b = {};
-        b.pRenderTarget = rt;
-        drawHostUiInto(cmd, rt, rt->mWidth, rt->mHeight, bg == nullptr);
-        b.mCurrentState = RESOURCE_STATE_RENDER_TARGET;
-        b.mNewState     = RESOURCE_STATE_PRESENT;
-        cmdResourceBarrier(cmd, 0, nullptr, 0, nullptr, 1, &b);
-        endCmd(cmd);
-        QueueSubmitDesc sub = {};
-        sub.mCmdCount = 1;
-        sub.ppCmds = &cmd;
-        sub.pSignalFence = fence;
-        sub.mSubmitDone = true;
-        frameSubmit(&sub);   // the UI VB/IB shadow copies go first (FrameBuf), then the draw
-        g_hostWndSubmitted[s] = true;
-        QueuePresentDesc pres = {};
-        pres.pSwapChain = g_pHostSwapChain;
-        pres.mIndex = (uint8_t)idx;
-        pres.mSubmitDone = true;
-        queuePresent(g_live.pQueue, &pres);
-        hostPresentCadence(true);
-        static uint32_t s_n = 0;
-        if (s_n++ % 120 == 0) {
-            LOG::logline(">> [hostui] UI-only frame #%u: %u verts, %u indices", s_n, g_lastUiVerts, g_lastUiIdx);
-        }
-        return true;
+        return clientPresentEnv() && renderUiOnlyShared(uiClear);
     }
 
     void destroyHostWindow(Renderer* R) {
-        g_hostZcSetsReady = false;   // the APL instances name images that are about to go
-        g_hostZcFrame = false;
         // ⚠ EVERY RING SLOT MAY STILL BE IN FLIGHT now that the present no longer waits, so drain
         // the ones that were submitted before freeing anything they reference.
         for (uint32_t i = 0; i < kHostWndRing; ++i) {
@@ -43379,74 +43114,6 @@ void destroyHostWindow(Renderer* R);
     // G-Sync's low-framerate lock (the old "stuck at 24 fps") reads as p50 ~41.7 ms, steady ~100%, with a GPU
     // frame far shorter: that combination is flagged with "!! [cadence] LOCK?". A single present gap > 250 ms is
     // logged on its own line (a load, a hold), so a lock that starts right after one can be placed.
-    struct CadenceWin {
-        double   tLast = 0.0, t0 = 0.0;
-        float    dts[2048];
-        uint32_t n = 0, uiOnly = 0, over33 = 0, over100 = 0;
-        UINT     lastPc = 0;  LARGE_INTEGER lastSync = {};
-        double   flipAcc = 0.0, flipMax = 0.0; uint32_t flipN = 0, statFail = 0;
-        // DXGI_FRAME_PRESENTATION_MODE of each present (IDXGISwapChainMedia): 0 composed, 1 overlay (= independent
-        // flip / MPO: direct scanout, where VRR runs), 2 none, 3 composition failure; 4 = the query failed.
-        uint32_t mode[5] = {};
-    };
-    CadenceWin g_cad;
-    void hostPresentCadence(bool uiOnly) {
-        const double now = FrameTrace::qpcMs();
-        CadenceWin& c = g_cad;
-        if (c.tLast > 0.0) {
-            const double dt = now - c.tLast;
-            if (dt > 250.0) {
-                LOG::logline(">> [cadence] present gap %.0f ms (%s frame after it)", dt, uiOnly ? "UI-only" : "world");
-            } else if (c.n < 2048u) {
-                c.dts[c.n++] = (float)dt;
-                if (dt > 33.0)  { ++c.over33; }
-                if (dt > 100.0) { ++c.over100; }
-                if (uiOnly)     { ++c.uiOnly; }
-            }
-        } else { c.t0 = now; }
-        c.tLast = now;
-        // Flip times: SyncQPCTime of the latest present DXGI saw reach the screen.
-        if (g_pHostSwapChain && g_pHostSwapChain->mDx.pSwapChain) {
-            DXGI_FRAME_STATISTICS fs = {};
-            if (SUCCEEDED(g_pHostSwapChain->mDx.pSwapChain->GetFrameStatistics(&fs))) {
-                if (c.lastPc && fs.PresentCount > c.lastPc && c.lastSync.QuadPart) {
-                    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-                    const double ms = (double)(fs.SyncQPCTime.QuadPart - c.lastSync.QuadPart) * 1000.0 / (double)f.QuadPart
-                                    / (double)(fs.PresentCount - c.lastPc);
-                    c.flipAcc += ms; c.flipMax = std::max(c.flipMax, ms); ++c.flipN;
-                }
-                if (fs.PresentCount != c.lastPc) { c.lastPc = fs.PresentCount; c.lastSync = fs.SyncQPCTime; }
-            } else { ++c.statFail; c.lastPc = 0; }
-            IDXGISwapChainMedia* med = nullptr;
-            if (SUCCEEDED(g_pHostSwapChain->mDx.pSwapChain->QueryInterface(IID_PPV_ARGS(&med))) && med) {
-                DXGI_FRAME_STATISTICS_MEDIA fm = {};
-                const uint32_t m = SUCCEEDED(med->GetFrameStatisticsMedia(&fm)) ? std::min<uint32_t>((uint32_t)fm.CompositionMode, 3u) : 4u;
-                ++c.mode[m];
-                med->Release();
-            } else { ++c.mode[4]; }
-        }
-        if (now - c.t0 < 2000.0 || c.n < 8u) { return; }
-        std::sort(c.dts, c.dts + c.n);
-        const float p50 = c.dts[c.n / 2], p95 = c.dts[(c.n * 95u) / 100u], mx = c.dts[c.n - 1];
-        uint32_t steady = 0;
-        for (uint32_t i = 0; i < c.n; ++i) { if (std::fabs(c.dts[i] - p50) <= 0.1f * p50) { ++steady; } }
-        const double steadyPct = 100.0 * steady / c.n;
-        char flip[96];
-        if (c.flipN) { std::snprintf(flip, sizeof(flip), "flips avg %.2f max %.2f ms (%u)", c.flipAcc / c.flipN, c.flipMax, c.flipN); }
-        else         { std::snprintf(flip, sizeof(flip), "flips: none (composed? stat fails %u)", c.statFail); }
-        LOG::logline(">> [cadence] host present: n=%u dt p50 %.2f p95 %.2f max %.2f ms | steady %.0f%% | >33ms %u >100ms %u"
-                     " | UI-only %u | gpu ema %.2f | %s | mode composed %u overlay %u none %u failed %u n/a %u",
-                     c.n, p50, p95, mx, steadyPct, c.over33, c.over100, c.uiOnly, g_paceGpuEmaMs, flip,
-                     c.mode[0], c.mode[1], c.mode[2], c.mode[3], c.mode[4]);
-        if (p50 > 38.0f && p50 < 45.0f && steadyPct > 80.0 && g_paceGpuEmaMs > 0.0 && g_paceGpuEmaMs < 25.0) {
-            LOG::logline("!! [cadence] LOCK? presents pinned at %.1f ms while the GPU frame is %.1f ms", p50, g_paceGpuEmaMs);
-        }
-        LOG::flush();
-        const double tl = c.tLast;
-        c = CadenceWin{};
-        c.tLast = tl; c.t0 = now;
-    }
-
     // A retired frame: its GPU frame span [b, e] in timestamp ticks.
     void paceAnchor(uint64_t serial, uint64_t b, uint64_t e) {
         if (!(e > b) || !g_live.pQueue || !g_live.pQueue->mDx.pQueue || g_live.gpuTickFreq <= 0.0) { return; }
@@ -43798,35 +43465,6 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
-    // hostZeroCopy: point this frame's delivery target at the swapchain image it will present.
-    void hostZeroCopyAcquire() {
-        g_hostZcFrame = false;
-        if (!(g_hostPresent && g_hostPresentDirect && g_hostZeroCopy) || !g_hostWindowReady || !g_pHostSwapChain
-            || !g_hostZcSetsReady || !g_live.pRT) {
-            return;
-        }
-        if (g_hdrDumpArmed || g_dumpBurstLeft > 0u || g_giCapStage > 0u
-            || (g_dumpAtFrame > 0.0f && (float)g_renderFrame + 4.0f >= g_dumpAtFrame)) {
-            return;   // the dump reads pRT after the frame retires; a swapchain image is reused by then
-        }
-        if (g_keepFrameReq) {
-            return;   // P3.1: the client wants this frame in the shared RT (MW may read its back buffer)
-        }
-        uint32_t idx = UINT32_MAX;
-        acquireNextImage(g_live.pRenderer, g_pHostSwapChain, nullptr, nullptr, &idx);
-        if (idx >= g_pHostSwapChain->mImageCount || idx >= kHostWndRing) { return; }
-        RenderTarget* rt = g_pHostSwapChain->ppRenderTargets[idx];
-        if (!rt || rt->mWidth != g_live.pRT->mWidth || rt->mHeight != g_live.pRT->mHeight
-            || rt->mFormat != g_live.pRT->mFormat) {
-            return;
-        }
-        g_live.pRT        = rt;
-        g_live.pSharedRes = rt->pTexture->mDx.pResource;
-        g_hostZcIdx       = idx;
-        g_hostZcFrame     = true;
-        g_aplSetIdx       = kFrameSlots + idx;
-    }
-
     // Top of renderScene: take the slot frame F (= g_frameSerial + 1) records into. Its previous
     // frame, F-2, must have retired before the pool, lists and lanes are reused — the only wait on
     // the frame path. Frame F-1, in the other slot, is drained too if it has already finished, so
@@ -43849,14 +43487,10 @@ void destroyHostWindow(Renderer* R);
         g_live.pRT         = g_live.pRTs[s];
         g_live.pSharedRes  = g_live.pSharedResS[s];
         g_live.hFrameEvent = g_live.hFrameEvents[s];
-        g_aplSetIdx        = s;
-        hostZeroCopyAcquire();
-        g_frameKept = g_hostPresent && !g_hostZcFrame;   // in the shared RT, the UI drawn only on the presented copy
         // D3D11 present: the slot holds world + UI, so only a REQUESTED keep counts: 2 = this slot (UI included),
         // 1 = the clean world copied into the kept texture before the UI (drawn in the frame, see drawHostUi's site).
-        if (!g_hostPresent && clientPresentEnv()) { g_frameKept = g_keepFrameReq != 0u && (g_keepFrameReq == 2u || g_live.pKeptRes); }
+        g_frameKept = clientPresentEnv() && g_keepFrameReq != 0u && (g_keepFrameReq == 2u || g_live.pKeptRes);
         g_frameKeptUi = g_frameKept && g_keepFrameReq == 2u;
-        if (g_frameKept) { g_lastKeptSlot = (int32_t)g_live.recSlot; }
     }
 
     // Every frame retired and drained, oldest first. For the between-frames paths that use the
@@ -59688,7 +59322,7 @@ void destroyHostWindow(Renderer* R);
                 gpuPhaseBegin(kGpuPhaseApl);
                 cmdBeginDebugMarker(g_live.pCmd, 0.4f, 0.9f, 0.4f, "APL (delivered colour -> mean RGB + log luma)");
                 cmdBindPipeline(g_live.pCmd, g_live.pAplPipeline);
-                cmdBindDescriptorSet(g_live.pCmd, g_aplSetIdx, g_live.pAplSet);   // slot's RT, or the swapchain image (hostZeroCopy)
+                cmdBindDescriptorSet(g_live.pCmd, g_live.recSlot, g_live.pAplSet);   // the slot's RT
                 cmdDispatch(g_live.pCmd, 1, 1, 1);   // ONE group by design — see apl.comp.fsl
                 cmdEndDebugMarker(g_live.pCmd);
 
@@ -59750,10 +59384,9 @@ void destroyHostWindow(Renderer* R);
                 cmdBindRenderTargets(g_live.pCmd, nullptr);
             }
 
-            // P3.1: a kept frame (in the shared RT under the host present) gets its UI on the PRESENTED copy instead
-            // (presentHostWindow), so the shared RT is the clean world MW's save picture wants.
-            // D3D11 present: a clean keep copies the world into the kept texture first (the slot gets the UI as always).
-            if (g_frameKept && !g_frameKeptUi && !g_hostPresent && g_live.pKeptRes && g_live.pRT
+            // D3D11 present: a clean keep copies the world into the kept texture first (the slot gets the UI as always),
+            // so the kept texture is the clean world MW's save picture wants.
+            if (g_frameKept && !g_frameKeptUi && g_live.pKeptRes && g_live.pRT
                 && g_live.pRT->pTexture && g_live.pRT->pTexture->mDx.pResource) {
                 RenderTargetBarrier rb = {};
                 rb.pRenderTarget = g_live.pRT;
@@ -59775,7 +59408,7 @@ void destroyHostWindow(Renderer* R);
                 rb.mCurrentState = RESOURCE_STATE_COPY_SOURCE; rb.mNewState = RESOURCE_STATE_RENDER_TARGET;
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
             }
-            if (!(g_frameKept && g_hostWindowReady) || g_frameKeptUi) { drawHostUi(); }
+            drawHostUi();
             drawDevUI();
         };
 
@@ -61115,9 +60748,7 @@ void destroyHostWindow(Renderer* R);
         // read pRT, and the overlay window has nothing to do with the delivered frame — putting its
         // submit and present ahead of the signal would add a debug window's latency to every game
         // frame. No-op unless the window was created.
-        const double tPres0 = hostNowMs();
         presentHostWindow();
-        const double tPres1 = hostNowMs();
         g_live.pCmd = pCmdChunkA;   // O1: restore the primary cmd for next frame / other paths
         // O1 win metric: how long CPU record (of B) ran while the GPU was already executing A.
         g_lastGpuOverlapMs = splitSubmit ? (tRec1 - tSubmitA) : 0.0;
@@ -61161,7 +60792,6 @@ void destroyHostWindow(Renderer* R);
             }
             FrameTrace::span("host CPU", "submit", traceQpc(tRec1),   traceQpc(tSubmit1), fv);
             FrameTrace::span("host CPU", "post",   traceQpc(tSubmit1), traceQpc(tEnd), fv);
-            if (g_hostPresent) { FrameTrace::span("host present", "present (takeover)", traceQpc(tPres0), traceQpc(tPres1), fv); }
             if ((fv % 300) == 0) { FrameTrace::dump("mgeHost64-trace.csv", "host"); }
         }
         return true;

@@ -179,8 +179,8 @@ namespace RenderProcess {
     // MGE_SEAM_PROBE bits (measurement only; renderprocess.cpp g_seamProbe).
     unsigned seamProbe();
 
-    // HOST-DRAWN UI (tasks/forge-host-ui.md P1; client env MGE_HOST_UI=1, with the host presenting:
-    // hostPresent=1,hostPresentDirect=1 and MGE_SEAM_PROBE=7). True while the Forge host owns the frame
+    // HOST-DRAWN UI (tasks/forge-host-ui.md P1; client env MGE_HOST_UI=1, set by MGE.ini Render Mode=Takeover with
+    // MGE_D3D11_PRESENT=1: Morrowind's process presents the host's frame, d3d11present.h). True while the host owns the frame
     // and MW's UI draws are captured instead of drawn: the device's DIP hands them to captureUiDraw.
     bool hostUiActive();
     // The host's dev panel (F9) is up. It is drawn by the host and fed (cursor, clicks) by the frame

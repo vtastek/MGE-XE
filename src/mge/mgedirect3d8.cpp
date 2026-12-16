@@ -14,14 +14,12 @@
 static const UINT MorrowindRequiredD3DVersion = 120;
 
 // ─── THE TAKEOVER KEEPS DXVK OFF MORROWIND'S WINDOW (G-Sync pass, 2026-12-16) ─────────────────────────────
-// In the full takeover (MGE_HOST_UI=1) the host presents into Morrowind's window from its own process. DXVK
-// used to build its Vulkan swapchain on that same window and present there until the host took over: the DXVK
-// HUD at startup, a black flash at the handover, and a second presenter on the window for the whole session.
-// With G-Sync on, the indicator went out at the handover (PresentMon 12-16: MW "Composed: Copy with GPU GDI"
-// with the indicator, then the host "Hardware Composed: Independent Flip" without it). So under the takeover the
-// device window is a HIDDEN window of our own: DXVK's swapchain lives there, Morrowind's window keeps only the
-// host's. The focus window (input, DirectInput, the imgui panel's hwnd) stays Morrowind's. The host's window
-// lookup skips hidden windows, so it still finds Morrowind's. MGE_DXVK_WINDOW=1 = the old behaviour (A/B).
+// In the full takeover (MGE_HOST_UI=1) Morrowind's process presents the host's frame through its own D3D11
+// swapchain on Morrowind's window (d3d11present.h), which must be the window's ONLY presenter (G-Sync engages only
+// for one presenter from the window's own process). DXVK used to build its Vulkan swapchain on that same window: the
+// DXVK HUD at startup, a black flash at the handover, a second presenter for the whole session. So under the takeover
+// the device window is a HIDDEN window of our own: DXVK's swapchain lives there. The focus window (input,
+// DirectInput, the imgui panel's hwnd) stays Morrowind's. MGE_DXVK_WINDOW=1 = the old behaviour (A/B).
 static HWND takeoverDeviceWindow(UINT w, UINT h) {
     static int s_on = -1;
     static HWND s_wnd = nullptr;

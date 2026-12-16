@@ -160,7 +160,7 @@ namespace ForgeRender {
     // Host-drawn UI (tasks/forge-host-ui.md P1): this frame's [UiVertexWire][uint16] list, a view into
     // IPC memory valid for the next renderScene. Null / 0 = no host UI this frame.
     void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes, unsigned rectBytes);
-    // A UI-only frame (P3.5): black + the UI list, presented on the host swapchain (hostPresent only). For MW's
+    // A UI-only frame (P3.5): the UI list into shared slot 0 for the client's D3D11 present (takeover only). For MW's
     // frames with no world behind them: loading screens, the load menu. False when the host does not present.
     bool renderUiOnly(unsigned uiClear);   // uiClear: IPC RenderFrameParameters::uiClear
     // Probe-GI near emitters (bridge.h pgiEmitList): DrawItemWire[] + MultiMapDrawWire[], views into

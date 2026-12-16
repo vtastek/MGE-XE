@@ -6,8 +6,8 @@
 #
 # Usage: [TOUR_KNOBS=k=v,k=v] forge-bench-tour.sh <outdir> [seconds per scene=75] [save ...]
 #   TOUR_KNOBS: extra host knobs for every scene (commas, no spaces), for A/B arms.
-#   TOUR_PRESENT=d3d11: Morrowind's process presents the host's frame through D3D11 (MGE_D3D11_PRESENT, the G-Sync
-#   presenter, 12-16) instead of the host presenting into Morrowind's window (default "host").
+#   TOUR_PRESENT: d3d11 (default) = the D3D11 takeover, MGE.ini Render Mode=Takeover (Morrowind's process presents the
+#   host's frame, the G-Sync presenter, 12-16); composite = the dev A/B mode (DXVK + Vulkan interop composite).
 #   default saves = the TOUR list below. Runs print n/N. Stops if the GPU reaches 89 C.
 #   Results: <outdir>/tour.txt (table) + per-scene host/client logs and clock csv.
 #
@@ -41,10 +41,12 @@ for save in "${TOUR[@]}"; do
   if [ "${t:-0}" -ge 89 ]; then echo "[tour] HOT - stopping"; break; fi
   nvidia-smi.exe --query-gpu=timestamp,clocks.sm,temperature.gpu,power.draw --format=csv,noheader -l 2 > "$OUT/$name.clk.csv" &
   smi=$!
-  if [ "${TOUR_PRESENT:-host}" = d3d11 ]; then
-    hk="${TOUR_KNOBS:-}"; ce="MGE_HOST_UI=1,MGE_D3D11_PRESENT=1,MGE_NOAI=1"
+  # Both arms name their mode in the env, which wins over MGE.ini's Render Mode (main.cpp applyRenderMode).
+  hk="${TOUR_KNOBS:-}"
+  if [ "${TOUR_PRESENT:-d3d11}" = composite ]; then
+    ce="MGE_HOST_UI=0,MGE_D3D11_PRESENT=0,MGE_NOAI=1"
   else
-    hk="hostPresent=1,hostPresentDirect=1${TOUR_KNOBS:+,$TOUR_KNOBS}"; ce="MGE_SEAM_PROBE=7,MGE_HOST_UI=1,MGE_NOAI=1"
+    ce="MGE_HOST_UI=1,MGE_D3D11_PRESENT=1,MGE_NOAI=1"
   fi
   bash "$R/mgeHost64/forge-perf-run.sh" 99999 "$DUR" "$save" "" "$hk" "" "$ce" > "$OUT/$name.run.txt" 2>&1
   kill $smi 2>/dev/null

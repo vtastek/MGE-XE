@@ -375,8 +375,8 @@ namespace IPC {
 		* @return Whether the frame was rendered successfully (blocking).
 		*/
 		bool renderFrameBlocking(std::uint32_t frameIndex, std::uint32_t targetIndex, double* outRenderMs = nullptr);
-		// P3.5: a frame with no world (loading screen, load menu): the host presents black + the UI list set by
-		// setNextUiList. Blocking (loading is not a hot path). Host must be presenting (hostPresent).
+		// P3.5: a frame with no world (loading screen, load menu): the host draws the UI list set by setNextUiList into
+		// shared slot 0 and finishes before returning (D3D11 takeover only). Blocking (loading is not a hot path).
 		bool renderUiOnlyBlocking(std::uint32_t uiClear);   // uiClear: RenderFrameParameters::uiClear
 
 		/**

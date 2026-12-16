@@ -6,6 +6,8 @@
 # clientEnv (7th arg) = comma-separated NAME=VALUE pairs set in the game's environment, for client
 # arms that are env-driven (e.g. MGE_TIER1_SEM=1 opts into the GPU-semaphore handoff; the event handoff is the default). The names in
 # CLIENT_ENV_NAMES below are always cleared first, so a stale user variable cannot label the arm.
+# Present mode: with none of them set the game runs MGE.ini's Render Mode (default Takeover = the D3D11 takeover);
+# MGE_HOST_UI=0,MGE_D3D11_PRESENT=0 = the composite dev mode (the env wins over MGE.ini).
 #
 # trace (6th arg, any non-empty value) = MGE_FRAME_TRACE=1 for both processes, without an env-var
 # prefix on the command line (a prefix makes Claude Code's permission check prompt every run).
@@ -47,7 +49,7 @@ SCALE="${4:-}"
 KNOBS="${5:-}"
 if [ -n "${6:-}" ]; then MGE_FRAME_TRACE=1; fi
 CLIENTENV="${7:-}"
-CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_FRAME_AHEAD MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_FREEZE_CLOCK MGE_SET_HOUR MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_STEP_DOWN MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_CLIENT_MSAA MGE_IPC_RECORD MGE_IPC_RECORD_FRAMES MGE_UI_CENSUS MGE_SEAM_PROBE MGE_COPY_SYNC MGE_COPY_FLUSH MGE_COPY_PRERECORD MGE_SHOT_PATH MGE_SHOT_DELAY MGE_FP2_PROBE MGE_FP2_BODY MGE_ROTATE_REF MGE_ADVANCE_TIME MGE_COPY_THREAD MGE_COPY_WAIT_MS MGE_HOST_UI MGE_PACE MGE_PACE_MARGIN"
+CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_FRAME_AHEAD MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_FREEZE_CLOCK MGE_SET_HOUR MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_STEP_DOWN MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_CLIENT_MSAA MGE_IPC_RECORD MGE_IPC_RECORD_FRAMES MGE_UI_CENSUS MGE_SEAM_PROBE MGE_COPY_SYNC MGE_COPY_FLUSH MGE_COPY_PRERECORD MGE_SHOT_PATH MGE_SHOT_DELAY MGE_FP2_PROBE MGE_FP2_BODY MGE_ROTATE_REF MGE_ADVANCE_TIME MGE_COPY_THREAD MGE_COPY_WAIT_MS MGE_HOST_UI MGE_D3D11_PRESENT MGE_PACE MGE_PACE_MARGIN"
 LOG="$DIR/mgeHost64.log"
 CFG="$DIR/Data Files/MWSE/config/instant load.json"
 CFGBAK="$(mktemp)"
@@ -246,8 +248,8 @@ if [ -n "${MGE_NSYS_OUT:-}" ]; then
   powershell.exe -Command "Start-Process powershell -Verb RunAs -WindowStyle Minimized -ArgumentList '-ExecutionPolicy','Bypass','-File','$(wslpath -w "$NPS")'" >/dev/null 2>&1
 else
 # MGE_HARNESS_SHOW=1: launch with a NORMAL window instead (steals focus). Needed whenever the run
-# measures a PRESENT path: a minimized window's presents are occluded/throttled by DWM, so a
-# host-owned present (hostPresent=1) measures the compositor, not the renderer.
+# measures a PRESENT path: a minimized window's presents are occluded/throttled by DWM, so the
+# takeover's D3D11 present measures the compositor, not the renderer.
 WSTYLE=Minimized; [ "${MGE_HARNESS_SHOW:-0}" = 1 ] && WSTYLE=Normal
 powershell.exe -Command "${ENVSET}Start-Process -FilePath 'Morrowind.exe' -WorkingDirectory '$WINDIR' -WindowStyle $WSTYLE" >/dev/null 2>&1
 fi

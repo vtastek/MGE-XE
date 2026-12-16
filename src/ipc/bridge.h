@@ -762,8 +762,8 @@ namespace IPC {
         // outside that test. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both).
         IN std::uint32_t devGpuBurn;
 
-        // A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): nonzero = no world; the host presents black + uiList on its own
-        // swapchain (hostPresent only). MW's loading screens and the load menu present with no world frame behind them.
+        // A UI-ONLY FRAME (tasks/forge-host-ui.md P3.5): nonzero = no world; the host draws uiList into shared slot 0 for the
+        // client's D3D11 present (takeover only). MW's loading screens and the load menu present with no world behind them.
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t uiOnly;
 
@@ -772,9 +772,9 @@ namespace IPC {
         // them. Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t uiRectBytes;
 
-        // P3.1: nonzero = render this frame into the shared render target, not the swapchain image (hostZeroCopy). 1 = the
-        // UI drawn only on the presented copy (a clean world for MW's save picture); 2 = the UI in it too (MGE's
-        // screenshot with UI).
+        // P3.1: nonzero = keep this frame for MW's back-buffer reads. 1 = the clean world copied into the kept texture
+        // before the UI (MW's save picture, the screenshot without UI); 2 = this slot, UI included (MGE's screenshot
+        // with UI).
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         IN std::uint32_t keepFrame;
 
