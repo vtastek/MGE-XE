@@ -4342,7 +4342,8 @@ namespace {
         // distance (fades in as the fixture's tier-0 static mesh coverage-culls at ~2 cells). Reuses
         // opaque.srt.h / DefaultRootSignature; the sprite carries its own tiny vertex + instance VBs.
         Shader*        pGlowShader   = nullptr;             // glow.vert + glow.frag
-        Pipeline*      pGlowPipeline = nullptr;            // additive SRCALPHA/ONE, depth GEQUAL test / no write, cull NONE
+        Pipeline*      pGlowPipeline = nullptr;            // lit pool DST_COLOR/ONE, depth GEQUAL test / no write, cull NONE
+        Pipeline*      pGlowCorePipeline = nullptr;        // emissive core ONE/ONE, same state otherwise
         Buffer*        pGlowBaseVB   = nullptr;            // static unit-quad (6 verts: corner.xy + radial uv, stride 16)
         Buffer*        pGlowInstBuf  = nullptr;            // CPU_TO_GPU per-instance survivor records (stride 32)
         uint32_t       glowInstCap   = 0;                  // records allocated in pGlowInstBuf (== g_dlBakedLights.size())
@@ -28250,8 +28251,23 @@ namespace {
     // instance record carries final colour+size+intensity), so these are plain live knobs — no shader
     // or FrameData change. See [[project_light_radius_mesh_independent]] / [[project_emissive_light_coupling]].
     bool  g_drawGlow        = true;              // A/B enable (dev panel checkbox)
-    float g_glowFlux        = 0.1f;              // kGlowFlux: sprite brightness law scale (the tunable far-border knob)
-    float g_glowFalloffPow  = 1.45f;             // ARTISTIC extra falloff exponent: intensity ∝ (fadeStart/d)^pow.
+    // A far lamp is drawn as TWO sprites from one record walk (12-17, litvsglow.png): the LIT POOL its
+    // light throws on the walls around it, and the fixture's emissive CORE. The pool MULTIPLIES what is
+    // already there (dst * (1 + hue*pool*f), blend DST_COLOR/ONE), so it lights surfaces by their own
+    // albedo, leaves sky black and needs no exposure term: it is relative to the scene, which is why
+    // Sunny 16's m (which dimmed the old additive disk 3 stops under a sky-set night exposure, bisected
+    // to 46b9129d) has no business in it. The core is the fixture as the physical emitter of that light
+    // (g_glowCore), additive in the scene, so a distant lamp trips the bloom like city lights at night.
+    float g_glowPool        = 8.0f;              // lit pool gain: centre multiplier = 1 + pool * lum * hue
+    // CORE = the fixture as a physical emitter (12-17): the radiance a sphere of radius r must have to
+    // throw the light our near model gives it. MW attenuation 1/(c + q d^2), q = 3.25/R^2 (Morrowind.ini
+    // QuadraticMethod 2), is a point source of intensity colour*R^2/3.25 beyond the fixture; a sphere of
+    // radius r carries it at L_e = colour * m * (R/r)^2 / 3.25. Median R 1200, r 8 => ~870x colour in the
+    // scene, ~10^4 x the wall it lights: thousands past white, so the subpixel far core trips the bloom.
+    float g_glowCore        = 1.0f;              // scale on the physical core radiance (1 = physical)
+    float g_glowCoreRadius  = 8.0f;              // fixture emitting radius r (world units)
+    float g_glowCoreQuad    = 3.25f;             // Morrowind.ini QuadraticValue (attenuation q * R^2)
+    float g_glowFalloffPow  = 0.0f;              // ARTISTIC extra falloff exponent: intensity ∝ (fadeStart/d)^pow.
                                                  //   (user-tuned 2026-07-16; 0 = pure physical radiance — see below)
                                                  // DEFAULT 0 (flat) is the PHYSICAL answer: a resolved emitter's
                                                  // RADIANCE is distance-invariant (the 1/r² apparent-area shrink is
@@ -28928,6 +28944,9 @@ namespace {
     struct UKnob { const char* name; uint32_t* p; uint32_t max; };
     const FKnob fknobs[] = {
             { "heroFarMinSize", &g_heroFarMinSize },   // far hero copies: per-shape size floor (<0 = the bake's minimum)
+            // far lamp glow (12-17): lit pool + emissive core, tunable from the minimized harness
+            { "glowPool", &g_glowPool }, { "glowCore", &g_glowCore }, { "glowCoreRadius", &g_glowCoreRadius },
+            { "glowFalloffPow", &g_glowFalloffPow }, { "glowWorldSize", &g_glowWorldSize },
             // AO LOOK, exposed 2026-09-05 because a half-res grain complaint could not be A/B'd
             // at all from the minimized harness — every one of these was panel-only.
             // upSigma is the FIRST lever for "half res looks blocky": it is the upscale's RANGE
@@ -32737,7 +32756,9 @@ namespace {
           t.checkbox("SUNNY16: two unit families (physical x R, MW-authored x m)", &g_sunny16);
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
-          t.sliderF("Dist glow: flux (brightness law scale)", &g_glowFlux,      0.0f, 8.0f,   0.05f);
+          t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
+          t.sliderF("Dist glow: core scale (1 = physical emitter)",   &g_glowCore, 0.0f, 4.0f,  0.01f);
+          t.sliderF("Dist glow: core fixture radius (world)",         &g_glowCoreRadius, 1.0f, 64.0f, 0.5f);
           t.sliderF("Dist glow: extra falloff pow (0=physical radiance; >0 dims far, art only)", &g_glowFalloffPow, 0.0f, 2.0f, 0.05f);
           t.sliderF("Dist glow: fade-in start (world)",       &g_glowFadeStart, 0.0f, 65536.0f, 256.0f);
           t.sliderF("Dist glow: fade-in ramp length (world)", &g_glowFadeLen,   64.0f, 16384.0f, 64.0f);
@@ -61718,6 +61739,7 @@ void destroyHostWindow(Renderer* R);
         // the glow path was never built (g_live.glowReady false, e.g. no baked lights).
         if (g_live.glowReady) {
             removePipeline(R, g_live.pGlowPipeline); g_live.pGlowPipeline = nullptr;
+            if (g_live.pGlowCorePipeline) { removePipeline(R, g_live.pGlowCorePipeline); g_live.pGlowCorePipeline = nullptr; }
             removeShader(R, g_live.pGlowShader);     g_live.pGlowShader = nullptr;
             g_live.glowReady = false;   // buildGlowPath rebuilds shader+PSO; base/instance VBs already exist
             if (buildGlowPath(R)) {
@@ -63270,7 +63292,7 @@ void destroyHostWindow(Renderer* R);
     // Phase F: compact, MESHED-only glow source list (positions + precomputed luminance/chromaticity),
     // built once from g_dlBakedLights. The per-frame billboard walk streams THIS — cache-tight, no
     // meshless skips (6098/9504 were meshless), no per-frame colour math — not the full 20B×9504 set.
-    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; };
+    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; };
     std::vector<GlowSrc> g_glowSrc;
     float g_dlBakedLightStreamR = 8192.0f * 6.0f;   // ~6 cells: deferred/billboard working radius
     // (g_drawDistLights / g_distLightIntensity / g_distLightRadiusScale declared up by the shadow
@@ -68289,13 +68311,14 @@ void destroyHostWindow(Renderer* R);
 
             DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
             RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
-            // Additive: out = src.rgb * src.a + dst (SRCALPHA/ONE).
-            // Alpha is a coverage UNION, not a sum — see skyBlendAdd's note. Glow billboards
-            // OVERLAP (that is the whole look of a distant lit town), so this summed coverage as
-            // freely as the particle path did once fp16 stopped saturating the writes.
+            // Neither PSO writes alpha (ZERO/ONE): overlapping sprites (a distant lit town) once summed
+            // coverage past 1 (skyBlendAdd's note); a pool or core changes light, not coverage.
             BlendStateDesc ab = {};
-            ab.mSrcFactors[0] = BC_SRC_ALPHA;  ab.mDstFactors[0] = BC_ONE;
-            ab.mSrcAlphaFactors[0] = BC_ONE_MINUS_DST_ALPHA;   // union, not sum
+            // LIT POOL: dst + src*dst = dst * (1 + hue*pool*f). The far lamp lights the surfaces it sits
+            // among by their own albedo, as the near light pool does; sky (black) stays black. Alpha
+            // (coverage) is kept: the pool lands on surfaces that already carry it.
+            ab.mSrcFactors[0] = BC_DST_COLOR;  ab.mDstFactors[0] = BC_ONE;
+            ab.mSrcAlphaFactors[0] = BC_ZERO;
             ab.mDstAlphaFactors[0] = BC_ONE;
             ab.mBlendModes[0] = BM_ADD;        ab.mBlendAlphaModes[0] = BM_ADD;
             ab.mColorWriteMasks[0] = COLOR_MASK_ALL; ab.mRenderTargetMask = BLEND_STATE_TARGET_0;
@@ -68317,6 +68340,10 @@ void destroyHostWindow(Renderer* R);
             g.pShaderProgram = g_live.pGlowShader;
             addPipeline(R, &pd, &g_live.pGlowPipeline);
             if (!g_live.pGlowPipeline) { std::printf("[forge][glow] addPipeline(glow) FAILED\n"); return false; }
+            // CORE: the fixture's emissive, plain additive, same shader and records layout.
+            ab.mSrcFactors[0] = BC_ONE;
+            addPipeline(R, &pd, &g_live.pGlowCorePipeline);
+            if (!g_live.pGlowCorePipeline) { std::printf("[forge][glow] addPipeline(glow core) FAILED\n"); return false; }
         }
 
         // Static unit-quad base VB (6 verts, 2 tris). Each vert = float4(cornerX, cornerY, uvX, uvY),
@@ -68361,7 +68388,7 @@ void destroyHostWindow(Renderer* R);
                 const float lum = std::max(lr, std::max(lg, lb));
                 if (lum <= 1e-4f) { continue; }   // black/zero light: no glow ever — drop at build time
                 const float inv = 1.0f / lum;
-                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex });
+                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex, L.radius });
             }
             LOG::logline(">> [forge][glow] compacted %zu meshed sources (of %zu baked)",
                          g_glowSrc.size(), g_dlBakedLights.size());
@@ -68373,7 +68400,8 @@ void destroyHostWindow(Renderer* R);
             ib.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
             ib.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             ib.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
-            ib.mDesc.mSize = (uint64_t)cap * 32; ib.mDesc.pName = "glowInstBuf";
+            // Two records per source: [0, cap) the lit pools, [cap, 2*cap) the cores (dlDrawGlowBillboards).
+            ib.mDesc.mSize = (uint64_t)cap * 2 * 32; ib.mDesc.pName = "glowInstBuf";
             ib.pData = nullptr; ib.ppBuffer = &g_live.pGlowInstBuf;
             addFrameBuf(&ib);
             waitForAllResourceLoads();
@@ -84635,10 +84663,11 @@ namespace ForgeRender {
 
     // Phase F — per-frame fill + draw of the distant-light GLOW billboards. Walks the compact meshed-only
     // g_glowSrc (built once, luminance/chromaticity precomputed), keeps sources in the [fadeStart, maxView)
-    // shell + frustum, and draws one additive camera-facing sprite each. Per-pixel brightness = the light's
-    // distance-INVARIANT radiance (g_glowFlux · lum): a resolved emitter's per-pixel value is constant with
-    // distance (the two r² effects cancel); the 1/d² total-flux falloff emerges from the sprite shrinking on
-    // screen, and the min-pixel floor (flux-conserving: intensity /= grow²) carries it once it goes subpixel.
+    // shell + frustum, and draws two camera-facing sprites each (g_glowPool): the LIT POOL, which
+    // multiplies the surfaces around the lamp (relative to the scene, so no exposure or Sunny 16 term),
+    // and the emissive CORE, the fixture's physical radiance. Both are distance-invariant per pixel; the
+    // 1/d² total-flux falloff emerges from the sprite shrinking on screen, and the min-pixel floor
+    // (flux-conserving: intensity /= grow²) carries it once it goes subpixel.
     // NO mesh size feeds brightness; the sprite WORLD size is a dev knob. Camera-relative (positions
     // pre-shifted by -g_dlEye). The caller binds the colour+depth RTs (LOAD) + viewport and wraps this in
     // gpuPhaseBegin/End(kGpuPhaseColorGlow). See tasks/forge-deferred-lightmap.md Phase F.
@@ -84679,7 +84708,13 @@ namespace ForgeRender {
         uint32_t n = 0;
         const size_t nSrc = g_glowSrc.size();
         const GlowSrc* src = g_glowSrc.data();
-        const float glowM = sunnyM();
+        const uint32_t half = cap;                                 // records: pools [0,half), cores [half,2*half)
+        const float coreR     = std::max(g_glowCoreRadius, 0.5f);
+        const float coreMinPx = 1.0f;                              // subpixel cores spread to ~2 px, flux kept
+        // Scene radiance per unit colour per R^2: MW-authored light, so the Sunny 16 family m applies, as
+        // it does to the near light whose pool this core must explain.
+        // x3: the sprite's profile (1 - r^2)^2 averages 1/3 over its disk, so the disk carries the sphere's flux.
+        const float coreK = 3.0f * g_glowCore * sunnyM() / (std::max(g_glowCoreQuad, 1.0e-3f) * coreR * coreR);
         for (size_t i = 0; i < nSrc && n < cap; ++i) {
             const GlowSrc& L = src[i];                             // meshed + non-black only (compacted at build)
             if (!dlVisEnabled(L.visIndex)) { continue; }           // fixture's vis group is hidden
@@ -84709,19 +84744,19 @@ namespace ForgeRender {
             const float lum  = L.lum;
             const float hueR = L.hueR, hueG = L.hueG, hueB = L.hueB;
 
-            // Per-pixel RADIANCE = g_glowFlux · lum, distance-invariant (constant for a resolved emitter —
-            // the two r² effects cancel). The correct 1/d² total-flux falloff is NOT applied here: it emerges
-            // from the sprite shrinking on screen, and once it hits the min-pixel floor the flux-conserving
-            // clamp below (intensity /= grow², grow ∝ d) supplies the 1/d² per-pixel dimming. g_glowFalloffPow
-            // is an ARTISTIC extra term (default 0 = no-op = physical); >0 double-counts with the clamp.
-            float intensity = g_glowFlux * lum * fade;
-            if (glowM != 1.0f) { intensity *= glowM; }   // SUNNY 16: a lamp's glow is MW family
-            if (g_glowFalloffPow > 0.0f) { intensity *= std::pow(fadeStart / d, g_glowFalloffPow); }
+            // The pool is relative to the scene (no m, no E) and takes no distance falloff: a wall a lamp
+            // lights does not dim because the viewer stepped back. The core is the physical emitter (see
+            // g_glowCore); its distance dimming is the min-pixel floor's flux conservation. The artistic
+            // falloff (default 0) multiplies the core only.
+            float coreFall = fade;
+            if (g_glowFalloffPow > 0.0f) { coreFall *= std::pow(fadeStart / d, g_glowFalloffPow); }
+            const float poolI = g_glowPool * lum * fade;                         // centre multiplier - 1 (x hue)
+            const float coreI = coreK * lum * L.radius * L.radius * coreFall;    // scene radiance (x hue)
 
             // Min-pixel floor (flux-conserving), host-side so g_glowMinPx stays a live knob and the shader
             // needs no invScreen/threshold. Build the SAME billboard right vector the VS will, project the
-            // centre and a +right·baseSize offset, and grow baseSize until the on-screen half-width reaches
-            // minPx; scale intensity by 1/grow² so intensity·pixelArea is conserved.
+            // centre and a +right*size offset, and grow the size until the on-screen half-width reaches
+            // the floor; scale intensity by 1/grow^2 so intensity*pixelArea is conserved.
             const float invD = 1.0f / d;
             const float fwd[3] = { cx*invD, cy*invD, cz*invD };
             float up0[3];
@@ -84732,24 +84767,31 @@ namespace ForgeRender {
                              up0[0]*fwd[1] - up0[1]*fwd[0] };
             const float rl = std::sqrt(rgt[0]*rgt[0] + rgt[1]*rgt[1] + rgt[2]*rgt[2]) + 1e-6f;
             rgt[0]/=rl; rgt[1]/=rl; rgt[2]/=rl;
-
-            float finalSize = baseSize;
-            float cX, cW, rX, rW;
+            float cX, cW;
             clipXW(cx, cy, cz, cX, cW);
-            clipXW(cx + rgt[0]*baseSize, cy + rgt[1]*baseSize, cz + rgt[2]*baseSize, rX, rW);
-            if (cW > 1e-4f && rW > 1e-4f) {
-                const float ndcHalf = std::fabs(rX/rW - cX/cW);
-                const float pxHalf  = ndcHalf * ndcToPxX;
-                if (pxHalf > 1e-4f && pxHalf < minPx) {
-                    const float grow = minPx / pxHalf;
-                    finalSize = baseSize * grow;
-                    intensity /= (grow * grow);
+            auto floorPx = [&](float size, float floorHalfPx, float& outSize, float& inten) {
+                outSize = size;
+                float rX, rW;
+                clipXW(cx + rgt[0]*size, cy + rgt[1]*size, cz + rgt[2]*size, rX, rW);
+                if (cW > 1e-4f && rW > 1e-4f) {
+                    const float pxHalf = std::fabs(rX/rW - cX/cW) * ndcToPxX;
+                    if (pxHalf > 1e-4f && pxHalf < floorHalfPx) {
+                        const float grow = floorHalfPx / pxHalf;
+                        outSize = size * grow;
+                        inten  /= (grow * grow);
+                    }
                 }
-            }
+            };
+            float poolSize, poolInt = poolI, coreSize, coreInt = coreI;
+            floorPx(baseSize, minPx, poolSize, poolInt);
+            floorPx(coreR, coreMinPx, coreSize, coreInt);
 
-            float* rec = out + (size_t)n * 8;
-            rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=finalSize;    // I0 = centre (cam-rel) + worldSize
-            rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=intensity;    // I1 = colour (chromaticity) + intensity
+            float* rec = out + (size_t)n * 8;                          // pool: [0, half)
+            rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=poolSize;     // I0 = centre (cam-rel) + worldSize
+            rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=poolInt;      // I1 = colour (chromaticity) + intensity
+            rec = out + (size_t)(half + n) * 8;                        // core: [half, 2*half)
+            rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=coreSize;
+            rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=coreInt;
             ++n;
         }
         g_lastGlowWalkMs = hostNowMs() - tWalk0;   // pure CPU walk cost (excludes RT bind + draw record)
@@ -84766,7 +84808,16 @@ namespace ForgeRender {
         Buffer*  gvbs[2]     = { g_live.pGlowBaseVB, g_live.pGlowInstBuf };
         uint32_t gstrides[2] = { 16, 32 };
         cmdBindVertexBuffer(g_live.pCmd, 2, gvbs, gstrides, nullptr);
-        cmdDrawInstanced(g_live.pCmd, 6, 0, n, 0);
+        cmdDrawInstanced(g_live.pCmd, 6, 0, n, 0);                     // lit pools (multiply)
+        if (g_live.pGlowCorePipeline && g_glowCore > 0.0f) {
+            cmdBindPipeline(g_live.pCmd, g_live.pGlowCorePipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+            cmdBindVertexBuffer(g_live.pCmd, 2, gvbs, gstrides, nullptr);
+            cmdDrawInstanced(g_live.pCmd, 6, 0, n, half);              // emissive cores (add)
+        }
         cmdEndDebugMarker(g_live.pCmd);
     }
 

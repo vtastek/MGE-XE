@@ -1,11 +1,10 @@
 // mgeHost64 — Phase F distant-light GLOW billboard (fragment stage, host-owned, PRIVATE frag).
 //
-// Additive procedural sprite: a radial analytic falloff, no texture. The colour (light chromaticity)
-// and intensity ride FLAT per-instance; the radial UV is the only smooth interpolator (non-centroid,
-// matching convention — no lighting term needs `centroid` here). Output float4(Colour·f, Intensity·f)
-// with f = saturate(1 - r²)² — the additive PSO (SRCALPHA/ONE) accumulates dst += rgb·a, so the
-// on-screen contribution is Colour·Intensity·f². LDR ceiling (B8G8R8A8 clamps additive at 1.0/channel)
-// is known + temporary — fine to PROVE the pass; overshoot for bloom waits on the HDR post path.
+// Procedural sprite: a radial analytic falloff, no texture. The colour (light chromaticity) and
+// intensity ride FLAT per-instance; the radial UV is the only smooth interpolator (non-centroid,
+// matching convention — no lighting term needs `centroid` here). Output rgb = Colour·Intensity·f with
+// f = saturate(1 - r²)². Drawn twice per lamp (dlDrawGlowBillboards): the LIT POOL (DST_COLOR/ONE,
+// dst·(1 + rgb)) and the emissive CORE (ONE/ONE, dst + rgb).
 //
 // DELIBERATELY UNCONVERTED under step 6a — class 3, and the only member of it (scenecolor.h.fsl).
 // Every other never-tonemapped pass takes liftInPass() so the curve moving into resolve.frag cannot
@@ -46,5 +45,8 @@ float4 PS_MAIN( VSOutput In )
     // fogged light at reduced-but-nonzero strength. Squaring the fade this way also matches the
     // sprite's own f² contribution curve, so a light dims as it recedes rather than shrinking.
     float fg = saturate(In.Fog);
-    RETURN(float4(In.Colour * f * fg, In.Intensity * f * fg));
+    // ONE output for BOTH PSOs (12-17): the lit pool blends DST_COLOR/ONE, so this is the multiplier's
+    // excess (dst * (1 + rgb)); the core blends ONE/ONE, so it is the added emissive. Alpha is not
+    // written by either blend (ZERO/ONE).
+    RETURN(float4(In.Colour * (In.Intensity * f * fg), 0.0f));
 }

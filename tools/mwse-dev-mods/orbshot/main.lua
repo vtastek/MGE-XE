@@ -628,6 +628,29 @@ event.register(tes3.event.loaded, function()
     else
         timer.start({ type = timer.real, duration = 8, callback = function() burst(1, 12) end })
     end
+    -- VISTA: a `VISTA` file whose first line is "<height> <hour>" (e.g. "4000 23") lifts the player that far above
+    -- where the save stands, levels the pitch (keeps the yaw) and sets the game hour, 3 s after load, so the usual
+    -- pairs shoot the night horizon from a height (distant-light glows, 12-17: they fade in only past 4 cells).
+    local vf = io.open(kDir .. "VISTA", "r")
+    if vf then
+        local line = vf:read("*l") or ""
+        vf:close()
+        local h, hr = line:match("([%d%.]+)%s+([%d%.]+)")
+        h, hr = tonumber(h) or 4000, tonumber(hr) or 23
+        timer.start({ type = timer.real, duration = 3, callback = function()
+            tes3.worldController.hour.value = hr
+            local p = tes3.player.position
+            local hold = tes3vector3.new(p.x, p.y, p.z + h)
+            tes3.player.position = hold:copy()
+            local o = tes3.player.orientation
+            tes3.player.orientation = tes3vector3.new(0, o.y, o.z)
+            event.register(tes3.event.simulate, function()   -- hold it there: no fall during the warm-up
+                tes3.player.position = hold:copy()
+                if tes3.mobilePlayer then tes3.mobilePlayer.velocity = tes3vector3.new(0, 0, 0) end
+            end)
+            mwse.log("[orbshot] VISTA +%d u, hour %.1f", h, hr)
+        end })
+    end
     local df = io.open(kDir .. "DUMP", "r")
     if df then
         df:close()
