@@ -365,15 +365,24 @@ end
 -- with distance (orb, 12-07: "brighter from a distance, getting closer it dims").
 local kApproach = { 800, 500, 300, 180, 100 }
 local function findOrb(match)
+    -- The match NEAREST the eye: a common mesh (light_de_lantern, hundreds of refs) must pick the one the
+    -- save frames, not the first one some loaded cell happens to list.
+    local eye = tes3.getPlayerEyePosition()
+    local bestRef, bestNode, bestD = nil, nil, math.huge
     for _, cell in ipairs(tes3.getActiveCells()) do   -- every loaded cell: the target may stand next door
         for ref in cell:iterateReferences() do
             local mesh = try(function() return ref.object.mesh end)
             if mesh and mesh:lower():find(match, 1, true) and ref.sceneNode then
-                local n = try(function() return ref.sceneNode:getObjectByName("AttachLight") end) or ref.sceneNode
-                return ref, n
+                local d = ref.position:distance(eye)
+                if d < bestD then
+                    bestD = d
+                    bestRef = ref
+                    bestNode = try(function() return ref.sceneNode:getObjectByName("AttachLight") end) or ref.sceneNode
+                end
             end
         end
     end
+    return bestRef, bestNode
 end
 local kApproachHold = false   -- APPROACH line 3 "hold": place at each distance and stay (timing runs: no shots, no seam)
 local function approach(match)

@@ -1153,6 +1153,7 @@ namespace MGE::GeometryCache {
             }
             e.emissiveGroup = 0;
             e.emissiveArea  = 0.0f;
+            e.emissivePhys[0] = e.emissivePhys[1] = e.emissivePhys[2] = 1.0f;
             e.emissiveGain[0] = e.emissiveGain[1] = e.emissiveGain[2] = 1.0f;
         }
 
@@ -1316,6 +1317,17 @@ namespace MGE::GeometryCache {
                 bestD2 = nearD2;
                 soloEmitter = true;
             }
+            // ⚠ THE LIGHT IS NAMED BY THE REFERENCE, so distance is only a sanity bound. A LIGH's own
+            // light sits at its AttachLight, which need not be inside the glowing piece: on every
+            // light_de_lantern the light hangs 25.5 u from the paper's centre against a tol of 17.5
+            // (the paper's own radius), so the search never found it, the shape spent its retries, and
+            // the measured REFERENCE fixture of this model (Tx_Misc_lantern_paper_02) drew at gain 1
+            // (found 12-17 with the near-emissive calibration). The candidates were already filtered
+            // to this reference's own lights; accept the nearest one that sits on the fixture's body.
+            if (!own && ownByRef && nearest && nearD2 <= (r + kMaxOwnLightDistance) * (r + kMaxOwnLightDistance)) {
+                own = nearest;
+                bestD2 = nearD2;
+            }
             // ⚠ THE HELD CANDLE (first person). The arm scene lives in its own space, nowhere near
             // the carried light's world position, so no light is ever within tol and the held
             // flame stayed at gain 1 — no bloom, while every placed candle bloomed. Its reference
@@ -1389,6 +1401,20 @@ namespace MGE::GeometryCache {
             // WHOLE fixture's emissive area for this texture, not this one piece's — see EmisGroup.
             for (int i = 0; i < 3; ++i) {
                 e.emissiveFlux[i] = kEmissiveFlux * own->diffuse[i];
+            }
+            // PHYSICAL flux (12-17): beyond its near field MW's light is a point of intensity colour/q,
+            // and an emitter of area A carries it at radiance 4pi*I/A (a convex emitter shows A/4 from
+            // any direction). kEmissiveFlux stands where 4pi/q belongs; the ratio rides emissivePhys.
+            // Per channel it also decodes the light colour (decoded/raw): the host lights the walls with
+            // the sRGB-decoded diffuse, so that is the spectrum the emitter must carry.
+            {
+                const float phys = (own->falloff[2] > 0.0f)
+                                 ? (4.0f * 3.14159265f / own->falloff[2]) / kEmissiveFlux : 1.0f;
+                for (int i = 0; i < 3; ++i) {
+                    const float c = own->diffuse[i];
+                    const float lin = (c <= 0.04045f) ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+                    e.emissivePhys[i] = (own->falloff[2] > 0.0f) ? phys * ((c > 1.0e-6f) ? lin / c : 0.0f) : 1.0f;
+                }
             }
             e.emissiveArea  = area;
             // A solo emitter's group is keyed by the piece itself, so it can never pool with siblings.
@@ -1505,6 +1531,7 @@ namespace MGE::GeometryCache {
             e.matAmbient[0]  = e.matAmbient[1]  = e.matAmbient[2]  = e.matAmbient[3]  = 1.0f;
             e.matEmissive[0] = e.matEmissive[1] = e.matEmissive[2] = e.matEmissive[3] = 0.0f;
             e.emissiveGain[0] = e.emissiveGain[1] = e.emissiveGain[2] = 1.0f;   // no boost
+            e.emissivePhys[0] = e.emissivePhys[1] = e.emissivePhys[2] = 1.0f;
             // Fixture grouping starts empty. NOT reset via emisUngroup here: this runs on the capture
             // path BEFORE computeEmissiveGain, which calls emisUngroup itself — clearing the key here
             // without touching the map would orphan this entry's area inside its old group and every
@@ -6948,6 +6975,8 @@ namespace MGE::GeometryCache {
     // plainly has many, the grouping is what is broken and clamping would hide it again.
     float g_emissiveMaxK = 0.0f;
 
+    bool g_emissivePhysical = true;
+
     // ⚠ THIS RETURNS THE GAIN, NOT THE PRODUCT, AND THAT IS THE WHOLE POINT.
     //
     // It used to return `matEmissive * gain` and the callers shipped it in the wire's matEmissive
@@ -6982,9 +7011,10 @@ namespace MGE::GeometryCache {
             }
         }
         const float s = g_emissiveScale;
-        outGain[0] = g0 * s;
-        outGain[1] = g1 * s;
-        outGain[2] = g2 * s;
+        const bool  ph = g_emissivePhysical;
+        outGain[0] = g0 * s * (ph ? e.emissivePhys[0] : 1.0f);
+        outGain[1] = g1 * s * (ph ? e.emissivePhys[1] : 1.0f);
+        outGain[2] = g2 * s * (ph ? e.emissivePhys[2] : 1.0f);
     }
 
     uint64_t currentFrame() {

@@ -28283,6 +28283,8 @@ namespace {
     float g_glowWorldSize   = 512.0f;            // base sprite world half-size (mesh-INDEPENDENT; radius≠mesh size)
     uint32_t g_lastGlowDrawn = 0;                // diagnostics: sprites drawn last frame (gpu color sub `glow=`)
     double   g_lastGlowWalkMs = 0.0;             // diagnostics: CPU walk cost only (excl. RT bind + draw record)
+    float    g_lastGlowReach    = 0.0f;            // diagnostics: the handover reach the cores started at
+    uint32_t g_lastGlowGapCores = 0;             // diagnostics: cores lit inside glowFadeStart (reach..4 cells, the old gap)
     bool  g_useFroxel       = true;              // clustered forward A/B: OFF forces the brute gLights loop
                                                  // (SAME lights) so the froxel image can be diffed vs brute
     bool  g_nearLightsOff   = false;             // knob nearLightsOff (test): 1 = no near point lights (lanterns off)
@@ -48027,7 +48029,7 @@ void destroyHostWindow(Renderer* R);
             // grass. The pair also IS the G1f trade — grassdep buys grass's early-Z, so whether the
             // prepass paid for itself is `grassdep + grass` now against `grass` alone at
             // grassPrepass=0.
-            LOG::logline(">> [forge-hb] gpu color sub: sky=%.2f(snap=%.2f) nearfrox=%.2f(%s,n=%u) near=%.2f skin=%.2f mm=%.2f dl=%.2f(grass=%.2f grassdep=%.2f %s stdep=%.2f %s vrs=%c%c%c%c[w:%c%c%c]) alpha=%.2f glow=%.2f(%u,walk=%.2fms)"
+            LOG::logline(">> [forge-hb] gpu color sub: sky=%.2f(snap=%.2f) nearfrox=%.2f(%s,n=%u) near=%.2f skin=%.2f mm=%.2f dl=%.2f(grass=%.2f grassdep=%.2f %s stdep=%.2f %s vrs=%c%c%c%c[w:%c%c%c]) alpha=%.2f glow=%.2f(%u,gap=%u@%.0f,walk=%.2fms)"
                          " volfog=%.2f(%s,steps=%u,waterclamp=%s) | refl geo=%.2f (refl sky=%.2f) ms",
                          g_lastGpuPhaseMs[kGpuPhaseColorSky],
                          g_lastGpuPhaseMs[kGpuPhaseSkySnap],
@@ -48054,7 +48056,7 @@ void destroyHostWindow(Renderer* R);
                          (g_vrsMaskLast & 16u) ? 'R' : '-', (g_vrsMaskLast & 32u) ? 'U' : '-',
                          (g_vrsMaskLast & 64u) ? 'D' : '-',
                          g_lastGpuPhaseMs[kGpuPhaseColorAlpha],
-                         g_lastGpuPhaseMs[kGpuPhaseColorGlow], g_lastGlowDrawn, g_lastGlowWalkMs,
+                         g_lastGpuPhaseMs[kGpuPhaseColorGlow], g_lastGlowDrawn, g_lastGlowGapCores, (double)g_lastGlowReach, g_lastGlowWalkMs,
                          // volfog "off" here means the PASS DID NOT RUN this frame (no sun map =
                          // interior / DL not resident / knob off), which is the distinction worth
                          // logging: a 0.00 with "on" would be a timing problem, with "off" it is a gate.
@@ -84707,6 +84709,7 @@ namespace ForgeRender {
     // gpuPhaseBegin/End(kGpuPhaseColorGlow). See tasks/forge-deferred-lightmap.md Phase F.
     void dlDrawGlowBillboards() {
         g_lastGlowDrawn = 0;
+        g_lastGlowGapCores = 0;
         if (!g_drawGlow || !g_live.glowReady || !g_dlExterior) { return; }
         if (g_glowSrc.empty() || !g_live.pGlowInstBuf || g_live.glowInstCap == 0) { return; }
         if (!g_live.pFrameCbv) { return; }
@@ -84729,7 +84732,14 @@ namespace ForgeRender {
         // so they don't pop at the edge (matches the terrain fogging out at the same distance).
         const float maxView   = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f) * 8192.0f;
         const float farFadeS  = std::max(0.85f * maxView, fadeEnd + 1.0f);   // fade-out begins here → 0 at maxView
-        const float fadeStart2 = fadeStart * fadeStart;                      // squared bounds → reject without sqrt
+        // The CORE starts where the fixture mesh stops: MW's near set ends at the handover reach (view
+        // depth, g_heroFarReach, set by heroFarPrepare this frame) and a lamp fixture is far below distant
+        // land's minimum static size, so nothing draws it past there. Starting the core at the pool's 4-cell
+        // fade left every lamp dark from the reach to 4 cells. Inside the near set the fixture mesh is still
+        // drawn and hides a core at its own light position, so there is no overlap to blend.
+        g_lastGlowReach = g_heroFarReach;
+        const float coreStart  = (g_heroFarReach > 0.0f) ? std::min(g_heroFarReach, fadeStart) : fadeStart;
+        const float fadeStart2 = coreStart * coreStart;                      // squared bounds → reject without sqrt
         const float maxView2   = maxView * maxView;
 
         // v*M projection of a camera-relative world point (row-major viewProj bytes) → clip.x, clip.w.
@@ -84758,19 +84768,23 @@ namespace ForgeRender {
             // Cheap rejects FIRST — no sqrt, no pow, no projection (most sources die here): distance shell
             // [fadeStart, maxView) via SQUARED bounds, then a 6-plane frustum test. The expensive per-sprite
             // maths below runs only for the ~few-hundred survivors.
-            if (d2 <= fadeStart2) { continue; }                    // still inside the fixture mesh's coverage
+            if (d2 <= fadeStart2) { continue; }                    // inside the near set: the fixture mesh draws it
             if (d2 >= maxView2)   { continue; }                    // beyond the rendered world (matches view distance)
             // Conservative frustum radius = baseSize (min-px grow only ENLARGES far/subpixel sprites, whose
             // edge-of-frustum case is negligible + dim). Uses cx/cy/cz directly — no sqrt needed.
             if (!dlSphereInFrustum(planes, cx, cy, cz, baseSize)) { continue; }
 
             const float d = std::sqrt(d2);                         // survivors only
-            // Global fade-in (smoothstep) ramps up as the fixture mesh coverage-culls; far fade-out → 0 at maxView.
-            float fade;
-            if (d >= fadeEnd) { fade = 1.0f; }
-            else { const float t = (d - fadeStart) / (fadeEnd - fadeStart); fade = t * t * (3.0f - 2.0f * t); }
+            // Far fade-out → 0 at maxView (both sprites). The POOL also fades in from glowFadeStart (inside it
+            // the baked distant lights still light the surfaces themselves); the core does not (see coreStart).
+            float fadeOut = 1.0f;
             if (d > farFadeS) {
                 const float t = (maxView - d) / (maxView - farFadeS);
+                fadeOut = t * t * (3.0f - 2.0f * t);
+            }
+            float fade = fadeOut;
+            if (d < fadeEnd) {
+                const float t = std::clamp((d - fadeStart) / (fadeEnd - fadeStart), 0.0f, 1.0f);
                 fade *= t * t * (3.0f - 2.0f * t);
             }
 
@@ -84782,8 +84796,8 @@ namespace ForgeRender {
             // lights does not dim because the viewer stepped back. The core is the physical emitter (see
             // g_glowCore); its distance dimming is the min-pixel floor's flux conservation. The artistic
             // falloff (default 0) multiplies the core only.
-            float coreFall = fade;
-            if (g_glowFalloffPow > 0.0f) { coreFall *= std::pow(fadeStart / d, g_glowFalloffPow); }
+            float coreFall = fadeOut;
+            if (g_glowFalloffPow > 0.0f) { coreFall *= std::pow(std::min(1.0f, fadeStart / d), g_glowFalloffPow); }
             const float poolI = g_glowPool * lum * fade;                         // centre multiplier - 1 (x hue)
             // The fixture's own emitting radius (bake: emissive area), else the knob's typical fixture.
             const float fixR  = (L.fixture < g_fixEmitR.size() && g_fixEmitR[L.fixture] > 0.0f)
@@ -84820,7 +84834,11 @@ namespace ForgeRender {
                     }
                 }
             };
-            float poolSize, poolInt = poolI, coreSize, coreInt = coreI;
+            // cW = view depth (clip w): the core is the complement of MW's near set, the same view-depth
+            // plane the near opaque cut and the hero far copies use.
+            const bool coreOn = (g_heroFarReach > 0.0f) ? (cW > g_heroFarReach) : (d > fadeStart);
+            float poolSize, poolInt = poolI, coreSize, coreInt = coreOn ? coreI : 0.0f;
+            if (coreOn && d < fadeStart) { ++g_lastGlowGapCores; }
             floorPx(baseSize, minPx, poolSize, poolInt);
             floorPx(coreR, coreMinPx, coreSize, coreInt);
 

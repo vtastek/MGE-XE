@@ -14161,6 +14161,10 @@ void DrawForgeDevPanel() {
     // measured area=1883.5 logline). 2.05 reaches the MEASURED k_ref of 4.5, which HDR has now made
     // expressible; that is the number to try first.
     {
+        // PHYSICAL flux (12-17): a fixture's own light, colour/q in the far tail, carried by its measured
+        // emissive area: radiance 4pi*colour/(q*A). Same rule as the far glow core, so near and far lamps
+        // agree at the handover. OFF = the 07-16 constant flux (kEmissiveFlux, radius not an input).
+        ImGui::Checkbox("Emissive: physical flux of own light (4pi colour/q / area)", &MGE::GeometryCache::g_emissivePhysical);
         float es = MGE::GeometryCache::g_emissiveScale;
         if (ImGui::SliderFloat("Emissive level (x flux/area gain)", &es, 0.0f, 6.0f, "%.2fx")) {
             MGE::GeometryCache::g_emissiveScale = es;

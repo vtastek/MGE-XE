@@ -334,6 +334,15 @@ namespace MGE::GeometryCache {
         std::uint64_t emissiveGroup;
         float         emissiveArea;
         float         emissiveFlux[3];
+        //   emissivePhys  : the PHYSICAL flux over kEmissiveFlux for this member's own light (12-17):
+        //                   4pi * colour / q, the radiance an emitter of the measured area needs to carry
+        //                   the far-tail intensity colour/q of MW's 1/(c + l d + q d^2). Same rule as the
+        //                   far glow core (dlDrawGlowBillboards). Applied in emissiveForDraw when
+        //                   g_emissivePhysical; 1 = no own light / no quadratic term. PER CHANNEL: it also
+        //                   carries decoded/raw of the light colour, since the host lights the walls with
+        //                   the sRGB-DECODED colour while emissiveFlux holds MW's raw bytes (the paper
+        //                   emitted a whiter spectrum than the light it cast: G/R 0.57 vs 0.29).
+        float         emissivePhys[3];
         //   emisOwnRetry  : walks left to find the own light of a LIGH fixture's glowing shape. Its
         //                   light joins the snapshot a frame after the mesh (last frame's lights on
         //                   the async path), and the pairing otherwise ran only at capture.
@@ -755,6 +764,10 @@ namespace MGE::GeometryCache {
     // ⚠ Check `grpArea`/`pieces` in the [emissive] log before using it — pieces=1 on a fixture that
     // plainly has many means the GROUPING is broken, and clamping would only hide that again.
     extern float g_emissiveMaxK;
+
+    // LIVE: fixture emissive at the PHYSICAL flux of its own light (emissivePhys), default ON (12-17).
+    // OFF = the 07-16 constant-flux model (kEmissiveFlux, radius not an input), for A/B.
+    extern bool g_emissivePhysical;
 
     // Vertex buffer format used by the reflection-moon shapes below (and, until S5b, by
     // each CachedGeometry's DX9 mirror VB).
