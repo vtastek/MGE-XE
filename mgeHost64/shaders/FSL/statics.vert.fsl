@@ -348,21 +348,17 @@ VSOutput VS_MAIN( VSInput In )
 #if HERO_PASS
     if (!heroBlend) {
         Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f);   // blend pass: keep ONLY hero-blend
-    } else {
-        // Near/far HANDOVER (fixes the "second LOD at the edge" double). The NEAR path draws the real
-        // fence within nearViewRange (lodParams.w); the distant statics near-cut carries a 768u slack
-        // (forgerender nearCut = nearViewRange-768) so an OPAQUE mesh straddling the band never gaps.
-        // For this translucent overlay that slack instead DOUBLE-composites the fence across the band:
-        // alpha compounds (less transparent) + colour adds (brighter) + a ghost second copy appears at
-        // the edge. A gap in a translucent overlay is invisible where a double is glaring, so clip the
-        // blend pass at the FULL nearViewRange — the near real fence hands off with no overlap. The test
-        // is PER-INSTANCE (the instance origin = W3.xyz, the -eye shifted translation row), NOT per-vertex:
-        // a per-vertex distance test tears any triangle straddling the boundary (some verts pushed to 1e9,
-        // the rest kept → one giant skewed triangle at garbage depth). length(W3.xy) is the same horizontal
-        // camera distance the CPU/GPU cull uses (gi.posX-eye, gi.posY-eye), so the whole instance is kept
-        // or clipped as a unit.
-        float distXY = length(In.W3.xy);
-        if (distXY < gFrameData.lodParams.w) { Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f); }
+    } else if (In.InstParams.w > 0.0f) {
+        // Near/far HANDOVER for a TRANSLUCENT layer (lava crust, ghostfence): the exact complement of
+        // MW's near set, which runs to the plane + kHandoverOverlap (handover.h.fsl, opaque.vert clips
+        // its blend draws too). Opaque copies overlap there and the depth test picks one; a blended
+        // layer has no such arbiter (a double compounds alpha and adds colour), so it partitions at
+        // the near set's END, per vertex through the slab clip distance (clips a straddling triangle
+        // exactly, no tearing). It was a per-INSTANCE horizontal test (distXY < reach): from above
+        // (Molag Amur, eye 5300 u over the lava) a tile past the view-Z plane is still inside the
+        // reach horizontally, so its crust was dropped while its opaque magma drew: a bright slice of
+        // bare molten across the handover. Unclipped instances (InstParams.w = 0) are DL's whole.
+        Out.Clip = slabDepth - (In.InstParams.w + kHandoverOverlap);
     }
 #else
     // Opaque pass drops hero-blend ONLY when the blend pass is enabled (timeParams.y). Disabled =>

@@ -5605,12 +5605,19 @@ VSOutput VS_MAIN( VSInput In )
 
     if (!heroBlend) {
         Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f);
-    } else {
-#line 364 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
-        float distXY = length(In.W3.xy);
-        if (distXY < gFrameData.lodParams.w) { Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f); }
+    } else if (In.InstParams.w > 0.0f) {
+
+
+
+
+
+
+
+
+
+        Out.Clip = slabDepth - (In.InstParams.w +  256.0f );
     }
-#line 373 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 369 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     return (Out);
 }
 #line 474 "FSL/shaders.list"
