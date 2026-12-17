@@ -28265,7 +28265,7 @@ namespace {
     // radius r carries it at L_e = colour * m * (R/r)^2 / 3.25. Median R 1200, r 8 => ~870x colour in the
     // scene, ~10^4 x the wall it lights: thousands past white, so the subpixel far core trips the bloom.
     float g_glowCore        = 1.0f;              // scale on the physical core radiance (1 = physical)
-    float g_glowCoreRadius  = 8.0f;              // fixture emitting radius r (world units)
+    float g_glowCoreRadius  = 8.0f;              // emitting radius r for fixtures with no emissive geometry (bake: g_fixEmitR)
     float g_glowCoreQuad    = 3.25f;             // Morrowind.ini QuadraticValue (attenuation q * R^2)
     float g_glowFalloffPow  = 0.0f;              // ARTISTIC extra falloff exponent: intensity ∝ (fadeStart/d)^pow.
                                                  //   (user-tuned 2026-07-16; 0 = pure physical radiance — see below)
@@ -32758,7 +32758,7 @@ namespace {
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
           t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
           t.sliderF("Dist glow: core scale (1 = physical emitter)",   &g_glowCore, 0.0f, 4.0f,  0.01f);
-          t.sliderF("Dist glow: core fixture radius (world)",         &g_glowCoreRadius, 1.0f, 64.0f, 0.5f);
+          t.sliderF("Dist glow: core radius, non-emissive fixtures",  &g_glowCoreRadius, 1.0f, 64.0f, 0.5f);
           t.sliderF("Dist glow: extra falloff pow (0=physical radiance; >0 dims far, art only)", &g_glowFalloffPow, 0.0f, 2.0f, 0.05f);
           t.sliderF("Dist glow: fade-in start (world)",       &g_glowFadeStart, 0.0f, 65536.0f, 256.0f);
           t.sliderF("Dist glow: fade-in ramp length (world)", &g_glowFadeLen,   64.0f, 16384.0f, 64.0f);
@@ -63249,6 +63249,11 @@ void destroyHostWindow(Renderer* R);
     constexpr uint8_t kFixAlphaTest = 0x1, kFixAlphaBlend = 0x2, kFixAlphaNotOver = 0x4;
     uint32_t g_dlFixturesVersion = 0;   // fixtures.data version (2 = alpha bits present)
     struct DlFixtureMesh   { uint32_t firstSubset, numSubsets; float radius; };
+    // Per fixture: the EMITTING radius r = sqrt(A / 4pi), A = emissive-weighted triangle area of the
+    // fixture mesh (vertex Normal.w). A convex emitter of area A shows A/4 from any direction, as a sphere
+    // of radius r does. 0 = no emissive geometry. Kept apart from the staging goboBake frees: the far
+    // glow core (dlDrawGlowBillboards) reads it every frame.
+    std::vector<float> g_fixEmitR;
     std::vector<DlFixtureMesh>   g_fixMeshes;
     std::vector<DlFixtureSubset> g_fixSubsets;
     std::vector<std::string>     g_fixSubsetTex;   // parallel to g_fixSubsets; statics\textures-relative
@@ -63292,7 +63297,7 @@ void destroyHostWindow(Renderer* R);
     // Phase F: compact, MESHED-only glow source list (positions + precomputed luminance/chromaticity),
     // built once from g_dlBakedLights. The per-frame billboard walk streams THIS — cache-tight, no
     // meshless skips (6098/9504 were meshless), no per-frame colour math — not the full 20B×9504 set.
-    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; };
+    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; uint16_t fixture; };
     std::vector<GlowSrc> g_glowSrc;
     float g_dlBakedLightStreamR = 8192.0f * 6.0f;   // ~6 cells: deferred/billboard working radius
     // (g_drawDistLights / g_distLightIntensity / g_distLightRadiusScale declared up by the shadow
@@ -63880,7 +63885,7 @@ void destroyHostWindow(Renderer* R);
     // from different bakes and nothing may be keyed across them.
     bool dlLoadFixtureMeshes() {
         g_fixMeshes.clear(); g_fixSubsets.clear(); g_fixSubsetTex.clear();
-        g_fixVB.clear(); g_fixIB.clear();
+        g_fixVB.clear(); g_fixIB.clear(); g_fixEmitR.clear();
         std::vector<uint8_t> file;
         if (!dlReadWholeFile("Data Files\\distantland\\statics\\fixture_meshes", file)) {
             LOG::logline(">> [gobo] fixture_meshes missing — no gobos (regen distant land)");
@@ -63893,6 +63898,7 @@ void destroyHostWindow(Renderer* R);
             DlFixtureMesh m; m.firstSubset = (uint32_t)g_fixSubsets.size(); m.numSubsets = 0;
             std::memcpy(&m.radius, p + 4, 4);
             p += 21;                                   // numSubsets + radius + centre + type
+            double emitArea = 0.0;
             for (uint32_t s = 0; s < numSubsets; ++s) {
                 if (p + 52 > end) { p = end; break; }
                 DlFixtureSubset fs = {};
@@ -63914,6 +63920,25 @@ void destroyHostWindow(Renderer* R);
                 }
                 fs.vAlpha   = verts ? (float)(aSum / (255.0 * verts)) : 1.0f;
                 fs.emissive = emMax / 255.0f;
+                if (emMax > 0) {   // emissive-weighted area (uint16 indices local to the subset)
+                    const uint8_t* ip = p + vb;
+                    auto pos = [&](uint16_t v, float o[3]) {
+                        uint16_t h[3]; std::memcpy(h, p + (size_t)v * 20, 6);
+                        for (int k = 0; k < 3; ++k) { o[k] = halfToFloatHost(h[k]); }
+                    };
+                    for (int t = 0; t < faces; ++t) {
+                        uint16_t i3[3]; std::memcpy(i3, ip + (size_t)t * 6, 6);
+                        if (i3[0] >= verts || i3[1] >= verts || i3[2] >= verts) { continue; }
+                        const float em = (p[i3[0] * 20 + 11] + p[i3[1] * 20 + 11] + p[i3[2] * 20 + 11]) / 765.0f;
+                        if (em <= 0.0f) { continue; }
+                        float a[3], b[3], c[3];
+                        pos(i3[0], a); pos(i3[1], b); pos(i3[2], c);
+                        const float u[3] = { b[0]-a[0], b[1]-a[1], b[2]-a[2] };
+                        const float w[3] = { c[0]-a[0], c[1]-a[1], c[2]-a[2] };
+                        const float x = u[1]*w[2] - u[2]*w[1], y = u[2]*w[0] - u[0]*w[2], z = u[0]*w[1] - u[1]*w[0];
+                        emitArea += 0.5 * std::sqrt((double)x*x + (double)y*y + (double)z*z) * em;
+                    }
+                }
                 g_fixVB.insert(g_fixVB.end(), p, p + vb); p += vb;
                 g_fixIB.insert(g_fixIB.end(), p, p + ib); p += ib;
                 fs.hasAlpha = p[0] ? 1u : 0u;
@@ -63932,16 +63957,25 @@ void destroyHostWindow(Renderer* R);
                 else               { g_fixSubsetTex.pop_back(); }
             }
             g_fixMeshes.push_back(m);
+            g_fixEmitR.push_back((float)std::sqrt(emitArea / (4.0 * 3.14159265358979)));
         }
         if (g_fixMeshes.size() != g_dlFixtures.size()) {
             LOG::logline("!! [gobo] fixture_meshes has %zu records but fixtures.data %zu — mismatched bakes,"
                          " gobos disabled", g_fixMeshes.size(), g_dlFixtures.size());
             g_fixMeshes.clear(); g_fixSubsets.clear(); g_fixSubsetTex.clear();
-            g_fixVB.clear(); g_fixIB.clear();
+            g_fixVB.clear(); g_fixIB.clear(); g_fixEmitR.clear();
             return false;
         }
         LOG::logline(">> [gobo] fixture meshes: %zu fixtures, %zu subsets, %.1f KB verts",
                      g_fixMeshes.size(), g_fixSubsets.size(), g_fixVB.size() / 1024.0);
+        {
+            std::vector<float> r;
+            for (float v : g_fixEmitR) { if (v > 0.0f) { r.push_back(v); } }
+            std::sort(r.begin(), r.end());
+            auto q = [&](double f) { return r.empty() ? 0.0f : r[(size_t)(f * (r.size() - 1))]; };
+            LOG::logline(">> [glow] fixture emitting radius: %zu of %zu emissive, r p10/p50/p90/max %.1f/%.1f/%.1f/%.1f",
+                         r.size(), g_fixEmitR.size(), q(0.1), q(0.5), q(0.9), q(1.0));
+        }
         return true;
     }
 
@@ -68388,7 +68422,7 @@ void destroyHostWindow(Renderer* R);
                 const float lum = std::max(lr, std::max(lg, lb));
                 if (lum <= 1e-4f) { continue; }   // black/zero light: no glow ever — drop at build time
                 const float inv = 1.0f / lum;
-                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex, L.radius });
+                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex, L.radius, L.fixture });
             }
             LOG::logline(">> [forge][glow] compacted %zu meshed sources (of %zu baked)",
                          g_glowSrc.size(), g_dlBakedLights.size());
@@ -84709,12 +84743,12 @@ namespace ForgeRender {
         const size_t nSrc = g_glowSrc.size();
         const GlowSrc* src = g_glowSrc.data();
         const uint32_t half = cap;                                 // records: pools [0,half), cores [half,2*half)
-        const float coreR     = std::max(g_glowCoreRadius, 0.5f);
+        const float coreRFallback = std::max(g_glowCoreRadius, 0.5f);   // fixtures with no emissive geometry
         const float coreMinPx = 1.0f;                              // subpixel cores spread to ~2 px, flux kept
-        // Scene radiance per unit colour per R^2: MW-authored light, so the Sunny 16 family m applies, as
-        // it does to the near light whose pool this core must explain.
+        // Scene radiance per unit colour per R^2 per (1/r^2): MW-authored light, so the Sunny 16 family m
+        // applies, as it does to the near light whose pool this core must explain.
         // x3: the sprite's profile (1 - r^2)^2 averages 1/3 over its disk, so the disk carries the sphere's flux.
-        const float coreK = 3.0f * g_glowCore * sunnyM() / (std::max(g_glowCoreQuad, 1.0e-3f) * coreR * coreR);
+        const float coreK = 3.0f * g_glowCore * sunnyM() / std::max(g_glowCoreQuad, 1.0e-3f);
         for (size_t i = 0; i < nSrc && n < cap; ++i) {
             const GlowSrc& L = src[i];                             // meshed + non-black only (compacted at build)
             if (!dlVisEnabled(L.visIndex)) { continue; }           // fixture's vis group is hidden
@@ -84751,7 +84785,11 @@ namespace ForgeRender {
             float coreFall = fade;
             if (g_glowFalloffPow > 0.0f) { coreFall *= std::pow(fadeStart / d, g_glowFalloffPow); }
             const float poolI = g_glowPool * lum * fade;                         // centre multiplier - 1 (x hue)
-            const float coreI = coreK * lum * L.radius * L.radius * coreFall;    // scene radiance (x hue)
+            // The fixture's own emitting radius (bake: emissive area), else the knob's typical fixture.
+            const float fixR  = (L.fixture < g_fixEmitR.size() && g_fixEmitR[L.fixture] > 0.0f)
+                              ? std::clamp(g_fixEmitR[L.fixture], 0.5f, 64.0f) : coreRFallback;
+            const float coreR = fixR;
+            const float coreI = coreK * lum * (L.radius * L.radius) / (fixR * fixR) * coreFall;   // scene radiance (x hue)
 
             // Min-pixel floor (flux-conserving), host-side so g_glowMinPx stays a live knob and the shader
             // needs no invScreen/threshold. Build the SAME billboard right vector the VS will, project the
