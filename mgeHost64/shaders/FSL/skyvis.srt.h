@@ -20,6 +20,10 @@ STRUCT(SkyVisParams)
     DATA(float4,   params2,     None);   // x = reach: no map covers a point farther than this;
                                          // y = water plane Z, camera-relative; z = 1 if the cell has one; w spare
     DATA(float4,   tiles[SKYVIS_MAX_DIRS * 4], None);   // per map: 3 clip rows, then (eye rel, cos zenith)
+    // Appended AFTER tiles so every float offset the host writes above is unchanged (it fills by index).
+    // x = receiver NORMAL OFFSET, world units (0 = the oracle's point compare); y = the share of each map's box,
+    // from its edge inward, over which it fades into the march (the old 1/16 = 0.0625); zw spare.
+    DATA(float4,   params3,     None);
 };
 
 BEGIN_SRT(SkyVisSrtData)

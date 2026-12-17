@@ -985,7 +985,11 @@ STRUCT(SkyVisParams)
     float4 params2;
 
     float4 tiles[ 32  * 4];
-#line 23
+
+
+
+    float4 params3;
+#line 27
 };
 
         CBUFFER(SkyVisParams) gSkyVisParams :  register(b0,space2);
@@ -1025,8 +1029,11 @@ float2 svVisAt(float3 p)
         float3 r = p - gSkyVisParams.tiles[i * 4 + 3].xyz;
         float3 clip = float3(dot(r, c0.xyz) + c0.w, dot(r, c1.xyz) + c1.w, dot(r, c2.xyz) + c2.w);
 
+
+
+
         float2 ae = abs(clip.xy);
-        float inside = saturate((1.0f - max(ae.x, ae.y)) * 16.0f);
+        float inside = saturate((1.0f - max(ae.x, ae.y)) / max(gSkyVisParams.params3.y, 1.0e-3f));
         if (inside <= 0.0f) { continue; }
         float ref = clip.z + bias;
         float2 tc = (clip.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f)) * res - 0.5f;
@@ -1099,6 +1106,35 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         o.y = dist;
         if (dist < gSkyVisParams.params2.x)
         {
+
+
+
+
+
+            if (gSkyVisParams.params3.x > 0.0f)
+            {
+                const int2 mxF = int2(dims.xy) - int2(1, 1);
+                float3 q[4];
+                UNROLL for (int k = 0; k < 4; ++k)
+                {
+                    const int2 off = (k == 0) ? int2(1, 0) : (k == 1) ? int2(-1, 0) : (k == 2) ? int2(0, 1) : int2(0, -1);
+                    const int2 g = clamp(f + off, int2(0, 0), mxF);
+                    const float dzk = LoadTex2D(gSvDepth, NO_SAMPLER, g, 0).r;
+                    const float2 uvk = (float2(g) + 0.5f) / dims.xy;
+                    const float4 pk = mul(gSkyVisParams.invViewProj, float4(uvk.x * 2.0f - 1.0f, 1.0f - uvk.y * 2.0f, (dzk > 0.0f) ? dzk : dz, 1.0f));
+                    q[k] = pk.xyz / pk.w;
+                }
+                const float3 dx = (length(q[0] - p) < length(q[1] - p)) ? (q[0] - p) : (p - q[1]);
+                const float3 dy = (length(q[2] - p) < length(q[3] - p)) ? (q[2] - p) : (p - q[3]);
+                float3 n = cross(dx, dy);
+                const float nl = length(n);
+                if (nl > 1.0e-6f)
+                {
+                    n /= nl;
+                    if (dot(n, p) > 0.0f) { n = -n; }
+                    p += n * gSkyVisParams.params3.x;
+                }
+            }
             float2 vc = svVisAt(p);
             o.x = vc.x;
 

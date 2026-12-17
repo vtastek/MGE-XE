@@ -55,9 +55,12 @@ float2 svVisAt(float3 p)
         float4 c2 = gSkyVisParams.tiles[i * 4 + 2];
         float3 r  = p - gSkyVisParams.tiles[i * 4 + 3].xyz;
         float3 clip = float3(dot(r, c0.xyz) + c0.w, dot(r, c1.xyz) + c1.w, dot(r, c2.xyz) + c2.w);
-        // Fade a map out over its outer sixteenth rather than stepping at the box edge.
+        // Fade a map out over the outer params3.y of its box rather than stepping at the edge. 1/16 (the old fixed
+        // value) left a 256-unit ramp per map: 32 maps ending on 32 different lines, each redrawn round-robin as the
+        // eye moves, read as darker CHUNKS popping at the reach (user 12-16: "kinda poppy, I can see chunks getting
+        // darker"). A long ramp turns the 32 small steps into one gradient toward the march.
         float2 ae = abs(clip.xy);
-        float  inside = saturate((1.0f - max(ae.x, ae.y)) * 16.0f);
+        float  inside = saturate((1.0f - max(ae.x, ae.y)) / max(gSkyVisParams.params3.y, 1.0e-3f));
         if (inside <= 0.0f) { continue; }
         float  ref = clip.z + bias;
         float2 tc  = (clip.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f)) * res - 0.5f;
@@ -130,6 +133,35 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         o.y = dist;
         if (dist < gSkyVisParams.params2.x)
         {
+            // NORMAL OFFSET (params3.x): the compare at the point itself SELF-SHADOWS — each of the 32 rotated map
+            // grids leaves its own texel line on a curved surface, and together they hatch rocks with diamonds (user
+            // 12-16: "a bit diamondy on close ups, doesn't smooth as cleanly"; 11-01: ~0.17 of open ground's loss was
+            // the ground shading itself). The geometric normal from the full-res depth (the flatter neighbour per
+            // axis, so a silhouette does not tilt it), facing the camera; the receiver moves off its surface along it.
+            if (gSkyVisParams.params3.x > 0.0f)
+            {
+                const int2 mxF = int2(dims.xy) - int2(1, 1);
+                float3 q[4];
+                UNROLL for (int k = 0; k < 4; ++k)
+                {
+                    const int2 off = (k == 0) ? int2(1, 0) : (k == 1) ? int2(-1, 0) : (k == 2) ? int2(0, 1) : int2(0, -1);
+                    const int2 g = clamp(f + off, int2(0, 0), mxF);
+                    const float  dzk = LoadTex2D(gSvDepth, NO_SAMPLER, g, 0).r;
+                    const float2 uvk = (float2(g) + 0.5f) / dims.xy;
+                    const float4 pk = mul(gSkyVisParams.invViewProj, float4(uvk.x * 2.0f - 1.0f, 1.0f - uvk.y * 2.0f, (dzk > 0.0f) ? dzk : dz, 1.0f));
+                    q[k] = pk.xyz / pk.w;
+                }
+                const float3 dx = (length(q[0] - p) < length(q[1] - p)) ? (q[0] - p) : (p - q[1]);
+                const float3 dy = (length(q[2] - p) < length(q[3] - p)) ? (q[2] - p) : (p - q[3]);
+                float3 n = cross(dx, dy);
+                const float nl = length(n);
+                if (nl > 1.0e-6f)
+                {
+                    n /= nl;
+                    if (dot(n, p) > 0.0f) { n = -n; }
+                    p += n * gSkyVisParams.params3.x;
+                }
+            }
             float2 vc = svVisAt(p);
             o.x = vc.x;
             // The reach fades too. It is a distance from the EYE, so from a high camera it crossed ground the maps

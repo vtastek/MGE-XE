@@ -8399,6 +8399,15 @@ namespace {
     // Screen pass: the compare's filter half-width in map texels, (2R+1)^2 bilinear taps, (R+1)^2
     // gathers per map. 2 = the oracle-scored look (skyoracle_0011_svm32.png).
     float    g_svmPcf       = 2.0f;
+    // skyvis.comp params3 (12-16, user: sky AO "kinda poppy ... chunks getting darker", "diamondy on close ups"):
+    // svmNormalOffset = the receiver moved off its own surface along the depth-rebuilt normal, world units (0 = the
+    // oracle's point compare, which self-shadows into a diamond hatch); svmFade = the share of each map's box over which
+    // it fades into the march (1/16 = the old fixed ramp).
+    // Defaults 24 / 0.5 from the rocks-save A/B (C:\mgem\rocks1216\approach29 vs 29b): the hatch gone, the reach a
+    // gradient; cost unchanged (redraw ~0.45, screen 0.24 ms). svmExtent=8192 (+offset 32) carries it twice as far for
+    // +0.5 ms of screen pass — the user's call.
+    float    g_svmNormalOffset = 24.0f;
+    float    g_svmFade         = 0.5f;
     float    g_svmDepthHalf = 16384.0f;      // half the depth slab (D16: 0.5 u steps)
     float    g_svmMinRadius = 0.0f;          // statics with a smaller bound radius do not cast
     // 1 = when the maps are incomplete (exterior entry, layout change) draw ALL of them in that one
@@ -29130,6 +29139,8 @@ namespace {
             { "skyAOFloorMax",      &g_skyAOFloorMax      },
             { "svmBias",            &g_svmBias            },
             { "svmPcf",             &g_svmPcf             },
+            { "svmNormalOffset",    &g_svmNormalOffset    },
+            { "svmFade",            &g_svmFade            },
             { "skyAOStrength",      &g_skyAOStrength      },
             { "skyAOInner",         &g_skyAOInner         },
             { "skyAOOuter",         &g_skyAOOuter         },
@@ -75202,6 +75213,11 @@ namespace ForgeRender {
         g_svmWaterRelZ = f[25];
         g_svmWaterArmed = f[26] > 0.5f;
         f[27] = std::max(0.0f, g_svmDebugMap);   // diagnostic: k+1 -> map k's raw depths (skyvis.comp)
+        static_assert(offsetof(SkyVisParams, params3) == (28 + 32 * 16) * sizeof(float), "params3 follows the 32 tiles");
+        f[28 + 32 * 16 + 0] = std::max(0.0f, g_svmNormalOffset);
+        f[28 + 32 * 16 + 1] = std::min(1.0f, std::max(1.0f / 64.0f, g_svmFade));
+        f[28 + 32 * 16 + 2] = 0.0f;
+        f[28 + 32 * 16 + 3] = 0.0f;
         float* t = f + 28;
         for (uint32_t i = 0; i < K; ++i) {
             const SvmTile& T = g_svmTile[i];
