@@ -7717,13 +7717,23 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
         alphaGroupVal = float4(saturate(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
     }
 
+
+
+
+
+    if ((In.ParamIndex & (1u << 29u)) != 0u && (In.ClampMode & 16u) == 0u)
+    {
+        alphaGroupVal = float4(saturate(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
+        { AlphaGroupOut alphaOut_; alphaOut_.scene = (float4(0.0f, 0.0f, 0.0f, outA)); alphaOut_.group = alphaGroupVal; RETURN(alphaOut_); } ;
+    }
+
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
 
 
     const uint dbg = 0u;
-#line 507 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 517 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

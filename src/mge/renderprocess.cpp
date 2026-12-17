@@ -6097,6 +6097,73 @@ namespace {
             ++count;
     }
 
+    // FAR HERO PROTOS (tasks/forge-hero-statics.md Phase 6): one AlphaDrawWire per blended shape of each
+    // `_herodist` model's MW master, at the HEAD of the alpha list, packed by emitAlphaDraw itself so the host
+    // gets exactly what a near fence shape ships (slot, texture resolved THIS frame, blend, material, cull). Then
+    // the two fields a template needs: world = the shape in NIF-root space (no eye shift), vertexBase = the DL
+    // static ordinal. The host never draws these; it places one copy per far DL instance (heroFarMerge).
+    std::uint32_t emitHeroProtos(std::uint32_t& count) {
+        const auto& protos = MGE::GeometryCache::heroProtos();
+        if (protos.empty()) { return 0; }
+        const auto& cacheMap = MGE::GeometryCache::cache();
+        std::uint32_t n = 0;
+        for (const auto& hp : protos) {
+            if (hp.kind != MGE::GeometryCache::kHeroProtoAlpha) { continue; }   // Phase 7: the list heads below
+            const auto cit = cacheMap.find(hp.key);
+            const auto ks  = g_keySlot.find(hp.key);
+            if (cit == cacheMap.end() || ks == g_keySlot.end()) { continue; }   // not shipped yet
+            const std::size_t at = g_alphaScratch.size();
+            emitAlphaDraw(ks->second, cit->second, count);
+            if (g_alphaScratch.size() != at + sizeof(IPC::AlphaDrawWire)) { continue; }
+            auto* w = reinterpret_cast<IPC::AlphaDrawWire*>(g_alphaScratch.data() + at);
+            IPC::heroProtoPack(w->world, hp.local, hp.ordinal, hp.billboard ? hp.bbNode : nullptr);
+            w->cullFlags |= IPC::kAlphaHeroProto | (hp.billboard ? IPC::kAlphaHeroBillboard : 0u)
+                          | ((std::uint32_t)hp.lodGroup << IPC::kHeroLodGroupShift);
+            w->vertexBase = hp.ordinal;
+            ++n;
+        }
+        return n;
+    }
+
+    // LIVE HERO PROTOS (tasks/forge-hero-statics.md Phase 7): the opaque and multi-map shapes of a live model's
+    // master, at the HEAD of the opaque and multi-map lists (emitted before the visible set), packed by the near
+    // emitters themselves, then turned into templates: world = IPC::heroProtoPack, flags += PROTO (+ BILLBOARD).
+    // The host strips them and places one copy per far DL instance (heroFarPrepare). Blended multi-map shapes
+    // ride Route C exactly as a near one does.
+    void emitLiveHeroProtos(std::uint32_t& drawCount, std::uint32_t& multiMapCount, bool wantStatic, bool wantMM) {
+        const auto& protos = MGE::GeometryCache::heroProtos();
+        if (protos.empty()) { return; }
+        const auto& cacheMap = MGE::GeometryCache::cache();
+        for (const auto& hp : protos) {
+            const bool opq = hp.kind == MGE::GeometryCache::kHeroProtoOpaque;
+            const bool mm  = hp.kind == MGE::GeometryCache::kHeroProtoMultiMap;
+            if (!(opq && wantStatic) && !(mm && wantMM)) { continue; }
+            const auto cit = cacheMap.find(hp.key);
+            const auto ks  = g_keySlot.find(hp.key);
+            if (cit == cacheMap.end() || ks == g_keySlot.end()) { continue; }   // not shipped yet
+            const float* bb = hp.billboard ? hp.bbNode : nullptr;
+            if (opq) {
+                const std::size_t at = g_drawScratch.size();
+                const std::size_t fog = g_fogCands.size();
+                emitStaticDraw(ks->second, cit->second, drawCount);
+                g_fogCands.resize(fog);   // a template has no place for a fog overlay
+                if (g_drawScratch.size() != at + sizeof(IPC::DrawItemWire)) { continue; }
+                auto* w = reinterpret_cast<IPC::DrawItemWire*>(g_drawScratch.data() + at);
+                IPC::heroProtoPack(w->world, hp.local, hp.ordinal, bb);
+                w->casterFlags |= IPC::kDrawHeroProto | (hp.billboard ? IPC::kDrawHeroBillboard : 0u)
+                                | ((std::uint32_t)hp.lodGroup << IPC::kHeroLodGroupShift);
+            } else {
+                const std::size_t at = g_multiMapScratch.size();
+                emitMultiMapDraw(ks->second, cit->second, multiMapCount, g_multiMapScratch, hp.blended);
+                if (g_multiMapScratch.size() != at + sizeof(IPC::MultiMapDrawWire)) { continue; }
+                auto* w = reinterpret_cast<IPC::MultiMapDrawWire*>(g_multiMapScratch.data() + at);
+                IPC::heroProtoPack(w->world, hp.local, hp.ordinal, bb);
+                w->drawFlags |= IPC::kMMDrawFlagHeroProto | (hp.billboard ? IPC::kMMDrawFlagHeroBillboard : 0u)
+                              | ((std::uint32_t)hp.lodGroup << IPC::kHeroLodGroupShift);
+            }
+        }
+    }
+
     // AT3: emit one captured blended DIP as a sentinel-slot AlphaDrawWire. Unlike emitAlphaDraw
     // there is no uploaded mesh slot — slot = kAlphaSlotCaptured and vertexBase/indexBase/indexCount
     // locate the geometry in the shared captured VB/IB the kickoff ships. Camera-relative world
@@ -6227,6 +6294,8 @@ namespace {
         const bool wantSkinned = (bool)g_skinnedVec;
         const bool wantMM      = (bool)g_multiMapVec;
         const bool wantAlpha   = (bool)g_alphaVec;
+        // Phase 7: live hero protos FIRST, so they sit at the head of both lists (the host pulls them off there).
+        emitLiveHeroProtos(drawCount, multiMapCount, wantStatic, wantMM);
         if (!wantStatic && !wantSkinned && !wantMM && !wantAlpha) {
             // AT3 defensive clear: drop any captured records/geometry so an idle frame (menu/
             // loading) can't leave last frame's captures to accumulate or ship stale.
@@ -6323,6 +6392,7 @@ namespace {
         // slot is mutable — the emit helpers update its cached texture SlotInfo.
         auto dispatch = [&](auto& slot, const auto& e) {
             if (e.isSky) return;   // sky rides the Forge alpha-blend sky pass (buildSkyDrawList)
+            if (e.isProto) return; // far hero proto: shipped only as a template (emitHeroProtos)
             if (e.isFP) return;    // FP arms ride the dedicated host FP pass (buildFPDrawLists)
             if (e.offViewFrame == g_buildCacheFrame) return;   // FP2 hidden body: the off-view tail ships it
             // Terrain: host-owned. Covers the alpha-SPLAT trishapes too (MW multi-passes terrain
@@ -6607,7 +6677,7 @@ namespace {
                 // a double draw — and a re-emitted MASK or HULL would be a depth-eraser loose in
                 // the GPU-driven path with no gate in front of it.
                 if (portalOwned(e)) continue;
-                if (e.isSky) continue;
+                if (e.isSky || e.isProto) continue;
                 if (e.isFP) continue;   // FP arms: dedicated host FP pass, never a world caster (FP1a)
                 // FP0: entries the engine appCulled this frame (the 1st-person player's
                 // 3rd-person body — at the camera, so always inside the radius below).
@@ -6906,14 +6976,17 @@ namespace {
             }
         }
 
+        // Far hero protos first (Phase 6): the host pulls them off the head of the list before it draws.
+        const std::size_t heroProtoCount = emitHeroProtos(alphaCount);
         // AT1/AT3: back-to-front (descending view depth — farthest drawn first, MW's sort) then pack.
         if (!alphaCands.empty()) {
             std::sort(alphaCands.begin(), alphaCands.end(),
                       [](const AlphaCand& a, const AlphaCand& b) { return a.depth > b.depth; });
             std::size_t first = 0;
-            if (alphaCands.size() > IPC::kMaxAlphaDraws) {
+            const std::size_t alphaCap = IPC::kMaxAlphaDraws - heroProtoCount;
+            if (alphaCands.size() > alphaCap) {
                 // Over cap: drop the FARTHEST (sorted front) — the near draws matter most.
-                first = alphaCands.size() - IPC::kMaxAlphaDraws;
+                first = alphaCands.size() - alphaCap;
                 static bool logged = false;
                 if (!logged) {
                     LOG::logline("!! [alpha] %zu blended shapes this frame > cap %u — farthest dropped",
@@ -8257,7 +8330,7 @@ namespace {
             g_pgiIntKeys.clear();
             for (const auto& kv : cacheMap) {
                 const auto& e = kv.second;
-                if (e.isSkinned || e.isSky || e.isLandscape || e.isFP || e.stencilRole != 0) { continue; }
+                if (e.isSkinned || e.isSky || e.isLandscape || e.isFP || e.isProto || e.stencilRole != 0) { continue; }
                 g_pgiIntKeys.push_back(kv.first);
             }
             g_pgiIntKeysFrame = cacheFrame;
@@ -8356,7 +8429,7 @@ namespace {
             g_pgiEmitKeys.clear();
             for (const auto& kv : cacheMap) {
                 const auto& e = kv.second;
-                if (e.isSkinned || e.isSky || e.isLandscape || e.isFP) { continue; }
+                if (e.isSkinned || e.isSky || e.isLandscape || e.isFP || e.isProto) { continue; }
                 const float em = std::max(e.matEmissive[0], std::max(e.matEmissive[1], e.matEmissive[2]));
                 const bool emits = em > 0.02f || (e.hasVertexColor && e.vColSource == 1)
                                 || e.glowTextureName != nullptr;

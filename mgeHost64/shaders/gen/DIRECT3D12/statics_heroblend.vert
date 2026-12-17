@@ -2069,6 +2069,20 @@ float handoverNearClip(float3 worldPos, float passClip)
         return passClip;
     return gFrameData.lodParams.w +  256.0f  - dot(handoverForward(), worldPos);
 }
+
+
+
+
+
+
+float handoverFarClip(float3 worldPos)
+{
+    float3 wRow = gFrameData.viewProj[3].xyz;
+    if (gFrameData.lodParams.z < 0.5f || gFrameData.lodParams.w <= 0.0f
+        || gFrameData.gReflWaterClip.z != 0.0f || dot(wRow, wRow) < 0.25f)
+        return 1.0f;
+    return dot(handoverForward(), worldPos) - (gFrameData.lodParams.w +  256.0f );
+}
 #line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
 #line 78 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
@@ -5540,6 +5554,18 @@ VSOutput VS_MAIN( VSInput In )
     Out.SunLight = (gShadowParams.pbrStatics.z != 0.0f) ? (vsun * gFrameData.sunCol.rgb)
                                                        : (vsun * sunlit);
 
+
+
+
+
+
+
+    if (decodeAuthored1(In.Normal.w) >= 0.999f) {
+        Out.Color.rgb = f3(emissive);
+        Out.SunLight = f3(0.0f);
+    }
+
+
     Out.TexIndex = (uint)(In.InstParams.x + 0.5f);
     Out.Flags = (uint)(In.InstParams.y + 0.5f);
     Out.Flags |= giTintCode(In.W3.xyz) << 28u;
@@ -5554,7 +5580,7 @@ VSOutput VS_MAIN( VSInput In )
     if ((Out.Flags & 0x4u) != 0u) {
         Out.Uv.y += frac(0.08f * gFrameData.timeParams.x);
     }
-#line 257 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 269 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     uint animSlot = (Out.Flags >> 16) & 0xFFu;
     if (animSlot != 0u) {
         float4 uvAnim = gFrameData.uvOffsets[animSlot - 1u];
@@ -5569,7 +5595,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float waterClip = dot(gFrameData.gReflWaterClip.xyz, worldPos.xyz) + gFrameData.gReflWaterClip.w;
-#line 300 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 312 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     float slabDepth = 0.0f;
     if (In.InstParams.w > 0.0f) {
         slabDepth = dot(handoverForward(), worldPos.xyz);
@@ -5578,7 +5604,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     if (In.InstParams.w > 0.0f) { Out.Position.z *= (1.0f -  4.0e-5f ); }
-#line 325 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 337 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     if ((Out.Flags & 0x18u) != 0u) {
         bool lit = (gFrameData.timeParams.z + In.InstParams.z) > 0.0f;
         bool want = lit ? ((Out.Flags & 0x8u) != 0u)
@@ -5617,7 +5643,7 @@ VSOutput VS_MAIN( VSInput In )
 
         Out.Clip = slabDepth - (In.InstParams.w +  256.0f );
     }
-#line 369 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 386 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     return (Out);
 }
 #line 474 "FSL/shaders.list"

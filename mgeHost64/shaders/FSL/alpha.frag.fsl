@@ -494,6 +494,16 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
                                                           : linearToSrgb(saturate(cGrp * Eref));
         ALPHA_GROUP_SET(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
     }
+    // ParamIndex bit 29: an EMISSIVE-1 OVER layer on the group's display-pinned over twin (forgerender
+    // AddGroupTwin::pin, RT1 = d * a + dst * (1 - a)). MW clamped its lit colour at 1 and put the TEXEL on its
+    // 8-bit frame, so that is the group value; the scene keeps only the coverage (colour 0 through SRCALPHA /
+    // INVSRCALPHA dims what is behind by 1 - a), and addgroup.frag adds the layer back through the curve.
+    // Ghostfence (notmatch save 12-17): at one scene unit the night exposure drew it ~1.7x MW's value.
+    if ((In.ParamIndex & (1u << 29u)) != 0u && (In.ClampMode & 16u) == 0u)
+    {
+        ALPHA_GROUP_SET(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
+        ALPHA_RETURN(float4(0.0f, 0.0f, 0.0f, outA));
+    }
 #endif
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);

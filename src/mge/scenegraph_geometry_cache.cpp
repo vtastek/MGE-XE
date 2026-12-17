@@ -481,6 +481,57 @@ namespace MGE::GeometryCache {
         // Armed ONLY around the window walk (disarmed immediately after, so the sky/FP walks later
         // in the same frame are never gated). -1 = unlimited, >= 0 = captures still allowed.
         int       g_windowCaptureBudget   = -1;
+        // HERO SCROLL PHASE (Phase 6b, IPC::heroScrollPhase): every BLENDED shape of a hero master, by geometry key,
+        // with its authored UVs — recorded while refreshHeroProtos captures them (g_capturingHeroProto). A near clone
+        // matching one is a ghostfence / lava-crust layer: its MW controller and its shipped track take the reference's
+        // origin phase, and its UVs are the master's. g_heroPhased counts the clones rewritten.
+        bool                         g_capturingHeroProto = false;
+        std::unordered_map<uint64_t, std::vector<std::vector<float>>> g_heroLayers;   // geometry key -> authored UV arrays
+        uint32_t                     g_heroPhased = 0;
+        // LIVE HERO CLOCK (Phase 7): the far copies of a live model (keyframed planets) are posed from its MW MASTER,
+        // whose controllers keep the AUTHORED phase; a near clone may carry its own (MW stamps clones at load, as the
+        // UV controllers showed in 6b), and one model has one master pose per frame, so no per-instance phase is
+        // possible far. The near clone takes the master's instead: every non-UV controller of the clone's reference
+        // tree gets its master counterpart's phase/startTime (parallel walk; the UV layers keep 6b's origin phase).
+        // g_heroLiveData: a live master shape's geometry DATA (clones share it) -> that master's root.
+        std::unordered_map<const void*, NI::Node*> g_heroLiveData;
+        uint32_t                     g_heroLiveAligned = 0;
+        void heroCopyClock(NI::AVObject* clone, NI::AVObject* master, bool root = false) {
+            if (!clone || !master) { return; }
+            // Below the reference root the two trees must be the SAME tree (MW may hang extra children on a clone):
+            // a node whose name differs from its master counterpart ends the walk down that branch.
+            if (!root) {
+                const char* cn = clone->name;
+                const char* mn = master->name;
+                if ((cn == nullptr) != (mn == nullptr) || (cn && std::strcmp(cn, mn) != 0)) { return; }
+            }
+            NI::TimeController* c = clone->controllers.get();
+            NI::TimeController* m = master->controllers.get();
+            for (; c && m; c = c->nextController.get(), m = m->nextController.get()) {
+                if (*reinterpret_cast<void**>(c) != *reinterpret_cast<void**>(m)) { break; }   // not the same chain
+                if (c->isInstanceOfType(NI::RTTIStaticPtr::NiUVController)) { continue; }      // 6b owns the UV phase
+                c->phase = m->phase;
+                c->startTime = m->startTime;
+            }
+            if (clone->isInstanceOfType(NI::RTTIStaticPtr::NiNode) && master->isInstanceOfType(NI::RTTIStaticPtr::NiNode)) {
+                auto* cn = static_cast<NI::Node*>(clone);
+                auto* mn = static_cast<NI::Node*>(master);
+                const size_t n = std::min(cn->children.getEndIndex(), mn->children.getEndIndex());
+                for (size_t i = 0; i < n; ++i) { heroCopyClock(cn->children.at(i).get(), mn->children.at(i).get()); }
+            }
+        }
+        // A near shape of a live model: align its whole reference to the master's clock (idempotent, so every
+        // first-sight capture of one of its shapes may run it).
+        void heroAlignLiveClone(NI::TriBasedGeometry* geom, const void* data) {
+            auto hit = g_heroLiveData.find(data);
+            if (hit == g_heroLiveData.end()) { return; }
+            for (NI::AVObject* a = geom; a; a = a->parentNode) {
+                if (!a->getTes3Reference(false)) { continue; }
+                heroCopyClock(a, hit->second, /*root=*/true);
+                ++g_heroLiveAligned;
+                return;
+            }
+        }
         uint32_t  g_windowCaptureDeferred = 0;   // first-sight keys the budget turned away this frame
         // RESUMABLE WINDOW WALK (MGE_WALK_RESUME, default on). The budget only gated captures: every
         // window frame still traversed the whole grid and refreshed every cached shape (~7 ms on an
@@ -2317,6 +2368,7 @@ namespace MGE::GeometryCache {
                 // UV array is the one thing that has been contaminated.
                 static std::unordered_map<uint64_t, std::vector<float>> s_uvShare;  // key -> 2*n floats
                 uint64_t uvShareKey = 0;
+                uint64_t geomOnlyKey = 0;   // Phase 6b: the same hash before the UV layout joins it
                 if (hasUVAnim) {
                     auto fnv = [](const void* p, size_t n, uint64_t h) {
                         const uint8_t* b = static_cast<const uint8_t*>(p);
@@ -2328,6 +2380,7 @@ namespace MGE::GeometryCache {
                     uvShareKey = fnv(mv, vertexCount * sizeof(mv[0]), uvShareKey);
                     if (nrm)     { uvShareKey = fnv(nrm, vertexCount * sizeof(nrm[0]), uvShareKey); }
                     if (triList) { uvShareKey = fnv(triList, (size_t)triCount * 6u, uvShareKey); }
+                    geomOnlyKey = uvShareKey;
                     // …and the UV LAYOUT, or two shapes that differ ONLY in their UVs collide.
                     // in_lava_1024_01 is exactly that: both layers are the same 4 verts at the same
                     // Z with the same normals and triangles, distinguished purely by UV frames
@@ -2350,11 +2403,61 @@ namespace MGE::GeometryCache {
                         }
                     }
                 }
-                // Resolve the UV pair to upload for vertex i: the shared array if this geometry has
+                // Phase 6b: a blended hero layer runs at its reference's ORIGIN phase — in MW (the clone's own
+            // controller, so the F11 view agrees), on the wire (so the near draw does) and, from the same origin,
+            // in the host's far copies. See IPC::heroScrollPhase for why MW's own phase cannot be used.
+            //
+            // A layer is recognised by GEOMETRY (geomOnlyKey), never by its UVs: an off-screen clone MW ticked
+            // once without rewriting its array holds UVs that disagree with its controller, so the UV-layout key
+            // (and the UVs recovered from it) came out wrong and the clone kept MW's load-time phase (12-17 probe:
+            // ph 5006.64 beside its rewritten neighbours). Its UVs come from the MASTER instead — the authored array,
+            // which MW never animates — and where two layers share geometry (in_lava_1024_01) the one whose
+            // relative UVs match the clone's, raw or with the controller's tiling undone, is the layer.
+            const std::vector<float>* heroUv = nullptr;
+            if (hasUVAnim && e.blendEnable && capUvs) {
+                const uint32_t ab = (uint32_t)uvAnimSet * storedVerts;
+                if (g_capturingHeroProto) {
+                    std::vector<float> uv((size_t)vertexCount * 2);
+                    for (uint32_t i = 0; i < vertexCount; ++i) { uv[i * 2] = capUvs[ab + i].x; uv[i * 2 + 1] = capUvs[ab + i].y; }
+                    auto& list = g_heroLayers[geomOnlyKey];
+                    list.push_back(std::move(uv));
+                    heroUv = &list.back();
+                } else {
+                    auto hit = g_heroLayers.find(geomOnlyKey);
+                    float bestErr = 0.01f;
+                    if (hit != g_heroLayers.end()) {
+                        for (const std::vector<float>& a : hit->second) {
+                            if (a.size() != (size_t)vertexCount * 2) { continue; }
+                            float eRaw = 0.0f, eUndo = 0.0f;
+                            for (uint32_t i = 1; i < vertexCount; ++i) {
+                                const float cu = capUvs[ab + i].x - capUvs[ab].x, cv = capUvs[ab + i].y - capUvs[ab].y;
+                                const float au = a[i * 2] - a[0], av = a[i * 2 + 1] - a[1];
+                                eRaw  = std::max(eRaw,  std::max(std::fabs(cu - au), std::fabs(cv - av)));
+                                eUndo = std::max(eUndo, std::max(std::fabs(cu / uvUndoSU - au), std::fabs(cv / uvUndoSV - av)));
+                            }
+                            const float err = std::min(eRaw, eUndo);
+                            if (err < bestErr) { bestErr = err; heroUv = &a; }
+                        }
+                    }
+                    if (heroUv) {
+                        for (NI::AVObject* a = geom; a; a = a->parentNode) {
+                            if (!a->getTes3Reference(false)) { continue; }
+                            const float ph = IPC::heroScrollPhase(a->localTranslate.x, a->localTranslate.y);
+                            if (NI::UVController* uvc = findUVAnimController(geom)) { uvc->phase = ph; }
+                            reinterpret_cast<IPC::GeomUVAnimWire*>(uvAnimPayload.data())->phase = ph;
+                            ++g_heroPhased;
+                            break;
+                        }
+                    }
+                }
+            }
+            // Resolve the UV pair to upload for vertex i: the shared array if this geometry has
                 // been seen, else this capture's own UVs with the controller offset stripped out
                 // (see buildUVAnimPayload) — which is then stored as the shared array.
                 std::vector<float>* uvShare = nullptr;
-                if (hasUVAnim && capUvs) {
+                if (heroUv) {
+                    uvShare = const_cast<std::vector<float>*>(heroUv);   // the master's authored UVs (Phase 6b)
+                } else if (hasUVAnim && capUvs) {
                     auto it = s_uvShare.find(uvShareKey);
                     if (it != s_uvShare.end() && it->second.size() == (size_t)vertexCount * 2) {
                         uvShare = &it->second;
@@ -2731,25 +2834,61 @@ namespace MGE::GeometryCache {
         // candles too — keeping Y on world up is the look-at's whole job. Applied only when the
         // captured up row is already near vertical; any other billboard kind keeps the scene
         // graph's rotation. Scale (row length) is preserved.
-        void applyBillboardFacing(float m[16]) {
+        bool applyBillboardFacing(float m[16]) {
             const float s = std::sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
-            if (!(s > 1e-6f) || std::fabs(m[6]) < 0.9f * s) return;       // not a gravity billboard
+            if (!(s > 1e-6f) || std::fabs(m[6]) < 0.9f * s) return false;  // not a gravity billboard
             float zx = DistantLand::eyePos.x - m[12], zy = DistantLand::eyePos.y - m[13];
             const float zl = std::sqrt(zx * zx + zy * zy);
-            if (!(zl > 1e-3f)) return;                                      // eye straight above
+            if (!(zl > 1e-3f)) return true;                                 // eye straight above
             zx /= zl; zy /= zl;
             const float up = (m[6] > 0.0f) ? 1.0f : -1.0f;                 // keep the captured up sign
             // Rows (D3DX row-major): X = Y x Z, Y = world up, Z = horizontal toward the eye.
             m[0] = -up * zy * s; m[1] = up * zx * s; m[2]  = 0.0f;
             m[4] = 0.0f;         m[5] = 0.0f;        m[6]  = up * s;
             m[8] = zx * s;       m[9] = zy * s;      m[10] = 0.0f;
+            return true;
+        }
+
+        // FULL CAMERA FACING — every billboard the gravity case above does not take (glowplanets save 12-17: the
+        // nb_vehk statue's planet halos, VP_Halo_Green quads under NiBillboardNode "Halo", each on a planet its own
+        // keyframes spin, so the captured up row is anywhere). Shipped in the node's REST pose they were edge-on or
+        // back faces: Route C submitted 22 triangles and shaded 0 pixels. MW's AlwaysFaceCamera turns the NODE so
+        // its model X/Y/Z are the camera's right/up/toward-eye (the sun fix's basis, renderprocess SK2); the shape
+        // keeps its own local transform under it. So: the node's world translation and scale, that basis, then the
+        // shape's local on top — p * L * N in row-vector form. Camera = MW's main render camera.
+        void applyCameraFacing(float m[16], const NI::TriBasedGeometry* geom) {
+            const NI::Node* bb = geom->parentNode;
+            if (!bb) { return; }
+            float pos[3], dir[3], up[3], right[3], cd[5];
+            if (!MWBridge::get()->getRenderCameraState(0, pos, dir, up, right, cd)) { return; }
+            const float ns = bb->worldTransform.scale;
+            float N[16] = { ns * right[0], ns * right[1], ns * right[2], 0.0f,
+                            ns * up[0],    ns * up[1],    ns * up[2],    0.0f,
+                            -ns * dir[0],  -ns * dir[1],  -ns * dir[2],  0.0f,
+                            bb->worldTransform.translation.x, bb->worldTransform.translation.y,
+                            bb->worldTransform.translation.z, 1.0f };
+            NI::Transform lt;
+            if (geom->localRotation) { lt.rotation = *geom->localRotation; }
+            lt.translation = geom->localTranslate;
+            lt.scale = geom->localScale;
+            float L[16];
+            buildD3DFromTransform(L, lt);
+            for (int r = 0; r < 4; ++r) {
+                for (int c2 = 0; c2 < 4; ++c2) {
+                    m[r * 4 + c2] = L[r * 4 + 0] * N[0 * 4 + c2] + L[r * 4 + 1] * N[1 * 4 + c2]
+                                  + L[r * 4 + 2] * N[2 * 4 + c2] + L[r * 4 + 3] * N[3 * 4 + c2];
+                }
+            }
+        }
+        void faceBillboard(float m[16], const NI::TriBasedGeometry* geom) {
+            if (!applyBillboardFacing(m)) { applyCameraFacing(m, geom); }
         }
 
         // The one way an entry's pose is taken: the float D3D matrix AND its exact double
         // translation together, so the emitters can never pair a translation with a stale twin.
         void captureWorld(CachedGeometry& e, const NI::TriBasedGeometry* geom) {
             buildD3DTransform(e.worldTransformD3D, geom);
-            if (e.billboard) applyBillboardFacing(e.worldTransformD3D);
+            if (e.billboard) faceBillboard(e.worldTransformD3D, geom);
             ExactPos::worldT(geom, e.worldT);
         }
 
@@ -3451,6 +3590,7 @@ namespace MGE::GeometryCache {
                 e.dataPtr = data;
                 e.billboard = geom->parentNode
                            && geom->parentNode->isInstanceOfType(NI::RTTIStaticPtr::NiBillboardNode);
+                if (!g_capturingHeroProto && !g_heroLiveData.empty()) { heroAlignLiveClone(geom, data); }   // Phase 7
                 // Material first: uploadEntry reads the captured map UV sets (baseUV/
                 // darkUV/detailUV/glowUV, set here) to size the VB's UV-set count.
                 { MGE_ZoneScopedN("GeomCache:cap.material"); extractMaterial(e, geom); }
@@ -3627,7 +3767,7 @@ namespace MGE::GeometryCache {
                     } else {
                         float newTransform[16];
                         buildD3DTransform(newTransform, geom);
-                        if (e.billboard) applyBillboardFacing(newTransform);
+                        if (e.billboard) faceBillboard(newTransform, geom);
                         if (memcmp(newTransform, e.worldTransformD3D, sizeof(newTransform)) != 0) {
                             e.dynamicHint = 4;
                             e.lastMoveFrame = g_frame;
@@ -5086,10 +5226,323 @@ namespace MGE::GeometryCache {
         return nullptr;
     }
 
+    // ---- FAR HERO PROTOS (tasks/forge-hero-statics.md Phase 6) ---------------------------------------------
+    // Distant land used to draw the blended layers of the `_herodist` models (ghostfence, lava crust) with its own
+    // shaders, and that second implementation never agreed with the near one (U sign, tiling, material alpha,
+    // emissive colour, texture mip): a permanent seam at the handover. Now the host draws them far through the near
+    // sorted-alpha path, from THESE shapes: MW's own master of each model, captured exactly like a near shape.
+    namespace {
+        // billboard / bbNode: the shape hangs under a NiBillboardNode — `local` is then its own local PRE-SCALED by
+        // the node's root-space scale and bbNode the node's root-space position (IPC::heroProtoPack); the host faces it.
+        struct HeroShape {
+            NI::TriBasedGeometry* geom; uint32_t ordinal; float local[16];
+            bool live; bool billboard; float bbNode[3];
+            uint8_t lodGroup;   // IPC::kHeroLodGroupShift (per model, walk order: stable across re-collects)
+        };
+        // One model's anchor nodes -> LOD group id, filled during one heroCollect walk of it (1..255, 0 = full).
+        std::vector<const NI::Node*> s_heroGroupNodes;
+        uint8_t heroLodGroup(const NI::Node* anchor) {
+            if (!anchor) { return 0; }
+            for (size_t i = 0; i < s_heroGroupNodes.size(); ++i) {
+                if (s_heroGroupNodes[i] == anchor) { return (uint8_t)(i + 1); }
+            }
+            if (s_heroGroupNodes.size() >= 255) { return 0; }
+            s_heroGroupNodes.push_back(anchor);
+            return (uint8_t)s_heroGroupNodes.size();
+        }
+        struct HeroLiveMaster { NI::Node* root; uint32_t ordinal; };
+        std::vector<NI::Pointer<NI::Node>> s_heroMasters;   // keeps MW's masters alive under our shapes
+        std::vector<HeroShape>             s_heroShapes;    // every renderable shape of every STILL master (once)
+        std::vector<HeroLiveMaster>        s_heroLive;      // Phase 7: LIVE masters (re-posed every frame)
+        std::vector<HeroShape>             s_heroLiveShapes;   // ...their shapes, re-collected every frame
+        std::vector<HeroProto>             s_heroProtos;    // published
+        bool                               s_heroLoaded = false;
+
+        // One node's LOCAL transform as a D3D row-major matrix (buildD3DFromTransform's layout).
+        void heroLocalD3D(float out[16], const NI::AVObject* av) {
+            const float s = av->localScale;
+            const NI::Matrix33* R = av->localRotation;
+            const auto& T = av->localTranslate;
+            if (R) {
+                out[0] = s * R->m0.x; out[1] = s * R->m1.x; out[2]  = s * R->m2.x;
+                out[4] = s * R->m0.y; out[5] = s * R->m1.y; out[6]  = s * R->m2.y;
+                out[8] = s * R->m0.z; out[9] = s * R->m1.z; out[10] = s * R->m2.z;
+            } else {
+                out[0] = s;    out[1] = 0.0f; out[2]  = 0.0f;
+                out[4] = 0.0f; out[5] = s;    out[6]  = 0.0f;
+                out[8] = 0.0f; out[9] = 0.0f; out[10] = s;
+            }
+            out[3] = out[7] = out[11] = 0.0f;
+            out[12] = T.x; out[13] = T.y; out[14] = T.z; out[15] = 1.0f;
+        }
+        void heroMul(const float* a, const float* b, float* out) {   // row-vector: p * a * b
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    out[r * 4 + c] = a[r * 4 + 0] * b[c] + a[r * 4 + 1] * b[4 + c]
+                                   + a[r * 4 + 2] * b[8 + c] + a[r * 4 + 3] * b[12 + c];
+                }
+            }
+        }
+
+        // What MW displays of the master: app-culled subtrees and collision hulls out, a switch shows only its
+        // active child (the master's own index — the DAY variant of the ghostfence's NightDaySwitch; the bake
+        // takes the same one). toRoot = this node's parent chain up to, NOT including, the root.
+        void heroCollect(NI::AVObject* av, const float* parentToRoot, uint32_t ord,
+                         std::vector<HeroShape>& out, bool live) {
+            if (!av || av->getAppCulled()) { return; }
+            if (av->isInstanceOfType(NI::RTTIStaticPtr::RootCollisionNode)) { return; }
+            float toRoot[16];
+            if (parentToRoot) {
+                float L[16];
+                heroLocalD3D(L, av);
+                heroMul(L, parentToRoot, toRoot);
+            } else {
+                for (int i = 0; i < 16; ++i) { toRoot[i] = (i % 5 == 0) ? 1.0f : 0.0f; }   // the root itself
+            }
+            if (av->isInstanceOfType(NI::RTTIStaticPtr::NiTriBasedGeom)) {
+                HeroShape h{ static_cast<NI::TriBasedGeometry*>(av), ord, {}, live, false, { 0.0f, 0.0f, 0.0f }, 0 };
+                NI::Node* par = av->parentNode;
+                const bool underBb = par && par->isInstanceOfType(NI::RTTIStaticPtr::NiBillboardNode);
+                h.lodGroup = heroLodGroup(underBb ? par->parentNode : par);
+                if (parentToRoot && par && par->isInstanceOfType(NI::RTTIStaticPtr::NiBillboardNode)) {
+                    // Camera-facing (Phase 7): the node's facing is the host's, per copy. Ship the shape's local
+                    // under the node with the node's root-space scale folded in (uniform: it commutes with the
+                    // facing rotation) and the node's root-space position.
+                    const float ns = std::sqrt(parentToRoot[0] * parentToRoot[0] + parentToRoot[1] * parentToRoot[1]
+                                             + parentToRoot[2] * parentToRoot[2]);
+                    heroLocalD3D(h.local, av);
+                    for (int r = 0; r < 4; ++r) {
+                        for (int c = 0; c < 3; ++c) { h.local[r * 4 + c] *= ns; }
+                    }
+                    h.billboard = true;
+                    h.bbNode[0] = parentToRoot[12]; h.bbNode[1] = parentToRoot[13]; h.bbNode[2] = parentToRoot[14];
+                } else {
+                    std::memcpy(h.local, toRoot, sizeof(h.local));
+                }
+                out.push_back(h);
+                return;
+            }
+            if (av->isInstanceOfType(NI::RTTIStaticPtr::NiSwitchNode)) {
+                auto* sw = static_cast<NI::SwitchNode*>(av);
+                const int idx = sw->switchIndex;
+                if (idx >= 0 && (size_t)idx < sw->children.getEndIndex()) {
+                    heroCollect(sw->children.at(idx).get(), toRoot, ord, out, live);
+                }
+                return;
+            }
+            if (av->isInstanceOfType(NI::RTTIStaticPtr::NiNode)) {
+                auto* node = static_cast<NI::Node*>(av);
+                for (size_t i = 0; i < node->children.getEndIndex(); ++i) {
+                    heroCollect(node->children.at(i).get(), toRoot, ord, out, live);
+                }
+            }
+        }
+
+        // Phase 7: pose a LIVE master on MW's clock — its transform controllers only (NiKeyframeController writes its
+        // target's LOCAL transform, which heroCollect reads). Not AVObject::update: that would also run the master's
+        // UV controllers and animate the authored UV arrays Phase 6b relies on, and its world transforms are unused.
+        void heroTickKeyframes(NI::AVObject* av, float t) {
+            if (!av) { return; }
+            for (NI::TimeController* c = av->controllers.get(); c; c = c->nextController.get()) {
+                if (c->getActive() && c->isInstanceOfType(NI::RTTIStaticPtr::NiKeyframeController)) { c->update(t); }
+            }
+            if (av->isInstanceOfType(NI::RTTIStaticPtr::NiNode)) {
+                auto* node = static_cast<NI::Node*>(av);
+                for (size_t i = 0; i < node->children.getEndIndex(); ++i) { heroTickKeyframes(node->children.at(i).get(), t); }
+            }
+        }
+
+        bool heroReadFile(const char* path, std::vector<uint8_t>& out) {
+            FILE* f = std::fopen(path, "rb");
+            if (!f) { return false; }
+            std::fseek(f, 0, SEEK_END);
+            const long n = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            out.resize(n > 0 ? (size_t)n : 0u);
+            const bool ok = n > 0 && std::fread(out.data(), 1, out.size(), f) == out.size();
+            std::fclose(f);
+            return ok;
+        }
+
+        // Once per session: hero_anim.data (the bake's hero records; ordinals with a BLENDED subset) + nifmap.txt
+        // (line ordinal+1 = the model path the bake read) -> load each master from MW's NIF cache.
+        void heroLoadMasters(void* dh) {
+            s_heroLoaded = true;
+            std::vector<uint8_t> h;
+            if (!heroReadFile("Data Files\\distantland\\statics\\hero_anim.data", h) || h.size() < 12) {
+                LOG::logline(">> [hero-far] no hero_anim.data - no far hero protos");
+                return;
+            }
+            uint32_t ver = 0, count = 0;
+            std::memcpy(&ver, &h[4], 4); std::memcpy(&count, &h[8], 4);
+            std::vector<uint32_t> ords, liveOrds;
+            size_t p = 12;
+            for (uint32_t r = 0; r < count && p + 22 <= h.size(); ++r) {
+                uint32_t ord; std::memcpy(&ord, &h[p], 4);
+                uint16_t subset; std::memcpy(&subset, &h[p + 4], 2);
+                const uint8_t blend = h[p + 6];
+                p += 4 + 2 + 6 + 8;
+                const uint8_t nU = h[p], nV = h[p + 1]; p += 2 + 8u * (nU + nV);
+                if (ver >= 2 && p + 2 <= h.size()) { const uint8_t a = h[p], b = h[p + 1]; p += 2 + 8u * (a + b); }
+                if (ver >= 3) { p += 8; }
+                // Phase 7 LIVE record (subset 0xFFFF): the whole model, posed every frame.
+                if (subset == 0xFFFFu) {
+                    if (std::find(liveOrds.begin(), liveOrds.end(), ord) == liveOrds.end()) { liveOrds.push_back(ord); }
+                    continue;
+                }
+                if (blend && std::find(ords.begin(), ords.end(), ord) == ords.end()) { ords.push_back(ord); }
+            }
+            // A live model is loaded once, as live (its blended shapes publish through the live path too).
+            ords.erase(std::remove_if(ords.begin(), ords.end(), [&](uint32_t o) {
+                return std::find(liveOrds.begin(), liveOrds.end(), o) != liveOrds.end(); }), ords.end());
+            const size_t nStill = ords.size();
+            ords.insert(ords.end(), liveOrds.begin(), liveOrds.end());
+            std::vector<uint8_t> nm;
+            if (!heroReadFile("Data Files\\distantland\\statics\\nifmap.txt", nm)) {
+                LOG::logline("!! [hero-far] nifmap.txt missing - no far hero protos");
+                return;
+            }
+            std::vector<std::string> lines;
+            {
+                std::string cur;
+                for (uint8_t c : nm) {
+                    if (c == '\n') { lines.push_back(cur); cur.clear(); }
+                    else if (c != '\r') { cur.push_back((char)c); }
+                }
+                if (!cur.empty()) { lines.push_back(cur); }
+            }
+            for (size_t oi = 0; oi < ords.size(); ++oi) {
+                const uint32_t ord = ords[oi];
+                const bool live = oi >= nStill;
+                if (ord >= lines.size()) { continue; }
+                const std::string path = "Meshes\\" + lines[ord];
+                NI::Node* master = DataHandlerView::loadMeshMaster(dh, path.c_str());
+                std::vector<HeroShape> shapes;
+                if (master) {
+                    // A master is never attached, so MW never builds its PropertyState (extractMaterial reads
+                    // material/texture/alpha from it: null = an untextured, unblended shape). Build it here,
+                    // exactly as an attach does for the clones; it touches nothing a clone inherits.
+                    master->updateProperties();
+                    s_heroMasters.emplace_back(master);
+                    s_heroGroupNodes.clear();
+                    heroCollect(master, nullptr, ord, shapes, live);
+                    if (live) {
+                        s_heroLive.push_back({ master, ord });
+                        // Clones share their master's geometry data: that is how a near clone is recognised.
+                        for (const HeroShape& hs : shapes) { g_heroLiveData[hs.geom->getModelData().get()] = master; }
+                    } else {
+                        s_heroShapes.insert(s_heroShapes.end(), shapes.begin(), shapes.end());
+                    }
+                }
+                LOG::logline(">> [hero-far] ordinal %u %s -> %s, %zu shapes%s", ord, path.c_str(),
+                             master ? "loaded" : "NOT LOADED", shapes.size(), live ? " (LIVE: posed every frame)" : "");
+            }
+        }
+    }
+
+    const std::vector<HeroProto>& heroProtos() { return s_heroProtos; }
+
+    // Per frame, main thread: (re)capture any proto shape the cache does not hold (first sight, or a purge dropped
+    // it) and publish the blended ones. Capture context = a plain world object (every g_walking* flag is false
+    // outside the walks), so the entry gets the near path's material, texture and UV-anim track verbatim.
+    static void refreshHeroProtos(void* dh) {
+        if (!s_heroLoaded) { heroLoadMasters(dh); }
+        if (s_heroShapes.empty() && s_heroLive.empty()) { return; }
+        static uint32_t s_lastPhased = 0;
+        if (g_heroPhased != s_lastPhased) {
+            s_lastPhased = g_heroPhased;
+            LOG::logline(">> [hero-far] %u near hero layers now run at their origin phase", g_heroPhased);
+        }
+        static uint32_t s_lastAligned = 0;
+        if (g_heroLiveAligned != s_lastAligned) {
+            s_lastAligned = g_heroLiveAligned;
+            LOG::logline(">> [hero-far] %u near live-hero clones now run on their master's clock", g_heroLiveAligned);
+        }
+        // Phase 7: pose every LIVE master on MW's clock (the one its near clones and gUVAnim run on) and re-collect
+        // its shapes, so each proto's local follows the keyframes. One small subtree per live model.
+        if (!s_heroLive.empty()) {
+            MGE_ZoneScopedN("GeometryCache::heroLivePose");
+            const float t = MWBridge::get()->simulationTime();
+            s_heroLiveShapes.clear();
+            for (const HeroLiveMaster& m : s_heroLive) {
+                heroTickKeyframes(m.root, t);
+                s_heroGroupNodes.clear();
+                heroCollect(m.root, nullptr, m.ordinal, s_heroLiveShapes, true);
+            }
+        }
+        // Built into a scratch; a still set is published only on a CHANGE (first captures, a purge), a live one every
+        // frame (its locals move). Same thread as the draw-list build, so the swap is safe either way.
+        static std::vector<HeroProto> s_next;
+        s_next.clear();
+        auto publish = [&](const HeroShape& h) {
+            const uint32_t key = reinterpret_cast<uint32_t>(h.geom);
+            auto it = g_cache.find(key);
+            if (it == g_cache.end()) {
+                g_capturingHeroProto = true;
+                visitGeometry(h.geom, false);
+                g_capturingHeroProto = false;
+                it = g_cache.find(key);
+                if (it == g_cache.end()) { return; }   // budget-deferred: next frame
+            }
+            CachedGeometry& e = it->second;
+            e.isProto = true;
+            e.lastFrame = g_frame;
+            if (e.isLandscape || e.isSkinned) { return; }
+            HeroProto hp;
+            if (!h.live) {
+                // Phase 6: a still model sends its BLENDED single-map layers only (DL keeps the rest).
+                if (!e.blendEnable || !hasBaseTex(e) || isMultiMapTex(e)) { return; }
+                hp.kind = kHeroProtoAlpha;
+            } else {
+                // Phase 7: every shape, routed exactly as renderprocess's dispatch routes a near one.
+                const bool mm = hasBaseTex(e) && isMultiMapTex(e);
+                if (!hasBaseTex(e) && e.blendEnable) { return; }   // a textureless blend: the near path drops it too
+                hp.kind = mm ? kHeroProtoMultiMap : (e.blendEnable ? kHeroProtoAlpha : kHeroProtoOpaque);
+                hp.blended = e.blendEnable;
+            }
+            hp.key = key; hp.ordinal = h.ordinal;
+            std::memcpy(hp.local, h.local, sizeof(hp.local));
+            hp.billboard = h.billboard;
+            hp.lodGroup = h.lodGroup;
+            std::memcpy(hp.bbNode, h.bbNode, sizeof(hp.bbNode));
+            s_next.push_back(hp);
+        };
+        for (const HeroShape& h : s_heroShapes) { publish(h); }
+        for (const HeroShape& h : s_heroLiveShapes) { publish(h); }
+        bool same = s_next.size() == s_heroProtos.size();
+        for (size_t i = 0; same && i < s_next.size(); ++i) { same = s_next[i].key == s_heroProtos[i].key; }
+        if (!same || !s_heroLive.empty()) { s_heroProtos.swap(s_next); }
+        if (!same) {
+            size_t nKind[3] = {}, nBb = 0;
+            for (const HeroProto& hp : s_heroProtos) { ++nKind[hp.kind]; nBb += hp.billboard ? 1u : 0u; }
+            LOG::logline(">> [hero-far] %zu protos (alpha %zu, opaque %zu, multimap %zu; %zu billboards) of %zu still + %zu live shapes (%zu layer geometries)",
+                         s_heroProtos.size(), nKind[0], nKind[1], nKind[2], nBb, s_heroShapes.size(),
+                         s_heroLiveShapes.size(), g_heroLayers.size());
+        }
+    }
+
     void onFrameReady(void* dataHandler, const float* gateEye, float gateRadius, bool liveDrawBuild) {
         if (!g_device || !dataHandler) return;
         if (!Configuration.UseSceneGraphSnapshot) return;
         MGE_ZoneScopedN("GeometryCache::onFrameReady");
+        // Far hero protos (Phase 6): main thread (MW's loader), and BEFORE the world walks, so a near ghostfence
+        // captured this frame already finds its layer in g_heroLayers (Phase 6b origin phase + authored UVs).
+        if (RenderProcess::forgeOwnsFrame()) {
+            // Cost line (Phase 7): the whole hero proto refresh (live pose + re-collect + publish), avg per 600 frames.
+            static double s_heroMs = 0.0, s_heroMax = 0.0;
+            static uint32_t s_heroN = 0;
+            const double t0 = gcNowMs();
+            refreshHeroProtos(dataHandler);
+            const double dt = gcNowMs() - t0;
+            s_heroMs += dt; s_heroMax = std::max(s_heroMax, dt);
+            if (++s_heroN == 600u) {
+                if (!s_heroLive.empty() || !s_heroShapes.empty()) {
+                    LOG::logline(">> [hero-far] cost: refresh avg %.4f ms max %.3f ms (%zu protos, %zu live shapes)",
+                                 s_heroMs / s_heroN, s_heroMax, s_heroProtos.size(), s_heroLiveShapes.size());
+                }
+                s_heroMs = s_heroMax = 0.0; s_heroN = 0;
+            }
+        }
 
         // Cell-grid eviction: refresh the home-cell capture context once per frame. Every entry
         // captured this frame (main walk + ensureLive lazy captures) inherits it; the sweep uses
@@ -5921,6 +6374,7 @@ namespace MGE::GeometryCache {
             g_nearAlphaCasters.clear();
             for (auto it = g_cache.begin(); it != g_cache.end(); ) {
                 auto& e = it->second;
+                if (e.isProto) { ++it; continue; }   // far hero proto: lives as long as its MW master
                 bool evict;
                 if (cellGrid) {
                     // Cell departure is the authoritative bulk signal (kills the leak). The age
@@ -6675,7 +7129,7 @@ namespace MGE::GeometryCache {
         }
         for (auto it = g_cache.begin(); it != g_cache.end(); ) {
             auto& e = it->second;
-            if (e.homeInteriorCell || e.isSky || e.isFP) { ++it; continue; }
+            if (e.homeInteriorCell || e.isSky || e.isFP || e.isProto) { ++it; continue; }
             if (e.emissiveGroup && !g_parkedGroups.count(e.emissiveGroup)) {
                 emisUngroup(it->first, e);
                 e.emisOwnRetry = 60;   // re-derive against the exterior's lights on the way out
@@ -6771,7 +7225,7 @@ namespace MGE::GeometryCache {
     static void refreshRigidPose(CachedGeometry& e, NI::TriBasedGeometry* geom) {
         float newTransform[16];
         buildD3DTransform(newTransform, geom);
-        if (e.billboard) applyBillboardFacing(newTransform);
+        if (e.billboard) faceBillboard(newTransform, geom);
         if (memcmp(newTransform, e.worldTransformD3D, sizeof(newTransform)) != 0) {
             memcpy(e.worldTransformD3D, newTransform, sizeof(newTransform));
             ExactPos::worldT(geom, e.worldT);   // captureWorld's twin, on change only

@@ -63,3 +63,17 @@ float handoverNearClip(float3 worldPos, float passClip)
         return passClip;
     return gFrameData.lodParams.w + kHandoverOverlap - dot(handoverForward(), worldPos);
 }
+
+// A FAR HERO item (tasks/forge-hero-statics.md Phase 6): the near path's own mesh, placed by the host at a DL
+// instance that MW ALSO draws near. It keeps exactly the half handoverNearClip drops — the same plane, the other
+// sign, no overlap: the two copies are one mesh through one shader, so there is no stand-in edge to fill under,
+// and a translucent layer drawn twice in a band would read denser there. Disarmed views draw it whole (the host
+// only arms the clip while it is also cutting DL at the slab, so that does not happen in the world camera).
+float handoverFarClip(float3 worldPos)
+{
+    float3 wRow = gFrameData.viewProj[3].xyz;
+    if (gFrameData.lodParams.z < 0.5f || gFrameData.lodParams.w <= 0.0f
+        || gFrameData.gReflWaterClip.z != 0.0f || dot(wRow, wRow) < 0.25f)
+        return 1.0f;
+    return dot(handoverForward(), worldPos) - (gFrameData.lodParams.w + kHandoverOverlap);
+}

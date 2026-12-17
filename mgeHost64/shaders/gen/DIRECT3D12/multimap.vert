@@ -2045,6 +2045,20 @@ float handoverNearClip(float3 worldPos, float passClip)
         return passClip;
     return gFrameData.lodParams.w +  256.0f  - dot(handoverForward(), worldPos);
 }
+
+
+
+
+
+
+float handoverFarClip(float3 worldPos)
+{
+    float3 wRow = gFrameData.viewProj[3].xyz;
+    if (gFrameData.lodParams.z < 0.5f || gFrameData.lodParams.w <= 0.0f
+        || gFrameData.gReflWaterClip.z != 0.0f || dot(wRow, wRow) < 0.25f)
+        return 1.0f;
+    return dot(handoverForward(), worldPos) - (gFrameData.lodParams.w +  256.0f );
+}
 #line 13 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
 #line 78 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
@@ -3139,7 +3153,10 @@ VSOutput VS_MAIN( VSInput In )
     if (vColSource == 1u) { Out.Color.rgb *= emisGain; }
     else { Out.MatEmissive *= emisGain; }
     Out.EmisGain = emisGain;
-    Out.Stages = In.Stages;
+
+
+
+    Out.Stages = uint4(In.Stages.x & 0x3FFFFFFFu, In.Stages.yzw);
 
 
 
@@ -3153,7 +3170,12 @@ VSOutput VS_MAIN( VSInput In )
 
     Out.Clip = handoverNearClip(worldPos.xyz,
                                 dot(gFrameData.gReflWaterClip.xyz, worldPos.xyz) + gFrameData.gReflWaterClip.w);
-#line 200 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.vert.fsl"
+
+
+    if ((In.Stages.x >> 31u) != 0u) {
+        Out.Clip = ((In.Stages.x >> 30u) & 1u) != 0u ? handoverFarClip(worldPos.xyz) : 1.0f;
+    }
+#line 208 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.vert.fsl"
     return (Out);
 }
 #line 227 "FSL/shaders.list"

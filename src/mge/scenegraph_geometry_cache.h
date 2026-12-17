@@ -109,6 +109,10 @@ namespace MGE::GeometryCache {
         // with sun angle / weather without a revisionID bump). srcBlend/destBlend are the
         // NiAlphaProperty blend factors (D3DBLEND_*), translated in extractMaterial.
         bool     isSky;
+        // FAR HERO PROTO (tasks/forge-hero-statics.md Phase 6): a shape of a `_herodist` model's MW MASTER (never in
+        // the scene graph), captured like any near shape so the host can place it at far DL instances through the
+        // near sorted-alpha path. Never emitted by the world draw lists, never aged out (see heroProtos()).
+        bool     isProto;
         // FP1a first-person takeover: true for entries walked from the WorldController
         // armCamera root (the first-person arms/weapon subtree, rendered by MW in its
         // own post-z-clear scene with its own camera). FP entries are EXCLUDED from
@@ -614,6 +618,22 @@ namespace MGE::GeometryCache {
     // (lastFrame freshness, host slot, classification re-check) stays with the consumer.
     // Invariant: both sets ⊆ keys(cache()).
     const std::unordered_set<uint32_t>& skyKeys();
+    // Far hero protos (tasks/forge-hero-statics.md Phase 6): the BLENDED shapes of every model distant land bakes
+    // as a hero (hero_anim.data ordinals with a blended subset; path from nifmap.txt), loaded from MW's NIF cache
+    // and captured on the main thread by onFrameReady. `local` = the shape in NIF-ROOT space (D3D row-major, the
+    // root's own transform excluded: a reference overwrites it). `ordinal` = the DL static index. Keys are in
+    // cache() with isProto set whenever the list is non-empty.
+    // Phase 7: a LIVE model (hero_anim.data LIVE record: keyframes / billboards) publishes EVERY shape, posed on MW's
+    // clock each frame, on the path the near dispatch would give it (`kind`); a billboard shape's `local` is its
+    // local under the node PRE-SCALED by the node's root-space scale, `bbNode` the node's root-space position (the
+    // host faces it per copy). `blended` = Route C (a blended multi-map shape).
+    enum HeroProtoKind : uint8_t { kHeroProtoAlpha = 0, kHeroProtoOpaque = 1, kHeroProtoMultiMap = 2 };
+    struct HeroProto {
+        uint32_t key; uint32_t ordinal; float local[16];
+        uint8_t  kind = kHeroProtoAlpha; bool blended = true; bool billboard = false; float bbNode[3] = {};
+        uint8_t  lodGroup = 0;   // IPC::kHeroLodGroupShift: the anchor node (a billboard's LOD follows its geometry)
+    };
+    const std::vector<HeroProto>& heroProtos();
     const std::unordered_set<uint32_t>& fpKeys();
     // FP2: this frame's OFF-VIEW body shapes (the hidden 1st-person body, walked only while an MWSE
     // mod poses it), in walk order. Rebuilt every frame; empty in 3rd person, with no posing mod,

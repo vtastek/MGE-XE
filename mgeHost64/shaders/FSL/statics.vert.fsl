@@ -227,6 +227,18 @@ VSOutput VS_MAIN( VSInput In )
     const float3 vsun = vcol + vcolSplitLift(2u, vcol, vref, (uint)(gFrameData.debugParams.w + 0.5f));
     Out.SunLight = (gShadowParams.pbrStatics.z != 0.0f) ? (vsun * gFrameData.sunCol.rgb)
                                                        : (vsun * sunlit);
+#if HERO_PASS
+    // EMISSIVE >= 1 IS UNLIT, as alpha.frag's emisSaturated draws the same layer near (user 12-04, MW-faithful:
+    // the fixed function clamps the lit colour to 1, so a material emitting 1 shows texture x 1 under any light).
+    // The ghostfence's lit layer is diffuse violet + emissive white: near it is texture x 1, but here it took
+    // violet x (ambient + sun) ON TOP, and in daylight that addend turned the far fence blue and bright
+    // against the teal near one ("entirely different in near and far", nearfarghost save). Tested on the
+    // authored value (before the calibration gain), as near tests MatEmissive. Hero blend variant only.
+    if (decodeAuthored1(In.Normal.w) >= 0.999f) {
+        Out.Color.rgb = f3(emissive);
+        Out.SunLight  = f3(0.0f);
+    }
+#endif
 
     Out.TexIndex = (uint)(In.InstParams.x + 0.5f);
     Out.Flags    = (uint)(In.InstParams.y + 0.5f);
@@ -361,10 +373,15 @@ VSOutput VS_MAIN( VSInput In )
         Out.Clip = slabDepth - (In.InstParams.w + kHandoverOverlap);
     }
 #else
-    // Opaque pass drops hero-blend ONLY when the blend pass is enabled (timeParams.y). Disabled =>
+    // Opaque pass drops hero-blend ONLY when the blend pass is enabled (timeParams.y bit 0). Disabled =>
     // no clip here + the host skips the blend draw, so hero-blend falls back to drawing opaque
     // (a clean opaque<->blend A/B instead of the geometry vanishing).
-    if (heroBlend && gFrameData.timeParams.y > 0.5f) { Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f); }
+    // ...and a LIVE hero model (flags bit0, tasks/forge-hero-statics.md Phase 7: its NIF moves its own shapes)
+    // altogether while timeParams.y bit 1 is set: the near path's far copies, posed on MW's clock, draw it.
+    const uint heroGate = (uint)(gFrameData.timeParams.y + 0.5f);
+    if ((heroBlend && (heroGate & 1u) != 0u) || ((Out.Flags & 0x1u) != 0u && (heroGate & 2u) != 0u)) {
+        Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f);
+    }
 #endif
     RETURN(Out);
 }

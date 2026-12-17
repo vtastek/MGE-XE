@@ -182,6 +182,12 @@ struct ConfigurationStruct {
 
     char ShaderChain[512];
 
+    // The distant-land BAKE's "Minimum static size" ([DLWizard Settings], MGEgui): a static smaller than this never
+    // reached distant land. Read-only here (never saved: the GUI owns the key). The host applies it per SHAPE to the
+    // far hero copies (tasks/forge-hero-statics.md Phase 7): a shape too small to have been baked on its own ends at
+    // the handover, as any small object does. Outside the DL block, which the MWSE API mirrors.
+    int DLMinStaticSize;
+
     bool LoadSettings();
     bool SaveGamma();   // writes Gamma alone to MGE.ini [Rendering State]
     bool SaveSettings();

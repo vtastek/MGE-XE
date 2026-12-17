@@ -7722,6 +7722,16 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
         alphaGroupVal = float4(saturate(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
     }
 
+
+
+
+
+    if ((In.ParamIndex & (1u << 29u)) != 0u && (In.ClampMode & 16u) == 0u)
+    {
+        alphaGroupVal = float4(saturate(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
+        { AlphaGroupOut alphaOut_; alphaOut_.scene = (float4(0.0f, 0.0f, 0.0f, outA)); alphaOut_.group = alphaGroupVal; RETURN(alphaOut_); } ;
+    }
+
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

@@ -811,6 +811,78 @@ namespace IPC {
     // its VFX lighting (white device ambient), and the client already folded MW's fixed-function
     // result into matEmissive. The host shades it from that emissive alone, no scene light/ambient.
     constexpr std::uint32_t kAlphaFfpFolded    = 4u;
+    // bit3: HERO PROTO (tasks/forge-hero-statics.md Phase 6). A blended shape of a `_herodist` model's MW master,
+    // shipped at the HEAD of the list every frame and never drawn as itself: world = the shape in NIF-root space,
+    // vertexBase = the DL static ordinal (nifmap.txt line - 1). The host places one copy per far DL instance.
+    constexpr std::uint32_t kAlphaHeroProto    = 8u;
+    // bit4/bit5: HOST-INTERNAL, on the items the host synthesizes from a proto — a far hero item (bit4), and one
+    // whose instance MW also draws near, so it keeps only the far side of the handover plane (bit5).
+    constexpr std::uint32_t kAlphaHeroFar      = 16u;
+    constexpr std::uint32_t kAlphaHeroFarClip  = 32u;
+    // bit6: a proto whose shape hangs under a camera-facing NiBillboardNode (Phase 7, see heroProtoPack).
+    constexpr std::uint32_t kAlphaHeroBillboard = 64u;
+
+    // LIVE HERO MODELS (tasks/forge-hero-statics.md Phase 7). A `_herodist` model whose NIF animates its
+    // transforms (NiKeyframeController) or faces the camera (NiBillboardNode) is drawn past the handover
+    // ENTIRELY from MW's own master, posed on MW's clock, through the near shaders: every shape, on the path
+    // the near dispatch would give it. So the opaque and multi-map lists carry proto templates too, at their
+    // HEAD like the alpha list's; the host strips them and places one copy per far DL instance.
+    //   DrawItemWire::casterFlags / MultiMapDrawWire::drawFlags:
+    //     PROTO     — a template, never drawn as itself (world = heroProtoPack's encoding).
+    //     BILLBOARD — the proto's shape hangs under a camera-facing billboard node.
+    //     FAR, FAR_CLIP — HOST-INTERNAL, on the synthesized copies (as kAlphaHeroFar / kAlphaHeroFarClip).
+    constexpr std::uint32_t kDrawHeroProto       = 0x1000;
+    constexpr std::uint32_t kDrawHeroBillboard   = 0x2000;
+    constexpr std::uint32_t kDrawHeroFar         = 0x4000;
+    constexpr std::uint32_t kDrawHeroFarClip     = 0x8000;
+    constexpr std::uint32_t kMMDrawFlagHeroProto     = 0x1000;
+    constexpr std::uint32_t kMMDrawFlagHeroBillboard = 0x2000;
+    constexpr std::uint32_t kMMDrawFlagHeroFar       = 0x4000;
+    constexpr std::uint32_t kMMDrawFlagHeroFarClip   = 0x8000;
+
+    // LOD GROUP of a proto, bits 24-31 of its flags word (casterFlags / drawFlags / cullFlags; protos only, the host
+    // clears them on the copies). The host drops far copies by distant land's size rules PER SHAPE, and a camera-
+    // facing sprite belongs to the geometry it decorates: a planet's halo must not outlive its planet. Group = the
+    // shape's parent node, or for a billboard the billboard node's parent (1-255 per model, 0 = none). A billboard
+    // in a group with any non-billboard member is drawn iff one of those members is.
+    constexpr std::uint32_t kHeroLodGroupShift = 24;
+    constexpr std::uint32_t kHeroLodGroupMask  = 0xFF000000u;
+
+    // A PROTO TEMPLATE'S MATRIX (all three wires). An affine row-major D3D matrix never uses its last column,
+    // so a template carries its metadata there and the wire layouts stay as they are:
+    //   rows 0-3, cols 0-2 : the shape in NIF-ROOT space (the root's own transform excluded: a reference
+    //                        overwrites it). BILLBOARD: the shape's local under its billboard node instead,
+    //                        PRE-SCALED by the node's root-space scale (uniform, so it commutes with the facing).
+    //   [3], [7], [11]     : BILLBOARD: the node's root-space position (0 otherwise).
+    //   [15]               : the DL static ordinal (nifmap.txt line - 1), as the float's raw bits.
+    inline void heroProtoPack(float w[16], const float local[16], std::uint32_t ordinal, const float* bbNode) {
+        for (int i = 0; i < 16; ++i) { w[i] = local[i]; }
+        w[3]  = bbNode ? bbNode[0] : 0.0f;
+        w[7]  = bbNode ? bbNode[1] : 0.0f;
+        w[11] = bbNode ? bbNode[2] : 0.0f;
+        std::memcpy(&w[15], &ordinal, sizeof(ordinal));
+    }
+    inline std::uint32_t heroProtoOrdinal(const float w[16]) {
+        std::uint32_t o;
+        std::memcpy(&o, &w[15], sizeof(o));
+        return o;
+    }
+
+    // HERO SCROLL PHASE (tasks/forge-hero-statics.md Phase 6b). MW gives every clone of a UV-animated
+    // model its own controller `phase` — measured on the ghostfence as the GAME HOUR the cell loaded
+    // (4339.92, 4280.40 ...) — so a segment's scroll depends on when the player arrived, the far copies
+    // (which no MW clone exists for) cannot know it, and near/far/MW all disagreed. The blended hero
+    // layers instead take this phase from the reference's PLACEMENT ORIGIN, on all three: the client
+    // writes it into MW's own clone controller and ships it, the host gives each far copy the same
+    // number from the DL instance origin. Integer math on the rounded origin, so the x86 client and
+    // the x64 host produce the identical float. Controller-time units; the evaluators wrap it.
+    inline float heroScrollPhase(float originX, float originY) {
+        const std::uint32_t qx = (std::uint32_t)(std::int32_t)std::lround(originX);
+        const std::uint32_t qy = (std::uint32_t)(std::int32_t)std::lround(originY);
+        std::uint32_t h = qx * 0x8DA6B343u ^ qy * 0xD8163841u;
+        h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+        return (float)(h & 0xFFFFu) * (1024.0f / 65536.0f);
+    }
 
     // AT3 sentinel slot: an AlphaDrawWire whose geometry is CAPTURED (shared VB/IB), not a
     // cached mesh slot. Chosen 0xFFFFFFFF so it can never collide with a real dense slot.

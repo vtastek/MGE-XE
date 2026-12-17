@@ -231,6 +231,7 @@ const iniSetting iniSettings[] = {
     {&Configuration.DL.VeryFarStaticEnd, t_float, 1, siniDL, "Very Far Statics End", "5", NULL, MINMAX, 2.2, 300},
     {&Configuration.DL.FarStaticMinSize, t_float, 1, siniDL, "Far Static Min Size", "600", NULL, MINMAX, 0, 9999},
     {&Configuration.DL.VeryFarStaticMinSize, t_float, 1, siniDL, "Very Far Static Min Size", "800", NULL, MINMAX, 0, 9999},
+    {&Configuration.DLMinStaticSize, t_int32, 1, "DLWizard Settings", "Minimum static size", "150", NULL, MINMAX|DONT_SAVE, 0, 9999},
     {&Configuration.DL.AboveWaterFogStart, t_float, 1, siniDL, "Above Water Fog Start", "2", NULL, MINMAX, 0, 299.9},
     {&Configuration.DL.AboveWaterFogEnd, t_float, 1, siniDL, "Above Water Fog End", "5", NULL, MINMAX, 0.1, 300},
     {&Configuration.DL.BelowWaterFogStart, t_float, 1, siniDL, "Below Water Fog Start", "-0.5", NULL, MINMAX, -99.9, 299.9},

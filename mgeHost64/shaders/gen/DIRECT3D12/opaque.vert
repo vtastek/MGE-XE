@@ -2045,6 +2045,20 @@ float handoverNearClip(float3 worldPos, float passClip)
         return passClip;
     return gFrameData.lodParams.w +  256.0f  - dot(handoverForward(), worldPos);
 }
+
+
+
+
+
+
+float handoverFarClip(float3 worldPos)
+{
+    float3 wRow = gFrameData.viewProj[3].xyz;
+    if (gFrameData.lodParams.z < 0.5f || gFrameData.lodParams.w <= 0.0f
+        || gFrameData.gReflWaterClip.z != 0.0f || dot(wRow, wRow) < 0.25f)
+        return 1.0f;
+    return dot(handoverForward(), worldPos) - (gFrameData.lodParams.w +  256.0f );
+}
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
 #line 78 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fog.h.fsl"
@@ -3144,7 +3158,9 @@ VSOutput VS_MAIN( VSInput In )
     else { Out.MatEmissive *= emisGain; }
     Out.OverlayIndex = In.OverlayIndex;
     Out.DrawIdx = drawIndex;
-    Out.ParamIndex = In.ParamIndex;
+
+
+    Out.ParamIndex = In.ParamIndex & 0x3FFFFFFFu;
     Out.EmisGain = emisGain;
 
 
@@ -3155,6 +3171,11 @@ VSOutput VS_MAIN( VSInput In )
 
     Out.Clip = handoverNearClip(worldPos.xyz,
                                 dot(gFrameData.gReflWaterClip.xyz, worldPos.xyz) + gFrameData.gReflWaterClip.w);
+
+
+    if ((In.ParamIndex >> 31u) != 0u) {
+        Out.Clip = ((In.ParamIndex >> 30u) & 1u) != 0u ? handoverFarClip(worldPos.xyz) : 1.0f;
+    }
     return (Out);
 }
 #line 37 "FSL/shaders.list"

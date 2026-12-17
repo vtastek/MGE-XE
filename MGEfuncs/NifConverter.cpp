@@ -19,6 +19,8 @@
 #include "../3rdparty/niflib/include/obj/NiUVController.h"
 #include "../3rdparty/niflib/include/obj/NiUVData.h"
 #include "../3rdparty/niflib/include/obj/RootCollisionNode.h"
+#include "../3rdparty/niflib/include/obj/NiBillboardNode.h"
+#include "../3rdparty/niflib/include/obj/NiKeyframeController.h"
 
 #include <assert.h>
 #include <fstream>
@@ -419,12 +421,30 @@ enum StaticType {
     STATIC_BUILDING = 6
 };
 
+// Phase 7 (tasks/forge-hero-statics.md): does a hero model move its own shapes — a NiKeyframeController on any
+// node or shape, or a camera-facing NiBillboardNode? Collision hulls do not count (nothing draws them).
+static bool HeroIsLive(NiAVObjectRef obj) {
+    if (!obj || DynamicCast<RootCollisionNode>(obj)) { return false; }
+    if (DynamicCast<NiBillboardNode>(obj)) { return true; }
+    for (auto& c : obj->GetControllers()) {
+        if (DynamicCast<NiKeyframeController>(c)) { return true; }
+    }
+    NiNodeRef node = DynamicCast<NiNode>(obj);
+    if (node) {
+        for (auto child : node->GetChildren()) {
+            if (HeroIsLive(child)) { return true; }
+        }
+    }
+    return false;
+}
+
 class ExportedNif {
 public:
     Vector3 center;
     float radius;
     unsigned char static_type;
     vector<ExportedNode> nodes;
+    bool live = false;   // hero mode only: HeroIsLive (one LIVE record in hero_anim.data, see ProcessNif)
 
     void CalcBounds() {
         // Calculate the total bounds of all nodes
@@ -1004,6 +1024,7 @@ public:
 
         // Object root transform should not affect results
         rootObj->SetLocalTransform(Matrix44::IDENTITY);
+        live = g_heroMode && HeroIsLive(rootObj);
 
         vector<SubsetRef> SubsetNodes;
         SearchShapes(rootObj, &SubsetNodes, kVariantAll);
@@ -1215,6 +1236,24 @@ extern "C" float __stdcall ProcessNif(char* data, int datasize, float simplify, 
             // v3 tail: the controller's time mapping. Appended again, so a v2 reader is unaffected.
             WriteFile(g_heroFile, &h.frequency, 4, &unused, 0);
             WriteFile(g_heroFile, &h.phase, 4, &unused, 0);
+            ++g_heroRecordCount;
+        }
+        // Phase 7 LIVE record: subset 0xFFFF, everything else zero (no keys, frequency 0), the v3 layout
+        // unchanged — "this model moves its shapes: draw ALL of it far from MW's master". A reader that does
+        // not know it skips it on the subset range check (no static has 65535 subsets), so no version bump.
+        if (nif.live) {
+            const uint8_t zero[6] = {};
+            const uint16_t liveSubset = 0xFFFFu;
+            const float zf = 0.0f;
+            WriteFile(g_heroFile, &thisStatic, 4, &unused, 0);
+            WriteFile(g_heroFile, &liveSubset, 2, &unused, 0);
+            WriteFile(g_heroFile, zero, 6, &unused, 0);          // blend src dst test func threshold
+            WriteFile(g_heroFile, &zf, 4, &unused, 0);           // cycleStart
+            WriteFile(g_heroFile, &zf, 4, &unused, 0);           // cycleStop
+            WriteFile(g_heroFile, zero, 2, &unused, 0);          // nU nV
+            WriteFile(g_heroFile, zero, 2, &unused, 0);          // nUT nVT (v2)
+            WriteFile(g_heroFile, &zf, 4, &unused, 0);           // frequency (v3)
+            WriteFile(g_heroFile, &zf, 4, &unused, 0);           // phase (v3)
             ++g_heroRecordCount;
         }
     }

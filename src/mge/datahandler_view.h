@@ -75,6 +75,19 @@ namespace MGE::DataHandlerView {
         return *reinterpret_cast<void**>(static_cast<unsigned char*>(dh) + OFF_sgFogProperty);
     }
 
+    // MW's NIF cache: DataHandler::nonDynamicData (0x0) -> NonDynamicData::meshData (0x14), and
+    // MeshData::loadMesh (__thiscall, 0x4EE0A0) — the cached MASTER every reference clones, by a path
+    // relative to Data Files ("Meshes\\x\\foo.nif"). All three as MWSE declares them (TES3DataHandler.h/.cpp).
+    // MAIN THREAD ONLY: it is MW's own loader.
+    inline NI::Node* loadMeshMaster(void* dh, const char* path) {
+        void* ndd = *reinterpret_cast<void**>(dh);
+        if (!ndd) { return nullptr; }
+        void* meshData = *reinterpret_cast<void**>(static_cast<unsigned char*>(ndd) + 0x14);
+        if (!meshData) { return nullptr; }
+        const auto fn = reinterpret_cast<NI::Node*(__thiscall*)(void*, const char*)>(0x4EE0A0);
+        return fn(meshData, path);
+    }
+
     inline int centralGridX(void* dh) {
         return *reinterpret_cast<int*>(static_cast<unsigned char*>(dh) + OFF_centralGridX);
     }

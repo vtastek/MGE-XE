@@ -12142,7 +12142,13 @@ namespace {
     // group through the running AgX and adds it to the scene. opaque_full's arrangement: addGroupSwap() puts the
     // twins in the live pointers, so no draw site changes — but SCOPED to the main alpha stage (the MM group to
     // the end of the sorted list), because the first-person pass reuses these PSOs over a 1-target bind.
-    struct AddGroupTwin { Pipeline** live; Pipeline* base; Pipeline* grp; };
+    // `pin` (alpha-over PSOs only): the DISPLAY-PINNED over twin. An over layer whose material emits 1 (MW clamps
+    // its lit colour at 1, so it drew the TEXEL onto its 8-bit frame at any light) goes into the group as MW put
+    // it on its frame — RT1 rgb = d * a + dst * (1 - a) — and adds no colour to the scene, only its coverage
+    // (alpha.frag, ParamIndex bit 29). Entered at one scene unit instead, the night exposure lifted it ~1.7x
+    // (ghostfence, notmatch save 12-17); a per-fragment pin cannot do it — a 27%-alpha layer blended as linear
+    // light is not MW's display-space blend, and the inverse curve explodes on a 252/255 texel channel.
+    struct AddGroupTwin { Pipeline** live; Pipeline* base; Pipeline* grp; Pipeline* pin; };
     constexpr uint32_t kAddGroupTwinMax = 32u;   // alpha 6 + debug + lean 6 + Route C 6 + Route C per-vertex 6
     AddGroupTwin g_addGroupTwins[kAddGroupTwinMax] = {};
     uint32_t     g_addGroupTwinN = 0u;
@@ -12177,9 +12183,23 @@ namespace {
         g.pShaderProgram = grp;  g.pBlendState = &b;  g.pColorFormats = fmts;  g.mRenderTargetCount = 2;
         Pipeline* p = nullptr;
         addPipeline(R, &pd, &p);
+        Pipeline* pin = nullptr;
+        if (p && !additive) {
+            b.mSrcFactors[1] = BC_SRC_ALPHA;   // the display-pinned over layer (see AddGroupTwin::pin)
+            addPipeline(R, &pd, &pin);
+        }
         g.pShaderProgram = s0;   g.pBlendState = b0;  g.pColorFormats = f0;    g.mRenderTargetCount = n0;
-        if (p) { g_addGroupTwins[g_addGroupTwinN++] = { live, *live, p }; }
+        if (p) { g_addGroupTwins[g_addGroupTwinN++] = { live, *live, p, pin }; }
         else   { std::printf("[forge] addGroup twin PSO FAILED (the group buffer stays off)\n"); }
+    }
+    // The pin twin of a SWAPPED-IN group twin (null: not an over PSO, or not swapped).
+    Pipeline* addGroupPinFor(Pipeline* grp)
+    {
+        if (!g_addGroupSwapped || !grp) { return nullptr; }
+        for (uint32_t i = 0; i < g_addGroupTwinN; ++i) {
+            if (g_addGroupTwins[i].grp == grp) { return g_addGroupTwins[i].pin; }
+        }
+        return nullptr;
     }
     void addGroupSwap(bool on)
     {
@@ -12195,6 +12215,7 @@ namespace {
         addGroupSwap(false);
         for (uint32_t i = 0; i < g_addGroupTwinN; ++i) {
             if (g_addGroupTwins[i].grp) { removePipeline(R, g_addGroupTwins[i].grp); }
+            if (g_addGroupTwins[i].pin) { removePipeline(R, g_addGroupTwins[i].pin); }
         }
         g_addGroupTwinN = 0u;
         g_addGroupTwinWant = 0u;
@@ -21562,11 +21583,15 @@ namespace {
         return last[1];
     }
 
-    uint32_t uvAnimIdFor(HostMesh& m) {
+    // phaseOverride (Phase 6b, IPC::heroScrollPhase): a far hero copy runs its INSTANCE's phase on the proto's mesh,
+    // so it takes a table entry of its own instead of the mesh's memoized one (and leaves that memo alone).
+    uint32_t uvAnimIdFor(HostMesh& m, const float* phaseOverride = nullptr) {
         if (!m.uvKeys || !g_live.pUVAnimBuf) { return 0; }
-        if (m.uvAnimFrame == g_renderFrame) { return m.uvAnimId; }   // memoized this frame
-        m.uvAnimFrame = g_renderFrame;
-        m.uvAnimId    = 0;
+        if (!phaseOverride && m.uvAnimFrame == g_renderFrame) { return m.uvAnimId; }   // memoized this frame
+        if (!phaseOverride) {
+            m.uvAnimFrame = g_renderFrame;
+            m.uvAnimId    = 0;
+        }
         // Pool pick by the mesh's own kind: multimap meshes are drawn only by the multimap loops,
         // which pack 8-bit ids; every other mesh by the 16-bit loops.
         const bool narrow = m.multimap;
@@ -21584,7 +21609,7 @@ namespace {
         const IPC::GeomUVAnimWire& w = m.uvMeta;
         // Key time = simT*frequency + phase, cycled into [keyMin, keyMax] per cycleType.
         // fmod in double BEFORE the float cast (the water-judder lesson, forgerender.cpp:9150).
-        const double raw  = g_uvAnimSimT * (double)w.frequency + (double)w.phase;
+        const double raw  = g_uvAnimSimT * (double)w.frequency + (double)(phaseOverride ? *phaseOverride : w.phase);
         const float  span = w.keyMax - w.keyMin;
         float tt;
         if (span <= 0.0f) {
@@ -21639,7 +21664,7 @@ namespace {
         tbl[(size_t)id * 4 + 1] = dv;
         tbl[(size_t)id * 4 + 2] = (float)w.setIndex;
         std::memcpy(&tbl[(size_t)id * 4 + 3], &tilePacked, sizeof(tilePacked));
-        m.uvAnimId = id;
+        if (!phaseOverride) { m.uvAnimId = id; }
         return id;
     }
 
@@ -23127,6 +23152,20 @@ namespace {
     bool     g_hizTestOnFrame = false;   // this frame's hizParams.w, snapshotted per slot
     bool g_drawWater     = true;
     bool g_heroBlendPass = true;   // Phase 4: draw the post-water hero (ghostfence/lava) blend pass
+    // Phase 6 (tasks/forge-hero-statics.md): the far BLENDED hero layers are drawn by the near sorted-alpha path
+    // from the client's protos (heroFarMerge). On, the DL blend pass above is skipped; the opaque DL draw keeps
+    // clipping those subsets out either way.
+    bool     g_heroFarNear  = true;   // knob heroFarNear: 0 = the old DL blend pass (A/B only)
+    // Phase 7: LIVE hero models (keyframed / billboarded NIFs) drawn far WHOLE by the near path from the client's
+    // opaque, multi-map and alpha protos; DL drops their subsets (statics.vert, timeParams.y bit 1). 0 = DL's
+    // frozen bake copy again, and the opaque/multi-map protos are dropped unplaced (A/B).
+    bool     g_heroFarLive  = true;
+    // Phase 7 per-shape LOD floor: a far copy whose shape's world radius is below it is not drawn. < 0 = the bake's
+    // own "Minimum static size" (Configuration.DLMinStaticSize). Default 0 = every shape far (user 12-17: the
+    // glowplanets statue's planets + halos cost ~0.05 ms GPU at 9000 u); the size TIERS still end them by range.
+    float    g_heroFarMinSize = 0.0f;
+    uint32_t g_heroFarLayer = 0;      // knob heroFarLayer: N = only the N-th proto shape of each model (0 = all)
+    uint32_t g_lastHeroFarDrawn = 0, g_lastHeroFarDropped = 0;
     // AT1 bring-up: draw the alpha list with the depth-OFF debug PSO (panel toggle) —
     // separates depth kills from shader/blend/transform issues without a rebuild.
     bool g_alphaDebugNoDepth = false;
@@ -23162,6 +23201,7 @@ namespace {
     bool     g_lastAddGroupOn = false;   // heartbeat: the group buffer armed last frame
     uint32_t g_lastAddGroupAdditive = 0; // heartbeat: ...and the additive draws it stacked
     uint32_t g_lastAlphaLeanDrawn = 0;   // heartbeat: of the sorted list, drawn by the lean twin
+    uint32_t g_lastAlphaPinnedDrawn = 0; // heartbeat: of the sorted list, emissive-1 over layers drawn display-pinned (AddGroupTwin::pin)
     // Pipeline statistics of the alpha groups last frame: [0]=MM [1]=list [2]=hero.
     uint64_t g_alphaStatPS[3] = {}, g_alphaStatPrim[3] = {};
     // A query left open, or resolved without its begin, is a D3D12 error: resolve only when all
@@ -28887,6 +28927,7 @@ namespace {
         // all now that Off is one entry among six.
     struct UKnob { const char* name; uint32_t* p; uint32_t max; };
     const FKnob fknobs[] = {
+            { "heroFarMinSize", &g_heroFarMinSize },   // far hero copies: per-shape size floor (<0 = the bake's minimum)
             // AO LOOK, exposed 2026-09-05 because a half-res grain complaint could not be A/B'd
             // at all from the minimized harness — every one of these was panel-only.
             // upSigma is the FIRST lever for "half res looks blocky": it is the upscale's RANGE
@@ -29831,6 +29872,8 @@ namespace {
             // staircase: 420 flame billboards in view) can be A/B'd from a minimized harness run.
             { "alphaDepthWrite", &g_alphaDepthWrite },
             { "alphaHighlight", &g_alphaHighlight },   // flat per-class colour on every alpha draw
+            { "heroFarNear", &g_heroFarNear },         // far ghostfence/lava layers by the near alpha path (0 = DL blend pass)
+            { "heroFarLive", &g_heroFarLive },         // far LIVE hero models (keyframes/billboards) by the near path (0 = DL bake copy)
             { "alphaLean", &g_alphaLean },             // unlit sorted-alpha draws -> alpha_unlit.frag (0 = full variant)
             { "skinGlow", &g_skinGlow },               // skinned parts' glow maps -> opaque_skinglow.frag (0 = no glow)
             { "mmAlphaVertexLit", &g_mmAlphaVertexLit },   // Route C lit per vertex (0 = per pixel)
@@ -30140,6 +30183,7 @@ namespace {
             { "grassCrush",          &g_grassCrush          },
     };
     const UKnob uknobs[] = {
+            { "heroFarLayer",     &g_heroFarLayer,     16u },   // far hero copies: only proto shape N of each model (0 = all)
             // MEMORY ALARM envelopes (tasks/forge-memory-shape.md) — see g_memHighResMax.
             { "memHighResMax",    &g_memHighResMax,    4096u },
             { "memNearTexMB",     &g_memNearTexMB,     65536u },
@@ -38659,6 +38703,12 @@ namespace {
 }
 
 namespace ForgeRender {
+    static const IPC::AlphaDrawWire* heroFarMerge(const IPC::AlphaDrawWire* items, uint32_t n, uint32_t& outN);   // Phase 6 (defined with the DL cull)
+    static bool heroFarLiveOn();   // Phase 7 (defined beside g_heroLiveOrds)
+    static void heroFarPrepare(Renderer* R, const float* clientViewProj, const float* rzViewProj,
+                               const IPC::DrawItemWire*& items, uint32_t& count,
+                               const void*& mmBlob, unsigned& mmCount, unsigned& mmBytes,
+                               const void* alphaBlob, unsigned alphaCount, unsigned alphaBytes);   // Phase 7 (with the DL cull)
     void terrainNearUpdate(Renderer* R, const float eyeAbs[3]);   // near full-res land textures (defined with the terrain residency)
 
 // M1 4d follow-up: the ReShade/overlay surface. Declared up here because init() calls all three and
@@ -48010,9 +48060,9 @@ void destroyHostWindow(Renderer* R);
                 // Pixels shaded per group, in screens (PS invocations / w*h; MSAA shades per pixel
                 // unless sample-rate), and the primitives that survived clipping.
                 const double scr = (double)std::max<uint32_t>(1u, g_live.width * g_live.height);
-                LOG::logline(">> [forge-hb] alpha stats: list ps=%.2f scr (%llu) prim=%llu lean=%u | mm ps=%.2f scr prim=%llu | hero ps=%.2f scr prim=%llu | %ux%u",
+                LOG::logline(">> [forge-hb] alpha stats: list ps=%.2f scr (%llu) prim=%llu lean=%u pinned=%u | mm ps=%.2f scr prim=%llu | hero ps=%.2f scr prim=%llu | %ux%u",
                              g_alphaStatPS[1] / scr, (unsigned long long)g_alphaStatPS[1], (unsigned long long)g_alphaStatPrim[1],
-                             g_lastAlphaLeanDrawn,
+                             g_lastAlphaLeanDrawn, g_lastAlphaPinnedDrawn,
                              g_alphaStatPS[0] / scr, (unsigned long long)g_alphaStatPrim[0],
                              g_alphaStatPS[2] / scr, (unsigned long long)g_alphaStatPrim[2],
                              g_live.width, g_live.height);
@@ -48548,6 +48598,7 @@ void destroyHostWindow(Renderer* R);
                 const IPC::AlphaDrawWire& it = al[i];
                 if (it.slot == IPC::kAlphaSlotCaptured || it.destBlend != kD3DBLEND_INVSRCALPHA || it.matAlpha <= 0.5f) { continue; }
                 if (it.cullFlags & IPC::kAlphaCullOffView) { continue; }   // FP2 hidden body: the truth exports none
+                if (it.cullFlags & IPC::kAlphaHeroProto) { continue; }    // a far-hero template: NIF-root space
                 if (it.alphaRef <= 0.0f && texAlphaKindOf(it.texIndex) == kTexAlphaSoft) { continue; }
                 if (!(it.alphaRef > 0.0f || g_shadowBlendRef > 0.0f || texAlphaKindOf(it.texIndex) == kTexAlphaMask)) { continue; }
                 if (!seen.insert(it.slot).second) { continue; }
@@ -49035,7 +49086,7 @@ void destroyHostWindow(Renderer* R);
 
         const uint32_t n = (drawCount < g_live.maxDraws) ? drawCount : g_live.maxDraws;
         const uint32_t haveBytes = drawBytes / (uint32_t)sizeof(IPC::DrawItemWire);
-        const uint32_t count = (n < haveBytes) ? n : haveBytes;
+        uint32_t count = (n < haveBytes) ? n : haveBytes;   // heroFarPrepare rebinds items/count (Phase 7)
         const IPC::DrawItemWire* items = (const IPC::DrawItemWire*)drawBlob;
 
         // REVERSE-Z + HALF-PIXEL fixups on the received client viewProj — factored into
@@ -49224,6 +49275,10 @@ void destroyHostWindow(Renderer* R);
             g_eyeAbsShadow[0] = lighting[24];
             g_eyeAbsShadow[1] = lighting[25];
             g_eyeAbsShadow[2] = lighting[26];
+            // Phase 7 far hero copies: the opaque and multi-map protos come off, their far copies go in — here,
+            // with this frame's eye latched and before the first consumer of either list.
+            heroFarPrepare(R, viewProj, rzViewProj, items, count, multiMapBlob, multiMapCount, multiMapBytes,
+                           alphaBlob, alphaCount, alphaBytes);
             terrainNearUpdate(g_live.pRenderer, g_eyeAbsShadow);   // full-res land textures near the player
             // lighting[36..37] = the client's SMOOTHED wind VECTOR ((0,0) in interiors — it gates on
             // IsExterior there). G1 moved this lane from the magnitude to the vector: the flame
@@ -49591,7 +49646,10 @@ void destroyHostWindow(Renderer* R);
             heroWriteUvOffsets(fd, (double)lighting[32]);
             // timeParams.y = hero blend-pass enabled (statics.vert HERO_PASS=0 clips hero-blend
             // subsets only when set, so toggling the blend pass off falls back to drawing them opaque).
-            fd[81] = g_heroBlendPass ? 1.0f : 0.0f;
+            // bit 0: drop the hero BLEND subsets (Phase 6: the near path owns them); bit 1: drop every subset of a
+            // LIVE hero model (Phase 7: its far copies, posed on MW's clock, are the model past the handover).
+            fd[81] = ((g_heroBlendPass || g_heroFarNear) ? 1.0f : 0.0f)
+                   + ((heroFarLiveOn()) ? 2.0f : 0.0f);
             // timeParams.z = Glow in the Dahrk night signal: lighting[35] is the client's signed
             // margin in GAME HOURS into the period where GitD switches a window mesh to its lit "on"
             // child (>0 lit, <0 dark), from the same sunrise/sunset boundaries the mod uses. Only
@@ -50275,6 +50333,7 @@ void destroyHostWindow(Renderer* R);
                 const IPC::MultiMapDrawWire& mi = mmPose[k];
                 const uint32_t ms = mi.slot;
                 if (ms >= g_meshHigh || !g_meshes[ms].valid || !g_meshes[ms].multimap) { continue; }
+                if (mi.drawFlags & IPC::kMMDrawFlagHeroFar) { continue; }   // Phase 7: copies share one slot's record
                 HostMesh& mhm = g_meshes[ms];
                 const float max_ = mi.world[12] + g_eyeAbsShadow[0];
                 const float may_ = mi.world[13] + g_eyeAbsShadow[1];
@@ -50410,6 +50469,9 @@ void destroyHostWindow(Renderer* R);
             // casting the hull would drop a shadow of the pit's own walls into the pit. Portal
             // MEMBERS (the interior, the mound) are ordinary geometry and cast normally.
             if (items[i].casterFlags & (IPC::kDrawPortalMask | IPC::kDrawPortalHull)) continue;
+            // Phase 7 far hero copies share their proto's mesh slot, and a caster record is PER SLOT: N copies would
+            // fight over one record. They cast nothing (as DL's model did not in the cached tiles either).
+            if (items[i].casterFlags & IPC::kDrawHeroFar) continue;
             // shadowSkinned 0 drops the whole player body: the hidden 1P body's rigid parts too (FP2 off-view).
             if (!g_shadowSkinnedCasters && (items[i].casterFlags & IPC::kDrawOffView)) continue;
             const float* em = items[i].matEmissive;
@@ -50496,6 +50558,7 @@ void destroyHostWindow(Renderer* R);
                 const IPC::AlphaDrawWire& it = al[i];
                 const uint32_t slot = it.slot;
                 if (slot == IPC::kAlphaSlotCaptured || slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
+                if (it.cullFlags & IPC::kAlphaHeroProto) { continue; }   // far-hero template (NIF-root space): casts nothing
                 const HostMesh& m = g_meshes[slot];
                 if (m.skinned || m.multimap) { continue; }
                 if (m.inArena ? !(g_live.pArenaVB && g_live.pArenaIB) : !(m.vb && m.ib)) { continue; }
@@ -52739,6 +52802,13 @@ void destroyHostWindow(Renderer* R);
             finst[local * kStaticInstU32 + 13] = items[i].emissiveGain[1];
             finst[local * kStaticInstU32 + 14] = items[i].emissiveGain[2];
             inst[local * kStaticInstU32 + 15] = pbrParamSlotFor(items[i].paramTexIndex);   // PBR _paramh slot, host-gated (0 = shade as before)
+            // Phase 7 far hero copy: opaque.vert's FAR clip in ParamIndex bits 31/30 (a bindless slot is < kMaxTextures,
+            // so the PBR slot never reaches them; opaque.vert masks them off before the frag sees ParamIndex).
+            static_assert(kMaxTextures <= (1u << 30), "ParamIndex bits 30/31 carry the far hero clip");
+            if (items[i].casterFlags & IPC::kDrawHeroFar) {
+                inst[local * kStaticInstU32 + 15] |= (1u << 31)
+                    | ((items[i].casterFlags & IPC::kDrawHeroFarClip) ? (1u << 30) : 0u);
+            }
             // Terrain DECAL_1 overlay slot (0 = no decal → frag splat gated off, non-terrain unchanged).
             inst[local * kStaticInstU32 + 11] = items[i].overlayTexIndex;
         }
@@ -56573,6 +56643,7 @@ void destroyHostWindow(Renderer* R);
                         // accident.
                         if (it.casterFlags & (IPC::kDrawPortalMask | IPC::kDrawPortalHull)) { continue; }
                         if (it.casterFlags & IPC::kDrawOffView) { continue; }   // FP2: not in the main view
+                        if (it.casterFlags & IPC::kDrawHeroFar) { continue; }   // Phase 7: no caster record to pair (camera motion only)
                         const uint32_t slot = it.slot;
                         if (slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
                         HostMesh& m = g_meshes[slot];
@@ -56757,6 +56828,7 @@ void destroyHostWindow(Renderer* R);
                             const IPC::MultiMapDrawWire& it = mmIt[k];
                             ++ovExaminedMM;
                             if (it.drawFlags & IPC::kMMDrawFlagOffView) { continue; }   // FP2: not in the main view
+                            if (it.drawFlags & IPC::kMMDrawFlagHeroFar) { continue; }   // Phase 7: no pose record (camera motion only)
                             const uint32_t slot = it.slot;
                             if (slot >= g_meshHigh || !g_meshes[slot].valid
                                 || !g_meshes[slot].multimap) { continue; }
@@ -57373,6 +57445,7 @@ void destroyHostWindow(Renderer* R);
         // overlay instance slot [11] (alpha.frag reads asfloat(In.OverlayIndex)).
         uint32_t alphaDrawn = 0;
         g_lastAlphaLeanDrawn = 0;
+        g_lastAlphaPinnedDrawn = 0;
         // THE ADDITIVE GROUP BUFFER (knob addGroup; addGroupTwinAdd). Arms only with every twin built, the target
         // and the composite present, and AgX running: the composite inverts THAT curve (under the legacy cubic
         // there is no inverse to hand it, so the knob is forced off, logged once per cause).
@@ -57623,8 +57696,10 @@ void destroyHostWindow(Renderer* R);
         if (alphaBlob && alphaCount && alphaBytes && g_live.pAlphaPipeline && g_live.pAlphaWorldsBuf) {
             const uint32_t haveAlpha = alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire);
             uint32_t nAlpha = (alphaCount < haveAlpha) ? alphaCount : haveAlpha;
+            // Phase 6: the client's hero protos come out, their far copies go in (heroFarMerge budgets the
+            // copies so the near items always fit the window).
+            const IPC::AlphaDrawWire* alphaItems = heroFarMerge((const IPC::AlphaDrawWire*)alphaBlob, nAlpha, nAlpha);
             if (nAlpha > kMaxAlphaDraws) { nAlpha = kMaxAlphaDraws; }
-            const IPC::AlphaDrawWire* alphaItems = (const IPC::AlphaDrawWire*)alphaBlob;
 
             // Bring-up diagnostic: dump the first frame's items once (wire ground truth — blend
             // pair, matAlpha, camera-relative translation, mesh validity). Remove after verify.
@@ -57863,7 +57938,10 @@ void destroyHostWindow(Renderer* R);
                 {
                     uint32_t uvId = 0;
                     if (!isCaptured && it.slot < g_meshHigh && g_meshes[it.slot].uvKeys) {
-                        uvId = uvAnimIdFor(g_meshes[it.slot]);
+                        float farPhase = 0.0f;   // a far hero copy: its instance's phase (rides indexBase)
+                        std::memcpy(&farPhase, &it.indexBase, sizeof(float));
+                        uvId = (it.cullFlags & IPC::kAlphaHeroFar) ? uvAnimIdFor(g_meshes[it.slot], &farPhase)
+                                                                   : uvAnimIdFor(g_meshes[it.slot]);
                     }
                     inst[idx * kStaticInstU32 + 0] = idx | (uvId << 16);   // DrawIndex | uv-anim id
                 }
@@ -57912,7 +57990,25 @@ void destroyHostWindow(Renderer* R);
                 finst[idx * kStaticInstU32 + 12] = it.emissiveGain[0];   // ratio lane — see opaque.vert
                 finst[idx * kStaticInstU32 + 13] = it.emissiveGain[1];
                 finst[idx * kStaticInstU32 + 14] = it.emissiveGain[2];
-                inst[idx * kStaticInstU32 + 15] = 0u;   // [15] ParamIndex: this pass's frag never reads it — kept explicit, not stale
+                // [15] ParamIndex: this pass's frag never reads it, so its top bits carry the FAR HERO clip for
+                // opaque.vert (bit 31 = a far copy: no near cut; bit 30 = MW draws this instance near too: keep
+                // only the far side of the handover plane). 0 for every ordinary item.
+                inst[idx * kStaticInstU32 + 15] = (it.cullFlags & IPC::kAlphaHeroFar)
+                    ? ((1u << 31) | ((it.cullFlags & IPC::kAlphaHeroFarClip) ? (1u << 30) : 0u)) : 0u;
+                // Bit 29: an EMISSIVE-1 OVER layer, drawn through the group's display-pinned over twin
+                // (AddGroupTwin::pin; alpha.frag). Same emissive test as the lean pick above; MW-lit VFX
+                // (ffpCeil) keep their own pin, debug views keep the plain path.
+                if (!additive && !ffpCeil && !g_alphaDebugNoDepth && g_debugMode == 0u && !g_alphaHighlight
+                    && (vcs == 0u || vcs == 2u) && it.matEmissive[0] >= 1.0f && it.matEmissive[1] >= 1.0f
+                    && it.matEmissive[2] >= 1.0f) {
+                    if (Pipeline* pin = addGroupPinFor(want)) {
+                        want = pin;
+                        inst[idx * kStaticInstU32 + 15] |= (1u << 29);
+                        ++g_lastAlphaPinnedDrawn;
+                        ++addGroupAdditive;   // the composite runs only on frames that stacked something
+
+                    }
+                }
                 // matAlpha rides the overlay slot [11] (opaque.vert reads it as a uint;
                 // alpha.frag asfloat's it back — the terrain splat doesn't run in this frag).
                 finst[idx * kStaticInstU32 + 11] = it.matAlpha;
@@ -63361,6 +63457,17 @@ void destroyHostWindow(Renderer* R);
     };
     std::vector<HeroAnim>   g_heroAnims;
     std::vector<HeroSubset> g_heroSubsets;
+    // Phase 7: the DL ordinals of LIVE hero models (hero_anim.data record with subset 0xFFFF — the NIF moves its
+    // own shapes: keyframes, billboards). Every subset of one carries flags bit0, and statics.vert drops it while
+    // the near path's far copies own the model (timeParams.y bit 1, knob heroFarLive).
+    std::vector<uint32_t>   g_heroLiveOrds;
+    // DL drops the live models only while their far copies can exist: knobs on AND the client shipped protos for
+    // them (masters loaded) — else the bake's frozen copy stays, rather than a hole. Counted by heroFarPrepare
+    // (opaque + multi-map, this frame) and heroFarMerge (alpha: last frame's, it runs after the gate is written).
+    uint32_t g_heroLiveProtoN = 0, g_heroLiveAlphaProtoN = 0;
+    static bool heroFarLiveOn() {
+        return g_heroFarNear && g_heroFarLive && !g_heroLiveOrds.empty() && (g_heroLiveProtoN + g_heroLiveAlphaProtoN) > 0;
+    }
 
     // Piecewise-linear key evaluation (mirrors a MW NiUVData float key group), clamped at the ends.
     // `def` is the value an EMPTY group means: 0 for an offset, 1 for a tiling factor.
@@ -67665,7 +67772,7 @@ void destroyHostWindow(Renderer* R);
 
         // ---- Hero distant statics: parse hero_anim.data, dedup animations, bake anim slots into
         // subset flags (bits 16-23). Absent file => hero statics stay inert (byte-identical to before).
-        g_heroAnims.clear(); g_heroSubsets.clear();
+        g_heroAnims.clear(); g_heroSubsets.clear(); g_heroLiveOrds.clear();
         {
             std::vector<uint8_t> hf;
             if (dlReadWholeFile("Data Files\\distantland\\statics\\hero_anim.data", hf) && hf.size() >= 12
@@ -67708,6 +67815,13 @@ void destroyHostWindow(Renderer* R);
 
                     if (ord >= g_staticsDefs.size()) { continue; }
                     const StaticsDefCPU& d = g_staticsDefs[ord];
+                    if (subIdx == 0xFFFFu) {   // Phase 7 LIVE record: the whole model, drawn far by the near path
+                        g_heroLiveOrds.push_back(ord);
+                        for (uint32_t k = 0; k < d.numSubsets; ++k) {
+                            if (d.firstSubset + k < g_staticsSubsets.size()) { g_staticsSubsets[d.firstSubset + k].flags |= 0x1u; }
+                        }
+                        continue;
+                    }
                     if (subIdx >= d.numSubsets) { continue; }
                     uint32_t gsub = d.firstSubset + subIdx;
                     if (gsub >= g_staticsSubsets.size()) { continue; }
@@ -67757,8 +67871,8 @@ void destroyHostWindow(Renderer* R);
                     if (!ha.uTileKeys.empty() || !ha.vTileKeys.empty()) { ++tiled; }
                     if (ha.frequency != 1.0f) { ++scaled; }
                 }
-                LOG::logline(">> [forge][dl] hero_anim: v%u, %u records -> %zu unique anims (%zu tiling, %zu freq!=1), %zu hero subsets",
-                             ver, count, g_heroAnims.size(), tiled, scaled, g_heroSubsets.size());
+                LOG::logline(">> [forge][dl] hero_anim: v%u, %u records -> %zu unique anims (%zu tiling, %zu freq!=1), %zu hero subsets, %zu live models",
+                             ver, count, g_heroAnims.size(), tiled, scaled, g_heroSubsets.size(), g_heroLiveOrds.size());
                 for (size_t a = 0; a < g_heroAnims.size(); ++a) {
                     const HeroAnim& ha = g_heroAnims[a];
                     LOG::logline("   [forge][dl] hero anim %zu: window=[%.3f,%.3f] freq=%.4f phase=%.3f -> %.1fs real | keys u=%zu v=%zu ut=%zu vt=%zu",
@@ -72924,6 +73038,426 @@ void destroyHostWindow(Renderer* R);
     // viewProj) don't clobber each other in one command buffer. `primary` gates the side-effects that
     // belong to the main path ONLY: lazy resident load, the DL gFrameData block, the GPU-cull CullParams
     // cbuffer, and the g_liveLast* diagnostic counters.
+    // ---- FAR HERO LAYERS BY THE NEAR PATH (tasks/forge-hero-statics.md Phase 6) ----------------------------
+    // The blended layers of a `_herodist` model (ghostfence, lava crust) are NOT drawn by distant land any more.
+    // The client ships each model's MW master shapes as proto items at the head of the sorted-alpha list
+    // (IPC::kAlphaHeroProto, vertexBase = the DL static ordinal), and the host places one copy per far DL instance
+    // through the SAME alpha pipeline the near fence uses: same mesh slot, texture, material, UV-anim track. The
+    // statics_blend pass disagreed with it on the U sign, tiling, material alpha, emissive colour and texture mip —
+    // a permanent seam (nearfarghost save, 12-17). Now the only thing that can differ is the cut plane.
+    struct HeroFarInst { uint32_t ii; int32_t gx, gy; uint32_t ord; };
+    // groupHas/groupOn (Phase 7 LOD, IPC::kHeroLodGroupShift): per LOD group of the model, has a non-billboard member
+    // / one of those passes distant land's size rules at this instance (heroFarPrepare).
+    struct HeroFarVis  { uint32_t ord; bool clip; float dist2; float phase; float W[16];   // W camera-relative (g_dlEye)
+                         uint64_t groupHas[4], groupOn[4]; };
+    std::vector<HeroFarInst> g_heroFarInst;   // every ws0 instance of a model with a blended hero subset
+    bool                     g_heroFarBuilt = false;
+    std::vector<HeroFarVis>  g_heroFarVis;    // this frame's primary-cull survivors
+    uint32_t                 g_heroFarVisFrame = ~0u;   // g_renderFrame of that cull (interiors run none)
+
+    static void heroFarBuild() {
+        g_heroFarBuilt = true;
+        g_heroFarInst.clear();
+        std::unordered_map<uint32_t, uint32_t> firstToOrd;   // def.firstSubset -> ordinal, hero models only
+        for (const HeroSubset& hs : g_heroSubsets) {
+            if (!hs.blend) { continue; }
+            for (uint32_t ord = 0; ord < (uint32_t)g_staticsDefs.size(); ++ord) {
+                const StaticsDefCPU& d = g_staticsDefs[ord];
+                if (hs.globalSubset >= d.firstSubset && hs.globalSubset < d.firstSubset + d.numSubsets) {
+                    firstToOrd[d.firstSubset] = ord;
+                    break;
+                }
+            }
+        }
+        if (firstToOrd.empty()) { return; }
+        for (const LiveGridCell& c : g_liveGrid) {
+            for (uint32_t ii : c.inst) {
+                const GpuCullInstance& gi = g_cullInst[ii];
+                if (gi.rangeEndIdx == 0xFFFFFFFFu) { continue; }
+                auto f = firstToOrd.find(gi.firstSubset);
+                if (f != firstToOrd.end()) { g_heroFarInst.push_back({ ii, c.gx, c.gy, f->second }); }
+            }
+        }
+        LOG::logline(">> [forge][hero-far] %zu instances of %zu hero models with blended layers",
+                     g_heroFarInst.size(), firstToOrd.size());
+    }
+
+    // The primary view's survivors, by the CPU DL cull's own per-instance tests (vis group, tier range, wholly-
+    // MW-covered reject, frustum) — so a far layer exists exactly where DL draws its opaque siblings. `slab` > 0
+    // means MW also draws the instance near: the copy then keeps only the far side of the handover plane.
+    static void heroFarCollect(const float planes[6][4], const float eye[3], float nearEnd, float farEnd,
+                               float vfarEnd, bool cellOwn, float ownReach, float nearCut2) {
+        g_heroFarVis.clear();
+        g_heroFarVisFrame = g_renderFrame;
+        if (!g_heroFarNear) { return; }
+        if (!g_heroFarBuilt && !g_liveGrid.empty() && !g_cullInst.empty()) { heroFarBuild(); }
+        for (const HeroFarInst& h : g_heroFarInst) {
+            const GpuCullInstance& gi = g_cullInst[h.ii];
+            if (!dlVisEnabled(gi.visIndex)) { continue; }
+            const float rangeEnd = (gi.rangeEndIdx == 0) ? nearEnd : (gi.rangeEndIdx == 1) ? farEnd : vfarEnd;
+            const float dx = gi.posX - eye[0], dy = gi.posY - eye[1], dz = gi.posZ - eye[2];
+            const float d2 = dx * dx + dy * dy, dNear2 = d2 + dz * dz;
+            const float slab = (cellOwn && dlInstNearOwned(gi.visIndex, h.gx, h.gy)) ? ownReach : 0.0f;
+            if (slab > 0.0f && gi.effR < slab) {
+                const float inner = slab - gi.effR;
+                if (dNear2 < inner * inner) { continue; }   // wholly MW's
+            }
+            if (dNear2 < nearCut2 || d2 > rangeEnd * rangeEnd) { continue; }
+            if (!dlSphereInFrustum(planes, dx, dy, dz, gi.effR)) { continue; }
+            HeroFarVis v = {};
+            v.ord = h.ord; v.clip = slab > 0.0f; v.dist2 = dNear2;
+            v.phase = IPC::heroScrollPhase(gi.world[12], gi.world[13]);   // the PLACEMENT origin, as the near clone's
+            std::memcpy(v.W, gi.world, sizeof(v.W));
+            v.W[12] -= eye[0]; v.W[13] -= eye[1]; v.W[14] -= eye[2];
+            g_heroFarVis.push_back(v);
+        }
+        // Back to front: the far copies draw ahead of the near list, farthest first.
+        std::sort(g_heroFarVis.begin(), g_heroFarVis.end(),
+                  [](const HeroFarVis& a, const HeroFarVis& b) { return a.dist2 > b.dist2; });
+    }
+
+    // Row-vector (D3D) affine product: p * L * W.
+    static void heroMul(const float* L, const float* W, float* out) {
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                out[r * 4 + c] = L[r * 4 + 0] * W[0 * 4 + c] + L[r * 4 + 1] * W[1 * 4 + c]
+                               + L[r * 4 + 2] * W[2 * 4 + c] + L[r * 4 + 3] * W[3 * 4 + c];
+            }
+        }
+    }
+
+    // ---- LIVE HERO MODELS (tasks/forge-hero-statics.md Phase 7) ----------------------------------------------
+    // A `_herodist` model whose NIF moves its own shapes (the nb_vehk statue's keyframed planets and their
+    // camera-facing halos) is drawn past the handover WHOLE from the client's protos — MW's master, posed every
+    // frame on MW's clock — on the path the near dispatch gives each shape: opaque, multi-map (Route C when
+    // blended) or sorted alpha. DL drops the model (statics.vert, timeParams.y bit 1), so near and far are one
+    // picture cut at the plane. The camera basis a billboard copy faces: the main camera's right / up /
+    // toward-eye (the client's applyCameraFacing, which MW's AlwaysFaceCamera matches), from the client's
+    // un-jittered viewProj: column 0 = right, column 1 = up, column 3 = forward (row-vector D3D).
+    struct HeroCam { float right[3], up[3], fwd[3]; bool ok; };
+    HeroCam g_heroCam = {};
+
+    static void heroCamFromViewProj(const float* vp) {
+        g_heroCam.ok = false;
+        if (!vp) { return; }
+        auto nrm = [](float v[3]) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (!(l > 1e-12f)) { return false; }
+            v[0] /= l; v[1] /= l; v[2] /= l;
+            return true;
+        };
+        float f[3] = { vp[3], vp[7], vp[11] }, r[3] = { vp[0], vp[4], vp[8] }, u[3] = { vp[1], vp[5], vp[9] };
+        if (!nrm(f)) { return; }
+        const float rf = r[0] * f[0] + r[1] * f[1] + r[2] * f[2];   // an off-centre projection leans col 0/1 on fwd
+        for (int i = 0; i < 3; ++i) { r[i] -= rf * f[i]; }
+        if (!nrm(r)) { return; }
+        const float uf = u[0] * f[0] + u[1] * f[1] + u[2] * f[2], ur = u[0] * r[0] + u[1] * r[1] + u[2] * r[2];
+        for (int i = 0; i < 3; ++i) { u[i] -= uf * f[i] + ur * r[i]; }
+        if (!nrm(u)) { return; }
+        std::memcpy(g_heroCam.right, r, sizeof(r));
+        std::memcpy(g_heroCam.up, u, sizeof(u));
+        std::memcpy(g_heroCam.fwd, f, sizeof(f));
+        g_heroCam.ok = true;
+    }
+
+    // One far copy's world (camera-relative): the proto template (IPC::heroProtoPack) through instance world W.
+    // A billboard shape: its pre-scaled local under the node, then the node FACED — the camera basis at the
+    // instance's scale, at the node's root-space position carried through W — as the client faces a near one.
+    static void heroFarWorld(const float* P, bool billboard, const float* W, float* out) {
+        float L[16];
+        std::memcpy(L, P, sizeof(L));
+        L[3] = L[7] = L[11] = 0.0f; L[15] = 1.0f;   // the template's metadata column
+        if (!billboard) { heroMul(L, W, out); return; }
+        const float nx = P[3], ny = P[7], nz = P[11];
+        float N[16];
+        if (g_heroCam.ok) {
+            const float sW = std::sqrt(W[0] * W[0] + W[1] * W[1] + W[2] * W[2]);
+            for (int i = 0; i < 3; ++i) {
+                N[0 + i] = sW * g_heroCam.right[i];
+                N[4 + i] = sW * g_heroCam.up[i];
+                N[8 + i] = -sW * g_heroCam.fwd[i];
+            }
+        } else {
+            for (int i = 0; i < 3; ++i) { N[0 + i] = W[0 + i]; N[4 + i] = W[4 + i]; N[8 + i] = W[8 + i]; }
+        }
+        N[3] = N[7] = N[11] = 0.0f;
+        N[12] = nx * W[0] + ny * W[4] + nz * W[8]  + W[12];
+        N[13] = nx * W[1] + ny * W[5] + nz * W[9]  + W[13];
+        N[14] = nx * W[2] + ny * W[6] + nz * W[10] + W[14];
+        N[15] = 1.0f;
+        heroMul(L, N, out);
+    }
+
+    // DID MW DRAW THIS SHAPE NEAR? A far copy whose instance MW also holds keeps only the far side of the plane at
+    // reach + kHandoverOverlap — the exact complement of the near set, which runs to there. But MW classifies per
+    // SHAPE against its far plane at the reach: a shape whose bound lies wholly past it is not in the near set at
+    // all, and a shape wholly between the reach and reach + overlap was then drawn by neither side (glowplanets at
+    // 7500 u, 12-17: the planets nearest the plane vanished). Such a copy draws whole. Same test MW makes (bound
+    // sphere depth along the view forward vs the reach), on the host's bound of the same mesh.
+    float g_heroFarReach = 0.0f;   // this frame's slab reach (heroFarPrepare), 0 = no slab
+    static bool heroMwCulledNear(uint32_t slot, const float* w) {
+        if (!g_heroCam.ok || g_heroFarReach <= 0.0f || slot >= g_meshHigh || !g_meshes[slot].valid) { return false; }
+        const HostMesh& m = g_meshes[slot];
+        const float* c = m.localCenter;
+        const float cx = c[0] * w[0] + c[1] * w[4] + c[2] * w[8]  + w[12];
+        const float cy = c[0] * w[1] + c[1] * w[5] + c[2] * w[9]  + w[13];
+        const float cz = c[0] * w[2] + c[1] * w[6] + c[2] * w[10] + w[14];
+        const float s0 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        const float s1 = w[4] * w[4] + w[5] * w[5] + w[6] * w[6];
+        const float s2 = w[8] * w[8] + w[9] * w[9] + w[10] * w[10];
+        const float sc = std::sqrt(std::max(s0, std::max(s1, s2)));
+        const float depth = cx * g_heroCam.fwd[0] + cy * g_heroCam.fwd[1] + cz * g_heroCam.fwd[2];
+        return depth - m.localRadius * sc > g_heroFarReach;
+    }
+
+    // DISTANT LAND'S LOD, PER SHAPE (user 12-17: "lodding should work, we don't need to render a small object so
+    // far"). The instance survived the cull on its MODEL's tier, but a far copy is one shape of it — a planet, a
+    // halo — and DL's rules for a static that size decide whether it is drawn there: below the bake's minimum
+    // size not at all, else the load-time tier (radius <= FarStaticMinSize -> near range, <= VeryFarStaticMinSize
+    // -> far, else very far; horizontal distance).
+    float g_heroRangeEnd[3] = { 0.0f, 0.0f, 0.0f };   // near / far / very-far ends this frame (heroFarPrepare)
+    static bool heroFarShapeInRange(uint32_t slot, const float* w) {
+        if (slot >= g_meshHigh || !g_meshes[slot].valid) { return true; }
+        const HostMesh& m = g_meshes[slot];
+        const float* c = m.localCenter;
+        const float cx = c[0] * w[0] + c[1] * w[4] + c[2] * w[8]  + w[12];
+        const float cy = c[0] * w[1] + c[1] * w[5] + c[2] * w[9]  + w[13];
+        const float s0 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        const float s1 = w[4] * w[4] + w[5] * w[5] + w[6] * w[6];
+        const float s2 = w[8] * w[8] + w[9] * w[9] + w[10] * w[10];
+        const float r = m.localRadius * std::sqrt(std::max(s0, std::max(s1, s2)));
+        // Too small to have been baked on its own (the bake's "Minimum static size", a radius like the one here):
+        // MW's view distance is where an object that size ends, so its far copy is not drawn at all.
+        const float minSize = (g_heroFarMinSize >= 0.0f) ? g_heroFarMinSize : (float)Configuration.DLMinStaticSize;
+        if (r < minSize) { return false; }
+        const float end = (r <= Configuration.DL.FarStaticMinSize)     ? g_heroRangeEnd[0]
+                        : (r <= Configuration.DL.VeryFarStaticMinSize) ? g_heroRangeEnd[1] : g_heroRangeEnd[2];
+        return cx * cx + cy * cy <= end * end;   // camera-relative: the eye is the origin
+    }
+    // One proto at one survivor: a billboard whose group holds geometry follows that geometry; everything else
+    // answers for itself.
+    static bool heroFarKeep(const HeroFarVis& v, uint32_t flags, bool billboard, uint32_t slot, const float* world) {
+        const uint32_t g = flags >> IPC::kHeroLodGroupShift;
+        if (billboard && g != 0u && ((v.groupHas[g >> 6] >> (g & 63u)) & 1ull)) {
+            return ((v.groupOn[g >> 6] >> (g & 63u)) & 1ull) != 0ull;
+        }
+        return heroFarShapeInRange(slot, world);
+    }
+    // Fill one survivor's group masks from one list's protos (non-billboard members only).
+    template <class Wire>
+    static void heroFarGroups(HeroFarVis& v, const Wire* items, uint32_t n, uint32_t Wire::*flags, uint32_t protoBit,
+                              uint32_t bbBit) {
+        for (uint32_t p = 0; p < n && ((items[p].*flags) & protoBit); ++p) {
+            const Wire& pr = items[p];
+            const uint32_t g = (pr.*flags) >> IPC::kHeroLodGroupShift;
+            if (g == 0u || ((pr.*flags) & bbBit) || IPC::heroProtoOrdinal(pr.world) != v.ord) { continue; }
+            v.groupHas[g >> 6] |= 1ull << (g & 63u);
+            float w[16];
+            heroFarWorld(pr.world, false, v.W, w);
+            if (heroFarShapeInRange(pr.slot, w)) { v.groupOn[g >> 6] |= 1ull << (g & 63u); }
+        }
+    }
+
+    // The opaque and multi-map halves of a live model: the protos come off the head of the client's list, one
+    // copy per (survivor x proto of its ordinal) goes in front of the near items, budgeted so the near items
+    // always fit the cap (the FARTHEST copies are the ones left out). The far flags ride the copy's flags word;
+    // the instance packers turn them into opaque.vert's ParamIndex bits / multimap.vert's stage-0 bits.
+    struct HeroFarListStat { uint32_t protos, copies, dropped, lod; };
+    HeroFarListStat g_lastHeroFarOpq = {}, g_lastHeroFarMM = {};
+
+    template <class Wire>
+    static const Wire* heroFarMergeList(const Wire* items, uint32_t n, uint32_t Wire::*flags, uint32_t protoBit,
+                                        uint32_t bbBit, uint32_t farBit, uint32_t clipBit, uint32_t cap,
+                                        std::vector<Wire>& out, uint32_t& outN, HeroFarListStat& st) {
+        st = {};
+        uint32_t nProto = 0;
+        while (nProto < n && ((items[nProto].*flags) & protoBit)) { ++nProto; }
+        st.protos = nProto;
+        if (nProto == 0) { outN = n; return items; }
+        const uint32_t nNear = n - nProto;
+        out.clear();
+        if (g_heroFarNear && g_heroFarLive) {
+            for (const HeroFarVis& v : g_heroFarVis) {   // farthest first
+                for (uint32_t p = 0; p < nProto; ++p) {
+                    const Wire& pr = items[p];
+                    if (IPC::heroProtoOrdinal(pr.world) != v.ord) { continue; }
+                    Wire it = pr;
+                    heroFarWorld(pr.world, ((pr.*flags) & bbBit) != 0u, v.W, it.world);
+                    if (!heroFarKeep(v, pr.*flags, ((pr.*flags) & bbBit) != 0u, pr.slot, it.world)) { ++st.lod; continue; }
+                    const bool clip = v.clip && !heroMwCulledNear(pr.slot, it.world);
+                    it.*flags = ((pr.*flags) & ~(protoBit | bbBit | IPC::kHeroLodGroupMask)) | farBit | (clip ? clipBit : 0u);
+                    out.push_back(it);
+                }
+            }
+            // Budget: the near items always fit the cap; the FARTHEST copies (the front of the list) go first.
+            const uint32_t budget = (cap > nNear) ? cap - nNear : 0u;
+            if (out.size() > budget) {
+                st.dropped = (uint32_t)out.size() - budget;
+                out.erase(out.begin(), out.begin() + st.dropped);
+            }
+        }
+        st.copies = (uint32_t)out.size();
+        out.insert(out.end(), items + nProto, items + n);
+        outN = (uint32_t)out.size();
+        return out.data();
+    }
+
+    static bool heroLiveOrd(uint32_t ord) {
+        return std::find(g_heroLiveOrds.begin(), g_heroLiveOrds.end(), ord) != g_heroLiveOrds.end();
+    }
+
+    void dlNearOwnRefresh(Renderer* R);   // with the near-ownership tables, below
+
+    // Per frame, as soon as renderScene has latched the eye and BEFORE any pass reads the opaque or multi-map
+    // list (casters, prepass, colour, Route C, objvel): this frame's survivors (the DL cull's own per-instance
+    // tests, which used to run inside dlCullAndBuild — the alpha list read them later, these lists cannot
+    // wait), then the far copies merged into both lists. The protos are stripped on every frame, interiors too.
+    static void heroFarPrepare(Renderer* R, const float* clientViewProj, const float* rzViewProj,
+                               const IPC::DrawItemWire*& items, uint32_t& count,
+                               const void*& mmBlob, unsigned& mmCount, unsigned& mmBytes,
+                               const void* alphaBlob, unsigned alphaCount, unsigned alphaBytes) {
+        const double tPrep0 = hostNowMs();
+        g_heroFarVis.clear();
+        g_heroFarVisFrame = g_renderFrame;
+        g_heroFarReach = 0.0f;
+        heroCamFromViewProj(clientViewProj);
+        if (g_dlExterior && g_dlLiveInit && rzViewProj) {
+            dlNearOwnRefresh(R);   // keyed: the cull's own call later this frame is then a no-op
+            float planes[6][4];
+            dlExtractFrustum(rzViewProj, planes);
+            const float eye[3] = { g_dlEye[0], g_dlEye[1], g_dlEye[2] };
+            // dlLiveCullAndBuild's primary-view arguments (distScale 1), and dlCullAndBuild's slab / near cut.
+            const float nearEnd = Configuration.DL.NearStaticEnd     * 8192.0f;
+            const float farEnd  = Configuration.DL.FarStaticEnd      * 8192.0f;
+            const float vfarEnd = Configuration.DL.VeryFarStaticEnd  * 8192.0f;
+            const bool  suppress = g_dlNoStaticsNearCut || g_dlOwnOff > 0.5f;
+            const bool  cellOwn  = !suppress && dlCellOwnActive();
+            const float ownReach = cellOwn ? g_nearCellReach : 0.0f;
+            const float nearCut  = (suppress || cellOwn) ? 0.0f : (g_dlNearViewRange - 768.0f);
+            g_heroFarReach = ownReach;
+            g_heroRangeEnd[0] = nearEnd; g_heroRangeEnd[1] = farEnd; g_heroRangeEnd[2] = vfarEnd;
+            heroFarCollect(planes, eye, nearEnd, farEnd, vfarEnd, cellOwn, ownReach, nearCut * nearCut);
+        }
+        // Protos of LIVE models this frame: DL drops a live model only while its far copies can exist.
+        g_heroLiveProtoN = 0;
+        for (uint32_t i = 0; i < count && (items[i].casterFlags & IPC::kDrawHeroProto); ++i) {
+            g_heroLiveProtoN += heroLiveOrd(IPC::heroProtoOrdinal(items[i].world)) ? 1u : 0u;
+        }
+        const IPC::MultiMapDrawWire* mm = (const IPC::MultiMapDrawWire*)mmBlob;
+        const uint32_t nMM = mmBlob ? std::min<uint32_t>(mmCount, mmBytes / (uint32_t)sizeof(IPC::MultiMapDrawWire)) : 0u;
+        // LOD groups per survivor, across all three lists (a planet is opaque, its halo multi-map or alpha).
+        {
+            const IPC::AlphaDrawWire* al = (const IPC::AlphaDrawWire*)alphaBlob;
+            const uint32_t nA = alphaBlob ? std::min<uint32_t>(alphaCount, alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire)) : 0u;
+            for (HeroFarVis& v : g_heroFarVis) {
+                heroFarGroups<IPC::DrawItemWire>(v, items, count, &IPC::DrawItemWire::casterFlags, IPC::kDrawHeroProto,
+                                                 IPC::kDrawHeroBillboard);
+                heroFarGroups<IPC::MultiMapDrawWire>(v, mm, nMM, &IPC::MultiMapDrawWire::drawFlags,
+                                                     IPC::kMMDrawFlagHeroProto, IPC::kMMDrawFlagHeroBillboard);
+                heroFarGroups<IPC::AlphaDrawWire>(v, al, nA, &IPC::AlphaDrawWire::cullFlags, IPC::kAlphaHeroProto,
+                                                  IPC::kAlphaHeroBillboard);
+            }
+        }
+        for (uint32_t i = 0; i < nMM && (mm[i].drawFlags & IPC::kMMDrawFlagHeroProto); ++i) {
+            g_heroLiveProtoN += heroLiveOrd(IPC::heroProtoOrdinal(mm[i].world)) ? 1u : 0u;
+        }
+
+        static std::vector<IPC::DrawItemWire>     s_opq;
+        static std::vector<IPC::MultiMapDrawWire> s_mm;
+        uint32_t nOut = 0;
+        items = heroFarMergeList<IPC::DrawItemWire>(items, count, &IPC::DrawItemWire::casterFlags, IPC::kDrawHeroProto,
+                                                    IPC::kDrawHeroBillboard, IPC::kDrawHeroFar, IPC::kDrawHeroFarClip,
+                                                    g_live.maxDraws, s_opq, nOut, g_lastHeroFarOpq);
+        count = nOut;
+        if (nMM > 0) {
+            const IPC::MultiMapDrawWire* m2 = heroFarMergeList<IPC::MultiMapDrawWire>(
+                mm, nMM, &IPC::MultiMapDrawWire::drawFlags, IPC::kMMDrawFlagHeroProto, IPC::kMMDrawFlagHeroBillboard,
+                IPC::kMMDrawFlagHeroFar, IPC::kMMDrawFlagHeroFarClip, kMaxMultiMap, s_mm, nOut, g_lastHeroFarMM);
+            if (m2 != mm) {
+                // multimap.vert reads the far flags off stage word 0's top bits (the frags mask the stage words).
+                for (uint32_t i = 0; i < g_lastHeroFarMM.copies; ++i) {
+                    const uint32_t f = s_mm[i].drawFlags;
+                    s_mm[i].stages[0] = (s_mm[i].stages[0] & 0x3FFFFFFFu) | (1u << 31)
+                                      | ((f & IPC::kMMDrawFlagHeroFarClip) ? (1u << 30) : 0u);
+                }
+                mmBlob  = m2;
+                mmCount = nOut;
+                mmBytes = nOut * (unsigned)sizeof(IPC::MultiMapDrawWire);
+            }
+        }
+        static double s_prepMs = 0.0;   // Phase 7 cost: this function (collect + groups + both merges), avg per log
+        static uint32_t s_prepN = 0;
+        s_prepMs += hostNowMs() - tPrep0; ++s_prepN;
+        static uint32_t s_tick = 0, s_lastCopies = ~0u, s_lastSurv = ~0u, s_changeLogs = 0;
+        const uint32_t copies = g_lastHeroFarOpq.copies + g_lastHeroFarMM.copies;
+        const uint32_t surv = (uint32_t)g_heroFarVis.size();
+        // every 600 frames, and on a change of the copies or the survivor set (marks a view change in the log)
+        const bool changed = (copies != s_lastCopies || surv != s_lastSurv) && s_changeLogs < 40u;
+        if (changed) { ++s_changeLogs; }
+        s_lastCopies = copies;
+        s_lastSurv = surv;
+        if ((g_lastHeroFarOpq.protos | g_lastHeroFarMM.protos) != 0u && ((s_tick++ % 600u) == 0u || changed)) {
+            LOG::logline(">> [forge][hero-far] live protos=%u (opaque %u, mm %u) survivors=%zu copies opaque=%u mm=%u lod-out=%u/%u dropped=%u/%u live=%d",
+                         g_heroLiveProtoN, g_lastHeroFarOpq.protos, g_lastHeroFarMM.protos, g_heroFarVis.size(),
+                         g_lastHeroFarOpq.copies, g_lastHeroFarMM.copies, g_lastHeroFarOpq.lod, g_lastHeroFarMM.lod,
+                         g_lastHeroFarOpq.dropped, g_lastHeroFarMM.dropped, g_heroFarLive ? 1 : 0);
+            LOG::logline(">> [forge][hero-far] cost: prepare avg %.4f ms over %u frames", s_prepMs / std::max(1u, s_prepN), s_prepN);
+            s_prepMs = 0.0; s_prepN = 0;
+        }
+    }
+
+    // The sorted-alpha list the host draws: the far hero copies (from the client's protos x this frame's
+    // survivors), then the client's own items with the protos taken out. Budgeted so the near items always fit
+    // the 1024-draw window: when it is short, the FARTHEST hero copies are the ones left out.
+    static const IPC::AlphaDrawWire* heroFarMerge(const IPC::AlphaDrawWire* items, uint32_t n, uint32_t& outN) {
+        static std::vector<IPC::AlphaDrawWire> s_merged;
+        uint32_t nProto = 0;
+        while (nProto < n && (items[nProto].cullFlags & IPC::kAlphaHeroProto)) { ++nProto; }
+        g_heroLiveAlphaProtoN = 0;   // a live model's blended shapes count toward the DL drop gate
+        for (uint32_t p = 0; p < nProto; ++p) {
+            g_heroLiveAlphaProtoN += heroLiveOrd(IPC::heroProtoOrdinal(items[p].world)) ? 1u : 0u;
+        }
+        if (nProto == 0) { g_lastHeroFarDrawn = g_lastHeroFarDropped = 0; outN = n; return items; }
+        const uint32_t nNear = n - nProto;
+        if (g_heroFarVisFrame != g_renderFrame) { g_heroFarVis.clear(); }   // no primary DL cull this frame
+        s_merged.clear();
+        for (const HeroFarVis& v : g_heroFarVis) {   // farthest first
+            uint32_t layer = 0;
+            for (uint32_t p = 0; p < nProto; ++p) {
+                const IPC::AlphaDrawWire& pr = items[p];
+                if (IPC::heroProtoOrdinal(pr.world) != v.ord) { continue; }
+                ++layer;
+                if (g_heroFarLayer != 0 && layer != g_heroFarLayer) { continue; }
+                IPC::AlphaDrawWire it = pr;
+                heroFarWorld(pr.world, (pr.cullFlags & IPC::kAlphaHeroBillboard) != 0u, v.W, it.world);
+                if (!heroFarKeep(v, pr.cullFlags, (pr.cullFlags & IPC::kAlphaHeroBillboard) != 0u, pr.slot, it.world)) {
+                    continue;   // DL's LOD, per shape (a sprite follows its geometry)
+                }
+                const bool clip = v.clip && !heroMwCulledNear(pr.slot, it.world);
+                it.cullFlags = (pr.cullFlags & ~(IPC::kAlphaHeroProto | IPC::kAlphaHeroBillboard | IPC::kHeroLodGroupMask))
+                             | IPC::kAlphaHeroFar
+                             | (clip ? IPC::kAlphaHeroFarClip : 0u);
+                it.vertexBase = 0;
+                std::memcpy(&it.indexBase, &v.phase, sizeof(float));   // Phase 6b: this instance's scroll phase
+                s_merged.push_back(it);
+            }
+        }
+        // Budget: the near items always fit the 1024-draw window; the FARTHEST copies (the front) go first.
+        const uint32_t budget = (kMaxAlphaDraws > nNear) ? kMaxAlphaDraws - nNear : 0u;
+        const uint32_t skip = (s_merged.size() > budget) ? (uint32_t)s_merged.size() - budget : 0u;
+        if (skip > 0u) { s_merged.erase(s_merged.begin(), s_merged.begin() + skip); }
+        g_lastHeroFarDrawn = (uint32_t)s_merged.size();
+        g_lastHeroFarDropped = skip;
+        static uint32_t s_tick = 0;
+        if ((s_tick++ % 600u) == 0u) {
+            LOG::logline(">> [forge][hero-far] protos=%u near=%u survivors=%zu copies=%u dropped=%u layer=%u",
+                         nProto, nNear, g_heroFarVis.size(), g_lastHeroFarDrawn, skip, g_heroFarLayer);
+        }
+        s_merged.insert(s_merged.end(), items + nProto, items + n);
+        outN = (uint32_t)s_merged.size();
+        return s_merged.data();
+    }
+
     struct DlCullTargets {
         Buffer**               instRing;   // by-ref: the primary rings are created by the lazy init
         Buffer**               argRing;    //         INSIDE this call, so read the global at flatten time
@@ -73396,6 +73930,8 @@ void destroyHostWindow(Renderer* R);
         const float ownReach = cellOwn ? g_nearCellReach : 0.0f;
         const float nearCut  = (T.suppressNearCut || cellOwn) ? 0.0f : (fd[51] - 768.0f);
         const float nearCut2 = nearCut * nearCut;
+        // (Far hero survivors: heroFarPrepare, by these same tests, at the top of renderScene — Phase 7's opaque
+        //  and multi-map copies must exist before the first pass reads those lists.)
 
         // When a GPU cull lane drives the statics draw, skip this whole CPU cell-walk + ring-fill —
         // the 3-pass compute (count->prefix->scatter) does it on the GPU. Two lanes now qualify:
@@ -84074,7 +84610,7 @@ namespace ForgeRender {
     // statics draw (which clips these same subsets away) — no GPU-cull change. Called inside the
     // sorted-alpha phase, BEFORE the near alpha (distant draws first = correct back-to-front).
     void dlDrawHeroBlend() {
-        if (!g_heroBlendPass || g_heroSubsets.empty()) { return; }
+        if (!g_heroBlendPass || g_heroFarNear || g_heroSubsets.empty()) { return; }   // Phase 6: near path draws them
         if (!g_pStaticsBlendPipeline || !g_drawDLStatics || !g_staticsLiveOk) { return; }
         const bool gpuDraw = g_gpuStaticsCull && g_live.gpuStaticsReady && g_live.gpuArgsInDrawState;
         if (!gpuDraw && g_liveLastSubsets == 0) { return; }

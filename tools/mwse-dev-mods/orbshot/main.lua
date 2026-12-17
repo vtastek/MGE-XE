@@ -128,6 +128,21 @@ local function dumpNode(o, depth)
         mwse.log("[orbshot] %s  DATA verts=%d uvsets=%d colors=%d skinned=%s", ind, try(function() return d.vertexCount end) or -1,
                  try(function() return d.textureSets end) or -1, try(function() return #d.colors end) or 0,
                  tostring(try(function() return o.skinInstance ~= nil end)))
+        -- the LIVE UVs (what MW's controller wrote this frame), first 4 verts: which layout a layer really draws with
+        local uvs = try(function() return d.texCoords end)
+        if uvs then
+            local s = ""
+            for i = 1, 4 do
+                local t = try(function() return uvs[i] end)
+                if t then s = s .. string.format(" (%.3f,%.3f)", t.x, t.y) end
+            end
+            mwse.log("[orbshot] %s  UV%s", ind, s)
+        end
+        local uc = try(function() return o.controller end)
+        if uc then
+            mwse.log("[orbshot] %s  CTRL %s phase=%.2f freq=%.3f", ind, tostring(try(function() return uc.RTTI.name end)),
+                     try(function() return uc.phase end) or -1, try(function() return uc.frequency end) or -1)
+        end
     end
     local kids = try(function() return o.children end)
     if kids then for _, k in pairs(kids) do dumpNode(k, depth + 1) end end
@@ -137,10 +152,13 @@ local function dump()
     local eye = tes3.getPlayerEyePosition()
     local dir = tes3.getCameraVector()
     local seen = {}
-    for _, off in ipairs({ 0, -0.08, 0.08 }) do   -- screen centre and a little above/below (the chest sits high)
+    for _, off in ipairs({ 0, -0.08, 0.08, 0.04, 0.12, 0.16, 0.24 }) do   -- screen centre and a little above/below (the chest sits high)
         local d = tes3vector3.new(dir.x, dir.y, dir.z + off):normalized()
         local hit = tes3.rayTest({ position = eye, direction = d, ignore = { tes3.player } })
         local ref = hit and hit.reference
+        mwse.log("[orbshot] RAY dz=%+.2f ref=%s dist=%.0f node=%s at=(%.0f,%.0f,%.0f)", off, ref and ref.id or "-",
+                 hit and hit.distance or -1, tostring(hit and hit.object and hit.object.name),
+                 hit and hit.intersection.x or 0, hit and hit.intersection.y or 0, hit and hit.intersection.z or 0)
         if ref and not seen[ref] then
             seen[ref] = true
             mwse.log("[orbshot] DUMP ref=%s obj=%s mesh=%s dist=%.0f hitNode=%s", ref.id, ref.object.id,
@@ -188,6 +206,24 @@ local function dump()
                 mwse.log("[orbshot] ANIM ref=%s type=%s mesh=%s dist=%.0f ctrls=%s", ref.id,
                          tostring(ref.object.objectType), tostring(try(function() return ref.object.mesh end)),
                          ref.position:distance(eye), s)
+            end
+        end
+        match = nil
+    end
+    -- DUMP word "list:<substr>": every ref in the ACTIVE cells whose mesh contains <substr>, any distance, one line
+    -- each (position, rotation, distance, view-depth) — the layout around the eye without a full tree per ref.
+    if match and match:lower():sub(1, 5) == "list:" then
+        local sub = match:lower():sub(6)
+        mwse.log("[orbshot] LIST eye=(%.0f,%.0f,%.0f) dir=(%.3f,%.3f,%.3f)", eye.x, eye.y, eye.z, dir.x, dir.y, dir.z)
+        for _, cell in ipairs(tes3.getActiveCells()) do
+            for ref in cell:iterateReferences() do
+                local mesh = try(function() return ref.object.mesh end)
+                if mesh and mesh:lower():find(sub, 1, true) then
+                    local p = ref.position
+                    local v = p - eye
+                    mwse.log("[orbshot] LIST ref=%s mesh=%s pos=(%.0f,%.0f,%.0f) rotZ=%.3f scale=%.2f dist=%.0f depth=%.0f",
+                             ref.id, mesh, p.x, p.y, p.z, ref.orientation.z, ref.scale, v:length(), v:dot(dir))
+                end
             end
         end
         match = nil
@@ -329,20 +365,33 @@ end
 -- with distance (orb, 12-07: "brighter from a distance, getting closer it dims").
 local kApproach = { 800, 500, 300, 180, 100 }
 local function findOrb(match)
-    for ref in tes3.player.cell:iterateReferences() do
-        local mesh = try(function() return ref.object.mesh end)
-        if mesh and mesh:lower():find(match, 1, true) and ref.sceneNode then
-            local n = try(function() return ref.sceneNode:getObjectByName("AttachLight") end) or ref.sceneNode
-            return ref, n
+    for _, cell in ipairs(tes3.getActiveCells()) do   -- every loaded cell: the target may stand next door
+        for ref in cell:iterateReferences() do
+            local mesh = try(function() return ref.object.mesh end)
+            if mesh and mesh:lower():find(match, 1, true) and ref.sceneNode then
+                local n = try(function() return ref.sceneNode:getObjectByName("AttachLight") end) or ref.sceneNode
+                return ref, n
+            end
         end
     end
 end
+local kApproachHold = false   -- APPROACH line 3 "hold": place at each distance and stay (timing runs: no shots, no seam)
 local function approach(match)
     local ref, node = findOrb(match)
     if not ref then mwse.log("[orbshot] APPROACH: no ref matching '%s'", match) return end
     local eye0 = tes3.getPlayerEyePosition()
+    -- A step beyond 2048 u aims at the position read HERE: that far out the player crosses cells and MW may unload
+    -- the target's cell (its node gone). Short steps re-read the node, as the orb on its path needs.
+    local orb0 = node.worldTransform.translation:copy()
+    -- FREEZE file: hold the freeze for the WHOLE walk, so every distance frames the same instant (an animated
+    -- model's layout compared across the handover: glowplanets, 12-17). Without it each pair freezes on its own.
+    local holdFreeze = false
+    do
+        local ff = io.open(kDir .. "FREEZE", "r")
+        if ff then ff:close() holdFreeze = true freeze(true) end
+    end
     local function place(d)
-        local orb = node.worldTransform.translation:copy()
+        local orb = (d > 2048) and orb0:copy() or node.worldTransform.translation:copy()
         local dir = (orb - eye0)
         dir.z = 0
         dir = dir:normalized()
@@ -359,9 +408,21 @@ local function approach(match)
     -- Placed, then 6 s of LIVE time for the exposure to settle on that view; then re-aimed at the orb (it rides a
     -- path) and frozen for the pair, so MW and Forge frame the same state. Unfrozen again before the next step.
     local function step(i)
-        if i > #kApproach then mwse.log("[orbshot] DONE") return end
+        if i > #kApproach then freeze(false) mwse.log("[orbshot] DONE") return end
         local d = kApproach[i]
         place(d)
+        if kApproachHold then
+            -- Timing arm: no shots, no seam toggle (a seam toggle re-warms the host), no freeze. Re-aim after the
+            -- settle, then the next distance after kHoldSeconds (the last one stays for the rest of the run).
+            timer.start({ type = timer.real, duration = 6, callback = function()
+                place(d)
+                mwse.log("[orbshot] APPROACH HOLD d=%d", d)
+                if i < #kApproach then
+                    timer.start({ type = timer.real, duration = 30, callback = function() step(i + 1) end })
+                end
+            end })
+            return
+        end
         timer.start({ type = timer.real, duration = 6, callback = function()
           place(d)
           freeze(true)
@@ -373,7 +434,7 @@ local function approach(match)
                     shot("mw_d" .. d)
                     timer.start({ type = timer.real, duration = 1, callback = function()
                         seam()
-                        freeze(false)
+                        if not holdFreeze then freeze(false) end
                         timer.start({ type = timer.real, duration = kBackWait, callback = function() step(i + 1) end })
                     end })
                 end })
@@ -420,10 +481,96 @@ do
     end
 end
 
+-- HIDE: a `HIDE` file whose lines are "<mesh substr> <texture substr>" (e.g. "gg_fence fence_01") app-culls, on every
+-- ref in the active cells whose mesh matches, each shape whose base texture matches — in MW's own scene graph, so
+-- MW and Forge both show the other layers alone (one scrolling layer at a time, ghostfence 2026-12-17). Applied 3 s
+-- after load and again every 2 s (cells that load later, and either NightDaySwitch child).
+do
+    local hf = io.open(kDir .. "HIDE", "r")
+    if hf then
+        local rules = {}
+        for line in hf:lines() do
+            local m, t = line:lower():match("^%s*(%S+)%s+(%S+)")
+            if m then table.insert(rules, { m, t }) end
+        end
+        hf:close()
+        local function hideIn(o, tex, n)
+            if not o then return n end
+            local tp = try(function() return o.texturingProperty end)
+            local fn = tp and try(function() return tp.maps[1].texture.fileName end)
+            if fn and fn:lower():find(tex, 1, true) and not o.appCulled then
+                o.appCulled = true
+                n = n + 1
+            end
+            local kids = try(function() return o.children end)
+            if kids then for _, k in pairs(kids) do n = hideIn(k, tex, n) end end
+            return n
+        end
+        local function apply()
+            local n = 0
+            for _, cell in ipairs(tes3.getActiveCells()) do
+                for ref in cell:iterateReferences() do
+                    local mesh = try(function() return ref.object.mesh end)
+                    for _, r in ipairs(rules) do
+                        if mesh and mesh:lower():find(r[1], 1, true) then n = hideIn(ref.sceneNode, r[2], n) end
+                    end
+                end
+            end
+            if n > 0 then mwse.log("[orbshot] HIDE culled %d shapes", n) end
+        end
+        event.register(tes3.event.loaded, function()
+            timer.start({ type = timer.real, duration = 3, iterations = -1, callback = apply })
+        end)
+    end
+end
+
+-- DRIFT: a `DRIFT` file logs, every 0.5 s from 3 s to 23 s after load, MW's simulation time, the LIVE first UV of the
+-- shape at the crosshair and its UV controller's phase/frequency, flipping the seam (F11) at 7, 13 and 19 s. MW's key
+-- time follows from the live UV; the host's from simT*freq + phase — so a drift across a toggle shows as a jump in
+-- their difference (F11 scroll drift, ghostfence 2026-12-17). Not frozen. Lines: [orbshot] DRIFT.
+do
+    local dfh = io.open(kDir .. "DRIFT", "r")
+    if dfh then
+        dfh:close()
+        local shape
+        local function simT()
+            return try(function() return mwse.memory.readValue({ address = 0x7C6708, as = "float" }) end)
+                or try(function() return tes3.getSimulationTimestamp() end) or -1
+        end
+        local function sample(i)
+            if not shape then
+                local hit = tes3.rayTest({ position = tes3.getPlayerEyePosition(), direction = tes3.getCameraVector(),
+                                           ignore = { tes3.player } })
+                shape = hit and hit.object
+                mwse.log("[orbshot] DRIFT shape=%s ref=%s", tostring(shape and shape.name),
+                         tostring(hit and hit.reference and hit.reference.id))
+            end
+            local uv = shape and try(function() return shape.data.texCoords[1] end)
+            local c = shape and try(function() return shape.controller end)
+            mwse.log("[orbshot] DRIFT i=%d clock=%.3f simT=%.4f uv0=(%.4f,%.4f) phase=%.3f freq=%.4f", i, os.clock(), simT(),
+                     uv and uv.x or -9, uv and uv.y or -9, c and try(function() return c.phase end) or -9,
+                     c and try(function() return c.frequency end) or -9)
+            if i == 8 or i == 20 or i == 32 then seam() end
+            if i < 40 then timer.start({ type = timer.real, duration = 0.5, callback = function() sample(i + 1) end }) end
+        end
+        event.register(tes3.event.loaded, function()
+            timer.start({ type = timer.real, duration = 3, callback = function() sample(0) end })
+        end)
+    end
+end
+
 event.register(tes3.event.loaded, function()
     local ap = io.open(kDir .. "APPROACH", "r")
     if ap then
         local match = (ap:read("*l") or ""):lower()
+        -- optional second line: the distances, e.g. "9000 6000" (far = distant land, then near)
+        local dl = ap:read("*l")
+        if dl and dl:find("%d") then
+            kApproach = {}
+            for n in dl:gmatch("%d+") do table.insert(kApproach, tonumber(n)) end
+        end
+        local hl = ap:read("*l")
+        kApproachHold = (hl ~= nil and hl:lower():find("hold", 1, true) ~= nil)
         ap:close()
         mwse.log("[orbshot] ARMED (APPROACH '%s')", match)
         timer.start({ type = timer.real, duration = 15, callback = function()

@@ -27,12 +27,13 @@ event.register(tes3.event.simulate, function()
                  hold.ori.x, hold.ori.y, hold.ori.z)
         local mp = tes3.mobilePlayer
         if mp then mp.movementCollision = false; mp.isFlying = true end
-        -- name the lava: every loaded reference whose mesh says lava, its distance and how its shapes are drawn
+        -- name the lava / ghost fence: every loaded reference whose mesh says lava or ghost, its distance and how its shapes are drawn
         for _, cell in ipairs(tes3.getActiveCells()) do
             for ref in cell:iterateReferences() do
                 local mesh = ref.object.mesh or ""
-                if mesh:lower():find("lava") then
-                    mwse.log("[viewshot] lava ref %s mesh %s at (%.0f, %.0f, %.0f) dist %.0f scale %.2f", ref.id, mesh,
+                local ml = mesh:lower()
+                if ml:find("lava") or ml:find("ghost") or ml:find("gg_") then
+                    mwse.log("[viewshot] ref %s mesh %s at (%.0f, %.0f, %.0f) dist %.0f scale %.2f", ref.id, mesh,
                              ref.position.x, ref.position.y, ref.position.z, ref.position:distance(hold.pos), ref.scale)
                     local function walk(node, d)
                         if not node or d > 8 then return end
@@ -44,6 +45,19 @@ event.register(tes3.event.simulate, function()
                                  a and "yes" or "no", a and tostring(a.propertyFlags) or "-",
                                  tex and tex.maps[1] and tex.maps[1].texture and tex.maps[1].texture.fileName or "-",
                                  ctl and ctl.RTTI and ctl.RTTI.name or "-")
+                        local m = node:getProperty(ni.propertyType.material)
+                        local z = node:getProperty(ni.propertyType.zBuffer)
+                        local vc = node:getProperty(ni.propertyType.vertexColor)
+                        local nvc = 0
+                        pcall(function() nvc = node.data and node.data.colors and #node.data.colors or 0 end)
+                        if m or z or vc or nvc > 0 then
+                            local function c3(c) return c and string.format("(%.2f,%.2f,%.2f)", c.r, c.g, c.b) or "-" end
+                            mwse.log("[viewshot]   %s  mat dif%s amb%s emi%s a=%s | zbuf=%s | vcprop src=%s light=%s | vcols=%d",
+                                     string.rep(" ", d), m and c3(m.diffuse) or "-", m and c3(m.ambient) or "-",
+                                     m and c3(m.emissive) or "-", m and string.format("%.2f", m.alpha) or "-",
+                                     z and tostring(z.propertyFlags) or "-", vc and tostring(vc.source) or "-",
+                                     vc and tostring(vc.lighting) or "-", nvc)
+                        end
                         if node.children then for _, c in ipairs(node.children) do walk(c, d + 1) end end
                     end
                     pcall(walk, ref.sceneNode, 0)
