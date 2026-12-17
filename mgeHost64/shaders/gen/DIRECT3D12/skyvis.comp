@@ -923,8 +923,7 @@ inline int2 GetDimensions(TextureCube t, SamplerState smp) { return GetDimension
 
 #endif // _D3D_H
 
-#line 1 "FSL/shaders.list"
-#line 10 "FSL/shaders.list"
+#line 1 "FSL/tmp_skyvis.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 25 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
@@ -971,8 +970,8 @@ SamplerState gSampler2xClampWrap : register( s16 , space100 ) ;
 SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
-#line 11 "FSL/shaders.list"
-#line 1089 "FSL/shaders.list"
+#line 2 "FSL/tmp_skyvis.list"
+#line 3 "FSL/tmp_skyvis.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
@@ -1014,9 +1013,8 @@ float2 svVisAt(float3 p)
     int K = (int)gSkyVisParams.params.x;
     float res = gSkyVisParams.params.y;
     float bias = gSkyVisParams.params.z;
-    int R = (int)gSkyVisParams.params.w;
-    float n = float(2 * R + 1);
-    float norm = 1.0f / (n * n);
+    int R = clamp((int)gSkyVisParams.params.w, 1, 2);
+    float rad = float(R + 1);
     float sumL = 0.0f, cov = 0.0f, covW = 0.0f;
 
     float under = (gSkyVisParams.params2.z > 0.5f)
@@ -1039,24 +1037,36 @@ float2 svVisAt(float3 p)
         float2 tc = (clip.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f)) * res - 0.5f;
         float2 b = floor(tc);
         float2 fr = tc - b;
-        float acc = 0.0f;
-        for (int gy = 0; gy <= R; ++gy)
+
+
+
+
+
+
+        float wx[6], wy[6];
+        float swx = 0.0f, swy = 0.0f;
+        [unroll] for (int j = 0; j < 6; ++j)
         {
-            for (int gx = 0; gx <= R; ++gx)
+            float2 d = (float(j - R) - fr) / rad;
+            float2 w = saturate(1.0f - d * d);
+            w *= w;
+            wx[j] = w.x; wy[j] = w.y;
+            swx += w.x; swy += w.y;
+        }
+        float acc = 0.0f;
+        [unroll] for (int gy = 0; gy < 3; ++gy)
+        {
+            [unroll] for (int gx = 0; gx < 3; ++gx)
             {
+                if (gx > R || gy > R) { continue; }
 
                 float2 t0 = b - float(R) + float2(float(2 * gx), float(2 * gy));
                 float4 g = GatherRedTex2D(gSvMaps, gSamplerPointClamp, float3((t0 + 1.0f) / res, float(i)));
 
                 float4 lit = step(g, f4(ref));
 
-                int jx = 2 * gx, jy = 2 * gy;
-                float wx0 = (jx == 0) ? 1.0f - fr.x : 1.0f;
-                float wx1 = (jx + 1 == 2 * R + 1) ? fr.x : 1.0f;
-                float wy0 = (jy == 0) ? 1.0f - fr.y : 1.0f;
-                float wy1 = (jy + 1 == 2 * R + 1) ? fr.y : 1.0f;
-
-                acc += lit.w * wx0 * wy0 + lit.z * wx1 * wy0 + lit.x * wx0 * wy1 + lit.y * wx1 * wy1;
+                float x0 = wx[2 * gx], x1 = wx[2 * gx + 1], y0 = wy[2 * gy], y1 = wy[2 * gy + 1];
+                acc += dot(lit, float4(x0 * y1, x1 * y1, x1 * y0, x0 * y0));
             }
         }
 
@@ -1064,7 +1074,7 @@ float2 svVisAt(float3 p)
 
         float wWin = lerp(1.0f, (gSkyVisParams.tiles[i * 4 + 3].w >=  0.6612f ) ? 1.0f : 0.0f,
                           under);
-        sumL += acc * norm * inside * wWin;
+        sumL += acc / max(swx * swy, 1.0e-4f) * inside * wWin;
         covW += inside * wWin;
         cov += inside;
     }
@@ -1166,4 +1176,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gSvOut, h, o);
     return;
 }
-#line 1090 "FSL/shaders.list"
+#line 4 "FSL/tmp_skyvis.list"
