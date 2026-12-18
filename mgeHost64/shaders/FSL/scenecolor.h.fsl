@@ -285,9 +285,13 @@ float3 mod2xStage(float3 t)
 // emissive", and that unit belongs to the emitter's FAMILY: an MW lamp's exposed look is 1 MW unit,
 // i.e. m scene units once the families are split, and the sun sprite's is R. Written as
 // unit / max(lumaE, unit), which at unit = 1 is the pre-feature expression token for token.
-float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p, float unit)
+// k = the EMITTER STRENGTH: scales only the part of the emissive above MW's own value `unit`
+// (f = fMin + (1 - fMin) * k * w^p). A lamp's emissive carries the flux of its own light, far above
+// unit, so k dims it linearly; an ordinary glow material sits at or below unit and is untouched. The
+// far lamp core (forgerender.cpp coreK) takes the same k, so near and far dim together.
+float3 expandExposedEmissivePK(float3 emis, float3 albedoRgb, float cov, float p, float unit, float k)
 {
-    if (!(p > 0.0f)) { return emis; }
+    if (!(p > 0.0f) && k == 1.0f) { return emis; }
     // The measure is the EXPOSED value — albedo x coverage — because that product is what MW put on
     // screen and therefore what the 8-bit encode clipped. max() over the channels, because a
     // highlight runs out of range in whichever channel is largest; and SCALAR, applied to all three
@@ -297,15 +301,20 @@ float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p,
     float  w = saturate(max(max(a.r, a.g), a.b) * max(cov, 0.0f));
     float  lumaE = dot(max(emis, float3(0.0f, 0.0f, 0.0f)), float3(0.2126f, 0.7152f, 0.0722f));
     float  fMin  = unit / max(lumaE, unit);
-    float  f = fMin + (1.0f - fMin) * pow(w, p);
+    float  f = fMin + (1.0f - fMin) * max(k, 0.0f) * ((p > 0.0f) ? pow(w, p) : 1.0f);
     return emis * f;
+}
+
+float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p, float unit)
+{
+    return expandExposedEmissivePK(emis, albedoRgb, cov, p, unit, 1.0f);
 }
 
 // The MATERIAL emissive path's binding of the above: the exponent comes from the lane every colour
 // frag already reads. Unchanged behaviour for every existing caller.
 float3 expandExposedEmissive(float3 emis, float3 albedoRgb, float cov)
 {
-    return expandExposedEmissiveP(emis, albedoRgb, cov, gShadowParams.skyAO2.w, gShadowParams.sunny16.y);
+    return expandExposedEmissivePK(emis, albedoRgb, cov, gShadowParams.skyAO2.w, gShadowParams.sunny16.y, gShadowParams.sunny16.z);
 }
 
 // The same operator as the DELTA to add to an ALREADY-ASSEMBLED `lit`. Every colour frag folds emis

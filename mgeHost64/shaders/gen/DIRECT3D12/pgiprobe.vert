@@ -1238,7 +1238,7 @@ STRUCT(ShadowMaskParams)
     float4 pbrShade;
 #line 1032 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade2;
-#line 1046 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1047 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunny16;
 
 
@@ -1409,7 +1409,7 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 slotDynFaces[2];
-#line 1216
+#line 1217
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

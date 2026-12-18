@@ -7063,7 +7063,17 @@ namespace {
     //                     turning the orange body of a flame into near-black deep red.
     // Coverage belongs INSIDE the measure, because rgb x coverage is what MW displayed and
     // therefore what its encode clipped. See scenecolor.h.fsl.
-    float              g_emisSdrExpand      = 6.0f;
+    // 12-18: p = 6 kept ~2% of a lamp paper's flux (its typical texel is 0.53 white, 0.53^6) and less
+    // at distance (lower mips blur the white spots away), so the near lantern was ~18x dimmer than the
+    // far core that carries its light. 0 = linear: the lamp emissive holds its light's flux at every
+    // mip, which is what the far core assumes. Brightness is set by g_lampEmit instead.
+    float              g_emisSdrExpand      = 0.0f;
+    // EMITTER STRENGTH (12-18): one scale on every lamp's emitted flux, near emissive (the part above
+    // MW's own value, sunny16.z -> expandExposedEmissivePK) and far core (coreK) alike, so the handover
+    // stays matched while the paper is dimmed enough to show its art. 1 = the full flux of the light.
+    // 0.01 (lantern close-up, 12-19): the paper's fibres read; 0.03 is already clipped white. The old
+    // p = 6 look kept ~2%, so this is the old near brightness, now flux-shaped and mip-stable.
+    float              g_lampEmit           = 0.01f;
     float              g_skyAOOverhang      = 2048.0f;
     float              g_skyAOOverhangFade  = 8192.0f;
     // Never 0: a blocker the size of the meteor genuinely does remove sky, so the correction may only
@@ -29002,7 +29012,8 @@ namespace {
             // is load-throughput bound and the answer is fewer taps (or an LDS compute rewrite); if
             // it does not, the taps are free and the weight arithmetic is the target.
             { "resolveDiameter",    &g_resolveDiameter    },
-            { "emisSdrExpand",      &g_emisSdrExpand      },   // emissive whiteness-falloff exponent p (0 = linear)
+            { "emisSdrExpand",      &g_emisSdrExpand      },
+            { "lampEmit",           &g_lampEmit           },   // emitter strength: lamp flux, near + far core   // emissive whiteness-falloff exponent p (0 = linear)
             // S2 THE ATMOSPHERE — first in the table because the S2b gate runs unattended and these
             // are the three lanes an unattended session has to be able to move: the march budget
             // (the `atmos=` cost dial), and the two night lanes, whose whole point is that they are
@@ -32767,6 +32778,7 @@ namespace {
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
           t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
+          t.sliderF("Lamp emitter strength (near paper + far core; 1 = light's full flux)", &g_lampEmit, 0.0f, 1.0f, 0.005f);
           t.sliderF("Dist glow: core scale (1 = physical emitter)",   &g_glowCore, 0.0f, 4.0f,  0.01f);
           t.sliderF("Dist glow: core radius, non-emissive fixtures",  &g_glowCoreRadius, 1.0f, 64.0f, 0.5f);
           t.sliderF("Dist glow: extra falloff pow (0=physical radiance; >0 dims far, art only)", &g_glowFalloffPow, 0.0f, 2.0f, 0.05f);
@@ -50721,7 +50733,7 @@ void destroyHostWindow(Renderer* R);
             // the feature is off, and never a 0 a receiver could black a lamp with.
             cp[kSunny16Float + 0] = sunnyR();
             cp[kSunny16Float + 1] = sunnyM();
-            cp[kSunny16Float + 2] = 0.0f;
+            cp[kSunny16Float + 2] = std::max(0.0f, g_lampEmit);           // EMITTER STRENGTH (lamp flux above m)
             cp[kSunny16Float + 3] = std::clamp(g_ambFromDiffuse, 0.0f, 1.0f);   // AMBIENT FROM DIFFUSE (opaque/multimap.vert)
             // P2b — THE ARMED CURVE, for the one consumer that has to run it BACKWARDS (the moon
             // pin, sky.frag). Same three expressions gResolveParams.curve/curveScale/look are
@@ -84926,7 +84938,10 @@ namespace ForgeRender {
         // Scene radiance per unit colour per R^2 per (1/r^2): MW-authored light, so the Sunny 16 family m
         // applies, as it does to the near light whose pool this core must explain.
         // x3: the sprite's profile (1 - r^2)^2 averages 1/3 over its disk, so the disk carries the sphere's flux.
-        const float coreK = 3.0f * g_glowCore * sunnyM() / std::max(g_glowCoreQuad, 1.0e-3f);
+        // g_lampEmit and g_calEmisGain: the near emitter's own scales (sunny16.z, calParams.x), so the
+        // core dims with the paper it stands in for.
+        const float coreK = 3.0f * g_glowCore * std::max(0.0f, g_lampEmit) * std::max(0.0f, g_calEmisGain)
+                          * sunnyM() / std::max(g_glowCoreQuad, 1.0e-3f);
         for (size_t i = 0; i < nSrc && n < cap; ++i) {
             const GlowSrc& L = src[i];                             // meshed + non-black only (compacted at build)
             if (!dlVisEnabled(L.visIndex)) { continue; }           // fixture's vis group is hidden

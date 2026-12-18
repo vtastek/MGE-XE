@@ -1238,7 +1238,7 @@ STRUCT(ShadowMaskParams)
     float4 pbrShade;
 #line 1032 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade2;
-#line 1046 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1047 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunny16;
 
 
@@ -1409,7 +1409,7 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 slotDynFaces[2];
-#line 1216
+#line 1217
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3075,10 +3075,10 @@ float3 mod2xStage(float3 t)
 {
     return (gShadowParams.toneParams.y > 0.5f) ? mod2xLinear(t) : (t * 2.0f);
 }
-#line 288 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/scenecolor.h.fsl"
-float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p, float unit)
+#line 292 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/scenecolor.h.fsl"
+float3 expandExposedEmissivePK(float3 emis, float3 albedoRgb, float cov, float p, float unit, float k)
 {
-    if (!(p > 0.0f)) { return emis; }
+    if (!(p > 0.0f) && k == 1.0f) { return emis; }
 
 
 
@@ -3088,15 +3088,20 @@ float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p,
     float w = saturate(max(max(a.r, a.g), a.b) * max(cov, 0.0f));
     float lumaE = dot(max(emis, float3(0.0f, 0.0f, 0.0f)), float3(0.2126f, 0.7152f, 0.0722f));
     float fMin = unit / max(lumaE, unit);
-    float f = fMin + (1.0f - fMin) * pow(w, p);
+    float f = fMin + (1.0f - fMin) * max(k, 0.0f) * ((p > 0.0f) ? pow(w, p) : 1.0f);
     return emis * f;
+}
+
+float3 expandExposedEmissiveP(float3 emis, float3 albedoRgb, float cov, float p, float unit)
+{
+    return expandExposedEmissivePK(emis, albedoRgb, cov, p, unit, 1.0f);
 }
 
 
 
 float3 expandExposedEmissive(float3 emis, float3 albedoRgb, float cov)
 {
-    return expandExposedEmissiveP(emis, albedoRgb, cov, gShadowParams.skyAO2.w, gShadowParams.sunny16.y);
+    return expandExposedEmissivePK(emis, albedoRgb, cov, gShadowParams.skyAO2.w, gShadowParams.sunny16.y, gShadowParams.sunny16.z);
 }
 
 
