@@ -656,7 +656,10 @@ namespace IPC {
     // Per-frame point-light cap. The frag loops a bounded working set (Tier 3a is the
     // correctness-first, no-cull step); Tier 3b clustered culling lifts this. MUST match the
     // host MAX_POINT_LIGHTS (opaque.srt.h) and kMaxPointLights (forgerender.cpp).
-    constexpr std::uint32_t kMaxPointLights = 128;
+    // 12-19: 128 -> 512. The docks put more than 128 lights in the frustum and the list kept whichever
+    // came first in the snapshot (cell load order), so a fresh load and a fly-in lit different buildings.
+    // The client now keeps the NEAREST when over the cap (renderprocess.cpp buildLightList).
+    constexpr std::uint32_t kMaxPointLights = 512;
 
     // SK1 sky takeover: per-frame sky draw item — an alpha-blended sky shape (SK1 = the gradient
     // atmosphere dome). Like DrawItemWire it references an uploaded mesh slot + its camera-relative

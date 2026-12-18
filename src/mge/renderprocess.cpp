@@ -7232,6 +7232,43 @@ namespace {
             }
         }
         if (!s_ntSeen) { s_ntSrc = nullptr; s_ntHave = false; }
+        // OVER THE CAP, KEEP THE NEAREST (12-19). The list used to stop at the cap in SNAPSHOT order, which
+        // is cell-load order: the docks (more than 128 in view) lit a different set after a fly-in than
+        // after a load, and panning changed it. Rank every candidate (in-frustum outside, all inside) by
+        // the distance from the eye to its lit sphere, and keep the cap's worth.
+        static std::vector<std::uint8_t> s_keep;
+        static std::vector<std::pair<float, std::uint32_t>> s_rank;
+        s_keep.assign(lights.size(), 1u);
+        s_rank.clear();
+        {
+            const float ex = DistantLand::eyePos.x, ey = DistantLand::eyePos.y, ez = DistantLand::eyePos.z;
+            for (std::uint32_t i = 0; i < (std::uint32_t)lights.size(); ++i) {
+                const auto& pl = lights[i];
+                BoundingSphere bs;
+                bs.center = D3DXVECTOR3(pl.worldPos[0], pl.worldPos[1], pl.worldPos[2]);
+                bs.radius = 2.0f * pl.radius;
+                if (!interior && lightFrustum.ContainsSphere(bs) == ViewFrustum::OUTSIDE) { continue; }
+                const float dx = pl.worldPos[0] - ex, dy = pl.worldPos[1] - ey, dz = pl.worldPos[2] - ez;
+                s_rank.emplace_back(std::sqrt(dx * dx + dy * dy + dz * dz) - bs.radius, i);
+            }
+            {   // census (verbose, ~5 s): snapshot lights / candidates (in frustum) / kept
+                static std::uint32_t s_census = 0;
+                if (LOG::verbose() && (++s_census % 300u) == 0u) {
+                    LOG::logline("-- [light] census: %zu snapshot, %zu candidates, cap %u, eye (%.0f %.0f %.0f)",
+                                 lights.size(), s_rank.size(), IPC::kMaxPointLights, ex, ey, ez);
+                }
+            }
+            if (s_rank.size() > IPC::kMaxPointLights) {
+                std::nth_element(s_rank.begin(), s_rank.begin() + IPC::kMaxPointLights, s_rank.end());
+                for (std::size_t k = IPC::kMaxPointLights; k < s_rank.size(); ++k) { s_keep[s_rank[k].second] = 0u; }
+                static std::size_t s_overLogged = 0;
+                if (s_rank.size() > s_overLogged + 32u) {
+                    LOG::logline("!! [light] %zu candidate point lights > cap %u: kept the nearest",
+                                 s_rank.size(), IPC::kMaxPointLights);
+                    s_overLogged = s_rank.size();
+                }
+            }
+        }
         {
             const double tn = nowMs();
             if (s_ntT0 == 0.0) s_ntT0 = tn;
@@ -7336,6 +7373,7 @@ namespace {
                 }
                 ++wouldCull;
             }
+            if (!s_keep[(std::size_t)(&pl - lights.data())]) { continue; }   // over the cap: a nearer light holds the slot
             if (count >= IPC::kMaxPointLights) {
                 static bool logged = false;
                 if (!logged) {

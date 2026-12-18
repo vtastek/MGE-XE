@@ -8772,7 +8772,7 @@ rgb * w11;
             int zs = clamp((int)((log(max(dd, 1.0f)) - gLightsNear.froxelZNear.x) * gLightsNear.froxelZNear.y * (float)NZ), 0, NZ - 1);
             base = (((uint)ty * (uint)tilesX + (uint)tx) * (uint)NZ + (uint)zs) *  ( 512 / 32u) ;
         }
-        for (uint wi = 0u; wi <  4u ; ++wi)
+        for (uint wi = 0u; wi < min( ( 512 / 32u) , (nL + 31u) >> 5u); ++wi)
         {
             uint bits;
             if (clustered) {

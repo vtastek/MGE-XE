@@ -246,7 +246,7 @@ float4 PS_MAIN( VSOutput In )
             int zs = clamp((int)((log(max(dd, 1.0f)) - gLights.froxelZNear.x) * gLights.froxelZNear.y * (float)nfNZ), 0, nfNZ - 1);
             fbase = (((uint)ty * (uint)nfTilesX + (uint)tx) * (uint)nfNZ + (uint)zs) * FROXEL_WORDS;
         }
-        for (uint wi = 0u; wi < FROXEL_NEAR_WORDS; ++wi)
+        for (uint wi = 0u; wi < min(FROXEL_WORDS, (nLights + 31u) >> 5u); ++wi)
         {
             uint bits;
             if (clustered) {

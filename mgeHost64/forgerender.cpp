@@ -5484,11 +5484,11 @@ namespace {
     // 16 + 128*3*16 = 6160 B, rounded up to a 256-byte CBV multiple.
     // 12-19: 128 -> 512. The DISTANT list kept the nearest 128 lamps IN THE FRUSTUM; a town has more
     // (nosprite save: 310 in view, 182 lit by neither the list nor the 4-cell pool, and which 182
-    // changed as the camera turned). The NEAR list stays <= IPC::kMaxPointLights (128): it is clamped
-    // there and its grids read only kFroxelNearWords of each froxel's mask.
+    // changed as the camera turned). The NEAR list went to 512 with it (IPC::kMaxPointLights): the docks
+    // had more than 128 near lights in view and kept whichever the snapshot listed first.
     constexpr uint32_t kMaxPointLights = 512;
     constexpr uint32_t kFroxelWords     = kMaxPointLights / 32u;          // mask stride, every grid (FROXEL_WORDS)
-    static_assert(IPC::kMaxPointLights <= kMaxPointLights, "near IPC lights must fit the LightData capacity");
+    static_assert(IPC::kMaxPointLights == kMaxPointLights, "near IPC lights and LightData share MAX_POINT_LIGHTS");
     // header + lights[] + froxelDimsNear/froxelZNear + the G3 goboNear[] tail (8 B a light).
     constexpr uint32_t kLightCbvBytes  = ((16 + kMaxPointLights * 3 * 16 + 32 + kMaxPointLights * 8) + 255) & ~255u;  // 7424
     constexpr uint32_t kLightGoboNearOff = 16 + kMaxPointLights * 3 * 16 + 32;   // byte offset of LightData::goboNear
@@ -49959,7 +49959,7 @@ void destroyHostWindow(Renderer* R);
         // to what actually arrived. Count 0 leaves the loop a no-op (header still written = 0).
         {
             uint32_t nL = lightCount;
-            if (nL > IPC::kMaxPointLights) { nL = IPC::kMaxPointLights; }   // near grids read 4 mask words
+            if (nL > IPC::kMaxPointLights) { nL = IPC::kMaxPointLights; }
             const uint32_t haveLights = lightBytes / (uint32_t)sizeof(IPC::PointLightWire);
             if (nL > haveLights) { nL = haveLights; }
             if (g_nearLightsOff) { nL = 0u; }   // knob nearLightsOff: judge the GI alone

@@ -6974,7 +6974,7 @@ void mmAlphaLight(float3 Ngeo, float3 N, float3 wp, float2 svPos, bool allowClus
             int zs = clamp((int)((log(max(dd, 1.0f)) - gLights.froxelZNear.x) * gLights.froxelZNear.y * (float)nfNZ), 0, nfNZ - 1);
             fbase = (((uint)ty * (uint)nfTilesX + (uint)tx) * (uint)nfNZ + (uint)zs) *  ( 512 / 32u) ;
         }
-        for (uint wi = 0u; wi <  4u ; ++wi)
+        for (uint wi = 0u; wi < min( ( 512 / 32u) , (nLights + 31u) >> 5u); ++wi)
         {
             uint bits;
             if (clustered) {
