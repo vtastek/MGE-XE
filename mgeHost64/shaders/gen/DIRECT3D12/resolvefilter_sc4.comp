@@ -981,13 +981,20 @@ STRUCT(RFParams)
 {
     float4 dims;
     float4 opts;
-#line 30
+    float4 padDither;
+    float4 padTone;
+    float4 padLook;
+    float4 padCurve;
+    float4 padCurveScale;
+    float4 padBloom;
+    float4 prefilter;
+#line 37
 };
 
         CBUFFER(RFParams) gRFParams :  register(b0,space2);
 
         Tex2DMS(float4, 4 ) gRFSource :  register(t1,space2);
-#line 40 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.srt.h"
+#line 47 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.srt.h"
         WTex2D(float4) gRFOut :  register(u2,space2);
 #line 35 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
 
@@ -1064,6 +1071,18 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float totalWeight = 0.0f;
 
+
+
+
+
+
+
+
+
+    const bool antiRing = gRFParams.prefilter.y > 0.5f;
+    float4 ringPx[9];
+    UNROLL for (int ri = 0; ri < 9; ++ri) { ringPx[ri] = float4(0.0f, 0.0f, 0.0f, 0.0f); }
+
     UNROLL for (int s = 0; s <  4 ; ++s)
     {
 
@@ -1093,7 +1112,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                                int2(0, 0), maxP);
 
             float4 smp = max(LoadTex2DMS(gRFSource, NO_SAMPLER, sp, s), float4(0.0f, 0.0f, 0.0f, 0.0f));
-#line 152 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
+#line 164 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
             if (invLuma > 0.5f)
             {
                 smp.rgb *= 1.0f / (1.0f + rfLuminance(smp.rgb));
@@ -1101,6 +1120,18 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             g_rfRaw[i] = smp;
         }
         GroupMemoryBarrier();
+
+        if (antiRing)
+        {
+            UNROLL for (int ry = -1; ry <= 1; ++ry)
+            {
+                UNROLL for (int rx = -1; rx <= 1; ++rx)
+                {
+                    ringPx[(ry + 1) * 3 + rx + 1] +=
+                        g_rfRaw[(int(lane.y) +  2  + ry) *  (8 + 2 * 2 )  + int(lane.x) +  2  + rx];
+                }
+            }
+        }
 
 
 
@@ -1128,7 +1159,19 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
     if (px.x < (int)texSize.x && px.y < (int)texSize.y)
     {
-        Write2D(gRFOut, px, sum / max(totalWeight, 1.0e-5f));
+        float4 outRgba = sum / max(totalWeight, 1.0e-5f);
+        if (antiRing)
+        {
+            float4 ringMin = ringPx[0];
+            float4 ringMax = ringPx[0];
+            UNROLL for (int ri = 1; ri < 9; ++ri)
+            {
+                ringMin = min(ringMin, ringPx[ri]);
+                ringMax = max(ringMax, ringPx[ri]);
+            }
+            outRgba = clamp(outRgba, ringMin * (1.0f / float( 4 )), ringMax * (1.0f / float( 4 )));
+        }
+        Write2D(gRFOut, px, outRgba);
     }
     return;
 }

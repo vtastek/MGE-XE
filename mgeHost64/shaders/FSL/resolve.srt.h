@@ -265,6 +265,9 @@ STRUCT(ResolveParams)
     // squatting on `dither.w` or `bloom.z` to save 16 bytes is how a lane ends up meaning two
     // things ([[feedback_one_knob_two_jobs]]). Ninth float4 = 144 B against a 256 B cbuffer, so
     // still no allocation change.
+    // y != 0 => ANTI-RINGING: the filtered value is clamped to the min/max of the samples in its 3x3
+    // pixels (both the compute filter and this pass's own tap loop; resolvefilter.srt.h mirrors
+    // this lane). Host knob resolveAntiRing.
     DATA(float4, prefilter, None);
 
     // AUTO WHITE BALANCE (host knob wbAuto; user 2026-10-20). rgb = von Kries gains toward the frame's

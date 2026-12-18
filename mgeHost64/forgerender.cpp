@@ -23801,6 +23801,11 @@ namespace {
     // still crisp. [[feedback_prior_art_constants_dont_transfer]] is the rule this follows:
     // port the mechanism, re-derive the value.
     float    g_resolveDiameter = 4.0f;
+    // ANTI-RINGING (prefilter.y, resolvefilter.comp / resolve.frag): clamp the filtered value to the
+    // min/max of the samples in its 3x3 pixels. Catmull-Rom's negative lobe drew a dark (black at
+    // the centre) one-pixel ring around far lamp cores, which run ~10 stops over their surround
+    // (user crop, ibovivec night, 2026-12-18).
+    bool     g_resolveAntiRing = true;
     // Karis 1/(1+luma) weighting. Weak in LDR by construction (samples are already tonemapped into
     // [0,1]); it is here so the HDR switch at step 6 is a format change and nothing else.
     bool     g_resolveInvLuma  = true;
@@ -29888,6 +29893,7 @@ namespace {
             { "sunLightFollowsDisc", &g_sunLightFollowsDisc },
             { "sunFreeze",           &g_sunFreeze           },   // TEST: aimed sun held at its first frame
             { "dumpLdrOnly",         &g_dumpLdrOnly         },   // dumps skip the EXR
+            { "resolveAntiRing",     &g_resolveAntiRing     },   // resolve clamp to the 3x3 sample range
             { "expNightFloor",       &g_expNightFloor       },   // full night: the ceiling is also the floor
             // The alpha fold fix (near-opaque depth prepass), so a dense-alpha scene (the CAP candle
             // staircase: 420 flame billboards in view) can be A/B'd from a minimized harness run.
@@ -31809,6 +31815,7 @@ namespace {
           t.checkbox("Alpha-to-coverage (antialiased cutouts: foliage/grates)", &g_alphaToCoverage);
           t.checkbox("Custom resolve (off = hardware ResolveSubresource)", &g_customResolve);
           t.sliderF("Filter diameter (px; 6 = 7x7, 4 = 5x5, 2 = 3x3)", &g_resolveDiameter, 1.0f, 6.0f, 0.5f);
+          t.checkbox("Anti-ringing (clamp to the 3x3 sample range: no dark halo around hot points)", &g_resolveAntiRing);
           // Same filter, two implementations. Unticking it is the A/B that proves the compute path
           // did not change the picture — and it is the fallback at diameter >= 5.002, where the
           // compute variant's compile-time radius 2 would truncate the kernel.
@@ -60710,7 +60717,7 @@ void destroyHostWindow(Renderer* R);
                                       (float)bloomLevelDim(deliveredW, g_live.allocWidth,  0),
                                       (float)bloomLevelDim(deliveredH, g_live.allocHeight, 0),
                                       1.0f,
-                                      rfRunning ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f,
+                                      rfRunning ? 1.0f : 0.0f, g_resolveAntiRing ? 1.0f : 0.0f, 0.0f, 0.0f,
                                       g_wbGain[0], g_wbGain[1], g_wbGain[2], g_wbAuto > 0.0f ? 1.0f : 0.0f,     // wb (auto white balance)
                                       g_displayGamma[0], g_displayGamma[1], g_displayGamma[2], gammaOn ? 1.0f : 0.0f };   // gamma (MW slider, software)
                 std::memcpy(fbw(g_live.pResolveParamsCbv), p, sizeof(p));

@@ -44,6 +44,10 @@ local function freeze(on)
     mwse.log("[orbshot] simulation %s", on and "FROZEN" or "resumed")
 end
 
+-- NOMW: a `NOMW` file beside this one shoots Forge only — no seam flip, no MW frame (features MW never draws,
+-- e.g. the distant-light glow; each flip also costs a re-warm).
+local kNoMw = (function() local f = io.open(kDir .. "NOMW", "r") if f then f:close() return true end return false end)()
+
 local function run(i)
     if i > kPairs then
         freeze(false)
@@ -55,6 +59,10 @@ local function run(i)
         if ff then ff:close() freeze(true) end
     end
     shot("forge_" .. i)
+    if kNoMw then
+        timer.start({ type = timer.real, duration = 1, callback = function() run(i + 1) end })
+        return
+    end
     timer.start({ type = timer.real, duration = 1, callback = function()
         seam()
         timer.start({ type = timer.real, duration = kSeamWait, callback = function()
@@ -437,6 +445,13 @@ local function approach(match)
           freeze(true)
           timer.start({ type = timer.real, duration = 0.5, callback = function()
             shot("forge_d" .. d)
+            if kNoMw then
+                timer.start({ type = timer.real, duration = 1, callback = function()
+                    if not holdFreeze then freeze(false) end
+                    step(i + 1)
+                end })
+                return
+            end
             timer.start({ type = timer.real, duration = 1, callback = function()
                 seam()
                 timer.start({ type = timer.real, duration = kSeamWait, callback = function()

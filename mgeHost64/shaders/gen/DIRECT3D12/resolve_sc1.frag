@@ -1007,6 +1007,9 @@ STRUCT(ResolveParams)
 
 
 
+
+
+
     float4 prefilter;
 
 
@@ -1018,7 +1021,7 @@ STRUCT(ResolveParams)
 
 
     float4 gamma;
-#line 279
+#line 282
 };
 
         CBUFFER(ResolveParams) gResolveParams :  register(b0,space3);
@@ -1029,9 +1032,9 @@ STRUCT(ResolveParams)
 
 
         Tex2D(float4) gResolveSource :  register(t1,space3);
-#line 304 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
+#line 307 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
         Tex2D(float4) gBloomTex :  register(t2,space3);
-#line 317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
+#line 320 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.srt.h"
         Tex2D(float4) gResolveFiltered :  register(t3,space3);
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
 #line 42 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
@@ -1291,6 +1294,12 @@ float4 PS_MAIN(PsIn In): SV_TARGET
 
 
 
+    const bool antiRing = gResolveParams.prefilter.y > 0.5f;
+
+
+
+
+
 
 
     if (gResolveParams.prefilter.x > 0.5f)
@@ -1324,7 +1333,7 @@ float4 PS_MAIN(PsIn In): SV_TARGET
                     float w = boxKernel ? 1.0f
                             : rFilterCubic(sampleDist.x * 2.0f, 0.0f, cubicC) *
                               rFilterCubic(sampleDist.y * 2.0f, 0.0f, cubicC);
-#line 318 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 324 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
                     if (invLuma > 0.5f)
                     {
                         smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
@@ -1339,7 +1348,37 @@ float4 PS_MAIN(PsIn In): SV_TARGET
     }
 
     float4 outRgba = sum / max(totalWeight, 1.0e-5f);
-#line 343 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+    if (antiRing && gResolveParams.prefilter.x < 0.5f)
+    {
+        float4 ringMin = float4(65504.0f, 65504.0f, 65504.0f, 65504.0f);
+        float4 ringMax = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        LOOP for (int ry = -1; ry <= 1; ++ry)
+        {
+            LOOP for (int rx = -1; rx <= 1; ++rx)
+            {
+                int2 rp = int2(clamp(pixelPos + float2(float(rx), float(ry)), float2(0.0f, 0.0f), texSize - 1.0f));
+                float4 avg = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                UNROLL for (int s = 0; s <  1 ; ++s)
+                {
+
+
+
+                    float4 smp = max(LoadTex2D(gResolveSource, NO_SAMPLER, rp, 0), float4(0.0f, 0.0f, 0.0f, 0.0f));
+
+                    if (invLuma > 0.5f)
+                    {
+                        smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
+                    }
+                    avg += smp;
+                }
+                avg *= 1.0f / float( 1 );
+                ringMin = min(ringMin, avg);
+                ringMax = max(ringMax, avg);
+            }
+        }
+        outRgba = clamp(outRgba, ringMin, ringMax);
+    }
+#line 379 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
     if (invLuma > 0.5f)
     {
         float Lc = rLuminance(max(outRgba.rgb, float3(0.0f, 0.0f, 0.0f)));
@@ -1347,7 +1386,7 @@ float4 PS_MAIN(PsIn In): SV_TARGET
         if (Lc > LcCap) { outRgba.rgb *= LcCap / Lc; Lc = LcCap; }
         outRgba.rgb *= 1.0f / (1.0f - Lc);
     }
-#line 362 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 398 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
     float aRaw = outRgba.a;
     float3 rgb = outRgba.rgb;
     if (aRaw > 1.0f) { rgb *= 1.0f / aRaw; }
@@ -1356,7 +1395,7 @@ float4 PS_MAIN(PsIn In): SV_TARGET
 
     rgb = max(rgb, float3(0.0f, 0.0f, 0.0f));
     float aOut = saturate(aRaw);
-#line 385 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 421 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
     if (gResolveParams.opts.y > 0.5f)
     {
         float3 straight = rgb / max(aOut, 1.0e-4f);
@@ -1373,16 +1412,16 @@ float4 PS_MAIN(PsIn In): SV_TARGET
 
 
         if (gResolveParams.wb.w > 0.5f) { straight *= gResolveParams.wb.rgb; }
-#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 463 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
         float bloomK = gResolveParams.bloom.x;
         if (bloomK > 0.0f)
         {
-#line 441 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 477 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
             float4 bloomPre = rBloomTap(pixelPos, gResolveParams.bloom.yz);
             float3 bloomStraight = bloomPre.rgb / max(bloomPre.a, 1.0e-3f);
             straight = lerp(straight, bloomStraight, bloomK);
         }
-#line 458 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 494 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
         if (gResolveParams.tone.y > 0.5f)
         {
 

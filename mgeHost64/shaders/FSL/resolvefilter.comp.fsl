@@ -108,6 +108,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // take the same weight. See resolve.srt.h; getting this wrong produced two visible seams.
     float4 sum         = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float  totalWeight = 0.0f;
+    // ANTI-RINGING (prefilter.y). Catmull-Rom's negative lobe pulls a pixel 1-2 px from a very hot
+    // point (a far lamp core) BELOW everything around it — a dark ring, black where the lobe beats
+    // the local signal. The result is clamped to the min/max of every sample in the 3x3 pixels
+    // around it, in the same compressed space the filter ran in (FSR EASU / mpv antiring): edges
+    // keep their sharpness up to the local range, and nothing undershoots its neighbourhood.
+    // ⚠ THE RANGE IS OVER PIXEL AVERAGES, NOT RAW SAMPLES. A far lamp's own dark frame leaves
+    // near-black SAMPLES in the 3x3, so a per-sample min sat under the ring and clamped nothing
+    // (measured: identical image). The box-resolved pixels there carry no ring, and they are the
+    // local signal the filter must not leave.
+    const bool antiRing = gRFParams.prefilter.y > 0.5f;
+    float4 ringPx[9];
+    UNROLL for (int ri = 0; ri < 9; ++ri) { ringPx[ri] = float4(0.0f, 0.0f, 0.0f, 0.0f); }
 
     UNROLL for (int s = 0; s < SAMPLE_COUNT; ++s)
     {
@@ -157,6 +169,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         }
         GroupMemoryBarrier();
 
+        if (antiRing)
+        {
+            UNROLL for (int ry = -1; ry <= 1; ++ry)
+            {
+                UNROLL for (int rx = -1; rx <= 1; ++rx)
+                {
+                    ringPx[(ry + 1) * 3 + rx + 1] +=
+                        g_rfRaw[(int(lane.y) + RF_RADIUS + ry) * RF_TILE + int(lane.x) + RF_RADIUS + rx];
+                }
+            }
+        }
+
         // Horizontal pass: one partial per (output column, tile row). 8 * RF_TILE entries over 64
         // threads. Every output ROW in the group reads these, which is the whole point.
         UNROLL_N(2) for (uint e = tid; e < 8u * uint(RF_TILE); e += 64u)
@@ -183,7 +207,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 
     if (px.x < (int)texSize.x && px.y < (int)texSize.y)
     {
-        Write2D(gRFOut, px, sum / max(totalWeight, 1.0e-5f));
+        float4 outRgba = sum / max(totalWeight, 1.0e-5f);
+        if (antiRing)
+        {
+            float4 ringMin = ringPx[0];
+            float4 ringMax = ringPx[0];
+            UNROLL for (int ri = 1; ri < 9; ++ri)
+            {
+                ringMin = min(ringMin, ringPx[ri]);
+                ringMax = max(ringMax, ringPx[ri]);
+            }
+            outRgba = clamp(outRgba, ringMin * (1.0f / float(SAMPLE_COUNT)), ringMax * (1.0f / float(SAMPLE_COUNT)));
+        }
+        Write2D(gRFOut, px, outRgba);
     }
     RETURN();
 }

@@ -27,6 +27,13 @@ STRUCT(RFParams)
 {
     DATA(float4, dims, None);   // xy = render w,h ; z = filter diameter ; w = integer sample radius
     DATA(float4, opts, None);   // x = inverse-luminance (firefly) on/off ; z = Mitchell C
+    DATA(float4, padDither, None);
+    DATA(float4, padTone, None);
+    DATA(float4, padLook, None);
+    DATA(float4, padCurve, None);
+    DATA(float4, padCurveScale, None);
+    DATA(float4, padBloom, None);
+    DATA(float4, prefilter, None);   // y = anti-ringing clamp on/off (resolve.srt.h prefilter)
 };
 
 BEGIN_SRT(ResolveFilterSrtData)
