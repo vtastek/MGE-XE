@@ -976,15 +976,15 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/froxelclear.comp.fsl"
 #line 7 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/froxelclear.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/froxelassign.srt.h"
-#line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/froxelassign.srt.h"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/froxelassign.srt.h"
 STRUCT(FroxelParams)
 {
     float4x4 viewProj;
     float4 dims;
     float4 screen;
     float4 zparams;
-    float4 spheres[ 128 ];
-#line 24
+    float4 spheres[ 512 ];
+#line 25
 };
 
         CBUFFER(FroxelParams) gFroxelParams :  register(b0,space2);

@@ -70,7 +70,12 @@
 // (format, capped-size) combinations than the albedo does. The residency log reports occupancy and
 // says so loudly if it overflows.
 #define MAX_STATICS_PARAM_BUCKETS 48
-#define MAX_POINT_LIGHTS 128 // per-frame point-light cap; MUST match IPC::kMaxPointLights (geomwire.h)
+#define MAX_POINT_LIGHTS 512 // LightData capacity; MUST match kMaxPointLights (forgerender.cpp). 12-19: 128 -> 512
+                             // for the DISTANT list (a town had 310 lamps in view); the near list stays
+                             // <= IPC::kMaxPointLights (128, geomwire.h), so near loops read 4 mask words.
+#define FROXEL_WORDS (MAX_POINT_LIGHTS / 32u) // froxel mask STRIDE in uints, every grid (near/distant/refl);
+                                              // MUST match kFroxelWords (forgerender.cpp)
+#define FROXEL_NEAR_WORDS 4u                  // words a NEAR grid can use (IPC::kMaxPointLights / 32)
 // NiUVController takeover: per-frame UV-animation table (gUVAnim). Entry id = (du, dv, setIndex, 0);
 // id 0 is reserved = "no animation" (entry 0 stays zero). MUST match host kMaxUVAnim (forgerender.cpp).
 #define MAX_UV_ANIM 256

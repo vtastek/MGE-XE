@@ -81,7 +81,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             {
                 uint froxel = ((uint)ty * (uint)tilesX + (uint)tx) * (uint)NZ + (uint)zs;
                 uint prev;
-                AtomicOr(gFroxelMaskRW[froxel * 4u + word], bit, prev);
+                AtomicOr(gFroxelMaskRW[froxel * FROXEL_STRIDE + word], bit, prev);
             }
     RETURN();
 }

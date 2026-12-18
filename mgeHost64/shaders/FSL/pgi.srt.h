@@ -98,7 +98,7 @@ STRUCT(PgiParams)
 // the leading part of opaque.srt.h's LightData — the same bytes: lightParams (x count, y reach in radii),
 // then per light pos.xyz + radius / colour / k0 k1 k2 + falloff.w = shadow slot + 1.
 #ifndef MAX_POINT_LIGHTS
-#define MAX_POINT_LIGHTS 128   // MUST match opaque.srt.h / IPC::kMaxPointLights
+#define MAX_POINT_LIGHTS 512   // MUST match opaque.srt.h (the LightData layout)
 #endif
 #ifndef POINT_LIGHT_TAIL
 #define POINT_LIGHT_TAIL 0.75f // opaque.srt.h's: the 1 -> 0 ramp to the reach starts here

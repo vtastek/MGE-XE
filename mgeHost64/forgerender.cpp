@@ -5482,7 +5482,13 @@ namespace {
     // Tier 3a point lights: per-frame cbuffer of MAX_POINT_LIGHTS lights (3 float4 each) +
     // a float4 header (count). MUST match IPC::kMaxPointLights / MAX_POINT_LIGHTS (opaque.srt.h).
     // 16 + 128*3*16 = 6160 B, rounded up to a 256-byte CBV multiple.
-    constexpr uint32_t kMaxPointLights = 128;
+    // 12-19: 128 -> 512. The DISTANT list kept the nearest 128 lamps IN THE FRUSTUM; a town has more
+    // (nosprite save: 310 in view, 182 lit by neither the list nor the 4-cell pool, and which 182
+    // changed as the camera turned). The NEAR list stays <= IPC::kMaxPointLights (128): it is clamped
+    // there and its grids read only kFroxelNearWords of each froxel's mask.
+    constexpr uint32_t kMaxPointLights = 512;
+    constexpr uint32_t kFroxelWords     = kMaxPointLights / 32u;          // mask stride, every grid (FROXEL_WORDS)
+    static_assert(IPC::kMaxPointLights <= kMaxPointLights, "near IPC lights must fit the LightData capacity");
     // header + lights[] + froxelDimsNear/froxelZNear + the G3 goboNear[] tail (8 B a light).
     constexpr uint32_t kLightCbvBytes  = ((16 + kMaxPointLights * 3 * 16 + 32 + kMaxPointLights * 8) + 255) & ~255u;  // 7424
     constexpr uint32_t kLightGoboNearOff = 16 + kMaxPointLights * 3 * 16 + 32;   // byte offset of LightData::goboNear
@@ -5511,7 +5517,7 @@ namespace {
     inline uint32_t froxelWordsFor(uint32_t w, uint32_t h) {
         const uint32_t tx = (w + kFroxelTile - 1) / kFroxelTile;
         const uint32_t ty = (h + kFroxelTile - 1) / kFroxelTile;
-        return tx * ty * kFroxelZSlices * 4u;
+        return tx * ty * kFroxelZSlices * kFroxelWords;
     }
     // FroxelParams cbuffer bytes: 64 (mat) + 48 (3 float4) + 128*16 (spheres) = 2160 -> 256-aligned.
     constexpr uint32_t kFroxelParamsBytes = ((64 + 48 + kMaxPointLights * 16) + 255) & ~255u;  // 2304
@@ -36969,7 +36975,7 @@ namespace {
 
         g_live.froxelReady = true;
         std::printf("[forge][froxel] ready (%ux%u -> %u tiles, %u slices, %u words)\n",
-                    resW, resH, (froxelWordsFor(resW, resH) / (kFroxelZSlices * 4u)),
+                    resW, resH, (froxelWordsFor(resW, resH) / (kFroxelZSlices * kFroxelWords)),
                     kFroxelZSlices, g_live.froxelBufWords);
         return true;
     }
@@ -49953,7 +49959,7 @@ void destroyHostWindow(Renderer* R);
         // to what actually arrived. Count 0 leaves the loop a no-op (header still written = 0).
         {
             uint32_t nL = lightCount;
-            if (nL > kMaxPointLights) { nL = kMaxPointLights; }
+            if (nL > IPC::kMaxPointLights) { nL = IPC::kMaxPointLights; }   // near grids read 4 mask words
             const uint32_t haveLights = lightBytes / (uint32_t)sizeof(IPC::PointLightWire);
             if (nL > haveLights) { nL = haveLights; }
             if (g_nearLightsOff) { nL = 0u; }   // knob nearLightsOff: judge the GI alone
@@ -50252,7 +50258,7 @@ void destroyHostWindow(Renderer* R);
                     const uint32_t nz     = kFroxelZSlicesNear;
                     const uint32_t tilesX = (g_live.width  + tile - 1) / tile;
                     const uint32_t tilesY = (g_live.height + tile - 1) / tile;
-                    uint32_t numWords = tilesX * tilesY * nz * 4u;
+                    uint32_t numWords = tilesX * tilesY * nz * kFroxelWords;
                     if (numWords > g_live.froxelBufWords) { numWords = g_live.froxelBufWords; }  // defensive: RT grew w/o re-init
                     const float logd0  = std::log(d0);
                     const float invLog = 1.0f / std::max(std::log(d1 / d0), 1e-4f);
@@ -73987,7 +73993,7 @@ void destroyHostWindow(Renderer* R);
                             if (dx * dx + dy * dy + dz * dz <= lim * lim) { continue; }   // never reaches past
                         }
                         if (!dlSphereInFrustum(planes, dx, dy, dz, reach)) { continue; }
-                        if (s_dyn.size() >= kMaxPointLights / 4) { break; }
+                        if (s_dyn.size() >= IPC::kMaxPointLights / 4) { break; }
                         s_dyn.push_back(&D);
                     }
                     const uint32_t nDyn = (uint32_t)s_dyn.size();
@@ -74068,7 +74074,7 @@ void destroyHostWindow(Renderer* R);
                 const uint32_t tile   = kFroxelTile;
                 const uint32_t tilesX = (g_live.width  + tile - 1) / tile;
                 const uint32_t tilesY = (g_live.height + tile - 1) / tile;
-                uint32_t numWords = tilesX * tilesY * kFroxelZSlices * 4u;
+                uint32_t numWords = tilesX * tilesY * kFroxelZSlices * kFroxelWords;
                 if (numWords > g_live.froxelBufWords) { numWords = g_live.froxelBufWords; }  // defensive: RT grew w/o re-init
                 const float logd0  = std::log(d0);
                 const float invLog = 1.0f / std::max(std::log(d1 / d0), 1e-4f);
@@ -85877,7 +85883,7 @@ namespace ForgeRender {
                 const uint32_t side   = reflectSize();
                 const uint32_t tile   = kFroxelTile;
                 const uint32_t tilesX = (side + tile - 1) / tile;
-                const uint32_t numWords = tilesX * tilesX * kFroxelZSlices * 4u;
+                const uint32_t numWords = tilesX * tilesX * kFroxelZSlices * kFroxelWords;
                 if (numWords <= g_live.froxelBufWords) {
                     const float* mp = (const float*)fbr(g_live.pFroxelParamsCbv);
                     float* rp = (float*)fbw(g_live.pFroxelParamsCbvRefl);

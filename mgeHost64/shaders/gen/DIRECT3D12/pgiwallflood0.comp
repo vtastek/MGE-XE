@@ -1528,12 +1528,12 @@ STRUCT(PgiParams)
 STRUCT(PgiLightData)
 {
     float4 lightParams;
-    float4 lights[ 128  * 3];
+    float4 lights[ 512  * 3];
 
 
     float4 froxelDimsNear;
     float4 froxelZNear;
-    float4 goboNear[ 128  / 2];
+    float4 goboNear[ 512  / 2];
 #line 115
 };
 

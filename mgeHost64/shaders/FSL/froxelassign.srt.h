@@ -5,14 +5,15 @@
 // streamed <=128 set (the brute loop measured ~3.6ms on a hilltop over a lit town). Assignment is a
 // LIGHT-SCATTER compute pass: one thread per uploaded light projects the light's world AABB to a
 // screen-tile box + a radial-distance slice range, and AtomicOrs the light's bit into every covered
-// froxel's 128-bit mask (4 x uint). froxelclear.comp zeros the mask first (own dispatch + UAV barrier).
+// froxel's 512-bit mask (16 x uint). froxelclear.comp zeros the mask first (own dispatch + UAV barrier).
 //
 // Mirrors shadowlightcull.srt.h: spheres ride IN the cbuffer (a structured SRV over a per-frame
 // CPU_TO_GPU heap is illegal in D3D12), 128 float4 fit trivially. Merged into ComputeRootSignature
 // (PerBatch set): 1 CBV + 1 UAV — within the cull set's union, so no root-sig growth.
 #pragma once
 
-#define FROXEL_MAX_LIGHTS 128   // MUST match MAX_POINT_LIGHTS (opaque.srt.h) / IPC::kMaxPointLights
+#define FROXEL_MAX_LIGHTS 512   // MUST match MAX_POINT_LIGHTS (opaque.srt.h) / kMaxPointLights
+#define FROXEL_STRIDE (FROXEL_MAX_LIGHTS / 32u)   // mask uints per froxel (= FROXEL_WORDS, opaque.srt.h)
 
 STRUCT(FroxelParams)
 {

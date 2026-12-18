@@ -1528,12 +1528,12 @@ STRUCT(PgiParams)
 STRUCT(PgiLightData)
 {
     float4 lightParams;
-    float4 lights[ 128  * 3];
+    float4 lights[ 512  * 3];
 
 
     float4 froxelDimsNear;
     float4 froxelZNear;
-    float4 goboNear[ 128  / 2];
+    float4 goboNear[ 512  / 2];
 #line 115
 };
 
@@ -3292,7 +3292,7 @@ float fixtureGoboNear(float4 g, uint i, float3 toL)
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgipoint.h.fsl"
 float3 pgiPointLightRaw(float3 Prel, float3 N)
 {
-    const uint nL = min((uint) gPgiLights .lightParams.x, (uint) 128 );
+    const uint nL = min((uint) gPgiLights .lightParams.x, (uint) 512 );
     const float reachK =  gPgiLights .lightParams.y;
     float3 E = f3(0.0f);
     for (uint i = 0u; i < nL; ++i) {

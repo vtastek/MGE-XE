@@ -467,9 +467,9 @@ PSOut PS_MAIN( VSOutput In )
             int ty = clamp((int)(In.Position.y / tile), 0, tilesY - 1);
             float dd = length(In.WorldPos);
             int zs = clamp((int)((log(max(dd, 1.0f)) - gFrameData.froxelZ.x) * gFrameData.froxelZ.y * (float)NZ), 0, NZ - 1);
-            base = (((uint)ty * (uint)tilesX + (uint)tx) * (uint)NZ + (uint)zs) * 4u;
+            base = (((uint)ty * (uint)tilesX + (uint)tx) * (uint)NZ + (uint)zs) * FROXEL_WORDS;
         }
-        for (uint wi = 0u; wi < 4u; ++wi)
+        for (uint wi = 0u; wi < min(FROXEL_WORDS, (nL + 31u) >> 5u); ++wi)
         {
             uint bits;
             if (clustered) {
