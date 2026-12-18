@@ -62433,6 +62433,89 @@ void destroyHostWindow(Renderer* R);
         return hasHoles ? kTexAlphaTranslucent : kTexAlphaSoft;
     }
 
+    // MEAN LINEAR COLOUR of a DDS's top mip (sRGB-decoded per texel, then averaged — what a filtered
+    // sample of the _SRGB view averages to). withAlpha weights each texel by its alpha (a blended
+    // emitter delivers rgb*a). Stride-sampled like the classifier. BC1/2/3 colour blocks + RGBA8/BGRA8;
+    // false for anything else (the caller keeps white).
+    static bool ddsMeanLinear(const uint8_t* d, uint32_t size, const DdsInfo& info, bool withAlpha, float out[3]) {
+        static float lut[256];
+        static bool lutInit = false;
+        if (!lutInit) {
+            for (int i = 0; i < 256; ++i) {
+                const float c = i / 255.0f;
+                lut[i] = (c <= 0.04045f) ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            }
+            lutInit = true;
+        }
+        const uint8_t* src = d + info.dataOffset;
+        const uint8_t* end = d + size;
+        double acc[3] = { 0.0, 0.0, 0.0 }, texels = 0.0;
+        auto add = [&](uint8_t r, uint8_t g, uint8_t b, float a) {
+            acc[0] += lut[r] * a; acc[1] += lut[g] * a; acc[2] += lut[b] * a; texels += 1.0;
+        };
+        auto c565 = [](uint16_t c, int o[3]) {
+            o[0] = ((c >> 11) & 31) * 255 / 31; o[1] = ((c >> 5) & 63) * 255 / 63; o[2] = (c & 31) * 255 / 31;
+        };
+        const uint32_t w = info.width, h = info.height;
+        const bool bc1 = info.fmt == TinyImageFormat_DXBC1_RGBA_UNORM;
+        const bool bc2 = info.fmt == TinyImageFormat_DXBC2_UNORM;
+        const bool bc3 = info.fmt == TinyImageFormat_DXBC3_UNORM;
+        if (bc1 || bc2 || bc3) {
+            const uint32_t bsz = bc1 ? 8u : 16u, coff = bc1 ? 0u : 8u;
+            const uint32_t blocks = ((w + 3) / 4) * ((h + 3) / 4);
+            const uint32_t step = classifyStride(blocks, kClassifyMaxBlocks);
+            for (uint32_t b = 0; b < blocks && src + (size_t)b * bsz + bsz <= end; b += step) {
+                const uint8_t* p = src + (size_t)b * bsz;
+                const uint8_t* q = p + coff;
+                const uint16_t u0 = (uint16_t)(q[0] | (q[1] << 8)), u1 = (uint16_t)(q[2] | (q[3] << 8));
+                int c0[3], c1[3], pal[4][3];
+                c565(u0, c0); c565(u1, c1);
+                const bool four = !bc1 || u0 > u1;
+                for (int i = 0; i < 3; ++i) {
+                    pal[0][i] = c0[i]; pal[1][i] = c1[i];
+                    pal[2][i] = four ? (2 * c0[i] + c1[i]) / 3 : (c0[i] + c1[i]) / 2;
+                    pal[3][i] = four ? (c0[i] + 2 * c1[i]) / 3 : 0;
+                }
+                // alpha per texel
+                uint8_t at[16];
+                if (bc2) {
+                    for (uint32_t t = 0; t < 16; ++t) { at[t] = (uint8_t)(((p[t >> 1] >> ((t & 1) * 4)) & 0xFu) * 17); }
+                } else if (bc3) {
+                    const uint8_t a0 = p[0], a1 = p[1];
+                    uint8_t tab[8]; tab[0] = a0; tab[1] = a1;
+                    if (a0 > a1) { for (int k = 0; k < 6; ++k) { tab[2 + k] = (uint8_t)(((6 - k) * a0 + (1 + k) * a1) / 7); } }
+                    else { for (int k = 0; k < 4; ++k) { tab[2 + k] = (uint8_t)(((4 - k) * a0 + (1 + k) * a1) / 5); } tab[6] = 0; tab[7] = 255; }
+                    uint64_t bits = 0;
+                    for (int k = 0; k < 6; ++k) { bits |= (uint64_t)p[2 + k] << (8 * k); }
+                    for (uint32_t t = 0; t < 16; ++t) { at[t] = tab[(bits >> (t * 3)) & 0x7u]; }
+                } else {
+                    for (uint32_t t = 0; t < 16; ++t) { at[t] = 255; }
+                }
+                const uint32_t idx = q[4] | (q[5] << 8) | (q[6] << 16) | ((uint32_t)q[7] << 24);
+                for (uint32_t t = 0; t < 16; ++t) {
+                    const uint32_t k = (idx >> (t * 2)) & 0x3u;
+                    float a = withAlpha ? at[t] / 255.0f : 1.0f;
+                    if (bc1 && !four && k == 3u) { a = withAlpha ? 0.0f : 1.0f; }   // transparent texel
+                    add((uint8_t)pal[k][0], (uint8_t)pal[k][1], (uint8_t)pal[k][2], a);
+                }
+            }
+        } else if (info.fmt == TinyImageFormat_B8G8R8A8_UNORM || info.fmt == TinyImageFormat_R8G8B8A8_UNORM) {
+            const bool bgr = info.fmt == TinyImageFormat_B8G8R8A8_UNORM;
+            const uint64_t n = (uint64_t)w * h;
+            const uint32_t step = classifyStride(n, kClassifyMaxBlocks * 16u);
+            for (uint64_t t = 0; t < n && src + t * 4 + 4 <= end; t += step) {
+                const uint8_t* px = src + t * 4;
+                add(bgr ? px[2] : px[0], px[1], bgr ? px[0] : px[2], withAlpha ? px[3] / 255.0f : 1.0f);
+            }
+        } else {
+            return false;
+        }
+        if (!(texels > 0.0)) { return false; }
+        // Over ALL texels, alpha-weighted or not: a hole in a blended emitter delivers nothing.
+        for (int i = 0; i < 3; ++i) { out[i] = (float)(acc[i] / texels); }
+        return true;
+    }
+
     // Every classification goes through here. With the texClassifyVerify knob the full scan runs
     // beside the sampled one and any disagreement is logged — the oracle for the sampling.
     // Atomic: the stream worker classifies too, concurrently with the service thread's sync uploads.
@@ -63253,6 +63336,7 @@ void destroyHostWindow(Renderer* R);
         uint32_t vbBase, ibBase, indexCount, texSlot;
         float    sphere[4];
         float    vAlpha, emissive;
+        float    emitArea;   // emissive-weighted triangle area (the g_fixEmitR sum, per subset)
         uint8_t  hasAlpha, alpha, texKind;
     };
     constexpr uint8_t kFixAlphaTest = 0x1, kFixAlphaBlend = 0x2, kFixAlphaNotOver = 0x4;
@@ -63263,6 +63347,12 @@ void destroyHostWindow(Renderer* R);
     // of radius r does. 0 = no emissive geometry. Kept apart from the staging goboBake frees: the far
     // glow core (dlDrawGlowBillboards) reads it every frame.
     std::vector<float> g_fixEmitR;
+    // Per fixture: the emissive TEXTURE's mean linear colour (rgb), area-weighted over its emissive
+    // subsets — what the near draw multiplies the emitter by (emissive x texture). The far core takes it
+    // so it continues the near paper: Tx_Misc_lantern_paper_02 is orange at mean luminance 0.34, and a
+    // core without it came in ~3x brighter and paler than the lantern it replaces (user 12-18:
+    // light_de_streetlight_01, "suddenly glows too much"). Empty / {1,1,1} = untextured.
+    std::vector<std::array<float, 3>> g_fixEmitTint;
     std::vector<DlFixtureMesh>   g_fixMeshes;
     std::vector<DlFixtureSubset> g_fixSubsets;
     std::vector<std::string>     g_fixSubsetTex;   // parallel to g_fixSubsets; statics\textures-relative
@@ -63922,7 +64012,7 @@ void destroyHostWindow(Renderer* R);
                 fs.ibBase = (uint32_t)(g_fixIB.size() / 2);
                 fs.indexCount = (uint32_t)faces * 3;
                 // StaticElem: pos half4 @0, normal ubyte4 @8 (.w = emissive), colour bgra @12, uv @16.
-                double aSum = 0.0; uint8_t emMax = 0;
+                double aSum = 0.0, subEmit = 0.0; uint8_t emMax = 0;
                 for (int v = 0; v < verts; ++v) {
                     aSum += p[v * 20 + 15];
                     emMax = std::max(emMax, p[v * 20 + 11]);
@@ -63945,9 +64035,11 @@ void destroyHostWindow(Renderer* R);
                         const float u[3] = { b[0]-a[0], b[1]-a[1], b[2]-a[2] };
                         const float w[3] = { c[0]-a[0], c[1]-a[1], c[2]-a[2] };
                         const float x = u[1]*w[2] - u[2]*w[1], y = u[2]*w[0] - u[0]*w[2], z = u[0]*w[1] - u[1]*w[0];
-                        emitArea += 0.5 * std::sqrt((double)x*x + (double)y*y + (double)z*z) * em;
+                        subEmit += 0.5 * std::sqrt((double)x*x + (double)y*y + (double)z*z) * em;
                     }
                 }
+                fs.emitArea = (float)subEmit;
+                emitArea   += subEmit;
                 g_fixVB.insert(g_fixVB.end(), p, p + vb); p += vb;
                 g_fixIB.insert(g_fixIB.end(), p, p + ib); p += ib;
                 fs.hasAlpha = p[0] ? 1u : 0u;
@@ -69147,8 +69239,30 @@ void destroyHostWindow(Renderer* R);
         // casts, a real cutout does. Read from the same file the array slice came from.
         uint32_t fixWhite = 0, fixKind[4] = {};
         std::unordered_map<std::string, uint8_t> kindCache;
+        // Emissive texture mean colour per subset (g_fixEmitTint): only subsets that emit, one file read
+        // per distinct texture.
+        std::unordered_map<std::string, std::array<float, 4>> meanCache;   // rgb + alpha-weight valid
+        std::vector<std::array<float, 3>> subTint(g_fixSubsets.size(), { 1.0f, 1.0f, 1.0f });
         for (size_t fs = 0; fs < g_fixSubsets.size(); ++fs) {
             DlFixtureSubset& sub = g_fixSubsets[fs];
+            if (sub.emitArea > 0.0f) {
+                const bool blended = (sub.alpha & kFixAlphaBlend) != 0;
+                const std::string key = g_fixSubsetTex[fs] + (blended ? "|a" : "");
+                auto mc = meanCache.find(key);
+                if (mc == meanCache.end()) {
+                    std::array<float, 4> m = { 1.0f, 1.0f, 1.0f, 0.0f };
+                    std::vector<uint8_t> dds;
+                    if (readStaticsTex(g_fixSubsetTex[fs], dds)) {
+                        DdsInfo info = parseDds(dds.data(), (uint32_t)dds.size());
+                        float rgb[3];
+                        if (info.ok && ddsMeanLinear(dds.data(), (uint32_t)dds.size(), info, blended, rgb)) {
+                            m = { rgb[0], rgb[1], rgb[2], 1.0f };
+                        }
+                    }
+                    mc = meanCache.emplace(key, m).first;
+                }
+                subTint[fs] = { mc->second[0], mc->second[1], mc->second[2] };
+            }
             auto it = plan.find(g_fixSubsetTex[fs]);
             sub.texSlot = (it != plan.end()) ? ((it->second.bucket << 16) | (it->second.layer & 0xFFFF)) : 0u;
             if (sub.texSlot == 0u) { ++fixWhite; }
@@ -69165,6 +69279,29 @@ void destroyHostWindow(Renderer* R);
             }
             sub.texKind = kc->second;
             ++fixKind[sub.texKind & 3u];
+        }
+        g_fixEmitTint.assign(g_fixMeshes.size(), { 1.0f, 1.0f, 1.0f });
+        {
+            double lumSum = 0.0; uint32_t nTint = 0;
+            for (size_t f = 0; f < g_fixMeshes.size(); ++f) {
+                const DlFixtureMesh& m = g_fixMeshes[f];
+                double a = 0.0, c[3] = { 0.0, 0.0, 0.0 };
+                for (uint32_t k = 0; k < m.numSubsets; ++k) {
+                    const size_t si = m.firstSubset + k;
+                    if (si >= g_fixSubsets.size()) { break; }
+                    const double w = g_fixSubsets[si].emitArea;
+                    if (!(w > 0.0)) { continue; }
+                    a += w;
+                    for (int i = 0; i < 3; ++i) { c[i] += w * subTint[si][i]; }
+                }
+                if (a > 0.0) {
+                    for (int i = 0; i < 3; ++i) { g_fixEmitTint[f][i] = (float)(c[i] / a); }
+                    lumSum += 0.2126 * g_fixEmitTint[f][0] + 0.7152 * g_fixEmitTint[f][1] + 0.0722 * g_fixEmitTint[f][2];
+                    ++nTint;
+                }
+            }
+            LOG::logline(">> [glow] fixture emissive tint: %u fixtures, %zu textures, mean luminance %.3f",
+                         nTint, meanCache.size(), nTint ? lumSum / nTint : 0.0);
         }
         if (!g_fixSubsets.empty()) {
             // White = no texture = no cutout: a cage whose bars are alpha would bake as a solid box.
@@ -84854,7 +84991,12 @@ namespace ForgeRender {
             rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=poolInt;      // I1 = colour (chromaticity) + intensity
             rec = out + (size_t)(half + n) * 8;                        // core: [half, 2*half)
             rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=coreSize;
-            rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=coreInt;
+            // The core carries the emitter's texture colour, as the near draw does (emissive x texture).
+            const bool tinted = L.fixture < g_fixEmitTint.size();
+            rec[4]=hueR * (tinted ? g_fixEmitTint[L.fixture][0] : 1.0f);
+            rec[5]=hueG * (tinted ? g_fixEmitTint[L.fixture][1] : 1.0f);
+            rec[6]=hueB * (tinted ? g_fixEmitTint[L.fixture][2] : 1.0f);
+            rec[7]=coreInt;
             ++n;
         }
         g_lastGlowWalkMs = hostNowMs() - tWalk0;   // pure CPU walk cost (excludes RT bind + draw record)
