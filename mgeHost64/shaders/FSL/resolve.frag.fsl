@@ -343,6 +343,7 @@ float4 PS_MAIN(PsIn In)
         {
             LOOP for (int rx = -1; rx <= 1; ++rx)
             {
+                if (rx != 0 && ry != 0) { continue; }   // the cross, as resolvefilter.comp
                 int2   rp  = int2(clamp(pixelPos + float2(float(rx), float(ry)), float2(0.0f, 0.0f), texSize - 1.0f));
                 float4 avg = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 UNROLL for (int s = 0; s < SAMPLE_COUNT; ++s)
