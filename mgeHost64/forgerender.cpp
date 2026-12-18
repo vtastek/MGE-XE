@@ -29002,6 +29002,7 @@ namespace {
             // is load-throughput bound and the answer is fewer taps (or an LDS compute rewrite); if
             // it does not, the taps are free and the weight arithmetic is the target.
             { "resolveDiameter",    &g_resolveDiameter    },
+            { "emisSdrExpand",      &g_emisSdrExpand      },   // emissive whiteness-falloff exponent p (0 = linear)
             // S2 THE ATMOSPHERE — first in the table because the S2b gate runs unattended and these
             // are the three lanes an unattended session has to be able to move: the march budget
             // (the `atmos=` cost dial), and the two night lanes, whose whole point is that they are
@@ -64025,6 +64026,10 @@ void destroyHostWindow(Renderer* R);
                         uint16_t h[3]; std::memcpy(h, p + (size_t)v * 20, 6);
                         for (int k = 0; k < 3; ++k) { o[k] = halfToFloatHost(h[k]); }
                     };
+                    // TWIN FACES COUNT ONCE (paper lanterns are double-sided; the client's
+                    // computeEmissiveArea applies the same rule — see there).
+                    struct TwinRec { float c[3], n[3]; double a; };
+                    std::vector<TwinRec> tw;
                     for (int t = 0; t < faces; ++t) {
                         uint16_t i3[3]; std::memcpy(i3, ip + (size_t)t * 6, 6);
                         if (i3[0] >= verts || i3[1] >= verts || i3[2] >= verts) { continue; }
@@ -64035,7 +64040,24 @@ void destroyHostWindow(Renderer* R);
                         const float u[3] = { b[0]-a[0], b[1]-a[1], b[2]-a[2] };
                         const float w[3] = { c[0]-a[0], c[1]-a[1], c[2]-a[2] };
                         const float x = u[1]*w[2] - u[2]*w[1], y = u[2]*w[0] - u[0]*w[2], z = u[0]*w[1] - u[1]*w[0];
-                        subEmit += 0.5 * std::sqrt((double)x*x + (double)y*y + (double)z*z) * em;
+                        const double ta = 0.5 * std::sqrt((double)x*x + (double)y*y + (double)z*z);
+                        subEmit += ta * em;
+                        const float inv = (ta > 0.0) ? (float)(0.5 / ta) : 0.0f;
+                        tw.push_back({ { (a[0]+b[0]+c[0]) / 3.0f, (a[1]+b[1]+c[1]) / 3.0f, (a[2]+b[2]+c[2]) / 3.0f },
+                                       { x * inv, y * inv, z * inv }, ta * em });
+                    }
+                    std::sort(tw.begin(), tw.end(), [](const TwinRec& l, const TwinRec& r) { return l.c[0] < r.c[0]; });
+                    std::vector<uint8_t> twUsed(tw.size(), 0);
+                    for (size_t i = 0; i < tw.size(); ++i) {
+                        if (twUsed[i]) { continue; }
+                        for (size_t j = i + 1; j < tw.size() && tw[j].c[0] - tw[i].c[0] <= 0.05f; ++j) {
+                            if (twUsed[j]) { continue; }
+                            if (std::fabs(tw[i].c[1] - tw[j].c[1]) > 0.05f || std::fabs(tw[i].c[2] - tw[j].c[2]) > 0.05f) { continue; }
+                            if (tw[i].n[0]*tw[j].n[0] + tw[i].n[1]*tw[j].n[1] + tw[i].n[2]*tw[j].n[2] > -0.99f) { continue; }
+                            twUsed[i] = twUsed[j] = 1;
+                            subEmit -= std::min(tw[i].a, tw[j].a);
+                            break;
+                        }
                     }
                 }
                 fs.emitArea = (float)subEmit;
@@ -84854,6 +84876,8 @@ namespace ForgeRender {
     void dlDrawGlowBillboards() {
         g_lastGlowDrawn = 0;
         g_lastGlowGapCores = 0;
+        float diagBestD = 3.0e30f;
+        char  diagLine[400] = {};
         if (!g_drawGlow || !g_live.glowReady || !g_dlExterior) { return; }
         if (g_glowSrc.empty() || !g_live.pGlowInstBuf || g_live.glowInstCap == 0) { return; }
         if (!g_live.pFrameCbv) { return; }
@@ -84997,9 +85021,24 @@ namespace ForgeRender {
             rec[5]=hueG * (tinted ? g_fixEmitTint[L.fixture][1] : 1.0f);
             rec[6]=hueB * (tinted ? g_fixEmitTint[L.fixture][2] : 1.0f);
             rec[7]=coreInt;
+            // DIAG (verbose): the nearest LIT core each ~5 s — every input of its radiance, so a far core
+            // can be checked against the near emitter it replaces (12-18 streetlight: 18x in the EXR).
+            if (coreOn && LOG::verbose() && d < diagBestD) {
+                diagBestD = d;
+                std::snprintf(diagLine, sizeof(diagLine),
+                    "d=%.0f viewZ=%.0f R=%.0f rgb=(%.3f,%.3f,%.3f) fixture=%u fixR=%.2f tint=(%.3f,%.3f,%.3f) "
+                    "coreI=%.2f coreInt=%.3f size=%.2f/%.2f",
+                    d, cW, L.radius, hueR * lum, hueG * lum, hueB * lum, (unsigned)L.fixture, fixR,
+                    rec[4] / std::max(hueR, 1e-6f), rec[5] / std::max(hueG, 1e-6f), rec[6] / std::max(hueB, 1e-6f),
+                    coreI, coreInt, coreR, coreSize);
+            }
             ++n;
         }
         g_lastGlowWalkMs = hostNowMs() - tWalk0;   // pure CPU walk cost (excludes RT bind + draw record)
+        {
+            static uint32_t s_diagFrame = 0;
+            if (diagLine[0] && (++s_diagFrame % 300u) == 0u) { LOG::logline("-- [glow-core] nearest %s", diagLine); }
+        }
 
         g_lastGlowDrawn = n;
         if (n == 0) { return; }

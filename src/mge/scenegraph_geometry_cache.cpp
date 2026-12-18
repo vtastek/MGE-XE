@@ -1017,7 +1017,9 @@ namespace MGE::GeometryCache {
         // That makes k_ref primarily a bloom-coupling knob now, which is worth knowing before it gets
         // re-tuned by eye against a bloom change.
         constexpr float kEmissiveRefK    = 3.793f;    // DERIVED: luma continuity across the un-exponentiation
-        constexpr float kEmissiveRefArea = 1883.5f;   // MEASURED (Tx_Misc_lantern_paper_02, area= logline)
+        // MEASURED (Tx_Misc_lantern_paper_02, area= logline) at 1883.5 when the paper's back faces were
+        // still counted; halved with the twin-face rule below so the LEGACY gain is unchanged.
+        constexpr float kEmissiveRefArea = 1883.5f * 0.5f;
         constexpr float kEmissiveFlux    = kEmissiveRefK * kEmissiveRefArea;
 
         // World-space emissive surface area: sum of triangle areas, scaled by the world
@@ -1032,6 +1034,15 @@ namespace MGE::GeometryCache {
             const uint32_t tc = static_cast<uint32_t>(data->getActiveTriangleCount());
             if (!verts || !tris || !tc) return 0.0f;
 
+            // ⚠ TWIN FACES COUNT ONCE. MW's paper lanterns are modelled DOUBLE-SIDED: every triangle has
+            // a coincident twin facing the other way (inside + outside of the paper; 5 of 6 lantern
+            // papers in the fixture bake, 2026-12-18). Summing both doubled the area, so the light's
+            // flux was spread over twice the surface the viewer sees and the paper drew at HALF its
+            // radiance — the near lantern came in 2x under the far core that replaces it at the handover
+            // (light_de_streetlight_01). A twin = same centroid (within 0.01 model units), opposite normal.
+            struct TriRec { float cx, cy, cz, nx, ny, nz; double a; };
+            std::vector<TriRec> recs;
+            recs.reserve(tc);
             double area = 0.0;
             for (uint32_t i = 0; i < tc; ++i) {
                 const auto& a = verts[tris[i].vertices[0]];
@@ -1042,7 +1053,26 @@ namespace MGE::GeometryCache {
                 const float cx = uy * vz - uz * vy;
                 const float cy = uz * vx - ux * vz;
                 const float cz = ux * vy - uy * vx;
-                area += 0.5 * std::sqrt(double(cx * cx + cy * cy + cz * cz));
+                const double ta = 0.5 * std::sqrt(double(cx * cx + cy * cy + cz * cz));
+                area += ta;
+                const float inv = (ta > 0.0) ? (float)(0.5 / ta) : 0.0f;
+                recs.push_back({ (a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f, (a.z + b.z + c.z) / 3.0f,
+                                 cx * inv, cy * inv, cz * inv, ta });
+            }
+            std::sort(recs.begin(), recs.end(), [](const TriRec& l, const TriRec& r) { return l.cx < r.cx; });
+            std::vector<uint8_t> used(recs.size(), 0);
+            constexpr float kTwinEps = 0.01f;
+            for (size_t i = 0; i < recs.size(); ++i) {
+                if (used[i]) { continue; }
+                for (size_t j = i + 1; j < recs.size() && recs[j].cx - recs[i].cx <= kTwinEps; ++j) {
+                    if (used[j]) { continue; }
+                    const TriRec& p = recs[i]; const TriRec& q = recs[j];
+                    if (std::fabs(p.cy - q.cy) > kTwinEps || std::fabs(p.cz - q.cz) > kTwinEps) { continue; }
+                    if (p.nx * q.nx + p.ny * q.ny + p.nz * q.nz > -0.99f) { continue; }
+                    used[i] = used[j] = 1;
+                    area -= std::min(p.a, q.a);   // the pair counts as ONE surface
+                    break;
+                }
             }
             const float s = geom->worldTransform.scale;   // model -> world: area scales by s^2
             return static_cast<float>(area) * s * s;
@@ -1433,12 +1463,16 @@ namespace MGE::GeometryCache {
                 // 13 of 24 slots went to one blue candle flame re-logging itself while the fixture
                 // actually under investigation never printed at all. textureName is interned
                 // (g_textureNameMap), so the pointer is a stable per-texture key.
-                static std::unordered_set<const void*> s_loggedTex;
+                static std::unordered_set<std::uint64_t> s_loggedTex;   // (texture, own light radius)
                 // Textureless emissive shapes share one slot rather than one each — they are rare and
                 // indistinguishable in the log anyway. (`this` is not available: free function.)
                 static const char kNoTex[] = "";
                 const void* texKey = e.textureName ? (const void*)e.textureName : (const void*)kNoTex;
-                if (s_loggedTex.size() < 64 && s_loggedTex.insert(texKey).second) {
+                // Keyed by (texture, own light's radius): one texture serves several fixtures (the Vivec
+                // lantern and light_de_streetlight_01 share Tx_Misc_lantern_paper_02 with different lights).
+                const float qR = own->falloff[2] > 0.0f ? std::sqrt(3.25f / own->falloff[2]) : 0.0f;
+                const std::uint64_t texRKey = ((std::uint64_t)(std::uintptr_t)texKey << 16) ^ (std::uint64_t)(std::uint32_t)qR;
+                if (s_loggedTex.size() < 64 && s_loggedTex.insert(texRKey).second) {
                     // `area` is this PIECE; `grpArea`/`pieces` are the FIXTURE. gain is derived from the
                     // fixture, so a lantern's 8th facet re-derives the other 7 and all of them move.
                     // capGain is what emissiveForDraw() will actually ship with the current knobs — the
