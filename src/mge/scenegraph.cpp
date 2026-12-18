@@ -202,6 +202,30 @@ namespace MGE::SceneGraph {
         // pointers set by the rebuild dispatcher. Skips AppCulled
         // subtrees.
         //
+        // Walk diagnostics (12-19 docks fly-in: 148 lights after a load, 134 after flying in): lights
+        // the two filters below dropped this walk. Written by the walk's thread, read after it.
+        unsigned gw_rejZeroRadius = 0, gw_rejUnattached = 0, gw_keptOwned = 0;
+
+        // Does the light's reference still OWN it (its Light attachment points at this NiLight)? MWSE layout
+        // (TES3Reference.h / TES3Attachment.h): Reference::attachments @ 0x44, a singly linked list of
+        // { type @ 0x0, next @ 0x4, data @ 0x8 } ending at null or INVALID_ATTACHMENT (0x3F800000); type 2 =
+        // Light, whose data is a LightAttachmentNode with the NiLight pointer @ 0x0.
+        // deleteDynamicLightAttachment removes exactly this, so it tells "switched off" from "not yet
+        // attached to the nodes it lights", which affectedNodes cannot: after a FLY-IN MW leaves lights of
+        // cells loaded on the way with no affected nodes (docks 12-19: 14 of 148), though they are live.
+        bool ownedByReference(const NI::PointLight* pl) {
+            const void* ref = pl->getTes3Reference(true);
+            if (!ref) return false;
+            const char* a = *reinterpret_cast<const char* const*>(static_cast<const char*>(ref) + 0x44);
+            for (int guard = 0; a && a != reinterpret_cast<const char*>(0x3F800000) && guard < 64; ++guard) {
+                if (*reinterpret_cast<const int*>(a) == 2) {
+                    const char* node = *reinterpret_cast<const char* const*>(a + 0x8);
+                    return node && *reinterpret_cast<const void* const*>(node) == static_cast<const void*>(pl);
+                }
+                a = *reinterpret_cast<const char* const*>(a + 0x4);
+            }
+            return false;
+        }
         void walk(NI::AVObject* av) {
             if (!av) return;
             if (av->getAppCulled()) return;
@@ -219,9 +243,19 @@ namespace MGE::SceneGraph {
                 //      reference's scene node. MWSE's
                 //      tes3reference:deleteDynamicLightAttachment()
                 //      clears it without detaching the NiLight, leaving
-                //      logically-off lanterns visible to our walk.
+                //      logically-off lanterns visible to our walk. So an
+                //      unattached light is kept when its reference still
+                //      OWNS it (ownedByReference): MW leaves live lights
+                //      unattached after a fly-in.
                 if (pl->specular.r > 0.0f && !pl->affectedNodes.empty()) {
                     gw_pointLights->push_back(extractPointLight(pl));
+                } else if (pl->specular.r > 0.0f && ownedByReference(pl)) {
+                    gw_pointLights->push_back(extractPointLight(pl));   // live, MW just has not attached it yet
+                    ++gw_keptOwned;
+                } else if (pl->specular.r <= 0.0f) {
+                    ++gw_rejZeroRadius;
+                } else {
+                    ++gw_rejUnattached;
                 }
             }
 
@@ -414,8 +448,16 @@ namespace MGE::SceneGraph {
 
             gw_pointLights       = &g_pointLightsW;
             gw_directionalLights = &g_directionalLightsW;
+            gw_rejZeroRadius = 0; gw_rejUnattached = 0; gw_keptOwned = 0;
 
             runWalk();
+            {
+                static unsigned s_n = 0;
+                if (LOG::verbose() && (++s_n % 300u) == 0u) {
+                    LOG::logline("-- [SCENEGRAPH] lights walk: %zu kept (%u owned but unattached), %u dropped radius 0, %u dropped unattached + unowned",
+                                 g_pointLightsW.size(), gw_keptOwned, gw_rejZeroRadius, gw_rejUnattached);
+                }
+            }
 
             std::lock_guard<std::mutex> lk(g_snapshotMtx);
             g_pointLights.swap(g_pointLightsW);

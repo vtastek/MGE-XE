@@ -392,6 +392,36 @@ local function findOrb(match)
     end
     return bestRef, bestNode
 end
+-- FLY-IN: APPROACH first line "@flyin" = no target mesh. The camera backs off from the save's eye along its own
+-- HORIZONTAL view direction by each distance (line 2, e.g. "40000 20000 8000 0"), keeping the save's pitch, yaw and
+-- height, and steps in, shooting forge_d<dist> at each. The last step (0) is the save's own view, reached from afar:
+-- for state that only goes wrong after arriving (docks bottomlights 12-19: fresh load lit, flown-in dark).
+local function flyin()
+    local eye0 = tes3.getPlayerEyePosition():copy()
+    local pos0 = tes3.player.position:copy()
+    local ori0 = tes3.player.orientation:copy()
+    local yaw = ori0.z
+    local back = tes3vector3.new(-math.sin(yaw), -math.cos(yaw), 0)
+    local function step(i)
+        if i > #kApproach then freeze(false) mwse.log("[orbshot] DONE") return end
+        local d = kApproach[i]
+        tes3.player.position = pos0 + back * d
+        tes3.player.orientation = ori0:copy()
+        mwse.log("[orbshot] FLYIN d=%d eye=(%.0f,%.0f,%.0f)", d, eye0.x + back.x * d, eye0.y + back.y * d, eye0.z)
+        timer.start({ type = timer.real, duration = 8, callback = function()
+            tes3.player.orientation = ori0:copy()
+            freeze(true)
+            timer.start({ type = timer.real, duration = 0.5, callback = function()
+                shot("forge_d" .. d)
+                timer.start({ type = timer.real, duration = 1, callback = function()
+                    freeze(false)
+                    step(i + 1)
+                end })
+            end })
+        end })
+    end
+    step(1)
+end
 local kApproachHold = false   -- APPROACH line 3 "hold": place at each distance and stay (timing runs: no shots, no seam)
 local function approach(match)
     local ref, node = findOrb(match)
@@ -598,7 +628,7 @@ event.register(tes3.event.loaded, function()
         ap:close()
         mwse.log("[orbshot] ARMED (APPROACH '%s')", match)
         timer.start({ type = timer.real, duration = 15, callback = function()
-            local ok, err = pcall(approach, match)
+            local ok, err = pcall((match == "@flyin") and flyin or approach, match)
             if not ok then mwse.log("[orbshot] APPROACH failed: %s", tostring(err)) end
         end })
         return
