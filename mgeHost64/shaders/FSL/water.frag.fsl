@@ -477,13 +477,15 @@ float4 PS_MAIN( VSOutput In )
     bool   destProbe     = (waterFlags & 524288u) != 0u;
     // W22f bit 20 — show the refrFlat tap itself, opaque. Its pair; see the use beside destProbe.
     bool   flatProbe     = (waterFlags & 1048576u) != 0u;
+    // Bit 21 — reflection NaN view (blackobject save). See its use after reflSample.
+    bool   reflNanView   = (waterFlags & 2097152u) != 0u;
 #ifndef WATER_DEBUG_VIEWS
     // ⚠ THE SHIPPED VARIANT (shaders.list: water.frag) carries none of the debug VIEWS — the host binds
     // water_dbg.frag (WATER_DEBUG_VIEWS) whenever one of their bits is set (waterDebugBitsSet). As
     // constants every view's early RETURN and everything only it reads compiles out, the move that
     // took 0.4-0.6 ms off terrain.frag (Release 1). Measurement bits (noReflect etc.) stay live.
     waterDbg = 0u; heightView = false; normalView = false; hdrView = false;
-    destProbe = false; flatProbe = false;
+    destProbe = false; flatProbe = false; reflNanView = false;
 #endif
     // W4b bits 6-11: reflection smear tap BUDGET (max anisotropy), 0/1 = OFF (a single isotropic
     // fetch at the minor-axis LOD, i.e. the shipped W4 look). Six bits, not four: the requirement is
@@ -2346,6 +2348,24 @@ float4 PS_MAIN( VSOutput In )
                                        gFrameData.lodParams.w);
     float2 reflUV   = reflBase + (1.0f - reflOccl) * reflOff;
     float4 reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
+    // Bit 21: WHERE does a NaN in the reflection come from. Point-samples each mip at reflUV and colours
+    // the FIRST level holding a NaN (red 0, orange 1, yellow 2, green 3); magenta = the smeared sample
+    // is NaN but no point tap is (a neighbour texel / smear tap); otherwise a dim grey.
+    if (reflNanView) {
+        int first = -1;
+        for (int l = 0; l <= kReflectMipUsable; ++l) {
+            const float4 m = SampleLvlTex2D(gReflectMips, gSamplerPointClamp, reflUV, (float)l);
+            if (first < 0 && (any(isnan(m)) || any(isinf(m)))) { first = l; }
+        }
+        const bool smearBad = any(isnan(reflSample)) || any(isinf(reflSample));
+        float3 c = float3(0.15f, 0.15f, 0.15f) * saturate(dot(reflSample.rgb, f3(0.33f)));
+        if      (first == 0) { c = float3(1.0f, 0.0f, 0.0f); }
+        else if (first == 1) { c = float3(1.0f, 0.5f, 0.0f); }
+        else if (first == 2) { c = float3(1.0f, 1.0f, 0.0f); }
+        else if (first >= 3) { c = float3(0.0f, 1.0f, 0.0f); }
+        else if (smearBad)   { c = float3(1.0f, 0.0f, 1.0f); }
+        RETURN(float4(c, 1.0f));
+    }
     // ─── THE FACETS THE NORMAL MAP CANNOT DRAW (2026-11-17) ──────────────────────────────────────
     // A sea's waves tilt its surface (Cox-Munk for the wind: alphaBase, host waterAlphaBase). Where they are
     // resolved, the normal map tilts this tap and the mirror shows it. Where they are SUB-PIXEL (the far

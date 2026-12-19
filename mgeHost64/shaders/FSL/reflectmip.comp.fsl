@@ -57,6 +57,17 @@
 #define REFLMIP_FIRST 0
 #endif
 
+// ⚠ THE PYRAMID MUST BE FINITE (blackobject save, 2026-12-19). One or two reflection texels came out of
+// the mirror pass as NaN — invisible at level 0 (a dot), but every level below averages them in, so
+// the water's blurred read turned them into a black RECTANGLE of nested mip footprints (proved with
+// the water "reflection NaN view": red dots at level 0 inside orange/yellow/green rings). A
+// non-finite texel becomes EMPTY coverage here, so the water's hole fill takes it over like any other
+// texel the mirror did not draw. Per SAMPLE in the MSAA seed, so one bad sample cannot poison a texel.
+float4 reflFinite(float4 c)
+{
+    return (any(isnan(c)) || any(isinf(c))) ? float4(0.0f, 0.0f, 0.0f, 0.0f) : c;
+}
+
 ROOT_SIGNATURE(ComputeRootSignature)
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
@@ -75,13 +86,13 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // 2026-10-14). So only the samples of sample 0's own class are averaged: sky, back face
     // (the capture frags' (4, 0, 4); 3.0 = PGI_BACK_SENTINEL, skyamb.h.fsl) or a front face. Colour
     // and depth then describe one surface.
-    const float4 c0 = LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, 0);
+    const float4 c0 = reflFinite(LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, 0));
     const float  d0 = LoadTex2DMS(gReflMipSrcDepth, NO_SAMPLER, p, 0).r;
     const uint   k0 = (d0 <= 0.0f) ? 0u : ((c0.r > 3.0f && c0.b > 3.0f) ? 1u : 2u);
     float4 c = c0;
     float  n = 1.0f;
     for (int k = 1; k < SAMPLE_COUNT; ++k) {
-        const float4 ck = LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, k);
+        const float4 ck = reflFinite(LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, k));
         const float  dk = LoadTex2DMS(gReflMipSrcDepth, NO_SAMPLER, p, k).r;
         const uint   kk = (dk <= 0.0f) ? 0u : ((ck.r > 3.0f && ck.b > 3.0f) ? 1u : 2u);
         if (kk == k0) { c += ck; n += 1.0f; }
@@ -90,12 +101,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     Write2D(gReflDepthDst, p, d0);
   #elif SAMPLE_COUNT > 1
     float4 c = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    for (int k = 0; k < SAMPLE_COUNT; ++k) { c += LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, k); }
+    for (int k = 0; k < SAMPLE_COUNT; ++k) { c += reflFinite(LoadTex2DMS(gReflMipSrcTex, NO_SAMPLER, p, k)); }
     c *= (1.0f / (float)SAMPLE_COUNT);
     // ...and the depth, SAMPLE 0 rather than an average: see reflectmip.srt.h.
     Write2D(gReflDepthDst, p, LoadTex2DMS(gReflMipSrcDepth, NO_SAMPLER, p, 0).r);
   #else
-    float4 c = LoadTex2D(gReflMipSrcTex, NO_SAMPLER, p, 0);
+    float4 c = reflFinite(LoadTex2D(gReflMipSrcTex, NO_SAMPLER, p, 0));
     Write2D(gReflDepthDst, p, LoadTex2D(gReflMipSrcDepth, NO_SAMPLER, p, 0).r);
   #endif
 #else

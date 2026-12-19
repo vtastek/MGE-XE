@@ -26639,6 +26639,9 @@ namespace {
     bool g_waterDestProbe = false;
     // W22f DIAGNOSTIC — see waterFlagsWord bit 20. Shows the refrFlat tap itself, opaque.
     bool g_waterFlatProbe = false;
+    // DIAGNOSTIC bit 21 — reflection NaN view (blackobject save, 2026-12-19: NaN on the water that the
+    // raw reflection view did not show and blur gain 0 removed). Not a look knob; leave it off.
+    bool g_waterReflNanView = false;
     // NO REFLECTION (bit 18) — a MEASUREMENT mode. Zeroes the Fresnel weight and the sun glint, so
     // the pixel is the transmitted path alone: the column and what is under it. It is not
     // `g_waterRefrOnly`, which RETURNs a raw scene tap and skips the composite — this runs the whole
@@ -28065,14 +28068,16 @@ namespace {
         // disagreement is in weight, not position; if it lags behind it, the copy is a frame stale
         // and the offset on screen IS the lag — which is also why the defect is fish and not rocks.
         if (g_waterFlatProbe)       { f |= 1048576u; }
-        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 2097151.
+        // bit 21: reflection NaN view — which mip of gReflectMips first carries a NaN at this pixel.
+        if (g_waterReflNanView)     { f |= 2097152u; }
+        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 4194303.
         return (float)f;
     }
     // Is any of the water debug VIEWS on? Those are the bits water.frag (the shipped variant) compiles
     // out — bits 0-1, 5, 12, 17, 19, 20 — so the bind sites switch to water_dbg.frag for them.
     inline bool waterDebugBitsSet() {
         const uint32_t f = (uint32_t)waterFlagsWord();
-        return (f & (3u | 32u | 4096u | 131072u | 524288u | 1048576u)) != 0u;
+        return (f & (3u | 32u | 4096u | 131072u | 524288u | 1048576u | 2097152u)) != 0u;
     }
     // ─── THE SEA'S SUB-TEXEL SLOPE FROM THE WIND (Cox-Munk; 2026-11-17) ───────────────────────────
     // User, on a reference photo: "the example photo has more waves facing camera and canceling fresnel
@@ -33238,6 +33243,7 @@ namespace {
           // here against where it sits in the normal view — same place means the copy is current,
           // behind means gRefractColor lags the destination and the gap is the lag.
           t.checkbox("Water: SHOW refrFlat (the tap, raw)", &g_waterFlatProbe);
+          t.checkbox("Water: reflection NaN view (first NaN mip: red 0, orange 1, yellow 2, green 3; MAGENTA = NaN via neighbour or smear tap; grey = clean here)", &g_waterReflNanView);
           t.checkbox("Water: NO REFLECTION (Fresnel 0 + no glint) — for the apl-split reading",
                      &g_waterNoReflect);
           // WT4d. The ONE roughness knob — see g_waterRoughBase. It drives the reflection mip LOD
