@@ -26274,6 +26274,7 @@ namespace {
     // The DISCS alone (user: "moons brighter without making stars brighter"): a gain on the moon pin,
     // so neither the exposure (stars, land) nor the moonlight moves. Night end only (rides nightRamp).
     float g_moonDiscStops = 1.0f;    // knob moonDiscStops
+    float g_lampsAuthored = 0.0f;    // TEST knob lampsAuthored: near lamps with a baked twin take its authored colour (no pulse)
     // The share of the frame's ambient (fd[24..26]) that the DRAWN sky does not carry: Masser's beam on an up-facing
     // receiver (the blend below). The probe GI's sky rays read the drawn sky (live LUT / captured texels), which at
     // night is nearly black, so without this the GI held no Masser at all and a lone lamp's bounce lit the land
@@ -29332,6 +29333,7 @@ namespace {
             { "moonSkyShare",       &g_moonSkyShare       },
             { "moonStarStops",      &g_moonStarStops      },
             { "moonLampStops",      &g_moonLampStops      },
+            { "lampsAuthored",      &g_lampsAuthored      },
             { "moonDiscStops",      &g_moonDiscStops      },   // moon P0: pre-exposure P = 2^stops (whole, >= 0)
             // SKY AO (tasks/forge-skyao-oracle.md): the ground-truth tool and every knob of the model it
             // calibrates, so a sweep runs minimized with nobody at the panel.
@@ -32933,6 +32935,7 @@ namespace {
           t.sliderF("MOON: stars at night, stops [moonStarStops]", &g_moonStarStops, -2.0f, 6.0f, 0.25f, "%.2f");
           t.sliderF("MOON: point lights at night, stops [moonLampStops]", &g_moonLampStops, -8.0f, 2.0f, 0.25f, "%.2f");
           t.sliderF("MOON: moon DISCS at night, stops (stars and light unchanged) [moonDiscStops]", &g_moonDiscStops, -2.0f, 6.0f, 0.25f, "%.2f");
+          t.sliderF("TEST: lamps take their baked twin's AUTHORED colour, no pulse/flicker (1 = on) [lampsAuthored]", &g_lampsAuthored, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("MOON: Masser disc vs Secunda [moonMasserK]", &g_moonMasserK, 0.0f, 8.0f, 0.1f, "%.1f");
           t.sliderF("MOON: blue shift (Purkinje look) [moonBlue]", &g_moonBlue, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
@@ -48773,7 +48776,8 @@ void destroyHostWindow(Renderer* R);
     void goboFillNear(const IPC::LightGoboWire* side, uint32_t nL, float* gn);   // G3, below
     bool goboReady();                                                             // G4, below
     bool dlHasBakedTwin(float x, float y, float z, uint32_t* outIdx = nullptr);     // G4b, below
-    void dlTwinLiveColour(uint32_t k, const float* rgb);   // G4b: the live wire colour for baked twin k, this frame
+    void dlTwinNearIndex(uint32_t k, uint32_t i);           // G4b: baked twin k's live light is near light i this frame
+    void dlTwinAuthoredColour(uint32_t k, float* rgb);     // ...and its authored (baked) colour, raw 0..1
 
     // SCENE EXPORT (knobs sceneExport + sceneExportAt; tools/scene-to-blender.py reads it). Called once,
     // from renderScene right after the light upload, with this frame's lists. Writes hdrdump\scene_NNNN\:
@@ -50246,6 +50250,8 @@ void destroyHostWindow(Renderer* R);
                                                        + (size_t)lightCount * sizeof(IPC::PointLightWire));
             }
             uint8_t lone[kMaxPointLights] = {};   // G4b: near lights with no baked twin
+            uint32_t twinOf[kMaxPointLights];     // ...and the baked twin of each that has one (~0u = none)
+            std::fill(twinOf, twinOf + kMaxPointLights, ~0u);
             bool    haveLone = false;
             {
                 // goboNear[i/2] = (layer+1, rot bits) for light 2k in .xy, 2k+1 in .zw. Every entry
@@ -50274,12 +50280,13 @@ void destroyHostWindow(Renderer* R);
                             if (fixture) { ++fixLone; } else { ++dynLone; }
                         } else {
                             if (fixture) { ++fixTwin; }
-                            // THE TWIN TAKES THE LIVE COLOUR (lightseam save, 2026-12-19): MW pulses / flickers a
-                            // light's diffuse (the save's cyan lamps ran 0.34-0.44 against the authored 0.65), and the
-                            // baked twin carried the authored value, so past the handover the ground lit 1.5-1.9x
-                            // brighter: a seam at a fixed distance from the camera. Raw wire colour, same domain as
-                            // the twin's L.r/255; dlLiveCullAndBuild runs later this frame and reads it.
-                            dlTwinLiveColour(tk, e + 4);
+                            // THE TWIN TAKES THE NEAR LAMP'S COLOUR (lightseam save, 2026-12-19): MW pulses / flickers a
+                            // light's diffuse (the save's cyan lamps ran 0.34-0.44 against the authored 0.65) and the host's
+                            // flicker intensity match rewrites it again; the baked twin carried the authored value, so the
+                            // ground stepped at the handover: a seam at a fixed distance from the camera. The distant
+                            // upload (dlLiveCullAndBuild, later this frame) reads this entry's final colour.
+                            if (i < kMaxPointLights) { twinOf[i] = tk; }
+                            if (g_lampsAuthored < 0.5f) { dlTwinNearIndex(tk, i); }
                         }
                     }
                     // A placed fixture with no twin is the case to watch: it fades on near geometry
@@ -50297,6 +50304,14 @@ void destroyHostWindow(Renderer* R);
             }
             if (nL && lightBlob) {
                 std::memcpy(lc + 16, lightBlob, (size_t)nL * sizeof(IPC::PointLightWire));
+                // TEST (knob lampsAuthored): a near lamp with a baked twin takes the twin's AUTHORED colour, so
+                // MW's pulse / flicker is gone and both sides of the light handover carry one steady value.
+                if (g_lampsAuthored > 0.5f && haveLone) {
+                    float* lf = (float*)(lc + 16);
+                    for (uint32_t i = 0; i < nL; ++i) {
+                        if (twinOf[i] != ~0u) { dlTwinAuthoredColour(twinOf[i], lf + i * 12 + 4); }
+                    }
+                }
                 // STEP 5: each wire entry is 3 float4 and the MIDDLE one is the light's colour —
                 // MW's authored NiPointLight diffuse, display-referred like every other colour it
                 // ships. Decoded in place, right after the copy, so the frags' `d += lambert * att *
@@ -52720,7 +52735,7 @@ void destroyHostWindow(Renderer* R);
                     // signal (seed + gust + a fast term IN PHASE with the dominant sway octave). Drives
                     // brightness = tracked peak (fMaxI) * b, replacing MW's own flicker for this light so the
                     // two stay coherent. Rewrites the forward light rgb this frame (client re-ships next frame).
-                    if (g_flickIntensityMatch && g_flickIntensityDepth > 0.0f && sl.fMaxI > 1e-4f) {
+                    if (g_flickIntensityMatch && g_flickIntensityDepth > 0.0f && sl.fMaxI > 1e-4f && g_lampsAuthored < 0.5f) {
                         const float seed = (float)s * 2.399963f;                       // == mask per-slot seed
                         const float g0   = 0.5f + 0.5f * sinf(flickA * 0.17f + seed * 0.9f);
                         const float g1   = 0.5f + 0.5f * sinf(flickA * 0.31f + seed * 2.3f);
@@ -64589,17 +64604,24 @@ void destroyHostWindow(Renderer* R);
         return false;
     }
 
-    // The live colour of a baked twin whose near light is in this frame's list (see the G4b loop).
-    std::vector<std::array<float, 3>> g_dlTwinLiveRgb;
-    std::vector<uint32_t>             g_dlTwinLiveFrame;
-    void dlTwinLiveColour(uint32_t k, const float* rgb) {
-        if (g_dlTwinLiveFrame.size() != g_dlBakedLights.size()) {
-            g_dlTwinLiveFrame.assign(g_dlBakedLights.size(), 0u);
-            g_dlTwinLiveRgb.assign(g_dlBakedLights.size(), { 0.0f, 0.0f, 0.0f });
+    // A baked twin whose live light is in this frame's near list: which entry (see the G4b loop). The distant
+    // upload copies that entry's FINAL colour from the near light buffer — decoded, x m, and after the flicker
+    // system's intensity match — so the two sides of the light handover are one lamp, pulse and flicker included.
+    std::vector<uint32_t> g_dlTwinNearIdx;
+    std::vector<uint32_t> g_dlTwinNearFrame;
+    void dlTwinAuthoredColour(uint32_t k, float* rgb) {
+        if (k >= g_dlBakedLights.size()) { return; }
+        const DlBakedLight& L = g_dlBakedLights[k];
+        rgb[0] = L.r * (1.0f / 255.0f); rgb[1] = L.g * (1.0f / 255.0f); rgb[2] = L.b * (1.0f / 255.0f);
+    }
+    void dlTwinNearIndex(uint32_t k, uint32_t i) {
+        if (g_dlTwinNearFrame.size() != g_dlBakedLights.size()) {
+            g_dlTwinNearFrame.assign(g_dlBakedLights.size(), 0u);
+            g_dlTwinNearIdx.assign(g_dlBakedLights.size(), 0u);
         }
-        if (k >= g_dlTwinLiveFrame.size()) { return; }
-        g_dlTwinLiveRgb[k] = { rgb[0], rgb[1], rgb[2] };
-        g_dlTwinLiveFrame[k] = g_renderFrame;
+        if (k >= g_dlTwinNearFrame.size()) { return; }
+        g_dlTwinNearIdx[k] = i;
+        g_dlTwinNearFrame[k] = g_renderFrame;
     }
 
     void goboFillNear(const IPC::LightGoboWire* side, uint32_t nL, float* gn) {
@@ -74324,6 +74346,9 @@ void destroyHostWindow(Renderer* R);
                     if (nUp > kMaxPointLights - nDyn) { nUp = kMaxPointLights - nDyn; }
                     lc[0] = (float)(nUp + nDyn); lc[1] = reachK; lc[2] = 0.0f; lc[3] = 0.0f;
                     const float sunM = sunnyM() * g_nightLampK;   // SUNNY 16 m x the night lamp scale (MOONLIGHT), both loops
+                    // This frame's near light buffer (its colours final: decoded, x m, flicker-matched) for the twins.
+                    const float* nearLc = g_live.pLightCbv ? (const float*)fbw(g_live.pLightCbv) : nullptr;
+                    const uint32_t nearCount = nearLc ? (uint32_t)nearLc[0] : 0u;
                     for (uint32_t k = 0; k < nDyn; ++k) {
                         const DlDynLight& D = *s_dyn[k];
                         float* e = lc + 4 + (nUp + k) * 12;
@@ -74346,19 +74371,24 @@ void destroyHostWindow(Renderer* R);
                         e[4] = L.r * (1.0f / 255.0f);
                         e[5] = L.g * (1.0f / 255.0f);
                         e[6] = L.b * (1.0f / 255.0f);
-                        // ...unless its live light is in this frame's near list: then MW's own pulse/flicker
-                        // value, so the two sides of the handover are the same lamp (dlTwinLiveColour).
-                        if (const uint32_t ki = s_cand[k].second;
-                            ki < g_dlTwinLiveFrame.size() && g_dlTwinLiveFrame[ki] == g_renderFrame) {
-                            e[4] = g_dlTwinLiveRgb[ki][0]; e[5] = g_dlTwinLiveRgb[ki][1]; e[6] = g_dlTwinLiveRgb[ki][2];
+                        // ...unless its live light is in this frame's near list: then that entry's FINAL colour,
+                        // already decoded and scaled (dlTwinNearIndex), so the decode and m below are skipped.
+                        const uint32_t ki = s_cand[k].second;
+                        const bool nearTwin = nearLc && ki < g_dlTwinNearFrame.size() && g_dlTwinNearFrame[ki] == g_renderFrame
+                                           && g_dlTwinNearIdx[ki] < nearCount;
+                        if (nearTwin) {
+                            const float* nc = nearLc + 4 + g_dlTwinNearIdx[ki] * 12 + 4;
+                            e[4] = nc[0]; e[5] = nc[1]; e[6] = nc[2];
                         }
                         e[7] = 0.0f;
                         // Step 5: same decode as the near light upload, and it has to be the same or
                         // a lantern would change colour across the near/far handover — the one place
                         // a domain mismatch is guaranteed to be visible as a moving seam.
-                        decodeAuthoredRGB(e + 4);
-                        // SUNNY 16: m, exactly as the near upload applies it — the handover seam again.
-                        if (sunM != 1.0f) { e[4] *= sunM; e[5] *= sunM; e[6] *= sunM; }
+                        if (!nearTwin) {
+                            decodeAuthoredRGB(e + 4);
+                            // SUNNY 16: m, exactly as the near upload applies it — the handover seam again.
+                            if (sunM != 1.0f) { e[4] *= sunM; e[5] *= sunM; e[6] *= sunM; }
+                        }
                         // Underwater meshless: fade over the last cell before dlUnderwaterR (the cut above).
                         if (!L.hasMesh && L.z < 0.0f && g_dlUnderwaterR > 0.0f) {
                             const float d  = std::sqrt(s_cand[k].first);
