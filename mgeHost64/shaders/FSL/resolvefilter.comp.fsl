@@ -161,9 +161,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             //
             // ⚠ RGB ONLY. A radiometric scale takes rgb and leaves coverage alone; a filter weight
             // takes all four.
-            if (invLuma > 0.5f)
+            if (invLuma > 0.0f)   // value = the knee scale k = 1/P (resolve.frag)
             {
-                smp.rgb *= 1.0f / (1.0f + rfLuminance(smp.rgb));
+                smp.rgb *= 1.0f / (1.0f + invLuma * rfLuminance(smp.rgb));
             }
             g_rfRaw[i] = smp;
         }

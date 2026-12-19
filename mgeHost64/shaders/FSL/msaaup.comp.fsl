@@ -50,9 +50,9 @@ float muLum(float4 c)
 float4 muLoad(int2 q, int s, float invLuma)
 {
     float4 smp = max(LoadTex2DMS(gMuSource, NO_SAMPLER, q, s), f4(0.0f));
-    if (invLuma > 0.5f)
+    if (invLuma > 0.0f)   // value = the knee scale k = 1/P (resolve.frag)
     {
-        smp.rgb *= 1.0f / (1.0f + dot(smp.rgb, float3(0.299f, 0.587f, 0.114f)));
+        smp.rgb *= 1.0f / (1.0f + invLuma * dot(smp.rgb, float3(0.299f, 0.587f, 0.114f)));
     }
     return smp;
 }

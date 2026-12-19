@@ -25513,8 +25513,21 @@ namespace {
     bool  g_sunny16      = true;
     float g_sunnyRStops  = 3.0f;
     float g_sunnyMStops  = -3.0f;
-    inline float sunnyR() { return g_sunny16 ? std::exp2(g_sunnyRStops) : 1.0f; }
-    inline float sunnyM() { return g_sunny16 ? std::exp2(g_sunnyMStops) : 1.0f; }
+    // ─── PRE-EXPOSURE P (tasks/forge-moonlight.md, P0) ───────────────────────────────────────────
+    // Physical moonlight is ~2e-5 scene units: under fp16's smallest normal (6.1e-5), so a moonlit
+    // ground would band in subnormals. P lifts BOTH families (R and m) by 2^preExpStops, and the
+    // servo, which meters the lifted frame, answers with E' = E/P on its own: every display-pinned
+    // lane that divides by E (moon pin, ADD group, VFX, bloom, DLSS) gets E' and stays put. What does
+    // NOT ride the fold is an ABSOLUTE E (the clamps, the interior norm, expFixed: stated in true E,
+    // divided by P where the servo applies them) and a threshold in scene units (resolve Karis: x 1/P).
+    // P >= 1 only (whole stops): a night lift; by day fp16 headroom (SCENE_MAX) has none to spare.
+    // Latched ONCE per rendered frame (preExposureLatch, beside ++g_renderFrame), so every lane of
+    // one frame sees the same P, and the servo's state is rescaled on the same frame P steps.
+    float g_preExpStops  = 0.0f;   // knob preExpStops (P0: manual; P0b: the servo drives it)
+    float g_preExpP      = 1.0f;   // the latched P
+    inline float preExpP() { return g_preExpP; }
+    inline float sunnyR() { return (g_sunny16 ? std::exp2(g_sunnyRStops) : 1.0f) * preExpP(); }
+    inline float sunnyM() { return (g_sunny16 ? std::exp2(g_sunnyMStops) : 1.0f) * preExpP(); }
     // What one scene unit is worth in cd/m² RIGHT NOW. kSceneUnitCd stays pinned (scenecal.h); R is
     // applied explicitly, so every instrument that turns scene units into photometry divides by it.
     inline double sceneUnitCdNow() { return SceneCal::kSceneUnitCd / (double)sunnyR(); }
@@ -29211,6 +29224,7 @@ namespace {
             // SUNNY 16 (tasks/forge-sunny16.md): the two unit families, in stops. sunny16=1 arms them.
             { "sunnyRStops",        &g_sunnyRStops        },
             { "sunnyMStops",        &g_sunnyMStops        },
+            { "preExpStops",        &g_preExpStops        },   // moon P0: pre-exposure P = 2^stops (whole, >= 0)
             // SKY AO (tasks/forge-skyao-oracle.md): the ground-truth tool and every knob of the model it
             // calibrates, so a sweep runs minimized with nobody at the panel.
             { "skyOracleAt",        &g_skyOracleAt        },
@@ -32803,6 +32817,7 @@ namespace {
           t.checkbox("SUNNY16: two unit families (physical x R, MW-authored x m)", &g_sunny16);
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
+          t.sliderF("PRE-EXPOSURE P (stops; R and m x P, E / P) [preExpStops]", &g_preExpStops, 0.0f, 20.0f, 1.0f, "%.0f");
           t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
           t.sliderF("Lamp emitter strength (near paper + far core; 1 = light's full flux)", &g_lampEmit, 0.0f, 1.0f, 0.005f);
           t.sliderF("Dist glow: core scale (1 = physical emitter)",   &g_glowCore, 0.0f, 4.0f,  0.01f);
@@ -42505,7 +42520,9 @@ void destroyHostWindow(Renderer* R);
         if (!g_expEnable || !g_live.sceneReferred) {
             return;   // E is published as 1.0 in this case; leave the state where it is
         }
-        if (g_expFixed > 0.0f) { g_exposure = (double)g_expFixed; g_expLastMs = hostNowMs(); return; }
+        // Absolute E knobs are stated in TRUE E; the servo runs on E' = E/P (see g_preExpStops).
+        const double invP = 1.0 / (double)preExpP();
+        if (g_expFixed > 0.0f) { g_exposure = (double)g_expFixed * invP; g_expLastMs = hostNowMs(); return; }
         // ⚠⚠ A DEBUG VIEW IS NOT A SCENE, AND THE SERVO CANNOT TELL. mbDebug REPLACES the frame
         // with a diagnostic — weights in [0,1], a hue wheel, a depth ramp — and the APL pass then
         // meters THAT and drives E to put it at the authored setpoint. So the diagnostic's own
@@ -42603,7 +42620,7 @@ void destroyHostWindow(Renderer* R);
         // ceiling by m (2^-3) the floor was 64 at noon: max(64, 0.4) = 64, the cap never acted. The
         // blend below is what hands dusk over, so the floor was never needed.
         g_expOpenNow = 0.0;
-        double expMaxDay = (double)g_expMax;
+        double expMaxDay = (double)g_expMax * invP;
         if (g_skyPhys.active && g_expOpenStops > 0.0f) {
             const double sinEl = std::sin((double)g_skyPhys.elevLight * SceneCal::kPi / 180.0);
             const double Eopen = (double)SceneCal::luma709(g_skyPhys.sunScene) * std::max(0.0, sinEl)
@@ -42616,17 +42633,18 @@ void destroyHostWindow(Renderer* R);
         double expMaxNow = (g_skyPhys.active)
             ? (expMaxNightNow + (expMaxDay - expMaxNightNow)
                                      * std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
-            : (double)g_expMax;
+            : (double)g_expMax * invP;
         // THE INTERIOR CEILING (g_expIntNorm x 2^g_expIntStops): a dark pocket opens at most that far past a lit room.
         if (!g_dlExterior && g_expIntNorm > 0.0f && g_expIntStops > 0.0f) {
-            expMaxNow = std::min(expMaxNow, (double)g_expIntNorm * std::exp2((double)g_expIntStops));
+            expMaxNow = std::min(expMaxNow, (double)g_expIntNorm * invP * std::exp2((double)g_expIntStops));
         }
         // THE NIGHT FLOOR (g_expNightFloor): at full night the BASE — the exposure the frame's own
         // night light needs — is the floor, which the moon, a lantern or a lit window must not stop
         // down (user: "adaptation bringing it down too much. max out should be the base"). It opens
         // toward g_expMin along the same night ramp, interpolated in STOPS so dusk is not pinned
         // bright: half-way through the ramp the floor is half-way in log, not half the base.
-        double expMinNow = (double)g_expMin;
+        const double expMinP = (double)g_expMin * invP;
+        double expMinNow = expMinP;
         g_expNightBaseNow = 0.0;
         if (g_expNightFloor && g_skyPhys.active) {
             // The card: an upward 18% grey under the frame's own light, lit = albedo·(amb + sun·sinEl),
@@ -42643,8 +42661,8 @@ void destroyHostWindow(Renderer* R);
             g_expNightBaseNow = base;
             const double r = std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp));
             const double Lf = std::log2(std::max(base, 1.0e-12)) * (1.0 - r)
-                            + std::log2(std::max((double)g_expMin, 1.0e-12)) * r;
-            expMinNow = std::min(expMaxNow, std::max((double)g_expMin, std::exp2(Lf)));
+                            + std::log2(std::max(expMinP, 1.0e-12)) * r;
+            expMinNow = std::min(expMaxNow, std::max(expMinP, std::exp2(Lf)));
         }
         const double gm = calGainDomain(lvl);
         // The E the measured frame was rendered with (see g_expPublished).
@@ -42788,10 +42806,29 @@ void destroyHostWindow(Renderer* R);
         const double L = (g_expDoorDir > 0) ? (Lt + std::max(0.0, (double)g_expResidBright))
                                             : (Lt - std::max(0.0, (double)g_expResidDark));
         const double before = g_exposure;
-        g_exposure = std::max((double)g_expMin, std::min((double)g_expMax, std::exp2(L)));
+        const double invP = 1.0 / (double)preExpP();
+        g_exposure = std::max((double)g_expMin * invP, std::min((double)g_expMax * invP, std::exp2(L)));
         g_expDoorPredicted = true;
         LOG::logline(">> [exp] DOOR predicted (%s, %s place): E %.4g -> %.4g from the remembered %.4g",
                      ext ? "out" : "in", (g_expDoorDir > 0) ? "brighter" : "darker", before, g_exposure, mem);
+    }
+
+    // PRE-EXPOSURE STEP (tasks/forge-moonlight.md P0). R and m take the new P this frame; the servo's
+    // state is in E' = E/P units, so it is rescaled by Pold/Pnew on the same frame and the display
+    // does not move: E'·(scene·P) is unchanged. Temporal GPU stores in scene units are NOT yet
+    // rescaled (P0b) — after a manual step, judge only once GI has re-converged.
+    void preExposureLatch() {
+        const float Pn = std::exp2(std::max(0.0f, std::min(24.0f, std::floor(g_preExpStops + 0.5f))));
+        if (Pn == g_preExpP) { return; }
+        const double r = (double)g_preExpP / (double)Pn;
+        LOG::logline(">> [pre-exp] P 2^%.0f -> 2^%.0f at frame %u: E' %.4g -> %.4g",
+                     std::log2((double)g_preExpP), std::log2((double)Pn), g_renderFrame,
+                     g_exposure, g_exposure * r);
+        g_preExpP = Pn;
+        g_exposure *= r;
+        if (g_expPublished > 0.0) { g_expPublished *= r; }
+        g_expMem[0] *= r;
+        g_expMem[1] *= r;
     }
 
     void expDisableForProbe() {
@@ -44078,7 +44115,7 @@ void destroyHostWindow(Renderer* R);
                     mp[0] = (float)g_live.outWidth; mp[1] = (float)g_live.outHeight;
                     mp[2] = (float)par;
                     mp[3] = g_msaaUpSoft ? (g_msaaUpWide ? 2.0f : 1.0f) : 0.0f;
-                    mp[4] = g_resolveInvLuma ? 1.0f : 0.0f;
+                    mp[4] = g_resolveInvLuma ? 1.0f / preExpP() : 0.0f;   // the knee scale k = 1/P
                     mp[5] = histOk ? 1.0f : 0.0f;
                     // jPrev - jCur in SOURCE px: the motion vectors are jittered (motionvectors.srt.h).
                     mp[6] = (par ? 0.0f : -0.25f) - (par ? -0.25f : 0.0f);
@@ -48493,7 +48530,7 @@ void destroyHostWindow(Renderer* R);
                              " cast=(%.3f,%.3f,%.3f) n=%u [%s sky=%.0f%%]"
                              " | lvl mean=%.0f p10=%.0f p50=%.0f p90=%.0f"
                              " | target[%s]=%.0f-%.0f need=%.2f-%.2fx(%s)"
-                             " exp=%.3g(%s,%s,%s) EVapplied=%.2f s16=%s(R 2^%.2f m 2^%.2f fog x%.3g)"
+                             " exp=%.3g(%s,%s,%s) EVapplied=%.2f pre=2^%.0f s16=%s(R 2^%.2f m 2^%.2f fog x%.3g)"
                              " rail=%s(ceil %.3g open %.3g base %.3g) adapt=%s(snaps %u last %+.2f st) cal=(sun %.2f amb %.2f emis %.2f)",
                              r, g, b, apl, geo, r * n, g * n, b * n, g_aplN,
                              g_aplSkipSky ? "scene" : "frame", 100.0 * (1.0 - cover),
@@ -48505,7 +48542,7 @@ void destroyHostWindow(Renderer* R);
                              g_expEnable ? "servo" : "OFF",
                              (g_expStat < 0.5f) ? "mean" : ((g_expStat < 1.5f) ? "p90" : "geo"),
                              agxActive() ? "agx" : "legacy",
-                             evApplied,
+                             evApplied, std::log2((double)preExpP()),
                              g_sunny16 ? "ON" : "off", std::log2((double)sunnyR()),
                              std::log2((double)sunnyM()), (double)g_sunnyFogK,
                              railTxt, (double)g_expMaxNow, g_expOpenNow, g_expNightBaseNow,
@@ -49079,6 +49116,7 @@ void destroyHostWindow(Renderer* R);
             g_texWhiteHitAny = false;
         }
         ++g_renderFrame;   // drives the dynamic-promote consecutive-frame streak in uploadGeometry
+        preExposureLatch();   // moon P0: this frame's P, before any lane reads R / m / E
         // ─── THE RENDER-FRAME INTERVAL, IN MILLISECONDS ─────────────────────────────────────────
         // MB-2 needs this to convert a PER-FRAME motion vector into a PER-SECOND velocity. The
         // motion-vector field is the screen displacement between the previous rendered frame and
@@ -60515,7 +60553,7 @@ void destroyHostWindow(Renderer* R);
             // is still in the firefly guard's c/(1+L) domain (only resolve.frag inverts it). opts.z = 1
             // has the prefilter invert it; pSceneColor is raw. Same condition as bloomFromDof below.
             const float srcPacked = (dofRan && g_live.bloomDofReady && g_live.sampleCount > 1
-                                     && g_resolveInvLuma) ? 1.0f : 0.0f;
+                                     && g_resolveInvLuma) ? 1.0f / preExpP() : 0.0f;   // k = 1/P
 
             // Level m's extent within the DELIVERED rect. Not the allocation, and not GetDimensions
             // (which returns the allocation) — see bloomLevelDim. The allocation bound still applies:
@@ -60742,7 +60780,7 @@ void destroyHostWindow(Renderer* R);
                 // 0 = hard axis pick, 1 = soft blend, 2 = soft + WIDE tent reconstruction.
                 if (muRunning) { resolveRad = g_msaaUpSoft ? (g_msaaUpWide ? 2.0f : 1.0f) : 0.0f; }
                 const float p[44] = { (float)deliveredW, (float)deliveredH, diam, resolveRad,
-                                      g_resolveInvLuma ? 1.0f : 0.0f,
+                                      g_resolveInvLuma ? 1.0f / preExpP() : 0.0f,   // > 0 on; value = knee scale k = 1/P
                                       g_live.sceneReferred ? 1.0f : 0.0f,
                                       std::max(0.0f, g_resolveSharp),
                                       g_live.linearScene ? 1.0f : 0.0f,

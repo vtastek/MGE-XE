@@ -1272,6 +1272,8 @@ float4 PS_MAIN(PsIn In): SV_TARGET
     float2 texSize = gResolveParams.dims.xy;
     float filtRad = max(gResolveParams.dims.z, 0.001f) * 0.5f;
     int sampRad = int(gResolveParams.dims.w);
+
+
     float invLuma = gResolveParams.opts.x;
     float cubicC = gResolveParams.opts.z;
 
@@ -1321,14 +1323,14 @@ float4 PS_MAIN(PsIn In): SV_TARGET
                 {
 
                     float4 smp = max(LoadTex2DMS(gResolveSource, NO_SAMPLER, loadPos, s), float4(0.0f, 0.0f, 0.0f, 0.0f));
-#line 296 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 298 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
                     float w = boxKernel ? 1.0f
                             : rFilterCubic(sampleDist.x * 2.0f, 0.0f, cubicC) *
                               rFilterCubic(sampleDist.y * 2.0f, 0.0f, cubicC);
-#line 324 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
-                    if (invLuma > 0.5f)
+#line 326 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+                    if (invLuma > 0.0f)
                     {
-                        smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
+                        smp.rgb *= 1.0f / (1.0f + invLuma * rLuminance(smp.rgb));
                     }
 
 
@@ -1355,10 +1357,10 @@ float4 PS_MAIN(PsIn In): SV_TARGET
                 {
 
                     float4 smp = max(LoadTex2DMS(gResolveSource, NO_SAMPLER, rp, s), float4(0.0f, 0.0f, 0.0f, 0.0f));
-#line 356 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
-                    if (invLuma > 0.5f)
+#line 358 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+                    if (invLuma > 0.0f)
                     {
-                        smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
+                        smp.rgb *= 1.0f / (1.0f + invLuma * rLuminance(smp.rgb));
                     }
                     avg += smp;
                 }
@@ -1369,15 +1371,15 @@ float4 PS_MAIN(PsIn In): SV_TARGET
         }
         outRgba = clamp(outRgba, ringMin, ringMax);
     }
-#line 380 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
-    if (invLuma > 0.5f)
+#line 382 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+    if (invLuma > 0.0f)
     {
-        float Lc = rLuminance(max(outRgba.rgb, float3(0.0f, 0.0f, 0.0f)));
+        float Lc = invLuma * rLuminance(max(outRgba.rgb, float3(0.0f, 0.0f, 0.0f)));
         float LcCap = 0.999f;
         if (Lc > LcCap) { outRgba.rgb *= LcCap / Lc; Lc = LcCap; }
         outRgba.rgb *= 1.0f / (1.0f - Lc);
     }
-#line 399 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 401 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
     float aRaw = outRgba.a;
     float3 rgb = outRgba.rgb;
     if (aRaw > 1.0f) { rgb *= 1.0f / aRaw; }
@@ -1386,7 +1388,7 @@ float4 PS_MAIN(PsIn In): SV_TARGET
 
     rgb = max(rgb, float3(0.0f, 0.0f, 0.0f));
     float aOut = saturate(aRaw);
-#line 422 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 424 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
     if (gResolveParams.opts.y > 0.5f)
     {
         float3 straight = rgb / max(aOut, 1.0e-4f);
@@ -1403,16 +1405,16 @@ float4 PS_MAIN(PsIn In): SV_TARGET
 
 
         if (gResolveParams.wb.w > 0.5f) { straight *= gResolveParams.wb.rgb; }
-#line 464 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 466 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
         float bloomK = gResolveParams.bloom.x;
         if (bloomK > 0.0f)
         {
-#line 478 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
             float4 bloomPre = rBloomTap(pixelPos, gResolveParams.bloom.yz);
             float3 bloomStraight = bloomPre.rgb / max(bloomPre.a, 1.0e-3f);
             straight = lerp(straight, bloomStraight, bloomK);
         }
-#line 495 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
+#line 497 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolve.frag.fsl"
         if (gResolveParams.tone.y > 0.5f)
         {
 

@@ -1098,9 +1098,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
-                if (srcPacked > 0.5f)
+                if (srcPacked > 0.0f)
                 {
-                    float Lc = dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
+                    float Lc = srcPacked * dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
                     if (Lc > 0.999f) { smp.rgb *= 0.999f / Lc; Lc = 0.999f; }
                     smp.rgb *= 1.0f / (1.0f - Lc);
                 }

@@ -174,9 +174,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // came in at ~1 and the sky at ~0.8, so bloom had no sun to spread and its lerp pulled
                 // the whole frame DOWN (waterline save: no halo, -10% sky with bloom on vs off). The
                 // exact inverse resolve.frag uses, same weights, same 0.999 cap. opts.z = 1 only then.
-                if (srcPacked > 0.5f)
+                if (srcPacked > 0.0f)   // value = the knee scale k = 1/P (resolve.frag)
                 {
-                    float Lc = dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
+                    float Lc = srcPacked * dot(smp.rgb, float3(0.299f, 0.587f, 0.114f));
                     if (Lc > 0.999f) { smp.rgb *= 0.999f / Lc; Lc = 0.999f; }
                     smp.rgb *= 1.0f / (1.0f - Lc);
                 }

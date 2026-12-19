@@ -239,6 +239,8 @@ float4 PS_MAIN(PsIn In)
     float2 texSize  = gResolveParams.dims.xy;
     float  filtRad  = max(gResolveParams.dims.z, 0.001f) * 0.5f;   // diameter -> radius
     int    sampRad  = int(gResolveParams.dims.w);                  // integer neighbourhood bound
+    // > 0 = on, and the VALUE is the knee's scale k = 1/P (pre-exposure, tasks/forge-moonlight.md): the
+    // compression is c / (1 + k L), so the knee sits at the same TRUE radiance whatever P lifts the scene by.
     float  invLuma  = gResolveParams.opts.x;
     float  cubicC   = gResolveParams.opts.z;                       // Mitchell C: 0.5 = Catmull-Rom
     // ⚠ A KERNEL NO WIDER THAN ONE PIXEL IS A BOX. At diameter 1 (filtRad 0.5, the host's radius-0
@@ -321,9 +323,9 @@ float4 PS_MAIN(PsIn In)
                     // coverage alone. Applied to all four it made outRgba.a mean coverage/(1+L), and
                     // the un-premultiply below then divided colour by a number that was no longer a
                     // coverage at all.
-                    if (invLuma > 0.5f)
+                    if (invLuma > 0.0f)
                     {
-                        smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
+                        smp.rgb *= 1.0f / (1.0f + invLuma * rLuminance(smp.rgb));
                     }
                     // Colour AND coverage take the SAME weight. Anything else tears the
                     // premultiplied pair apart — see resolve.srt.h.
@@ -353,9 +355,9 @@ float4 PS_MAIN(PsIn In)
 #else
                     float4 smp = max(LoadTex2D(gResolveSource, NO_SAMPLER, rp, 0), float4(0.0f, 0.0f, 0.0f, 0.0f));
 #endif
-                    if (invLuma > 0.5f)
+                    if (invLuma > 0.0f)
                     {
-                        smp.rgb *= 1.0f / (1.0f + rLuminance(smp.rgb));
+                        smp.rgb *= 1.0f / (1.0f + invLuma * rLuminance(smp.rgb));
                     }
                     avg += smp;
                 }
@@ -377,9 +379,9 @@ float4 PS_MAIN(PsIn In)
     // it came out EXACTLY BLACK, which is how this arrived looking like a tonemap NaN. Clamping
     // the compressed luma instead caps recovery at 999 units, and because it is one scalar on all
     // three channels the hue is untouched.
-    if (invLuma > 0.5f)
+    if (invLuma > 0.0f)
     {
-        float Lc    = rLuminance(max(outRgba.rgb, float3(0.0f, 0.0f, 0.0f)));
+        float Lc    = invLuma * rLuminance(max(outRgba.rgb, float3(0.0f, 0.0f, 0.0f)));
         float LcCap = 0.999f;
         if (Lc > LcCap) { outRgba.rgb *= LcCap / Lc; Lc = LcCap; }
         outRgba.rgb *= 1.0f / (1.0f - Lc);

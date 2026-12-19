@@ -1113,9 +1113,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
             float4 smp = max(LoadTex2DMS(gRFSource, NO_SAMPLER, sp, s), float4(0.0f, 0.0f, 0.0f, 0.0f));
 #line 164 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
-            if (invLuma > 0.5f)
+            if (invLuma > 0.0f)
             {
-                smp.rgb *= 1.0f / (1.0f + rfLuminance(smp.rgb));
+                smp.rgb *= 1.0f / (1.0f + invLuma * rfLuminance(smp.rgb));
             }
             g_rfRaw[i] = smp;
         }
