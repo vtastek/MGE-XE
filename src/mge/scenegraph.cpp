@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -96,6 +97,11 @@ namespace MGE::SceneGraph {
         std::mutex              g_workerSignalMtx;
         std::condition_variable g_workerCv;
         int                     g_workerPending = 0;     // collapsed walk requests
+        // Walk generations: g_sigGen counts signals (under g_workerSignalMtx); g_doneGen is the newest
+        // signal whose walk has PUBLISHED (under g_snapshotMtx, notified on g_doneCv).
+        uint64_t                g_sigGen  = 0;
+        uint64_t                g_doneGen = 0;
+        std::condition_variable g_doneCv;
         bool                    g_workerStop    = false; // never set today
         bool                    g_workerStarted = false; // lazy-init flag
 
@@ -441,7 +447,7 @@ namespace MGE::SceneGraph {
         // detection — would require extra copy or third buffer; the
         // FFE consumer's per-frame re-upload is cheaper than the copy).
         //
-        void rebuildAsync() {
+        void rebuildAsync(uint64_t gen) {
             MGE_ZoneScopedN("SceneGraph::rebuildAsync");
             g_pointLightsW.clear();
             g_directionalLightsW.clear();
@@ -459,13 +465,18 @@ namespace MGE::SceneGraph {
                 }
             }
 
-            std::lock_guard<std::mutex> lk(g_snapshotMtx);
-            g_pointLights.swap(g_pointLightsW);
-            g_directionalLights.swap(g_directionalLightsW);
-            ++g_frameRevision;
+            {
+                std::lock_guard<std::mutex> lk(g_snapshotMtx);
+                g_pointLights.swap(g_pointLightsW);
+                g_directionalLights.swap(g_directionalLightsW);
+                ++g_frameRevision;
+                g_doneGen = gen;
+            }
+            g_doneCv.notify_all();
         }
 
         void workerLoop() {
+            uint64_t gen = 0;
             while (true) {
                 {
                     std::unique_lock<std::mutex> lk(g_workerSignalMtx);
@@ -474,13 +485,14 @@ namespace MGE::SceneGraph {
                     });
                     if (g_workerStop) return;
                     g_workerPending = 0; // collapse multiple signals into one walk
+                    gen = g_sigGen;      // this walk answers every signal up to here
                 }
 
                 if (g_qpcFreq.QuadPart == 0) QueryPerformanceFrequency(&g_qpcFreq);
                 LARGE_INTEGER tsBegin, tsEnd;
                 QueryPerformanceCounter(&tsBegin);
 
-                rebuildAsync();
+                rebuildAsync(gen);
 
                 QueryPerformanceCounter(&tsEnd);
                 const unsigned long long deltaTicks =
@@ -516,9 +528,22 @@ namespace MGE::SceneGraph {
             {
                 std::lock_guard<std::mutex> lk(g_workerSignalMtx);
                 ++g_workerPending;
+                ++g_sigGen;
             }
             g_workerCv.notify_one();
         }
+    }
+
+    bool waitForCurrentSnapshot(double maxMs) {
+        uint64_t want;
+        {
+            std::lock_guard<std::mutex> lk(g_workerSignalMtx);
+            if (g_sigGen == 0) { return true; }   // synchronous mode (never signalled): nothing to wait for
+            want = g_sigGen;
+        }
+        std::unique_lock<std::mutex> lk(g_snapshotMtx);
+        return g_doneCv.wait_for(lk, std::chrono::microseconds((long long)(maxMs * 1000.0)),
+                                 [want] { return g_doneGen >= want; });
     }
 
     void* getDataHandler() {

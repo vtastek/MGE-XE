@@ -3617,7 +3617,8 @@ namespace {
         DescriptorSet* pShadowBatchSet = nullptr;         // gBatch: instance 0 = pShadowWorldsBuf, w = pShadowWorldsBufX[w - 1]
         // SETTLING WINDOWS: 3 more 64 KB caster windows, used only while a new space's shadows settle (warm hold / cell
         // change): a 28-light room spilled lights over ~26 frames through the one window. 3 = kShadowPoolWindows - 1.
-        Buffer*        pShadowWorldsBufX[3] = {};
+        // + 1 MOVER WINDOW (kShadowMoverWindow, the last): this frame's LIVE rigid movers, every frame.
+        Buffer*        pShadowWorldsBufX[4] = {};   // = kShadowWindowsTotal - 1 (static_assert beside it)
         bool           shadowReady = false;               // every shadow resource/PSO built (failure = shadows off, non-fatal)
         // --- Hi-Z pyramid (occlusion M2). Mip 0 is filled in the MAIN cmd at the colour->water
         // seam (FULL scene depth: prepass + DL land + statics; water must not enter it); the
@@ -9557,6 +9558,12 @@ namespace {
     // bake in a frame or two instead of taking turns for a second. Outside that, window 0 only: a mid-game burst of
     // dirty lights still spreads over frames instead of hitching one.
     constexpr uint32_t kShadowPoolWindows    = 4;
+    // The LIVE rigid movers (C4d) own one more window. They used to take window 0's tail, capped at 256, so a crowd of
+    // torch-bearers overflowed it (a city of r 2304 guards: ~330 parts in reach) and the nearest-to-eye cut dropped and
+    // restored far guards' parts as they walked — their shadows jittered at the cut distance (flickertorch, 2026-12-20);
+    // and every mover taken there was one fewer static caster for the moving torches' every-frame bakes.
+    constexpr uint32_t kShadowMoverWindow    = kShadowPoolWindows;        // index into pShadowBatchSet / the instance VB
+    constexpr uint32_t kShadowWindowsTotal   = kShadowPoolWindows + 1;
     constexpr uint32_t kShadowHoldFrames     = 30;    // a slot is protected from challengers this many frames
     constexpr uint32_t kShadowCellInstantFrames = 90; // after a cell change / teleport, slots assigned within
                                                       // this window skip the far-reclaim fade-in (a whole new
@@ -9573,9 +9580,11 @@ namespace {
                                                       // within this window of its last sighting is a genuine mover
                                                       // and expires. Fixes settled clutter (havok-nudged bottle) that
                                                       // permanently trips everMoved yet never actually relocates.
-    constexpr uint32_t kShadowDynMoverCap    = 256;   // C4d: max LIVE rigid casters packed per frame. They take the
-                                                      // TAIL of the kShadowWorldMatrices pool (one slot-independent
-                                                      // matrix each); overflow keeps the nearest-to-eye.
+    static_assert(kShadowWindowsTotal - 1 == 4, "pShadowWorldsBufX holds every window but window 0");
+    uint32_t g_dynMoverPre = 0, g_dynMoverPrePoint = 0;   // [shadow-flick] probe: movers in reach BEFORE the cap / of them in a point light's reach
+    constexpr uint32_t kShadowDynMoverCap    = kShadowWorldMatrices;   // C4d: max LIVE rigid casters packed per frame,
+                                                      // one slot-independent matrix each in their OWN window
+                                                      // (kShadowMoverWindow); overflow keeps the nearest-to-eye.
     bool g_shadowRigidMovers = true;    // C4d: LIVE-category rigid casters (client-shipped TES3 category in
                                         // DrawItemWire.casterFlags: NPC/creature body parts + bone-attached
                                         // equipment/weapons, activators, doors) render in the DYNAMIC tile every
@@ -10035,7 +10044,7 @@ namespace {
     // DYNAMIC tile — excluded from static gathers, drawn every frame with this frame's
     // lastWorld (the caster-record refresh runs BEFORE the manager, so the pose matches the
     // skinned prepass frame). Matrices are slot-independent, so each packs ONE camera-relative
-    // matrix at the TAIL of the shadow world pool (matIdx); every slot/face draw shares it via
+    // matrix in the movers' own window (kShadowMoverWindow, global matIdx); every slot/face draw shares it via
     // firstInstance. (mirror, slot)-sorted for PSO batching, reach-filtered vs the active slots.
     struct DynMoverCaster { uint32_t slot; uint32_t matIdx; uint8_t mirror; float cRel[3]; float rad; };
     std::vector<DynMoverCaster> g_dynMoverCasters;
@@ -13097,7 +13106,7 @@ namespace {
             sw.pData = nullptr;
             sw.ppBuffer = &g_live.pShadowWorldsBuf;
             addFrameBuf(&sw);
-            for (uint32_t w = 0; w + 1 < kShadowPoolWindows; ++w) {
+            for (uint32_t w = 0; w + 1 < kShadowWindowsTotal; ++w) {
                 BufferLoadDesc swx = sw;
                 swx.mDesc.pName = "shadowWorldsCbvX";
                 swx.ppBuffer = &g_live.pShadowWorldsBufX[w];
@@ -13108,7 +13117,7 @@ namespace {
             si.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
             si.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             si.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
-            si.mDesc.mSize = (uint64_t)kShadowPoolWindows * kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t);
+            si.mDesc.mSize = (uint64_t)kShadowWindowsTotal * kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t);
             si.mDesc.pName = "instanceVBShadow";
             si.pData = nullptr;
             si.ppBuffer = &g_live.pShadowInstanceBuf;
@@ -13118,14 +13127,14 @@ namespace {
             if (!g_live.pShadowAtlas || !g_live.pShadowAtlasDyn || !g_live.pShadowMask
                 || !g_live.pShadowFaceCbv[kShadowFaceCbvs - 1] || !g_live.pShadowMaskParamsCbv
                 || !g_live.pShadowWorldsBuf || !g_live.pShadowInstanceBuf
-                || !g_live.pShadowWorldsBufX[kShadowPoolWindows - 2]) {
+                || !g_live.pShadowWorldsBufX[kShadowWindowsTotal - 2]) {
                 std::printf("[forge][shadow] resource alloc FAILED — shadows disabled\n");
             } else {
                 std::memset(fbw(g_live.pShadowMaskParamsCbv), 0, kShadowParamsBytes);
                 // Shadow instance VB: [0] = identity DrawIndex (firstInstance=k reads its own
                 // matrix), [1] texAlpha per gather, material/overlay lanes stay 0 (depth-only).
                 uint32_t* sinst = (uint32_t*)fbw(g_live.pShadowInstanceBuf);
-                for (uint32_t k = 0; k < kShadowPoolWindows * kShadowWorldMatrices; ++k) {
+                for (uint32_t k = 0; k < kShadowWindowsTotal * kShadowWorldMatrices; ++k) {
                     sinst[k * kStaticInstU32 + 0] = k % kShadowWorldMatrices;   // DrawIndex → gBatch[k] of ITS window (k / 1024)
                     for (uint32_t j = 1; j < kStaticInstU32; ++j) { sinst[k * kStaticInstU32 + j] = 0; }
                     // Gain lanes: identity 1.0, not the 0 the loop above just wrote (opaque.vert
@@ -14048,10 +14057,10 @@ namespace {
         // P1.5: gBatch bound to the shadow world window (single instance; the face pass binds
         // this instead of the camera-shaped pPerBatchSet windows).
         if (g_live.pShadowWorldsBuf) {
-            DescriptorSetDesc sbDesc = SRT_SET_DESC(SrtData, PerBatch, kShadowPoolWindows, 0);
+            DescriptorSetDesc sbDesc = SRT_SET_DESC(SrtData, PerBatch, kShadowWindowsTotal, 0);
             addDescriptorSet(R, &sbDesc, &g_live.pShadowBatchSet);
             if (g_live.pShadowBatchSet) {
-                for (uint32_t w = 0; w < kShadowPoolWindows; ++w) {
+                for (uint32_t w = 0; w < kShadowWindowsTotal; ++w) {
                     DescriptorData d = {};
                     d.mIndex = SRT_RES_IDX(SrtData, PerBatch, gBatch);
                     d.ppBuffers = w ? &g_live.pShadowWorldsBufX[w - 1] : &g_live.pShadowWorldsBuf;
@@ -42777,7 +42786,14 @@ void destroyHostWindow(Renderer* R);
         const double expMinP = (double)g_expMin * invP;
         double expMinNow = expMinP;
         g_expNightBaseNow = 0.0;
-        if (g_expNightFloor && g_skyPhys.active) {
+        // MOONLESS (moon model on, but no moon lights: MW hides both — overcast, new moon, down): the frame's own
+        // night light is airglow alone (~4e-8), so the card base climbs ~3 stops past what a torch-lit street needs
+        // and the floor pins it there, blown out for as long as you stay (flickertorch save, Ald'ruhn, 2026-12-20).
+        // The floor guards a MOONLIT look from being stopped down by lamps; with no moonlight there is no such look,
+        // and the lamps ARE the scene, so the meter places it (the night ceiling still bounds how far it opens).
+        // Until P5 (tasks/forge-moonlight.md) opens the night exposure properly.
+        const bool moonless = moonLightOn() && !(g_litSinEl > 0.0f && g_litSunL > 1.0e-20f);
+        if (g_expNightFloor && g_skyPhys.active && !moonless) {
             // The card: an upward 18% grey under the frame's own light, lit = albedo·(amb + sun·sinEl),
             // put at the MIDDLE of this row's band (in the gain's domain — the scene value the curve
             // takes). NOT at mid-grey: that is day brightness, and MW's authored night row is ~0.2x
@@ -45706,7 +45722,9 @@ void destroyHostWindow(Renderer* R);
                 const float lrx = sl.absPos[0] - g_eyeAbsShadow[0];
                 const float lry = sl.absPos[1] - g_eyeAbsShadow[1];
                 const float lrz = sl.absPos[2] - g_eyeAbsShadow[2];
-                const float reach = 2.0f * sl.radius;
+                // Casters hit only within the mask's test range (rangeK*r), the same reach as the static gather and the
+                // mover prewalk: a caster wholly farther from the light than every receiver it is tested against shadows none.
+                const float reach = std::min(2.0f * sl.radius, g_shadowRangeK * sl.radius);
                 uint32_t bx, by, bs;
                 shadowSlotBlock(s, bx, by, bs);
 
@@ -45838,7 +45856,7 @@ void destroyHostWindow(Renderer* R);
                     }
 
                     // C4d LIVE rigid casters (hands, held weapons/shields, activators, doors)
-                    // for THIS slot/face — this-frame lastWorld packed at the pool TAIL
+                    // for THIS slot/face — this-frame lastWorld packed in the movers' window
                     // (matIdx), one matrix per caster shared by every slot. Same static-caster
                     // PSOs (cutout via instance texAlpha), firstInstance = matIdx.
                     {
@@ -45858,7 +45876,7 @@ void destroyHostWindow(Renderer* R);
                                 cmdBindPipeline(g_live.pCmd, rmPso);
                                 cmdBindDescriptorSet(g_live.pCmd, s * 6 + f, g_live.pShadowFaceSet);
                                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
-                                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowBatchSet);
+                                cmdBindDescriptorSet(g_live.pCmd, kShadowMoverWindow, g_live.pShadowBatchSet);
                                 rmMirror = (int)dm.mirror;
                             }
                             HostMesh& hm = g_meshes[dm.slot];
@@ -52135,11 +52153,12 @@ void destroyHostWindow(Renderer* R);
             // same-frame. Reach-filtered against the active slots (out-of-reach casters pack
             // nothing); overflow keeps the nearest-to-eye; (mirror, slot)-sorted for PSO
             // batching in the dyn pass. Each kept caster packs ONE camera-relative matrix at
-            // the POOL TAIL — matrices are slot-independent, so every slot/face draw shares it
+            // their own window (kShadowMoverWindow) — matrices are slot-independent, so every slot/face draw shares it
             // via firstInstance = matIdx, and the static packing wall below shrinks by the
             // caster count.
             g_setupBlkMs[kSetupBlkSlots] += hostNowMs() - tBlkSlots0;
             const double tBlkMovers0 = hostNowMs();
+            g_dynMoverPre = 0; g_dynMoverPrePoint = 0;
             if (g_shadowRigidMovers) {
                 // Index-driven (was 0..g_meshHigh, every frame, with per-mesh matrix math AND the
                 // nested active-slot loop below). Filters unchanged.
@@ -52160,14 +52179,19 @@ void destroyHostWindow(Renderer* R);
                     const float s2 = w[8]*w[8] + w[9]*w[9] + w[10]*w[10];
                     float smax = s0 > s1 ? s0 : s1; if (s2 > smax) { smax = s2; }
                     const float wr = hm.localRadius * std::sqrt(smax);
+                    // Reach = the mask's test range (rangeK*r), as the static gather has used since the catacombs
+                    // torch-bearer fix (2026-12-07). This prewalk kept the 2r far plane: ~9x the volume, so a city of
+                    // r 2304 torch-carrying guards put ~330 parts in reach of the 256 cap and the nearest-to-eye cut
+                    // dropped and restored far guards' parts as they walked (flickertorch, 2026-12-20).
                     bool inReach = false;
                     for (uint32_t s3 = 0; s3 < kMaxShadowLights && !inReach; ++s3) {
                         const ShadowSlot& sl3 = g_shadowSlots[s3];
                         if (!sl3.valid || !sl3.activeThisFrame) { continue; }
                         const float dx = cx - sl3.absPos[0], dy = cy - sl3.absPos[1], dz = cz - sl3.absPos[2];
-                        const float rr = 2.0f * sl3.radius + wr;
+                        const float rr = std::min(2.0f * sl3.radius, g_shadowRangeK * sl3.radius) + wr;
                         inReach = (dx*dx + dy*dy + dz*dz <= rr*rr);
                     }
+                    const bool pointReach = inReach;
                     // SUN Phase C: a mover inside the sun's outer cascade is kept too — the sun pass
                     // draws it from the same packed pool entry. The point pass re-tests reach per slot,
                     // so a sun-only mover never lands in a point-light tile.
@@ -52177,11 +52201,13 @@ void destroyHostWindow(Renderer* R);
                         inReach = (sx*sx + sy*sy + sz*sz <= sr*sr);
                     }
                     if (!inReach) { continue; }
+                    if (pointReach) { ++g_dynMoverPrePoint; }
                     g_dynMoverCasters.push_back({ slot, 0,
                                                   hm.lastMirror,
                                                   { cx - g_eyeAbsShadow[0], cy - g_eyeAbsShadow[1], cz - g_eyeAbsShadow[2] },
                                                   wr });
                 }
+                g_dynMoverPre = (uint32_t)g_dynMoverCasters.size();
                 if (g_dynMoverCasters.size() > kShadowDynMoverCap) {
                     std::nth_element(g_dynMoverCasters.begin(),
                                      g_dynMoverCasters.begin() + kShadowDynMoverCap,
@@ -52198,9 +52224,13 @@ void destroyHostWindow(Renderer* R);
                               if (a.mirror != b.mirror) { return a.mirror < b.mirror; }
                               return a.slot < b.slot;
                           });
-                const uint32_t dynBase = kShadowWorldMatrices - (uint32_t)g_dynMoverCasters.size();
-                uint8_t*  dwd  = (uint8_t*)fbw(g_live.pShadowWorldsBuf);
-                uint32_t* dins = (uint32_t*)fbwRange(g_live.pShadowInstanceBuf, 0, (uint64_t)kShadowWorldMatrices * kStaticInstU32 * sizeof(uint32_t));   // window 0 (the movers' tail)
+                // The movers' own window: matIdx is GLOBAL (window * 1024 + local) — the instance VB's preset
+                // DrawIndex maps it to gBatch[local] of the window the draw binds (kShadowMoverWindow).
+                const uint32_t dynBase = kShadowMoverWindow * kShadowWorldMatrices;
+                const uint32_t nDyn    = (uint32_t)g_dynMoverCasters.size();
+                uint8_t*  dwd  = nDyn ? (uint8_t*)fbwRange(g_live.pShadowWorldsBufX[kShadowMoverWindow - 1], 0, (uint64_t)nDyn * 64) : nullptr;
+                uint32_t* dins = nDyn ? (uint32_t*)fbwRange(g_live.pShadowInstanceBuf, (uint64_t)dynBase * kStaticInstU32 * sizeof(uint32_t),
+                                                            (uint64_t)nDyn * kStaticInstU32 * sizeof(uint32_t)) : nullptr;
                 for (uint32_t j = 0; j < (uint32_t)g_dynMoverCasters.size(); ++j) {
                     DynMoverCaster& dm = g_dynMoverCasters[j];
                     dm.matIdx = dynBase + j;
@@ -52208,7 +52238,7 @@ void destroyHostWindow(Renderer* R);
                     float relW[16];
                     std::memcpy(relW, hm.lastWorld, 64);
                     relW[12] -= g_eyeAbsShadow[0]; relW[13] -= g_eyeAbsShadow[1]; relW[14] -= g_eyeAbsShadow[2];
-                    std::memcpy(dwd + (size_t)dm.matIdx * 64, relW, 64);
+                    std::memcpy(dwd + (size_t)(dm.matIdx - dynBase) * 64, relW, 64);
                     dins[dm.matIdx * kStaticInstU32 + 1] = hm.lastTexAlpha;
                     // MatEmissive (+8..+10) for shadowcaster.frag's per-texel emissive carve (see the
                     // static site). These dyn instances are packed ONCE and shared by every slot that
@@ -52357,13 +52387,13 @@ void destroyHostWindow(Renderer* R);
             // empty pool next frame) while smaller slots behind it still pack.
             uint32_t usedMats = 0;
             // SETTLING WINDOWS (kShadowPoolWindows): a slot that does not fit window 0 tries the next windows while the
-            // space settles. winUsed[w] = matrices packed into window w; window 0's tail stays the dyn movers'.
+            // space settles. winUsed[w] = matrices packed into window w; the dyn movers have their own (kShadowMoverWindow).
             const bool poolSettling = pgiWarmOn() || (frame - g_shadowCellChangeFrame) < kShadowCellInstantFrames;
             const uint32_t nWin = poolSettling ? kShadowPoolWindows : 1u;
             uint32_t winUsed[kShadowPoolWindows] = {};
             // MOVING lights share the pool. A moving light (a torch carried by a walking NPC, the player's
             // light) needs a bake EVERY frame — the mask already uses its new position — but a big one fills the
-            // 768 cap and the pool (a 64 KB CBV = 1024 matrices, minus this frame's movers) fits one: four
+            // 768 cap and the pool (a 64 KB CBV = 1024 matrices) fits one: four
             // torch-bearers re-baked in turn, so the room's shadows from each torch updated every 3rd-4th frame
             // (user 2026-12-07, catacombs gallery). So the moving dirty slots split what is free: each keeps its
             // NEAREST casters (the gather is ranked by surface distance) and drops its farthest, faintest ones,
@@ -52376,7 +52406,7 @@ void destroyHostWindow(Renderer* R);
                     const ShadowSlot& ms = g_shadowSlots[s];
                     if (ms.liveMoveFrame != 0 || ms.lastRenderFrame == 0) { ++nMoving; }
                 }
-                const uint32_t freeMats = kShadowWorldMatrices - std::min<uint32_t>((uint32_t)g_dynMoverCasters.size(), kShadowWorldMatrices);
+                const uint32_t freeMats = kShadowWorldMatrices;   // the movers have their own window now
                 if (nMoving > 1) { movingCap = std::min(kShadowMaxCasters, freeMats / nMoving); }
             }
             uint8_t*  swd  = (uint8_t*)fbw(g_live.pShadowWorldsBuf);
@@ -52535,10 +52565,10 @@ void destroyHostWindow(Renderer* R);
                 g_setupBlkMs[kSetupBlkPackCap] += hostNowMs() - tPkCap0;
                 // Prefix-sum fit check: skip (not stop) so smaller dirty slots behind a fat one
                 // still land this frame. The skipped slot keeps lastRenderFrame → retried next
-                // frame. C4c: the pool TAIL is reserved for this frame's dyn-mover matrices.
+                // frame. The dyn movers pack into their own window (kShadowMoverWindow).
                 uint32_t win = 0;
                 for (; win < nWin; ++win) {
-                    const uint32_t cap = kShadowWorldMatrices - (win ? 0u : (uint32_t)g_dynMoverCasters.size());
+                    const uint32_t cap = kShadowWorldMatrices;   // movers live in kShadowMoverWindow, not window 0's tail
                     if (winUsed[win] + (uint32_t)gc.size() <= cap) { break; }
                 }
                 if (win == nWin) { ++g_flickSlotSkip[s]; continue; }   // [shadow-flick] probe
@@ -52954,6 +52984,7 @@ void destroyHostWindow(Renderer* R);
                 static uint32_t s_pa = 0, s_pd = 0, s_po = 0, s_frames = 0;
                 static uint32_t s_ta = 0, s_td = 0, s_to = 0, s_veto = 0, s_re = 0;
                 static size_t s_mvLo = ~size_t(0), s_mvHi = 0;
+                static uint32_t s_preHi = 0, s_prePtHi = 0, s_churn = 0;
                 static double s_t0 = 0.0;
                 const uint32_t occB = g_lightOccludedBits;
                 if (s_frames) {
@@ -52966,6 +52997,21 @@ void destroyHostWindow(Renderer* R);
                 s_re   += __popcnt(staticReBits);
                 s_mvLo = std::min(s_mvLo, g_dynMoverCasters.size());
                 s_mvHi = std::max(s_mvHi, g_dynMoverCasters.size());
+                s_preHi = std::max(s_preHi, g_dynMoverPre);
+                s_prePtHi = std::max(s_prePtHi, g_dynMoverPrePoint);
+                {   // membership churn: kept casters that were not kept last frame
+                    static std::vector<uint32_t> s_prevKept, s_curKept;
+                    s_curKept.clear();
+                    for (const auto& dm : g_dynMoverCasters) { s_curKept.push_back(dm.slot); }
+                    std::sort(s_curKept.begin(), s_curKept.end());
+                    size_t i = 0, j = 0;
+                    while (i < s_curKept.size()) {
+                        if (j >= s_prevKept.size() || s_curKept[i] < s_prevKept[j]) { ++s_churn; ++i; }
+                        else if (s_prevKept[j] < s_curKept[i]) { ++j; }
+                        else { ++i; ++j; }
+                    }
+                    s_prevKept.swap(s_curKept);
+                }
                 ++s_frames;
                 const double tn = hostNowMs();
                 if (s_t0 == 0.0) { s_t0 = tn; }
@@ -52986,11 +53032,11 @@ void destroyHostWindow(Renderer* R);
                         for (int w = 0; w < 12; ++w) g_flickWhy[k][w] = 0;
                     }
                     LOG::logline(">> [shadow-flick] 1s: frames=%u toggles active=%u dyn=%u occ=%u | vetoes=%u staticRe=%u | "
-                                 "rigid movers %zu..%zu | now active=%u dyn=%u |%s",
-                                 s_frames, s_ta, s_td, s_to, s_veto, s_re, s_mvLo, s_mvHi,
+                                 "rigid movers %zu..%zu (pre-cap max %u, point-reach max %u, entered %u) | now active=%u dyn=%u |%s",
+                                 s_frames, s_ta, s_td, s_to, s_veto, s_re, s_mvLo, s_mvHi, s_preHi, s_prePtHi, s_churn,
                                  (unsigned)__popcnt(activeBits), (unsigned)__popcnt(dynBits), per);
                     s_t0 = tn; s_frames = 0; s_ta = s_td = s_to = s_veto = s_re = 0;
-                    s_mvLo = ~size_t(0); s_mvHi = 0;
+                    s_mvLo = ~size_t(0); s_mvHi = 0; s_preHi = s_prePtHi = s_churn = 0;
                 }
             }
             for (uint32_t s = 0; s < kMaxShadowLights; ++s) {
@@ -85201,7 +85247,7 @@ namespace ForgeRender {
                 cmdBindPipeline(g_live.pCmd, g_live.pRigidSunPipeline);
                 cmdBindDescriptorSet(g_live.pCmd, c, g_live.pPerFrameSetSun);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
-                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowBatchSet);
+                cmdBindDescriptorSet(g_live.pCmd, kShadowMoverWindow, g_live.pShadowBatchSet);   // the movers' own window
                 const uint32_t vS = (uint32_t)sizeof(IPC::GeomVertexWire);
                 const uint32_t iS = (uint32_t)(kStaticInstU32 * sizeof(uint32_t));
                 for (const DynMoverCaster& dm : g_dynMoverCasters) {

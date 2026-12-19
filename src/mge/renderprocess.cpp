@@ -7172,6 +7172,17 @@ namespace {
         // Plotted (not zoned — the lock must outlive any acquisition scope); >0.1ms stalls
         // coinciding with build spikes are the go-signal for the RCU snapshot swap.
         const double tLock0 = nowMs();
+        // THIS frame's lights, never the previous walk's: the poses beside them are read live at this build, so a
+        // one-frame-stale snapshot puts every carried light a frame behind its own actor — and the async walk
+        // landed before or after this read by race, so walking torch-bearers' shadows alternated correct/skewed
+        // every other frame (flickertorch, 2026-12-20). The walk starts at BeginScene(0); the wait is ~0.
+        {
+            static uint32_t s_waitTimeouts = 0;
+            if (!MGE::SceneGraph::waitForCurrentSnapshot(4.0) && (s_waitTimeouts++ % 300u) == 0u) {
+                LOG::logline("!! [light] snapshot wait timed out (4 ms) — lights read from the previous walk (%u timeouts)",
+                             s_waitTimeouts);
+            }
+        }
         MGE::SceneGraph::SnapshotReadLock lk;
         MGE_TracyPlot("lights snapshotLock ms", nowMs() - tLock0);
         const auto& lights = MGE::SceneGraph::pointLights();

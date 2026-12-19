@@ -135,6 +135,13 @@ namespace MGE::SceneGraph {
     void lockSnapshot();
     void unlockSnapshot();
 
+    // Async mode: block (at most maxMs) until the walk signalled THIS frame has published its snapshot.
+    // A consumer that pairs lights with this frame's live poses must call it before SnapshotReadLock:
+    // otherwise it reads this frame's walk or the previous one depending on which thread won the race,
+    // and a carried light alternates a frame behind its own actor (flickertorch, 2026-12-20). Returns
+    // false on timeout (the previous snapshot is then read, as before). No-op in synchronous mode.
+    bool waitForCurrentSnapshot(double maxMs);
+
     class SnapshotReadLock {
     public:
         SnapshotReadLock()  { lockSnapshot();   }

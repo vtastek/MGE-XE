@@ -142,6 +142,36 @@ void DistantLand::applyScreenFOV(D3DMATRIX* proj) {
 // delta = 0), so we can run the distant-statics cull prerequisites and kick
 // the cull off now — its ~4ms server-side compute then overlaps the ~1.5ms
 // sky window plus the GeometryCache walk, instead of stalling cullDistantStatics_finish.
+// FULL-RATE ACTORS. MW simulates and animates only the actors within its AI distance of the player every frame; the rest
+// are split into two halves that update on ALTERNATE frames (measured 2026-12-20, flickertorch: a guard at 2900 u and one
+// at 6400 u, AI distance 2000, each stepping ~5 u then holding, out of phase with each other; with AI distance 10000
+// both stepped every frame). On screen that is a 30 Hz judder on every distant walker, and it splits a carried light from
+// its own carrier (the light smoothing extrapolates the light on the held frame, the body holds), so torch-bearers'
+// shadows skewed every other frame. The Options slider only reaches 7000 (1000 + 6000 x scale, TES3MobManager.cpp:79),
+// short of the loaded exterior grid (3x3 cells: ~17400 u corner to corner), so MGE holds a floor that covers it.
+// Raises only: a larger value (a mod, a bigger slider) is left alone. Layout per the MWSE headers (see forEachActorHead
+// in scenegraph_geometry_cache.cpp): WorldController @0x7C67DC -> mobManager +0x5C -> processManager +0x24 ->
+// aiDistance +0x82C (TES3MobManager.h:21).
+static void holdFullRateActors() {
+    constexpr float kFullRateAIDistance = 24576.0f;
+    const char* wc = *(const char* const*)0x7C67DC;
+    if (!wc) return;
+    const char* mobMgr = *(const char* const*)(wc + 0x5C);
+    if (!mobMgr) return;
+    char* procMgr = *(char* const*)(mobMgr + 0x24);
+    if (!procMgr) return;
+    float& aiDistance = *(float*)(procMgr + 0x82C);
+    if (aiDistance < kFullRateAIDistance) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            LOG::logline("-- [actors] AI distance %.0f -> %.0f: every loaded actor simulates every frame (MW halves the rest)",
+                         aiDistance, kFullRateAIDistance);
+        }
+        aiDistance = kFullRateAIDistance;
+    }
+}
+
 void DistantLand::frameSetupEarly() {
     MGE_ZoneScopedN("frameSetupEarly");
     // [fse] step stamps (see fseAccum above). Deltas stay 0 for steps this frame skipped.
@@ -161,6 +191,7 @@ void DistantLand::frameSetupEarly() {
     // fully posed for the frame at BeginScene(0) — same transforms renderStage0
     // would see (verified camera delta = 0).
     MGE::SceneGraph::onFrameReady();
+    holdFullRateActors();
 
     // Bin point lights into screen tiles for the tiled FFE path (USE_TILED_LIGHTS),
     // main view only. Runs right after the snapshot drive above and BEFORE the
