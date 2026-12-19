@@ -150,6 +150,24 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         gAtmosShOut[16] = asuint(Esun.g);
         gAtmosShOut[17] = asuint(Esun.b);
 
+        // --- MOONLIGHT P2: each moon's beam TRANSMITTANCE (air x the cover-weighted deck, exactly the
+        // sun's expression above without E_TOA). The host multiplies by E_TOA and the moon's own
+        // fraction of it (phase, size). Slots 33..35 Secunda, 36..38 Masser.
+        UNROLL for (uint k = 0u; k < 2u; ++k)
+        {
+            float muM = (k == 0u) ? gAtmosParams.lutDims2.z : gAtmosParams.lutDims2.w;
+            float3 Tm = f3(0.0f);
+            if (muM > 0.0f)
+            {
+                float4 trm = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp,
+                                            atmosTransmittanceUv(gAtmosParams, r, muM), 0);
+                Tm = trm.rgb * lerp(1.0f, trm.a, saturate(gAtmosParams.deckMix.x));
+            }
+            gAtmosShOut[33u + 3u * k + 0u] = asuint(Tm.r);
+            gAtmosShOut[33u + 3u * k + 1u] = asuint(Tm.g);
+            gAtmosShOut[33u + 3u * k + 2u] = asuint(Tm.b);
+        }
+
         // --- the two probes the NIT row is read off, PER CHANNEL ---------------------------------
         // ⚠ PER CHANNEL, NOT AS A LUMA, and that is the whole point of the row. q and sun% are
         // scale-free by construction — they would pass unchanged if the sky were ten times too

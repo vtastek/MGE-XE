@@ -1575,6 +1575,24 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+        UNROLL for (uint k = 0u; k < 2u; ++k)
+        {
+            float muM = (k == 0u) ? gAtmosParams.lutDims2.z : gAtmosParams.lutDims2.w;
+            float3 Tm = f3(0.0f);
+            if (muM > 0.0f)
+            {
+                float4 trm = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp,
+                                            atmosTransmittanceUv(gAtmosParams, r, muM), 0);
+                Tm = trm.rgb * lerp(1.0f, trm.a, saturate(gAtmosParams.deckMix.x));
+            }
+            gAtmosShOut[33u + 3u * k + 0u] = asuint(Tm.r);
+            gAtmosShOut[33u + 3u * k + 1u] = asuint(Tm.g);
+            gAtmosShOut[33u + 3u * k + 2u] = asuint(Tm.b);
+        }
+
+
+
+
 
 
         float3 zen = SampleLvlTex2D(gAtmosSkyView, gSamplerBilinearClamp,
@@ -1614,7 +1632,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         gAtmosShOut[25] = asuint(blw.r);
         gAtmosShOut[26] = asuint(blw.g);
         gAtmosShOut[27] = asuint(blw.b);
-#line 206 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_sh.comp.fsl"
+#line 224 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_sh.comp.fsl"
         float rDeck = gAtmosParams.planet.x + gAtmosParams.profGeom.z;
         float2 fuv = atmosMultiScatterUv(gAtmosParams, rDeck, gAtmosParams.sunDir.w);
         float fRaw = SampleLvlTex2D(gAtmosMultiScatter, gSamplerBilinearClamp, fuv, 0).a;

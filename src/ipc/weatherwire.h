@@ -71,12 +71,20 @@ namespace IPC {
         // ⚠ REFERENCES ONLY. See the warning above. Linear-ish display codes as MW authored them.
         float skyColRef[3];
         float fogColRef[3];
+
+        // MOONLIGHT P1 (tasks/forge-moonlight.md): the two moons as MW placed them this frame.
+        // xyz = unit vector TOWARD the moon, MW world axes (z up), from the drawn disc's bound
+        // centre relative to the sky root (which rides the camera). w = phase 0..7 (MWSE TES3Moon:
+        // 0 new, 4 full), or -1 when MW is not drawing it (root or disc app-culled: down / hidden).
+        float secunda[4];
+        float masser[4];
+        std::int32_t moonFlags;        // bit 0 = Secunda's red-moon flag, bit 1 = Masser's
     };
 
-    // 4 header lanes + 5 authored scalars + 3 live + 6 colour = 18. Update the count when appending
+    // 4 header lanes + 5 authored scalars + 3 live + 6 colour + 9 moon = 27. Update the count when appending
     // a field: the point is that a stray double/pointer (or padding from one) can never slip in
     // unnoticed, because this struct is interpreted by two differently-sized processes.
-    static_assert(sizeof(WeatherWire) == 18 * sizeof(float),
+    static_assert(sizeof(WeatherWire) == 27 * sizeof(float),
                   "WeatherWire must stay tightly packed 4-byte lanes - it crosses the x86/x64 wire");
 
 }

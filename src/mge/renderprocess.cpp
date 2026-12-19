@@ -11186,6 +11186,15 @@ namespace RenderProcess {
                 // bug [[project_forge_sky_is_a_display_code]] describes.
                 ww.skyColRef[0] = ws.skyCol.r; ww.skyColRef[1] = ws.skyCol.g; ww.skyColRef[2] = ws.skyCol.b;
                 ww.fogColRef[0] = ws.fogCol.r; ww.fogColRef[1] = ws.fogCol.g; ww.fogColRef[2] = ws.fogCol.b;
+                // MOONLIGHT P1: both moons as MW drew them (see weatherwire.h).
+                for (int i = 0; i < 2; ++i) {
+                    float* lane = (i == 0) ? ww.secunda : ww.masser;
+                    MGE::GeometryCache::MoonState ms;
+                    const bool ok = MGE::GeometryCache::readMoon(mwb->moonObject(i), ms);
+                    lane[0] = ms.dir[0]; lane[1] = ms.dir[1]; lane[2] = ms.dir[2];
+                    lane[3] = (ok && ms.shown) ? (float)ms.phase : -1.0f;
+                    if (ms.red) { ww.moonFlags |= (1 << i); }
+                }
             } else {
                 ww.cur = ww.next = -1;
             }

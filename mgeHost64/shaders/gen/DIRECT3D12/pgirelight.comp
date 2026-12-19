@@ -1486,6 +1486,7 @@ STRUCT(PgiParams)
 
 
 
+
     float4 fog;
     float4 fogCol;
 
@@ -1513,7 +1514,7 @@ STRUCT(PgiParams)
 
 
     float4 ddgi3;
-#line 95
+#line 96
 };
 
 
@@ -1534,7 +1535,7 @@ STRUCT(PgiLightData)
     float4 froxelDimsNear;
     float4 froxelZNear;
     float4 goboNear[ 512  / 2];
-#line 115
+#line 116
 };
 
         CBUFFER(PgiParams) gPgiParams :  register(b0,space2);
@@ -3563,7 +3564,10 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
                 if (pgiUnpackUnorm4(wg.x).w > 0.0f && (ws.r + ws.g + ws.b) > 0.0f) { skyCap = ws; }
             }
             const bool useCap = (skyCap.r + skyCap.g + skyCap.b) > 0.0f && dot(d, S) < 0.9962f;
-            float3 L = skyF * gPgiParams.skyLive.w * (skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d));
+
+
+            const float3 moonAmb = (skyLive || useCap) ? gPgiParams.ambCol.rgb * gPgiParams.fogCol.w : f3(0.0f);
+            float3 L = skyF * gPgiParams.skyLive.w * ((skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d)) + moonAmb);
             float3 Ldir = f3(0.0f);
             const float hd = pgiGbDistPlane(gb);
 

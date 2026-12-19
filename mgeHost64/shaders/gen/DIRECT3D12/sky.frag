@@ -3626,22 +3626,23 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     } else if (cls ==  4u  && gShadowParams.agxCurve.w > 0.5f) {
 #line 178 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
         float E = max(gShadowParams.calParams.y, 1.0e-4f);
+
         c.rgb = agxInverseNeutral(c.rgb, gShadowParams.agxCurve, gShadowParams.agxCurveScale,
-                                  gShadowParams.agxLookParams) / E;
+                                  gShadowParams.agxLookParams) * max(gSkyView.params.w, 0.0f) / E;
     } else if (cls ==  3u  && gShadowParams.toneParams.y > 0.5f
                && dot(gSkyView.sunDisc.xyz, float3(1.0f, 1.0f, 1.0f)) > 0.0f) {
-#line 213 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 214 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
         float3 emis = c.rgb * gSkyView.sunDisc.xyz;
 
 
         c.rgb = clampSceneTerm(expandExposedEmissiveP(emis, tex.rgb, c.a, gSkyView.sunDisc.w, gShadowParams.sunny16.x));
     } else if (cls ==  5u  && gShadowParams.toneParams.y > 0.5f) {
-#line 241 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 242 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
         c.rgb *= gSkyView.elemRadiance.x;
 
         if (atmosHazeOn() > 0.0f) { c.rgb *= atmosHazeT(In.WorldDir); }
     } else if (cls ==  2u  && gShadowParams.toneParams.y > 0.5f) {
-#line 275 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 276 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
         float3 anchor = f3(gSkyView.elemRadiance.y);
         if (gSkyView.elemRadiance.z > 0.0f) {
             anchor += gSkyView.elemRadiance.z * atmosSunBeamAt(gSkyView.elemRadiance.w);
@@ -3664,7 +3665,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         c.rgb = liftInPass(c.rgb) * gShadowParams.sunny16.y;
     }
-#line 339 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 340 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
     if (waterFogCameraSubmerged()) {
         float3 skyRel = normalize(In.WorldDir) * 1.0e5f;
         c.rgb = waterFogBlend(c.rgb, c.rgb, skyRel, waterFogSample(skyRel));

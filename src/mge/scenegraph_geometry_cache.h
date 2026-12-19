@@ -822,6 +822,14 @@ namespace MGE::GeometryCache {
     // cache (created once, vertex data refreshed each call).
     int buildMoonDrawList(void* moonRoot, MoonShapeDraw out[2]);
 
+    // MOONLIGHT P1 (tasks/forge-moonlight.md). Reads one TES3::Moon (MWBridge::moonObject) as MW
+    // placed it this frame: dir = unit vector toward the drawn disc (bound centre minus the sky
+    // root's world translation; z up), phase 0..7 (0 new, 4 full), red = moonIsRed, shown = neither
+    // the moon root nor its disc node is app-culled. Offsets from MWSE TES3Moon.h: sgNode 0x0,
+    // sgMoonNode 0x4, moonIsRed 0x4A, phase 0x4C. False (shown = false) when unreadable.
+    struct MoonState { float dir[3]; int phase; bool red; bool shown; };
+    bool readMoon(void* moon, MoonState& out);
+
     // Reverse map: IDirect3DTexture9* → SourceTexture::fileName.
     // DORMANT — the reverse map is currently unpopulated (the per-frame rebuild was
     // removed as unused; see scenegraph_geometry_cache.cpp). Always returns null until

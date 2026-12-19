@@ -112,6 +112,9 @@ public:
         void*     triCloudsCurrent;               // sgTriCloudsCurrent   0x80
     };
     bool getWeatherState(WeatherState& out);
+    // MOONLIGHT P1: the TES3::Moon objects (WeatherController +0x44 moonSecunda, +0x48 moonMasser,
+    // MWSE TES3WeatherController.h). which 0 = Secunda, 1 = Masser. Null when not loaded.
+    void* moonObject(int which);
     // MW's OWN underwater verdict: WeatherController::underwaterPitchbendState (0x199, MWSE
     // TES3WeatherController.h). -1 when not loaded. Diagnostic for the surface band (2026-11-15).
     int mwUnderwaterState();

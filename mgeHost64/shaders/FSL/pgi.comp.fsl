@@ -1718,7 +1718,10 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
                 if (pgiUnpackUnorm4(wg.x).w > 0.0f && (ws.r + ws.g + ws.b) > 0.0f) { skyCap = ws; }
             }
             const bool   useCap = (skyCap.r + skyCap.g + skyCap.b) > 0.0f && dot(d, S) < 0.9962f;
-            float3 L = skyF * gPgiParams.skyLive.w * (skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d));   // w = knob pgiSkyGain (test)
+            // MOONLIGHT: the drawn sky (live LUT, captured texels) lacks Masser's beam, which the frame's ambient carries
+            // (fogCol.w = its share of ambCol; 0 by day). The stand-in is ambCol itself and has it already.
+            const float3 moonAmb = (skyLive || useCap) ? gPgiParams.ambCol.rgb * gPgiParams.fogCol.w : f3(0.0f);
+            float3 L = skyF * gPgiParams.skyLive.w * ((skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d)) + moonAmb);   // w = knob pgiSkyGain (test)
             float3 Ldir = f3(0.0f);   // the oracle's split preview (below)
             const float hd = pgiGbDistPlane(gb);   // the hit ON the block's centre ray (pgiGbDistPlane)
             // SPLIT (pgiSplit; gather): the near and the far surface, each lit at its own hit and weighted by

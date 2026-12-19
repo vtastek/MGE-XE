@@ -432,6 +432,12 @@ bool MWBridge::mwUnderwaterBlend(float col[3], float& weight) {
     return true;
 }
 
+void* MWBridge::moonObject(int which) {
+    if (!m_loaded || which < 0 || which > 1) { return nullptr; }
+    const DWORD wc = eWthrArray - 0x14;
+    return reinterpret_cast<void*>(read_dword(wc + (which == 0 ? 0x44 : 0x48)));
+}
+
 bool MWBridge::getWeatherState(WeatherState& out) {
     out = WeatherState{};
     out.curWeather = out.nextWeather = -1;

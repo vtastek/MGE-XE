@@ -64,6 +64,7 @@ STRUCT(PgiParams)
     DATA(float4, emis, None);
     // RELIGHT FOG, energy only (knob pgiFog): x = MW fog start, y = fog end (u, the probe's distance to the
     // hit), z = 1 on; fogCol.rgb = the frame's fog colour in scene units (the main view's fogColNear).
+    // fogCol.w (RELIGHT) = MOONLIGHT: the share of ambCol the drawn sky lacks (Masser's beam), added to sky rays.
     // fog.w (GATHER + RELIGHT) = knob pgiSplit, the depth ratio that splits a block in two (0 = off; gPgiGBuf2).
     DATA(float4, fog, None);
     DATA(float4, fogCol, None);

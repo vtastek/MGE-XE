@@ -36,7 +36,7 @@ STRUCT(AtmosphereParams)
     DATA(float4, marchP,    None);  // x = sky-view steps, y = MS steps, z = MS directions (sqrt),
                                     // w = the DECK's own step budget (S4a; 0 disarms the deck)
     DATA(float4, lutDims,   None);  // xy = sky-view WxH, zw = transmittance WxH
-    DATA(float4, lutDims2,  None);  // xy = multiscatter WxH, zw spare
+    DATA(float4, lutDims2,  None);  // xy = multiscatter WxH, zw = Secunda / Masser elevation sine (moon beams)
     // ─── THE CLOUD DECK (S4a) ────────────────────────────────────────────────────────────────
     // ⚠ A FOURTH DENSITY PROFILE, NOT A LAYER MODEL. The deck is one more species inside
     // atmosMediumAt(), so the lid, the extinguished beam and the flat bright overcast sky all fall

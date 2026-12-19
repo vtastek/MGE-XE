@@ -9046,6 +9046,7 @@ namespace {
         // from a CPU integral of a closed form either — it is READ BACK from atmos_sh.comp, which
         // measures the same texture the pixels come from.
         float  toSun[3];            // unit vector TOWARD the sun (world, MW Z up) — the DISC's
+        float  moonPinGain;         // MOONLIGHT: x on the moon pin's display value = 1 / g_moonEnvNow
         float  cameraRadiusM;       // metres from the planet centre; the LUTs' altitude coordinate
         float  turbidity;           // reported only — the S1 medium's aerosol scale, for the log
         float  albedo;              // the ground boundary condition the multiscatter LUT bounces off
@@ -9181,7 +9182,8 @@ namespace {
         // sphere cannot exceed the field's maximum, and the first-order sky peaks at ~12.5 W/m^2/sr
         // at the horizon — so this row is a BOUND CHECK, not a curiosity.
         kAtmosShMs0 = 30,     // 3 floats: the multiscatter LUT at the CAMERA, native W/(m^2 sr)
-        kAtmosShUints = 36,   // padded
+        kAtmosShMoonT = 33,   // 6 floats: MOONLIGHT P2 beam transmittance, Secunda rgb then Masser rgb
+        kAtmosShUints = 40,   // padded
     };
     // The gate + readback state machine. 0 = waiting for an armed frame, 1 = the GATE frame is in
     // flight (reference parameters forced), 2 = the gate has been reported and the lane is live.
@@ -9339,7 +9341,10 @@ namespace {
         // disc's mean radiance (sunDiscMeasure takes Omega_sun instead of the sprite's).
         v[25] = (g_skySunPhysical && g_skyPhys.active && g_skyPhys.sunDiscFound) ? g_skyPhys.sunDiscVis : 0.0f;
         v[26] = std::sin(std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f);   // params.z: sin(disc radius)
-        v[27] = 0.0f;                                // params.w spare
+        // params.w: MOONLIGHT — the moon pin's gain. The pin holds MW's authored look at MW's night
+        // exposure; under the real moons the exposure opens by 1/envK and the disc (a real moon is
+        // thousands of times brighter than the land it lights) opens with it. 1 by day / moons off.
+        v[27] = (g_skyPhys.active && g_skyPhys.moonPinGain > 0.0f) ? g_skyPhys.moonPinGain : 1.0f;
         // P2b — the two sky ELEMENTS whose radiance the model sets rather than MW (skyview.h.fsl).
         // Identical in both views, like the coefficients: a moon's radiance does not depend on which
         // camera is looking at it. They ride here anyway, for the reason the coefficients do — the
@@ -26145,6 +26150,11 @@ namespace {
     // night sky reads as sky rather than as a hole. Same wall the star and cloud-night lanes hit,
     // same shape, and stated in the same native units the rest of the medium works in.
     float g_atmosAirglow   = 2.0e-4f;
+    // MOONLIGHT P2: with the real moons on, the floor is the REAL one — airglow + zodiacal light +
+    // unresolved starlight ~2e-4 cd/m2 at a dark site, i.e. 2e-4/683 = 2.9e-7 native. The authored
+    // 2e-4 native above is 0.14 cd/m2, ~700x that: next to a crescent moon (0.002 lx) it lit the
+    // ground 30x more than the moon did. Pre-exposure P is what lets the honest level be shown.
+    float g_moonAirglow    = 2.9e-7f;   // knob moonAirglow (native radiance)
     // ⚠⚠ THE MOON IS A SECOND SOURCE IN THE SAME INTEGRAL, NOT A SECOND MODEL (S2e). Its irradiance
     // enters atmos_skyview.comp exactly where the sun's does, so moonlight is Rayleigh-scattered
     // into a blue night sky by the identical arithmetic that makes the day sky blue. That is a thing
@@ -26213,6 +26223,92 @@ namespace {
         if (!g_skyPhys.active) { return 1.0f; }
         const float t = std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp));
         return g_nightAmbScale + (1.0f - g_nightAmbScale) * t;
+    }
+
+    // ─── MOONLIGHT P2 (tasks/forge-moonlight.md): THE REAL MOONS REPLACE MW'S NIGHT SUN ──────────
+    // MW's night key light is its sun arc bounced back above the horizon, authored at ~7x its night
+    // ambient. With moonLight on, the night end of the lighting blend is instead:
+    //   key light  = SECUNDA's beam, from Secunda's drawn direction (the one shadow caster);
+    //   ambient    = the physical sky's own SH (now lit by the real moons, see the atmosphere block)
+    //                + MASSER's beam on an up-facing receiver (no shadow: Masser rides the ambient).
+    // Each beam = E_TOA x T(moon elevation, cover-weighted deck: atmos_sh readback) x the moon's
+    // fraction of E_TOA. The fraction is PHYSICAL by default: Earth's full moon is ~0.32 lx against
+    // the sun's ~133 klx at the top of the atmosphere = 2.4e-6 (-18.7 stops); the lunar phase law
+    // (Allen: dm = 0.026|a| + 4e-9 a^4, a = phase angle in degrees) dims it away from full, MW's
+    // phase index 0..7 being a = |4 - p| x 45 deg. Secunda = Earth's moon; Masser is drawn larger,
+    // so moonMasserK (default 2) scales its disc. moonStops is the cinematic offset, moonBlue the
+    // Purkinje tint. moonLight 0 = the pre-feature night (MW's light, the sky moon opposite the sun).
+    float g_moonLight    = 1.0f;     // knob moonLight
+    float g_moonFullFrac = 2.4e-6f;  // knob moonFullFrac: full-moon E / E_TOA
+    float g_moonStops    = 1.0f;     // knob moonStops (applied after the night compression)
+    float g_moonMasserK  = 2.0f;     // knob moonMasserK
+    float g_moonBlue     = 0.0f;     // knob moonBlue: 0 neutral (reflected sunlight), 1 full tint
+    float g_moonBeam[2][3] = {};     // this frame's beams, sunCol units (scene, E/pi): [0] Secunda
+    float g_litSinEl     = -1.0f;    // the key light's elevation sine as lit (< 0 = not set this frame)
+    // THE NIGHT ENVIRONMENT FOLLOWS THE MOON. MW's authored night lanes that are not lights — the fog
+    // colour, the sky-AO floor, the night cloud floor, the stars — were tuned against MW's authored
+    // night light, and ride m. Under the real moons that light is ~100x dimmer, so left at m they
+    // sit ~100x too bright beside the land (a white fog band, a day-bright AO floor, blown stars).
+    // kEnv = (moonlit key + ambient on an up-facing card) / (MW's authored night key + trimmed
+    // ambient), the ratio the LIGHT moved by; those lanes take it at the night end of the blend, so
+    // their relation to the land stays MW's. g_moonEnvNow = lerp(kEnv, 1, w): 1 by day, 1 with the
+    // moons off. Lamps are NOT scaled: they are lights, and the night they light is now real.
+    float g_moonEnvK     = 1.0f;     // the night-end ratio (heartbeat)
+    // NIGHT COMPRESSION (user 2026-12-19 on the physical shots: "lights are too powerful. stars dim,
+    // moonlight not visible"). The physical moon sits 2^7 (full) to 2^15 (crescent) under MW's night,
+    // so an exposure that finds the moonlit land puts every MW lamp that far over. The moonlit/MW ratio
+    // is compressed in log: the moons (beams and their sky source) are lifted by g_moonLift = r^(c-1)
+    // so the land lands at r^c of MW's night. c = 1 physical, 0 = MW's level; the phases keep their
+    // ORDER and a c-share of their spread. Airglow and stars stay absolute (they are not moonlight).
+    float g_moonNightC   = 0.3f;     // knob moonNightC
+    float g_moonLift     = 1.0f;     // this frame's lift on both moons (heartbeat)
+    // User 2026-12-19 on the c = 0.3 shots: "sky looking gray. stars look dim still. point lights,
+    // make them 2 stop darker. moonlights, 1 stop brighter. wanna see shadows, this is clear night
+    // with a moon." So: the moons take moonStops AFTER the compression (a plain look offset, 1 stop);
+    // the drawn sky takes only lift^moonSkyShare of the moons' lift (a darker sky, and with it a darker
+    // ambient = deeper moon shadows); stars +moonStarStops at night; point LIGHTS (not their emitters)
+    // x 2^moonLampStops at night. All ride the blend: 1 by day, 1 with the moons off.
+    float g_moonSkyShare  = 0.5f;    // knob moonSkyShare
+    float g_moonStarStops = 1.0f;    // knob moonStarStops
+    float g_moonLampStops = -2.0f;   // knob moonLampStops
+    // The DISCS alone (user: "moons brighter without making stars brighter"): a gain on the moon pin,
+    // so neither the exposure (stars, land) nor the moonlight moves. Night end only (rides nightRamp).
+    float g_moonDiscStops = 1.0f;    // knob moonDiscStops
+    // The share of the frame's ambient (fd[24..26]) that the DRAWN sky does not carry: Masser's beam on an up-facing
+    // receiver (the blend below). The probe GI's sky rays read the drawn sky (live LUT / captured texels), which at
+    // night is nearly black, so without this the GI held no Masser at all and a lone lamp's bounce lit the land
+    // (greenspill save, 2026-12-19). pgi.comp.fsl adds ambCol x this to those rays (PgiParams fogCol.w). 0 by day.
+    float g_pgiMoonAmbFrac = 0.0f;
+    float g_nightLampK    = 1.0f;    // this frame's point-light scale (2^moonLampStops at the night end)
+    float g_moonEnvRaw   = 1.0f;     // the uncompressed ratio (heartbeat)
+    float g_moonEnvNow   = 1.0f;     // ...at this frame's blend weight
+    float moonPhaseFn(int phase) {
+        if (phase < 0) { return 0.0f; }
+        const double a = std::abs(4 - (phase & 7)) * 45.0;
+        return (float)std::pow(10.0, -0.4 * (0.026 * a + 4.0e-9 * a * a * a * a));
+    }
+    // E / E_TOA of moon i (0 Secunda, 1 Masser) as MW draws it; 0 when MW is not drawing it.
+    float moonFrac(int i) {
+        const Atmosphere::Live& lv = Atmosphere::live();
+        if (!lv.valid || lv.moonPhase[i] < 0) { return 0.0f; }
+        return std::max(0.0f, g_moonFullFrac) * moonPhaseFn(lv.moonPhase[i])
+             * ((i == 1) ? std::max(0.0f, g_moonMasserK) : 1.0f);
+    }
+    bool moonLightOn() { return g_moonLight > 0.5f && g_skyPhys.active && Atmosphere::live().valid; }
+    // Both beams from the last atmosphere readback, into g_moonBeam (sunCol units: E_normal / pi).
+    void moonBeamsMeasure() {
+        const float* Etoa = Atmosphere::solarIrradianceTOA();
+        const float toScene = (float)SceneCal::kNativeToScene * sunnyR();
+        const float bt = std::max(0.0f, std::min(1.0f, g_moonBlue));
+        const float blue[3] = { 0.62f / 0.844f, 0.86f / 0.844f, 1.35f / 0.844f };   // luma 1
+        for (int i = 0; i < 2; ++i) {
+            const float f = moonFrac(i);
+            for (int c = 0; c < 3; ++c) {
+                const float T = g_atmosShValid ? std::max(0.0f, g_atmosShLast[kAtmosShMoonT + 3 * i + c]) : 0.0f;
+                const float tint = 1.0f + bt * (blue[c] - 1.0f);
+                g_moonBeam[i][c] = T * Etoa[c] * f / (float)SceneCal::kPi * toScene * tint;
+            }
+        }
     }
 
     // MW'S OWN DELIVERED LEVEL for this frame's authored lighting, in MW's code space, with the
@@ -29224,7 +29320,19 @@ namespace {
             // SUNNY 16 (tasks/forge-sunny16.md): the two unit families, in stops. sunny16=1 arms them.
             { "sunnyRStops",        &g_sunnyRStops        },
             { "sunnyMStops",        &g_sunnyMStops        },
-            { "preExpStops",        &g_preExpStops        },   // moon P0: pre-exposure P = 2^stops (whole, >= 0)
+            { "preExpStops",        &g_preExpStops        },
+            // MOONLIGHT P2 (tasks/forge-moonlight.md)
+            { "moonLight",          &g_moonLight          },
+            { "moonFullFrac",       &g_moonFullFrac       },
+            { "moonStops",          &g_moonStops          },
+            { "moonMasserK",        &g_moonMasserK        },
+            { "moonBlue",           &g_moonBlue           },
+            { "moonAirglow",        &g_moonAirglow        },
+            { "moonNightC",         &g_moonNightC         },
+            { "moonSkyShare",       &g_moonSkyShare       },
+            { "moonStarStops",      &g_moonStarStops      },
+            { "moonLampStops",      &g_moonLampStops      },
+            { "moonDiscStops",      &g_moonDiscStops      },   // moon P0: pre-exposure P = 2^stops (whole, >= 0)
             // SKY AO (tasks/forge-skyao-oracle.md): the ground-truth tool and every knob of the model it
             // calibrates, so a sweep runs minimized with nobody at the panel.
             { "skyOracleAt",        &g_skyOracleAt        },
@@ -32818,6 +32926,15 @@ namespace {
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
           t.sliderF("PRE-EXPOSURE P (stops; R and m x P, E / P) [preExpStops]", &g_preExpStops, 0.0f, 20.0f, 1.0f, "%.0f");
+          t.sliderF("MOON: real moons light the night (0 = MW's night sun) [moonLight]", &g_moonLight, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("MOON: night compression (1 = physical, 0 = MW's night level) [moonNightC]", &g_moonNightC, 0.0f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("MOON: level offset after compression, stops [moonStops]", &g_moonStops, -4.0f, 12.0f, 0.25f, "%.2f");
+          t.sliderF("MOON: sky's share of the moon lift (lower = darker sky, deeper shadows) [moonSkyShare]", &g_moonSkyShare, 0.0f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("MOON: stars at night, stops [moonStarStops]", &g_moonStarStops, -2.0f, 6.0f, 0.25f, "%.2f");
+          t.sliderF("MOON: point lights at night, stops [moonLampStops]", &g_moonLampStops, -8.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("MOON: moon DISCS at night, stops (stars and light unchanged) [moonDiscStops]", &g_moonDiscStops, -2.0f, 6.0f, 0.25f, "%.2f");
+          t.sliderF("MOON: Masser disc vs Secunda [moonMasserK]", &g_moonMasserK, 0.0f, 8.0f, 0.1f, "%.1f");
+          t.sliderF("MOON: blue shift (Purkinje look) [moonBlue]", &g_moonBlue, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("Dist glow: lit pool gain (multiplies the scene)", &g_glowPool, 0.0f, 16.0f, 0.1f);
           t.sliderF("Lamp emitter strength (near paper + far core; 1 = light's full flux)", &g_lampEmit, 0.0f, 1.0f, 0.005f);
           t.sliderF("Dist glow: core scale (1 = physical emitter)",   &g_glowCore, 0.0f, 4.0f,  0.01f);
@@ -42126,7 +42243,10 @@ void destroyHostWindow(Renderer* R);
         // atmosphere's A/B level; a star is not atmosphere. Coupling them meant the tuned star value
         // silently depended on where the sky slider sat.
         // ...in the MW family (SUNNY 16): tuned against MW's night exposure, not a measurement.
-        p.starScene  = std::max(0.0f, g_skyStarRadiance) * sunnyM();
+        p.starScene  = std::max(0.0f, g_skyStarRadiance) * sunnyM()   // absolute: stars are not moonlight
+                     * ((g_moonLight > 0.5f) ? std::exp2(g_moonStarStops * (1.0f - p.nightRamp)) : 1.0f);
+        p.moonPinGain = 1.0f / std::max(g_moonEnvNow, 1.0e-8f)         // (last frame's: MOONLIGHT)
+                      * ((g_moonLight > 0.5f) ? std::exp2(g_moonDiscStops * (1.0f - p.nightRamp)) : 1.0f);
 
         // --- the reported numbers, which are the falsification tests, not decoration ---------------
         // ⚠⚠ AND THEY ARE PREDICTIONS NOW, WHICH THEY WERE NOT BEFORE. Hosek's `sunBeamScale()`
@@ -42195,7 +42315,7 @@ void destroyHostWindow(Renderer* R);
         const float albPi  = std::max(0.0f, g_skyCloudAlbedo) / (float)SceneCal::kPi;
         const double EkeepW = EtotW - (double)beamK * lumSun * (double)sinE;
         p.cloudScene = std::max(0.0f, g_skyCloudAlbedo) * (float)(EkeepW / SceneCal::kPi) * p.sceneScale
-                     + std::max(0.0f, g_skyCloudNight) * sunnyM();   // night floor: MW family (SUNNY 16)
+                     + std::max(0.0f, g_skyCloudNight) * sunnyM() * g_moonEnvNow;   // night floor: MW family (SUNNY 16), following the moon
         p.cloudBeamScale = albPi * p.sceneScale * beamK;
         {
             // The deck BASE: the beam that lights the underside you see has crossed the whole deck
@@ -42610,7 +42730,9 @@ void destroyHostWindow(Renderer* R);
         // g_expMaxNight is stated against MW's authored night at identity, and Sunny 16 scales that
         // whole family by m — so the ceiling is divided by m, or a clear night (m = 2^-3) sits on
         // the rail 3 stops under its setpoint. Same number in the knob, correct in either family.
-        const double expMaxNightNow = (double)g_expMaxNight / (double)sunnyM();
+        // MOONLIGHT: ...and by the night's light ratio (g_moonEnvK): under the real moons the night is
+        // 1/envK darker than the MW night the knob was stated against, so the ceiling opens with it.
+        const double expMaxNightNow = (double)g_expMaxNight / ((double)sunnyM() * (double)std::max(g_moonEnvK, 1.0e-8f));
         // The open-sky ceiling (g_expOpenStops): an INCIDENT meter. 1/Eopen exposes a white card under
         // the sun + sky to 1, and the frame may open at most g_expOpenStops past it, whatever the
         // frame holds (a shaded wall filling a look-up view must not open the shot 3 stops and blow
@@ -42651,7 +42773,9 @@ void destroyHostWindow(Renderer* R);
             // put at the MIDDLE of this row's band (in the gain's domain — the scene value the curve
             // takes). NOT at mid-grey: that is day brightness, and MW's authored night row is ~0.2x
             // day (Balmora 23:00: a mid-grey base was 48.6, barely under the 64 it replaced).
-            const double sinEl = std::sin((double)g_skyPhys.elevLight * SceneCal::kPi / 180.0);
+            // The key light as LIT (g_litSinEl: Secunda's once the moons light the night), else MW's light.
+            const double sinEl = (g_litSinEl >= 0.0f) ? (double)g_litSinEl
+                               : std::sin((double)g_skyPhys.elevLight * SceneCal::kPi / 180.0);
             const double Elit  = (double)g_litSunL * std::max(0.0, sinEl) + (double)g_litAmbL;
             const double gMid  = calGainDomain(0.5 * ((double)ct.lo + (double)ct.hi));
             // No light measured yet (the first frames): the ceiling, as before — never a free floor.
@@ -46885,6 +47009,27 @@ void destroyHostWindow(Renderer* R);
                                  (double)(g_skyPhys.sunDiscOmega / 6.80e-05f),
                                  (double)SceneCal::luma709(g_skyPhys.sunDiscL),
                                  (double)g_sunDiscExpand);
+                    // MOONLIGHT P1 (tasks/forge-moonlight.md): MW's two moons off the weather wire,
+                    // printed beside the sun disc direction so the axes can be checked against it.
+                    {
+                        const Atmosphere::Live& lv = Atmosphere::live();
+                        auto elev = [](const float* d) { return std::asin(std::max(-1.0f, std::min(1.0f, d[2]))) * 57.29578f; };
+                        auto azim = [](const float* d) { return std::atan2(d[1], d[0]) * 57.29578f; };
+                        LOG::logline(">> [forge-hb][moon] secunda phase=%d%s el=%.1f az=%.1f | masser phase=%d%s el=%.1f az=%.1f"
+                                     " | sun el=%.1f az=%.1f | %s beamS=%.3g beamM=%.3g fracS=%.3g fracM=%.3g lux S=%.3g M=%.3g"
+                                     " | lit key=%.3g amb=%.3g sinEl=%.2f envK=%.3g (2^%.1f) raw 2^%.1f lift 2^%.1f",
+                                     lv.moonPhase[0], lv.moonRed[0] ? " RED" : "", elev(lv.moonDir[0]), azim(lv.moonDir[0]),
+                                     lv.moonPhase[1], lv.moonRed[1] ? " RED" : "", elev(lv.moonDir[1]), azim(lv.moonDir[1]),
+                                     elev(g_skyPhys.toSun), azim(g_skyPhys.toSun),
+                                     moonLightOn() ? "ON" : "off",
+                                     (double)SceneCal::luma709(g_moonBeam[0]), (double)SceneCal::luma709(g_moonBeam[1]),
+                                     (double)moonFrac(0), (double)moonFrac(1),
+                                     (double)SceneCal::luma709(g_moonBeam[0]) * SceneCal::kPi * sceneUnitCdNow(),
+                                     (double)SceneCal::luma709(g_moonBeam[1]) * SceneCal::kPi * sceneUnitCdNow(),
+                                     (double)g_litSunL, (double)g_litAmbL, (double)g_litSinEl,
+                                     (double)g_moonEnvK, std::log2((double)std::max(g_moonEnvK, 1.0e-12f)),
+                                     std::log2((double)g_moonEnvRaw), std::log2((double)std::max(g_moonLift, 1.0e-12f)));
+                    }
                 } else {
                     // ⚠ THE MW REFERENCE HAS TO BE PRINTED HERE TOO, AND UNTIL NOW IT WAS NOT. The
                     // exterior branch above reports `mwRef amb=.. sun=.. -> setpoint ..`, which is
@@ -48627,7 +48772,8 @@ void destroyHostWindow(Renderer* R);
                              bool exterior);   // G0/G3 gobo oracle, below
     void goboFillNear(const IPC::LightGoboWire* side, uint32_t nL, float* gn);   // G3, below
     bool goboReady();                                                             // G4, below
-    bool dlHasBakedTwin(float x, float y, float z);                               // G4b, below
+    bool dlHasBakedTwin(float x, float y, float z, uint32_t* outIdx = nullptr);     // G4b, below
+    void dlTwinLiveColour(uint32_t k, const float* rgb);   // G4b: the live wire colour for baked twin k, this frame
 
     // SCENE EXPORT (knobs sceneExport + sceneExportAt; tools/scene-to-blender.py reads it). Called once,
     // from renderScene right after the light upload, with this frame's lists. Writes hdrdump\scene_NNNN\:
@@ -49533,6 +49679,25 @@ void destroyHostWindow(Renderer* R);
             // would cast; before it, every shadow in the frame was struck for a sun up to 29 degrees
             // lower than the one drawn in the sky.
             aimSunLightAtDisc(fd);
+            // MOONLIGHT P2: the key light's DIRECTION hands over to Secunda by brightness — the
+            // luminance-weighted mean of the aimed sun (its physical beam x the blend's day weight) and
+            // Secunda's beam (x the night weight), so dusk turns the shadows continuously and deep night
+            // casts them from the moon you can see. Before the sky-AO tool and every view copy, like
+            // the aim. Moon below the horizon and the sun down: nothing lights, MW's direction stays.
+            g_litSinEl = -1.0f;
+            if (moonLightOn()) {
+                moonBeamsMeasure();
+                const Atmosphere::Live& lv = Atmosphere::live();
+                const float wDay = std::max(0.0f, std::min(1.0f, g_skyPhysBlend)) * g_skyPhys.nightRamp;
+                const float Ls = wDay * SceneCal::luma709(g_skyPhys.sunScene);
+                const float Lm = (1.0f - wDay) * SceneCal::luma709(g_moonBeam[0]);
+                float t[3] = { Ls * -fd[16] + Lm * lv.moonDir[0][0],
+                               Ls * -fd[17] + Lm * lv.moonDir[0][1],
+                               Ls * -fd[18] + Lm * lv.moonDir[0][2] };
+                const float tl = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+                if (tl > 1.0e-30f) { fd[16] = -t[0] / tl; fd[17] = -t[1] / tl; fd[18] = -t[2] / tl; }
+                g_litSinEl = std::max(0.0f, -fd[18]);
+            }
             // SKY-AO GROUND TRUTH (dev tool): for K frames the SHADOW sun is swung through the sky. Here,
             // after the last writer of fd[16..18], so the sun cull, the caster and the receivers all
             // read the one sampled direction — they take it from this lane and nowhere else. The colour
@@ -49605,8 +49770,44 @@ void destroyHostWindow(Renderer* R);
             fd[70] = std::floor(std::max(0.0f, std::min(g_fogHazeSunFloorDeg, 90.0f)))
                    + std::sin(std::max(0.0f, std::min(g_fogHazeLiftDeg, 45.0f))
                               * (float)(SceneCal::kPi / 180.0));
+            // No physical sky (interiors): no moon lanes either, or the last exterior night's scales would stick.
+            g_pgiMoonAmbFrac = 0.0f;
+            if (!g_skyPhys.active) { g_nightLampK = 1.0f; g_moonEnvK = 1.0f; g_moonEnvNow = 1.0f; g_moonLift = 1.0f; g_moonEnvRaw = 1.0f; }
             if (g_skyPhys.active) {
                 const float w = std::max(0.0f, std::min(1.0f, g_skyPhysBlend)) * g_skyPhys.nightRamp;
+                // MOONLIGHT P2: the NIGHT END is the moons, not MW's authored night (see g_moonLight).
+                // Key = Secunda's beam; ambient = the physical sky's SH (moonlit) + Masser's beam on an
+                // up-facing receiver. The blend below then walks to the physical sun by day as before.
+                const bool moonNight = moonLightOn();
+                g_moonEnvK = 1.0f; g_moonEnvNow = 1.0f;
+                if (!moonNight) { g_moonLift = 1.0f; g_moonEnvRaw = 1.0f; g_nightLampK = 1.0f; }
+                if (moonNight) {
+                    const float upM = std::max(0.0f, Atmosphere::live().moonDir[1][2]);
+                    const float upS = std::max(0.0f, Atmosphere::live().moonDir[0][2]);
+                    const float sinMw = std::max(0.0f, std::sin(g_skyPhys.elevLight * (float)(SceneCal::kPi / 180.0)));
+                    const float eMw = SceneCal::luma709(fd + 20) * sinMw + SceneCal::luma709(fd + 24) * nightAmbScaleNow();
+                    // The ratio UNLIFTED: g_moonBeam is raw (moonBeamsMeasure), the sky was cooked with
+                    // last frame's lift, so its ambient is divided back by it (airglow rides along, small).
+                    const float skyLiftPrev = std::pow(std::max(g_moonLift, 1.0f), std::max(0.0f, g_moonSkyShare));
+                    float ambRaw[3];
+                    for (int c = 0; c < 3; ++c) { ambRaw[c] = g_skyPhys.ambScene[c] / skyLiftPrev + g_moonBeam[1][c] * upM; }
+                    const float eMoonRaw = SceneCal::luma709(g_moonBeam[0]) * upS + SceneCal::luma709(ambRaw);
+                    g_moonEnvRaw = (eMw > 1.0e-20f) ? std::max(1.0e-12f, std::min(1.0f, eMoonRaw / eMw)) : 1.0f;
+                    const float cN = std::max(0.0f, std::min(1.0f, g_moonNightC));
+                    g_moonLift = std::min(1048576.0f, std::pow(g_moonEnvRaw, cN - 1.0f)) * std::exp2(g_moonStops);
+                    for (int i = 0; i < 2; ++i) { for (int c = 0; c < 3; ++c) { g_moonBeam[i][c] *= g_moonLift; } }
+                    float ambM[3];
+                    for (int c = 0; c < 3; ++c) { ambM[c] = g_skyPhys.ambScene[c] + g_moonBeam[1][c] * upM; }
+                    const float eMoon = SceneCal::luma709(g_moonBeam[0]) * upS + SceneCal::luma709(ambM);
+                    g_moonEnvK   = (eMw > 1.0e-20f) ? std::max(1.0e-8f, std::min(1.0f, eMoon / eMw)) : 1.0f;
+                    g_moonEnvNow = g_moonEnvK + (1.0f - g_moonEnvK) * w;
+                    const float lampN = std::exp2(g_moonLampStops);
+                    g_nightLampK = lampN + (1.0f - lampN) * w;
+                    for (int c = 0; c < 3; ++c) {
+                        fd[20 + c] = g_moonBeam[0][c];
+                        fd[24 + c] = g_skyPhys.ambScene[c] + g_moonBeam[1][c] * upM;
+                    }
+                }
                 if (w > 0.0f) {
                     for (int c = 0; c < 3; ++c) {
                         fd[20 + c] += w * (g_skyPhys.sunScene[c] - fd[20 + c]);
@@ -49623,13 +49824,16 @@ void destroyHostWindow(Renderer* R);
                 // moonlight, and it is the key light the moonlit look is built ON; taking both down
                 // together (which is what the retired blanket scale did) darkens the frame without
                 // ever deepening a shadow. See g_nightAmbScale.
-                const float ls = nightAmbScaleNow();
+                // Not on the moons' night: the trim shaped MW's authored ratio, and the moonlit one is physical.
+                const float ls = moonNight ? 1.0f : nightAmbScaleNow();
                 if (ls != 1.0f) {
                     for (int c = 0; c < 3; ++c) { fd[24 + c] *= ls; }
                 }
                 // The pair as the frame is actually lit, for the servo's night floor (g_expNightBase).
                 g_litSunL = SceneCal::luma709(fd + 20);
                 g_litAmbL = SceneCal::luma709(fd + 24);
+                g_pgiMoonAmbFrac = (moonNight && g_litAmbL > 1.0e-20f)
+                                 ? std::max(0.0f, std::min(1.0f, 1.0f - SceneCal::luma709(g_skyPhys.ambScene) / g_litAmbL)) : 0.0f;
             }
             // TEST (knob ambLane): the ambient lane scaled for everything that reads it, after the blend
             // and the servo's latch: what does the one value still reach?
@@ -49667,7 +49871,8 @@ void destroyHostWindow(Renderer* R);
                 float k = m;
                 if (g_skyPhys.active) {
                     const float w = std::max(0.0f, std::min(1.0f, g_skyPhysBlend)) * g_skyPhys.nightRamp;
-                    k = m + (r - m) * w;
+                    const float mN = m * g_moonEnvK;   // MOONLIGHT: the night end follows the moon (g_moonEnvK)
+                    k = mN + (r - mN) * w;
                 }
                 g_sunnyFogK = k;
                 if (k != 1.0f) {
@@ -50062,11 +50267,20 @@ void destroyHostWindow(Renderer* R);
                         uint32_t id = 0, flags = 0;
                         IPC::unpackLightIdFlags(e[7], id, flags);
                         const bool fixture = (flags & IPC::kLightFlagFixture) && !(flags & IPC::kLightFlagCarried);
-                        if (!dlHasBakedTwin(e[0] + lighting[24], e[1] + lighting[25], e[2] + lighting[26])) {
+                        uint32_t tk = ~0u;
+                        if (!dlHasBakedTwin(e[0] + lighting[24], e[1] + lighting[25], e[2] + lighting[26], &tk)) {
                             gn[i * 2] = -gn[i * 2] - 1.0f;
                             lone[i] = 1u;
                             if (fixture) { ++fixLone; } else { ++dynLone; }
-                        } else if (fixture) { ++fixTwin; }
+                        } else {
+                            if (fixture) { ++fixTwin; }
+                            // THE TWIN TAKES THE LIVE COLOUR (lightseam save, 2026-12-19): MW pulses / flickers a
+                            // light's diffuse (the save's cyan lamps ran 0.34-0.44 against the authored 0.65), and the
+                            // baked twin carried the authored value, so past the handover the ground lit 1.5-1.9x
+                            // brighter: a seam at a fixed distance from the camera. Raw wire colour, same domain as
+                            // the twin's L.r/255; dlLiveCullAndBuild runs later this frame and reads it.
+                            dlTwinLiveColour(tk, e + 4);
+                        }
                     }
                     // A placed fixture with no twin is the case to watch: it fades on near geometry
                     // while nothing replaces it (an interior-only light in an exterior cell, a light
@@ -50095,7 +50309,7 @@ void destroyHostWindow(Renderer* R);
                 }
                 // SUNNY 16: every near light is MW-authored — m. Scaled after the decode for the
                 // reason the CAL gains are: the scale is a statement about radiance.
-                if (const float m = sunnyM(); m != 1.0f) {
+                if (const float m = sunnyM() * g_nightLampK; m != 1.0f) {   // ...x the night lamp scale (MOONLIGHT)
                     float* lf = (float*)(lc + 16);
                     for (uint32_t i = 0; i < nL; ++i) {
                         lf[i * 12 + 4] *= m; lf[i * 12 + 5] *= m; lf[i * 12 + 6] *= m;
@@ -50364,7 +50578,7 @@ void destroyHostWindow(Renderer* R);
                     // "Dark" light: negative (subtractive) OR clamped-to-black (MW negative lights,
                     // and whatever the Darkening MWSE mods produce) — the shadow manager skips these.
                     const float cmax = std::max(lf[4 + i * 12 + 4], std::max(lf[4 + i * 12 + 5], lf[4 + i * 12 + 6]));
-                    if (cmax < 0.01f * sunnyM()) { ++nDark; }   // authored units: the CBV carries x m
+                    if (cmax < 0.01f * sunnyM() * g_nightLampK) { ++nDark; }   // authored units: the CBV carries x m x night lamp
                 }
                 static uint64_t s_lastLightIdLog = 0;
                 const bool spawn = (nNew > 0) && (g_renderFrame - s_lastLightIdLog >= 20);
@@ -51509,7 +51723,7 @@ void destroyHostWindow(Renderer* R);
                     // dimmer than 0.01/m from shadow management: at m = 2^-3 ordinary lamps lost their
                     // shadows, and a pulsing crystal crossed the line every cycle — slot on, slot off.
                     const float cmax = std::max(pl[4], std::max(pl[5], pl[6]));
-                    if (cmax < 0.01f * sunnyM()) { continue; }
+                    if (cmax < 0.01f * sunnyM() * g_nightLampK) { continue; }   // x the night lamp scale the upload applied
                     // Skip synthetic ambient/sun fill lights: a nonzero LINEAR attenuation (pl[9], the
                     // wire's falloff.y) marks the nameless engine/mod-injected fill (r~512, warm-white,
                     // k=(0.36,0.01,0.01)). Real placed fixtures + the client's magic/projectile/spell
@@ -64342,7 +64556,7 @@ void destroyHostWindow(Renderer* R);
     // G4b: is there a baked light at this ABSOLUTE position (within 2 u)? Near fixture lights sit
     // exactly on their twins since lights.data v3 (the G0 oracle: 31/31 at 0.0 u). A 64 u grid over
     // g_dlBakedLights, built on first use; 27 cells probed so a twin across a cell edge is found.
-    bool dlHasBakedTwin(float x, float y, float z) {
+    bool dlHasBakedTwin(float x, float y, float z, uint32_t* outIdx) {
         static std::unordered_map<uint64_t, std::vector<uint32_t>> s_grid;
         static size_t s_built = (size_t)-1;
         constexpr float kCell = 64.0f, kTol2 = 2.0f * 2.0f;
@@ -64369,10 +64583,23 @@ void destroyHostWindow(Renderer* R);
             for (uint32_t k : it->second) {
                 const DlBakedLight& L = g_dlBakedLights[k];
                 const float ex = L.x - x, ey = L.y - y, ez = L.z - z;
-                if (ex * ex + ey * ey + ez * ez <= kTol2) { return true; }
+                if (ex * ex + ey * ey + ez * ez <= kTol2) { if (outIdx) { *outIdx = k; } return true; }
             }
         }
         return false;
+    }
+
+    // The live colour of a baked twin whose near light is in this frame's list (see the G4b loop).
+    std::vector<std::array<float, 3>> g_dlTwinLiveRgb;
+    std::vector<uint32_t>             g_dlTwinLiveFrame;
+    void dlTwinLiveColour(uint32_t k, const float* rgb) {
+        if (g_dlTwinLiveFrame.size() != g_dlBakedLights.size()) {
+            g_dlTwinLiveFrame.assign(g_dlBakedLights.size(), 0u);
+            g_dlTwinLiveRgb.assign(g_dlBakedLights.size(), { 0.0f, 0.0f, 0.0f });
+        }
+        if (k >= g_dlTwinLiveFrame.size()) { return; }
+        g_dlTwinLiveRgb[k] = { rgb[0], rgb[1], rgb[2] };
+        g_dlTwinLiveFrame[k] = g_renderFrame;
     }
 
     void goboFillNear(const IPC::LightGoboWire* side, uint32_t nL, float* gn) {
@@ -74096,7 +74323,7 @@ void destroyHostWindow(Renderer* R);
                     const uint32_t nDyn = (uint32_t)s_dyn.size();
                     if (nUp > kMaxPointLights - nDyn) { nUp = kMaxPointLights - nDyn; }
                     lc[0] = (float)(nUp + nDyn); lc[1] = reachK; lc[2] = 0.0f; lc[3] = 0.0f;
-                    const float sunM = sunnyM();   // SUNNY 16: the MW family's scale, both loops below
+                    const float sunM = sunnyM() * g_nightLampK;   // SUNNY 16 m x the night lamp scale (MOONLIGHT), both loops
                     for (uint32_t k = 0; k < nDyn; ++k) {
                         const DlDynLight& D = *s_dyn[k];
                         float* e = lc + 4 + (nUp + k) * 12;
@@ -74119,6 +74346,12 @@ void destroyHostWindow(Renderer* R);
                         e[4] = L.r * (1.0f / 255.0f);
                         e[5] = L.g * (1.0f / 255.0f);
                         e[6] = L.b * (1.0f / 255.0f);
+                        // ...unless its live light is in this frame's near list: then MW's own pulse/flicker
+                        // value, so the two sides of the handover are the same lamp (dlTwinLiveColour).
+                        if (const uint32_t ki = s_cand[k].second;
+                            ki < g_dlTwinLiveFrame.size() && g_dlTwinLiveFrame[ki] == g_renderFrame) {
+                            e[4] = g_dlTwinLiveRgb[ki][0]; e[5] = g_dlTwinLiveRgb[ki][1]; e[6] = g_dlTwinLiveRgb[ki][2];
+                        }
                         e[7] = 0.0f;
                         // Step 5: same decode as the near light upload, and it has to be the same or
                         // a lantern would change colour across the near/far handover — the one place
@@ -75932,7 +76165,7 @@ namespace ForgeRender {
         float g[3] = { std::max(0.0f, std::min(g_skyAOFloorAmb, 1.0f)), 0.0f, 0.0f };
         g[1] = g[2] = g[0];
         decodeAuthoredRGB(g);
-        mp[kSkyAOFloorFloat + 0] = g[0] * g_calAmbGain * sunnyM();
+        mp[kSkyAOFloorFloat + 0] = g[0] * g_calAmbGain * sunnyM() * g_moonEnvNow;   // night follows the moon
         mp[kSkyAOFloorFloat + 1] = std::max(0.0f, std::min(g_skyAOFloorMax, 1.0f));
         // GI field (tasks/forge-gi.md v2): z = gain on the field's bounce in place of the floor
         // (0 = off, the floor exactly as before), w = the producer's per-frame blend weight.
@@ -76762,12 +76995,38 @@ namespace ForgeRender {
         // the day sky by a term nobody asked for. It arms as the sun goes down.
         float toMoon[3] = { -toSun[0], -toSun[1], -toSun[2] };
         float moonE = 0.0f;
+        float moonMu[2] = { 0.0f, 0.0f };   // Secunda / Masser elevation sines, for their beam readback
+        float moonLevel = std::max(0.0f, g_atmosMoonScale);
+        // MOONLIGHT P2: THE SOURCE IS THE REAL MOONS. One source in the integral, so the two are merged:
+        // the summed level (each moon's fraction of E_TOA, faded across the horizon) at the level-weighted
+        // mean direction. Quantised like the sun (g_atmosCacheDeg), or a moving moon would rebuild the
+        // chain every frame. moonLight 0 = the S2e stand-in (opposite the sun, atmosMoonScale).
+        if (g_moonLight > 0.5f && Atmosphere::live().valid) {
+            const Atmosphere::Live& lv = Atmosphere::live();
+            const float qs = (g_atmosCache && g_atmosCacheDeg > 0.0f) ? g_atmosCacheDeg * 3.14159265358979f / 180.0f : 0.0f;
+            float d[3] = { 0.0f, 0.0f, 0.0f }, lvl = 0.0f;
+            for (int i = 0; i < 2; ++i) {
+                if (lv.moonPhase[i] < 0) { continue; }
+                float az = std::atan2(lv.moonDir[i][1], lv.moonDir[i][0]);
+                float el = std::asin(std::max(-1.0f, std::min(1.0f, lv.moonDir[i][2])));
+                if (qs > 0.0f) { az = std::round(az / qs) * qs; el = std::round(el / qs) * qs; }
+                const float q[3] = { std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el) };
+                moonMu[i] = q[2];
+                const float h  = std::max(0.0f, std::min(1.0f, (q[2] + 0.05f) / 0.1f));
+                const float wi = moonFrac(i) * h * h * (3.0f - 2.0f * h);
+                for (int c = 0; c < 3; ++c) { d[c] += wi * q[c]; }
+                lvl += wi;
+            }
+            const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (dl > 1.0e-20f) { toMoon[0] = d[0] / dl; toMoon[1] = d[1] / dl; toMoon[2] = d[2] / dl; }
+            moonLevel = lvl * std::pow(std::max(g_moonLift, 1.0f), std::max(0.0f, g_moonSkyShare));   // the lift's sky share
+        }
         if (g_atmosMoonOn && toSun[2] < 0.02f) {
             const float* Etoa = Atmosphere::solarIrradianceTOA();
             // Ramped in over the same few degrees the night ramp covers, so the moon does not switch
             // on in one frame at the exact instant the sun crosses the horizon.
             const float t = std::max(0.0f, std::min(1.0f, (0.02f - toSun[2]) / 0.06f));
-            moonE = SceneCal::luma709(Etoa) * std::max(0.0f, g_atmosMoonScale) * t * t * (3.0f - 2.0f * t);
+            moonE = SceneCal::luma709(Etoa) * moonLevel * t * t * (3.0f - 2.0f * t);
         }
 
         // ─── THE GATE (S2b) ──────────────────────────────────────────────────────────────────────
@@ -76833,7 +77092,8 @@ namespace ForgeRender {
         static_assert(sizeof(pk) == sizeof(g_atmosLastPk), "cache key must mirror the cbuffer");
         static_assert(sizeof(pk) == kAtmosParamsCbvBytes,  "cache key must be the WHOLE cbuffer");
         Atmosphere::packParams(row, albedo, toSun, camRadius - Atmosphere::kGroundRadiusM,
-                               toMoon, moonE, std::max(0.0f, g_atmosAirglow), g_atmosMieMul,
+                               toMoon, moonE, moonMu,
+                               std::max(0.0f, (g_moonLight > 0.5f) ? g_moonAirglow : g_atmosAirglow), g_atmosMieMul,
                                (g_atmosMiePhase >= 0.5f) ? 1 : 0,
                                g_atmosOzoneMul,
                                g_atmosDeck, g_atmosMs, g_atmosDeckDown,
@@ -76982,8 +77242,9 @@ namespace ForgeRender {
                                        (float)kAtmosTransH, (float)kAtmosMsResMu, (float)kAtmosMsRes };
             const float up[3] = { 0.0f, 0.0f, 1.0f };
             float pk[kAtmosParamFloats] = {};
+            const float noMoonMu[2] = { 0.0f, 0.0f };
             Atmosphere::packParams(Atmosphere::referenceRow(), 0.1f, up, (float)Atmosphere::kGroundEpsM,
-                                   up, 0.0f, 0.0f, g_atmosMieMul, (g_atmosMiePhase >= 0.5f) ? 1 : 0,
+                                   up, 0.0f, noMoonMu, 0.0f, g_atmosMieMul, (g_atmosMiePhase >= 0.5f) ? 1 : 0,
                                    g_atmosOzoneMul, 0.0f, g_atmosMs, g_atmosDeckDown,
                                    g_atmosSkySteps, 20.0f, g_atmosMsDirs, 0.0f, lutDims, pk);
             s_clearBeta = pk[1] + pk[9];
@@ -77184,6 +77445,9 @@ namespace ForgeRender {
         std::memcpy(&dst[kAtmosShMsF0], &ar[kAtmosShMsF0], sizeof(float));
         for (uint32_t i = 0; i < 3u; ++i) {
             std::memcpy(&dst[kAtmosShMs0 + i], &ar[kAtmosShMs0 + i], sizeof(float));
+        }
+        for (uint32_t i = 0; i < 6u; ++i) {   // MOONLIGHT P2: the two moon beams' transmittance
+            std::memcpy(&dst[kAtmosShMoonT + i], &ar[kAtmosShMoonT + i], sizeof(float));
         }
         // ⚠ "ran" IS NOT COSMETIC. A readback of zeros and a sky that genuinely integrates to zero are
         // the same 128 bytes; without the tell, a dispatch that silently did nothing would publish a
@@ -83436,7 +83700,7 @@ namespace ForgeRender {
             // y = a transition's blend toward its new value; z = MULTI-BOUNCE on (knob pgiBounce)
             // FOG, energy only (knob pgiFog): MW's ramp over the probe's distance to each hit, toward fogColNear.
             P->fog    = float4(fcbvR[32], fcbvR[33], g_pgiFog > 0.5f ? 1.0f : 0.0f, pgiSplitLane());
-            P->fogCol = float4(g_fogNearScene[0], g_fogNearScene[1], g_fogNearScene[2], 0.0f);
+            P->fogCol = float4(g_fogNearScene[0], g_fogNearScene[1], g_fogNearScene[2], g_pgiMoonAmbFrac);   // w = the moon's ambient the drawn sky lacks
             P->capMisc = float4(g_pgiLiveSky > 0.5f ? 1.0f : 0.0f, alpha, (g_pgiBounce > 0.5f && !reset) ? std::max(0.0f, g_pgiBounceGain) : 0.0f, ((int)g_pgiDebug & 64) ? 1.0f : (g_pgi.litRb ? 2.0f : 0.0f));   // x = live sky, w = lit preview (2: the oracle's split)
             P->place   = float4(std::floor(g_pgiFillOld + 0.5f), std::max(0.0f, g_pgiSunGain),   // x = pgi.comp's fill mode (test: 2 = missing faces only, 3 = hits only)
                                 (g_pgiSunMarch > 0.5f || !g_live.pSunOcc) ? 1.0f : 0.0f, std::max(0.0f, g_pgiFillGain));   // z = the old sun march, w = fill share (pgiFillGain)
@@ -85020,7 +85284,7 @@ namespace ForgeRender {
         // glow.frag shapes it with MW's attenuation over that reach. glowWorldSize is the floor.
         const float baseSize  = std::max(g_glowWorldSize, 1.0f);
         const float poolReachK = g_shadowRangeK * std::min(std::max(g_lightReachFrac, 0.05f), 1.0f);
-        const float poolM      = sunnyM();   // SUNNY 16 m, exactly as the list upload scales a light
+        const float poolM      = sunnyM() * g_nightLampK;   // SUNNY 16 m x night lamp scale, exactly as the list upload
         const float minPx     = std::max(g_glowMinPx, 0.0f);
         const float ndcToPxX  = 0.5f * (float)g_live.width;        // NDC[-1,1] half-width → pixels
         const uint32_t cap    = g_live.glowInstCap;

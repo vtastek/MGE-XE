@@ -7715,6 +7715,28 @@ namespace MGE::GeometryCache {
         return buildMoonDrawListImpl(static_cast<NI::Node*>(moonRoot), out);
     }
 
+    bool readMoon(void* moon, MoonState& out) {
+        out = MoonState{};
+        out.phase = -1;
+        if (!moon) { return false; }
+        const auto* b = static_cast<const unsigned char*>(moon);
+        auto* root = *reinterpret_cast<NI::Node* const*>(b + 0x0);
+        auto* disc = *reinterpret_cast<NI::Node* const*>(b + 0x4);
+        NI::Node* sky = MGE::WorldControllerView::sgSkyRoot();
+        if (!root || !sky) { return false; }
+        out.phase = *reinterpret_cast<const int*>(b + 0x4C);
+        out.red   = b[0x4A] != 0;
+        const NI::AVObject* src = disc ? static_cast<const NI::AVObject*>(disc) : root;
+        const float dx = src->worldBoundOrigin.x - sky->worldTransform.translation.x;
+        const float dy = src->worldBoundOrigin.y - sky->worldTransform.translation.y;
+        const float dz = src->worldBoundOrigin.z - sky->worldTransform.translation.z;
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (!(len > 1.0e-3f)) { return false; }
+        out.dir[0] = dx / len; out.dir[1] = dy / len; out.dir[2] = dz / len;
+        out.shown = !root->getAppCulled() && !(disc && disc->getAppCulled());
+        return true;
+    }
+
     const char* resolveTextureName(IDirect3DTexture9* tex) {
         if (!tex) return nullptr;
         // Called from MAIN (captureAlphaDraw) against a map the produce worker writes — see the

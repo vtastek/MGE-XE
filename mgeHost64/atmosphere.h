@@ -348,6 +348,11 @@ namespace Atmosphere {
         bool  sunOccluded;
         float skyColRef[3];       // ⚠ REFERENCES. Never drive a pixel with these — see
         float fogColRef[3];       //   ipc/weatherwire.h. They exist so the log can compare.
+        // MOONLIGHT P1: [0] Secunda, [1] Masser. dir = toward the moon (z up); phase 0..7 (4 full),
+        // -1 = MW is not drawing it; red = the red-moon flag.
+        float moonDir[2][3];
+        int   moonPhase[2];
+        bool  moonRed[2];
     };
 
     // ─── THE PER-WEATHER TABLE ───────────────────────────────────────────────────────────────────
@@ -577,6 +582,7 @@ namespace Atmosphere {
         lv.transition = std::max(0.0f, std::min(1.0f, w.transition));
         if (!lv.valid) {
             lv.cur = lv.next = -1;
+            lv.moonPhase[0] = lv.moonPhase[1] = -1;
             detail::s_live = lv;
             detail::s_row  = kWeatherTable[0];
             detail::s_rowA = detail::s_rowB = kWeatherTable[0];
@@ -584,6 +590,12 @@ namespace Atmosphere {
         }
         lv.thunderFlash = w.thunderFlash;
         lv.sunglareVis  = w.sunglareVis;
+        for (int i = 0; i < 2; ++i) {
+            const float* m = (i == 0) ? w.secunda : w.masser;
+            lv.moonDir[i][0] = m[0]; lv.moonDir[i][1] = m[1]; lv.moonDir[i][2] = m[2];
+            lv.moonPhase[i] = (m[3] >= 0.0f) ? (int)(m[3] + 0.5f) : -1;
+            lv.moonRed[i]   = (w.moonFlags & (1 << i)) != 0;
+        }
         lv.sunOccluded  = (w.sunOccluded != 0);
         for (int c = 0; c < 3; ++c) {
             lv.skyColRef[c] = w.skyColRef[c];
@@ -962,6 +974,7 @@ namespace Atmosphere {
                            float cameraAltitudeM,
                            const float toMoon[3],
                            float moonIrradiance,
+                           const float moonMu[2],
                            float airglow,
                            float mieScaleMul,
                            int   miePhaseModel,
@@ -1117,7 +1130,9 @@ namespace Atmosphere {
         dst[i++] = lutDims[0]; dst[i++] = lutDims[1];
         dst[i++] = lutDims[2]; dst[i++] = lutDims[3];
         dst[i++] = lutDims[4]; dst[i++] = lutDims[5];
-        dst[i++] = 0.0f; dst[i++] = 0.0f;
+        // .zw: MOONLIGHT P2 — Secunda's and Masser's own elevation sines, for atmos_sh's per-moon beam
+        // transmittance readback (row 8 carries the COMBINED sky source, which is neither moon).
+        dst[i++] = moonMu[0]; dst[i++] = moonMu[1];
         // row 13: the deck's optics. GREY — droplets are hundreds of wavelengths across, so cloud
         // extinction is spectrally flat and every colour an overcast sky has comes from the air
         // above and below it, which the three species above already carry.
