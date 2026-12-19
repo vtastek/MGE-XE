@@ -4345,7 +4345,7 @@ namespace {
         Pipeline*      pGlowPipeline = nullptr;            // lit pool DST_COLOR/ONE, depth GEQUAL test / no write, cull NONE
         Pipeline*      pGlowCorePipeline = nullptr;        // emissive core ONE/ONE, same state otherwise
         Buffer*        pGlowBaseVB   = nullptr;            // static unit-quad (6 verts: corner.xy + radial uv, stride 16)
-        Buffer*        pGlowInstBuf  = nullptr;            // CPU_TO_GPU per-instance survivor records (stride 32)
+        Buffer*        pGlowInstBuf  = nullptr;            // CPU_TO_GPU per-instance survivor records (stride kGlowRecBytes)
         uint32_t       glowInstCap   = 0;                  // records allocated in pGlowInstBuf (== g_dlBakedLights.size())
         bool           glowReady     = false;              // shader + pipeline + buffers built (gates the pass)
 
@@ -28279,7 +28279,7 @@ namespace {
     // Sunny 16's m (which dimmed the old additive disk 3 stops under a sky-set night exposure, bisected
     // to 46b9129d) has no business in it. The core is the fixture as the physical emitter of that light
     // (g_glowCore), additive in the scene, so a distant lamp trips the bloom like city lights at night.
-    float g_glowPool        = 8.0f;              // lit pool gain: centre multiplier = 1 + pool * lum * hue
+    float g_glowPool        = 1.0f;              // pool CALIBRATION gain over the physical ratio (glow.frag: 1 + gain*E_lamp/E_scene)
     // CORE = the fixture as a physical emitter (12-17): the radiance a sphere of radius r must have to
     // throw the light our near model gives it. MW attenuation 1/(c + q d^2), q = 3.25/R^2 (Morrowind.ini
     // QuadraticMethod 2), is a point source of intensity colour*R^2/3.25 beyond the fixture; a sphere of
@@ -28301,7 +28301,7 @@ namespace {
     float g_glowFadeStart   = 32768.0f;          // fade-in start (4 cells; user-tuned 2026-07-16, was 2-cell tier-0 end)
     float g_glowFadeLen     = 8192.0f;           // fade-in ramp length (1 cell)
     float g_glowMinPx       = 4.0f;              // min on-screen sprite half-size (px); flux-conserving floor
-    float g_glowWorldSize   = 512.0f;            // base sprite world half-size (mesh-INDEPENDENT; radius≠mesh size)
+    float g_glowWorldSize   = 64.0f;             // pool half-size FLOOR; the pool spans the light's reach (R*reachK) above it
     uint32_t g_lastGlowDrawn = 0;                // diagnostics: sprites drawn last frame (gpu color sub `glow=`)
     double   g_lastGlowWalkMs = 0.0;             // diagnostics: CPU walk cost only (excl. RT bind + draw record)
     float    g_lastGlowReach    = 0.0f;            // diagnostics: the handover reach the cores started at
@@ -28954,6 +28954,16 @@ namespace {
     // file has already paid for a control surface that disagreed with another one.
     //
     // The entries themselves are untouched and in their original order.
+    // Meshless baked lights, distance cuts (12-19, "make room" in the 512 list). A meshless land light
+    // (window/fill, radius 512-1024 mostly) is dropped past dlMeshlessCutK x its radius — 48 = 3 cells
+    // for r 512, never for the r~2800 ones. A meshless UNDERWATER light (z < 0, sea level; 4103 of
+    // the 4125 below-sea lights, radius ~3000) fades to nothing over the last cell before
+    // dlUnderwaterR. Together ~31% of the in-radius set on regionlights. 0 = off.
+    float g_dlMeshlessCutK = 48.0f;
+    // CALIBRATION ARM: 1 = every fixture lamp past the glow fade start is kept OFF the list, so its pool
+    // stands in. A/B against 0 on the same frame = list-lit vs pool-lit, lit parts against lit parts.
+    float g_glowForcePool = 0.0f;
+    float g_dlUnderwaterR  = 8192.0f * 12.0f;
     // Baked distant lights: stream radius (u) around the eye; knob dlLightStreamR.
     float g_dlBakedLightStreamR = 8192.0f * 15.5f;  // 12-19: 6 -> 15.5 cells (user pick 127580): a high camera
                                                     // lost every baked light past ~5 cells of ground
@@ -29023,6 +29033,9 @@ namespace {
             { "resolveDiameter",    &g_resolveDiameter    },
             { "emisSdrExpand",      &g_emisSdrExpand      },
             { "dlLightStreamR",     &g_dlBakedLightStreamR },   // baked distant lights: stream radius (u)
+            { "glowForcePool",      &g_glowForcePool       },   // calibration: fixture lamps past the pool start leave the list
+            { "dlMeshlessCutK",     &g_dlMeshlessCutK      },   // meshless land light dropped past K x radius (0 = off)
+            { "dlUnderwaterR",      &g_dlUnderwaterR       },   // meshless underwater light gone by this distance (0 = off)
             { "lampEmit",           &g_lampEmit           },   // emitter strength: lamp flux, near + far core   // emissive whiteness-falloff exponent p (0 = linear)
             // S2 THE ATMOSPHERE — first in the table because the S2b gate runs unattended and these
             // are the three lanes an unattended session has to be able to move: the march budget
@@ -31660,6 +31673,8 @@ namespace {
           t.sliderF("Terrain cache: cells built per frame", &g_terrainCacheBuilds, 1.0f, 8.0f, 1.0f);
           t.checkbox("Dist lights: enable (numpad- live A/B)", &g_drawDistLights);
           t.sliderF("Dist lights: stream radius (u; 8192 = 1 cell) [dlLightStreamR]", &g_dlBakedLightStreamR, 8192.0f, 196608.0f, 8192.0f);
+          t.sliderF("Dist lights: meshless land cut, x radius (0 = off) [dlMeshlessCutK]", &g_dlMeshlessCutK, 0.0f, 128.0f, 1.0f);
+          t.sliderF("Dist lights: underwater meshless gone by (u; 0 = off) [dlUnderwaterR]", &g_dlUnderwaterR, 0.0f, 196608.0f, 8192.0f);
           t.checkbox("Dist lights: fixture gobos (cage shadow)", &g_distGobo);
           t.checkbox("Near lights: fixture gobos when unslotted", &g_nearGobo);
           t.checkbox("Near lights: FORCE gobo over the real shadow (oracle)", &g_goboForceNear);
@@ -63420,7 +63435,13 @@ void destroyHostWindow(Renderer* R);
     // Phase F: compact, MESHED-only glow source list (positions + precomputed luminance/chromaticity),
     // built once from g_dlBakedLights. The per-frame billboard walk streams THIS — cache-tight, no
     // meshless skips (6098/9504 were meshless), no per-frame colour math — not the full 20B×9504 set.
-    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; uint16_t fixture; };
+    constexpr uint32_t kGlowRecFloats = 12;                       // I0 | I1 | I2 (gobo layer+1, quat bits)
+    constexpr uint32_t kGlowRecBytes  = kGlowRecFloats * 4;
+    struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; uint16_t fixture; uint32_t baked; };
+    // Per baked light: the frame number it was last UPLOADED to the distant list (dlCullAndBuild). A pool
+    // stands in only for a lamp the list does NOT carry this frame — drawn on top of the real light it
+    // multiplied that light up (the red blobs), i.e. counted the lamp twice.
+    std::vector<uint32_t> g_dlInListFrame;
     std::vector<GlowSrc> g_glowSrc;
     // g_dlBakedLightStreamR: defined above the knob table (knob dlLightStreamR)
     // (g_drawDistLights / g_distLightIntensity / g_distLightRadiusScale declared up by the shadow
@@ -68476,9 +68497,12 @@ void destroyHostWindow(Renderer* R);
             vl.mBindingCount = 2;
             vl.mBindings[0].mStride = 16;                     // corner.xy + radial uv (float4)
             vl.mBindings[0].mRate   = VERTEX_BINDING_RATE_VERTEX;
-            vl.mBindings[1].mStride = 32;                     // I0 (centre.xyz,size) + I1 (colour.rgb,intensity)
+            vl.mBindings[1].mStride = kGlowRecBytes;          // I0 (centre.xyz,size) + I1 (colour.rgb,intensity) + I2 (gobo)
             vl.mBindings[1].mRate   = VERTEX_BINDING_RATE_INSTANCE;
-            vl.mAttribCount = 3;
+            vl.mAttribCount = 4;
+            vl.mAttribs[3].mSemantic = SEMANTIC_TEXCOORD3;
+            vl.mAttribs[3].mFormat   = TinyImageFormat_R32G32B32A32_SFLOAT;
+            vl.mAttribs[3].mBinding  = 1; vl.mAttribs[3].mLocation = 3; vl.mAttribs[3].mOffset = 32;
             vl.mAttribs[0].mSemantic = SEMANTIC_POSITION;
             vl.mAttribs[0].mFormat   = TinyImageFormat_R32G32B32A32_SFLOAT;
             vl.mAttribs[0].mBinding  = 0; vl.mAttribs[0].mLocation = 0; vl.mAttribs[0].mOffset = 0;
@@ -68489,7 +68513,10 @@ void destroyHostWindow(Renderer* R);
             vl.mAttribs[2].mFormat   = TinyImageFormat_R32G32B32A32_SFLOAT;
             vl.mAttribs[2].mBinding  = 1; vl.mAttribs[2].mLocation = 2; vl.mAttribs[2].mOffset = 16;
 
-            DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
+            // POOL: NO depth test. The pool is a light VOLUME now: glow.frag measures each pixel's real
+            // distance to the lamp from the scene depth, and ground IN FRONT of the lamp is inside its
+            // reach too; testing against the sprite's own depth would cut that half away. Cores test.
+            DepthStateDesc ds = {}; ds.mDepthTest = false; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
             RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
             // Neither PSO writes alpha (ZERO/ONE): overlapping sprites (a distant lit town) once summed
             // coverage past 1 (skyBlendAdd's note); a pool or core changes light, not coverage.
@@ -68497,7 +68524,11 @@ void destroyHostWindow(Renderer* R);
             // LIT POOL: dst + src*dst = dst * (1 + hue*pool*f). The far lamp lights the surfaces it sits
             // among by their own albedo, as the near light pool does; sky (black) stays black. Alpha
             // (coverage) is kept: the pool lands on surfaces that already carry it.
-            ab.mSrcFactors[0] = BC_DST_COLOR;  ab.mDstFactors[0] = BC_ONE;
+            // POOL: ADDITIVE (ONE/ONE) since the light volume — glow.frag adds albedo x E_lamp, with the
+            // albedo estimated from the pre-water scene copy and clamped to 1. The old DST_COLOR multiply
+            // also multiplied whatever was already bright under it (the fixture's own emissive paper, lit
+            // windows) by up to ~70x: the giant red blooms. Cores are additive too (BC_ONE below).
+            ab.mSrcFactors[0] = BC_ONE;  ab.mDstFactors[0] = BC_ONE;
             ab.mSrcAlphaFactors[0] = BC_ZERO;
             ab.mDstAlphaFactors[0] = BC_ONE;
             ab.mBlendModes[0] = BM_ADD;        ab.mBlendAlphaModes[0] = BM_ADD;
@@ -68522,6 +68553,7 @@ void destroyHostWindow(Renderer* R);
             if (!g_live.pGlowPipeline) { std::printf("[forge][glow] addPipeline(glow) FAILED\n"); return false; }
             // CORE: the fixture's emissive, plain additive, same shader and records layout.
             ab.mSrcFactors[0] = BC_ONE;
+            ds.mDepthTest = true;   // the core is the fixture itself: occluded like geometry
             addPipeline(R, &pd, &g_live.pGlowCorePipeline);
             if (!g_live.pGlowCorePipeline) { std::printf("[forge][glow] addPipeline(glow core) FAILED\n"); return false; }
         }
@@ -68568,7 +68600,8 @@ void destroyHostWindow(Renderer* R);
                 const float lum = std::max(lr, std::max(lg, lb));
                 if (lum <= 1e-4f) { continue; }   // black/zero light: no glow ever — drop at build time
                 const float inv = 1.0f / lum;
-                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex, L.radius, L.fixture });
+                g_glowSrc.push_back(GlowSrc{ L.x, L.y, L.z, lum, lr*inv, lg*inv, lb*inv, L.visIndex, L.radius, L.fixture,
+                                             (uint32_t)(&L - g_dlBakedLights.data()) });
             }
             LOG::logline(">> [forge][glow] compacted %zu meshed sources (of %zu baked)",
                          g_glowSrc.size(), g_dlBakedLights.size());
@@ -68581,7 +68614,7 @@ void destroyHostWindow(Renderer* R);
             ib.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             ib.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
             // Two records per source: [0, cap) the lit pools, [cap, 2*cap) the cores (dlDrawGlowBillboards).
-            ib.mDesc.mSize = (uint64_t)cap * 2 * 32; ib.mDesc.pName = "glowInstBuf";
+            ib.mDesc.mSize = (uint64_t)cap * 2 * kGlowRecBytes; ib.mDesc.pName = "glowInstBuf";
             ib.pData = nullptr; ib.ppBuffer = &g_live.pGlowInstBuf;
             addFrameBuf(&ib);
             waitForAllResourceLoads();
@@ -73944,6 +73977,7 @@ void destroyHostWindow(Renderer* R);
             s_dyn.clear();
             uint32_t inRadius  = 0;  // diagnostics: within stream radius, pre-dedup/frustum
             uint32_t nearOwned = 0;  // diagnostics: dropped as near-path-owned
+            uint32_t cutMeshless = 0;  // diagnostics: meshless distance cuts (land K x r, underwater R)
             float    nearestD2 = 3.4e38f;  // closest streamed light — read against nearOwn, it says at a
                                            // glance whether a 0-drop funnel means "gate broken" or
                                            // "nothing is in the near field" (hilltop: nearest=35652).
@@ -73967,6 +74001,15 @@ void destroyHostWindow(Renderer* R);
                 // fragments x uploaded-lights, and most streamed lights are off-screen. Conservative
                 // (sphere-vs-frustum), so no visual change — just a much shorter loop. reach =
                 // radius * reachK matches the shader's max reach exactly.
+                if (L.hasMesh && g_glowForcePool > 0.5f && d2 > g_glowFadeStart * g_glowFadeStart) { continue; }
+                if (!L.hasMesh) {
+                    if (L.z < 0.0f) {
+                        if (g_dlUnderwaterR > 0.0f && d2 >= g_dlUnderwaterR * g_dlUnderwaterR) { ++cutMeshless; continue; }
+                    } else if (g_dlMeshlessCutK > 0.0f) {
+                        const float lim = g_dlMeshlessCutK * L.radius;
+                        if (d2 > lim * lim) { ++cutMeshless; continue; }
+                    }
+                }
                 if (!dlSphereInFrustum(planes, dx, dy, dz, reach)) { continue; }
                 s_cand.push_back(std::make_pair(d2, i));
             }
@@ -74025,8 +74068,10 @@ void destroyHostWindow(Renderer* R);
                         if (sunM != 1.0f) { e[4] *= sunM; e[5] *= sunM; e[6] *= sunM; }   // ...and its m
                         e[8] = D.fo[0]; e[9] = D.fo[1]; e[10] = D.fo[2]; e[11] = 0.0f;   // its own falloff, no gobo
                     }
+                    if (g_dlInListFrame.size() != g_dlBakedLights.size()) { g_dlInListFrame.assign(g_dlBakedLights.size(), 0u); }
                     for (uint32_t k = 0; k < nUp; ++k) {
                         const DlBakedLight& L = g_dlBakedLights[s_cand[k].second];
+                        g_dlInListFrame[s_cand[k].second] = g_renderFrame;
                         const float R = L.radius;
                         const float q = kMWLightQuadratic / std::max(R * R, 1.0f);   // ini QuadraticValue / R²
                         float* e = lc + 4 + k * 12;
@@ -74043,6 +74088,14 @@ void destroyHostWindow(Renderer* R);
                         decodeAuthoredRGB(e + 4);
                         // SUNNY 16: m, exactly as the near upload applies it — the handover seam again.
                         if (sunM != 1.0f) { e[4] *= sunM; e[5] *= sunM; e[6] *= sunM; }
+                        // Underwater meshless: fade over the last cell before dlUnderwaterR (the cut above).
+                        if (!L.hasMesh && L.z < 0.0f && g_dlUnderwaterR > 0.0f) {
+                            const float d  = std::sqrt(s_cand[k].first);
+                            const float f0 = std::max(g_dlUnderwaterR - 8192.0f, 0.0f);
+                            const float t  = std::clamp((g_dlUnderwaterR - d) / std::max(g_dlUnderwaterR - f0, 1.0f), 0.0f, 1.0f);
+                            const float w  = t * t * (3.0f - 2.0f * t);
+                            e[4] *= w; e[5] *= w; e[6] *= w;
+                        }
                         // MW ini-baked attenuation: c=0.36, l=0, q=3.25/R². Same coefficients the engine
                         // gives the near lights → distant is byte-identical, no shader change.
                         e[8] = kMWLightConstant; e[9] = 0.0f; e[10] = q; e[11] = 0.0f;   // k0,k1,k2 ; w=0
@@ -74068,9 +74121,9 @@ void destroyHostWindow(Renderer* R);
                                   : (streamed > s_lastStreamed ? streamed - s_lastStreamed
                                                                : s_lastStreamed - streamed);
             if (delta >= 16u || (++s_throttle % 300) == 0) {
-                LOG::logline(">> [forge][dl] baked lights: %u in-radius -> %u near-owned dropped -> %u in-frustum"
+                LOG::logline(">> [forge][dl] baked lights: %u in-radius -> %u near-owned dropped -> %u meshless cut -> %u in-frustum"
                              " -> %u uploaded + %zu twinless near (G4b) (/ %zu, r=%.0f, nearOwn=%.0f, nearest=%.0f)",
-                             inRadius, nearOwned, streamed, nUp, s_dyn.size(), g_dlBakedLights.size(),
+                             inRadius, nearOwned, cutMeshless, streamed, nUp, s_dyn.size(), g_dlBakedLights.size(),
                              g_dlBakedLightStreamR, nearOwn,
                              (inRadius ? std::sqrt(nearestD2) : -1.0f));
                 s_lastStreamed = streamed;
@@ -84924,7 +84977,12 @@ namespace ForgeRender {
 
         const float fadeStart = g_glowFadeStart;
         const float fadeEnd   = g_glowFadeStart + std::max(g_glowFadeLen, 1.0f);
+        // POOL SIZE = the light's own reach (R * reachK, the shader's cut-off), not a fixed 512 u: a
+        // pool stands in for a lamp the list no longer carries, so it has to cover what the lamp lit.
+        // glow.frag shapes it with MW's attenuation over that reach. glowWorldSize is the floor.
         const float baseSize  = std::max(g_glowWorldSize, 1.0f);
+        const float poolReachK = g_shadowRangeK * std::min(std::max(g_lightReachFrac, 0.05f), 1.0f);
+        const float poolM      = sunnyM();   // SUNNY 16 m, exactly as the list upload scales a light
         const float minPx     = std::max(g_glowMinPx, 0.0f);
         const float ndcToPxX  = 0.5f * (float)g_live.width;        // NDC[-1,1] half-width → pixels
         const uint32_t cap    = g_live.glowInstCap;
@@ -84977,7 +85035,8 @@ namespace ForgeRender {
             if (d2 >= maxView2)   { continue; }                    // beyond the rendered world (matches view distance)
             // Conservative frustum radius = baseSize (min-px grow only ENLARGES far/subpixel sprites, whose
             // edge-of-frustum case is negligible + dim). Uses cx/cy/cz directly — no sqrt needed.
-            if (!dlSphereInFrustum(planes, cx, cy, cz, baseSize)) { continue; }
+            const float poolR = std::max(L.radius * poolReachK, baseSize);
+            if (!dlSphereInFrustum(planes, cx, cy, cz, poolR)) { continue; }
 
             const float d = std::sqrt(d2);                         // survivors only
             // Far fade-out → 0 at maxView (both sprites). The POOL also fades in from glowFadeStart (inside it
@@ -85003,7 +85062,12 @@ namespace ForgeRender {
             // falloff (default 0) multiplies the core only.
             float coreFall = fadeOut;
             if (g_glowFalloffPow > 0.0f) { coreFall *= std::pow(std::min(1.0f, fadeStart / d), g_glowFalloffPow); }
-            const float poolI = g_glowPool * lum * fade;                         // centre multiplier - 1 (x hue)
+            // The pool carries the lamp's REAL colour (decoded x m, as the list upload) and glow.frag
+            // divides its irradiance by the scene's, so dst*(1 + E_lamp/E_scene) = albedo*(E_scene +
+            // E_lamp): the light the lamp would have added, in its own hue. g_glowPool is a gain on that.
+            const bool  inList = L.baked < g_dlInListFrame.size() && g_dlInListFrame[L.baked] == g_renderFrame
+                               && g_drawDistLights;
+            const float poolI = inList ? 0.0f : g_glowPool * fade;
             // The fixture's own emitting radius (bake: emissive area), else the knob's typical fixture.
             const float fixR  = (L.fixture < g_fixEmitR.size() && g_fixEmitR[L.fixture] > 0.0f)
                               ? std::clamp(g_fixEmitR[L.fixture], 0.5f, 64.0f) : coreRFallback;
@@ -85044,13 +85108,22 @@ namespace ForgeRender {
             const bool coreOn = (g_heroFarReach > 0.0f) ? (cW > g_heroFarReach) : (d > fadeStart);
             float poolSize, poolInt = poolI, coreSize, coreInt = coreOn ? coreI : 0.0f;
             if (coreOn && d < fadeStart) { ++g_lastGlowGapCores; }
-            floorPx(baseSize, minPx, poolSize, poolInt);
+            floorPx(poolR, minPx, poolSize, poolInt);
             floorPx(coreR, coreMinPx, coreSize, coreInt);
 
-            float* rec = out + (size_t)n * 8;                          // pool: [0, half)
-            rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=poolSize;     // I0 = centre (cam-rel) + worldSize
-            rec[4]=hueR; rec[5]=hueG; rec[6]=hueB; rec[7]=poolInt;      // I1 = colour (chromaticity) + intensity
-            rec = out + (size_t)(half + n) * 8;                        // core: [half, 2*half)
+            float* rec = out + (size_t)n * kGlowRecFloats;             // pool: [0, half)
+            rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=-poolSize;    // I0 = centre (cam-rel) + worldSize (NEGATIVE = pool shape)
+            rec[4]=hueR*lum*poolM; rec[5]=hueG*lum*poolM; rec[6]=hueB*lum*poolM; rec[7]=poolInt;   // I1 = light colour (decoded x m) + gain
+            // I2 = the fixture GOBO, the same two lanes the list upload gives a baked light (G2): its cage
+            // / shade blocks most directions, and a pool without it lit the whole reach (giant blooms).
+            {
+                const DlBakedLight& B = g_dlBakedLights[L.baked];
+                const bool gob = g_distGobo && g_gobo.ready && B.fixture < g_gobo.usable.size() && g_gobo.usable[B.fixture];
+                rec[8] = gob ? (float)(B.fixture + 1u) : 0.0f;
+                std::memcpy(&rec[9], &B.quatPacked, 4);
+                rec[10] = 0.0f; rec[11] = 0.0f;
+            }
+            rec = out + (size_t)(half + n) * kGlowRecFloats;           // core: [half, 2*half)
             rec[0]=cx;   rec[1]=cy;   rec[2]=cz;   rec[3]=coreSize;
             // The core carries the emitter's texture colour, as the near draw does (emissive x texture).
             const bool tinted = L.fixture < g_fixEmitTint.size();
@@ -85058,6 +85131,7 @@ namespace ForgeRender {
             rec[5]=hueG * (tinted ? g_fixEmitTint[L.fixture][1] : 1.0f);
             rec[6]=hueB * (tinted ? g_fixEmitTint[L.fixture][2] : 1.0f);
             rec[7]=coreInt;
+            rec[8]=0.0f; rec[9]=0.0f; rec[10]=0.0f; rec[11]=0.0f;   // cores carry no gobo
             // DIAG (verbose): the nearest LIT core each ~5 s — every input of its radiance, so a far core
             // can be checked against the near emitter it replaces (12-18 streetlight: 18x in the EXR).
             if (coreOn && LOG::verbose() && d < diagBestD) {
@@ -85077,6 +85151,14 @@ namespace ForgeRender {
             if (diagLine[0] && (++s_diagFrame % 300u) == 0u) { LOG::logline("-- [glow-core] nearest %s", diagLine); }
         }
 
+        {   // pool calibration inputs (glow.frag: E_lamp / E_scene), verbose, every 300 frames
+            static uint32_t s_calFrame = 0;
+            if (LOG::verbose() && (++s_calFrame % 300u) == 1u) {
+                const float* f = (const float*)fbr(g_live.pFrameCbv);
+                LOG::logline("-- [glow-cal] lodSunAmb=(%.4f,%.4f,%.4f) sunCol=(%.4f,%.4f,%.4f) sunDir.z=%.3f m=%.4f",
+                             f[52], f[53], f[54], f[20], f[21], f[22], f[18], poolM);
+            }
+        }
         g_lastGlowDrawn = n;
         if (n == 0) { return; }
 
@@ -85087,7 +85169,7 @@ namespace ForgeRender {
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
         Buffer*  gvbs[2]     = { g_live.pGlowBaseVB, g_live.pGlowInstBuf };
-        uint32_t gstrides[2] = { 16, 32 };
+        uint32_t gstrides[2] = { 16, kGlowRecBytes };
         cmdBindVertexBuffer(g_live.pCmd, 2, gvbs, gstrides, nullptr);
         cmdDrawInstanced(g_live.pCmd, 6, 0, n, 0);                     // lit pools (multiply)
         if (g_live.pGlowCorePipeline && g_glowCore > 0.0f) {

@@ -2,9 +2,12 @@
 //
 // Procedural sprite: a radial analytic falloff, no texture. The colour (light chromaticity) and
 // intensity ride FLAT per-instance; the radial UV is the only smooth interpolator (non-centroid,
-// matching convention — no lighting term needs `centroid` here). Output rgb = Colour·Intensity·f with
-// f = saturate(1 - r²)². Drawn twice per lamp (dlDrawGlowBillboards): the LIT POOL (DST_COLOR/ONE,
-// dst·(1 + rgb)) and the emissive CORE (ONE/ONE, dst + rgb).
+// matching convention — no lighting term needs `centroid` here). Drawn twice per lamp
+// (dlDrawGlowBillboards). The CORE (ONE/ONE) outputs Colour·Intensity·f, f = saturate(1 - r²)².
+// The POOL (12-19, ONE/ONE, no depth test) is a LIGHT VOLUME for a lamp the distant list dropped:
+// surface rebuilt from scene depth, MW attenuation over the lamp's reach, its fixture gobo, and
+// albedo (pre-water scene / scene light, clamped to 1) x the lamp's light added. The notes below
+// about invented radiance apply to the core only.
 //
 // DELIBERATELY UNCONVERTED under step 6a — class 3, and the only member of it (scenecolor.h.fsl).
 // Every other never-tonemapped pass takes liftInPass() so the curve moving into resolve.frag cannot
@@ -23,6 +26,8 @@
 // Own VSOutput (private frag ⇒ no shared-frag hazard); shares opaque.srt.h / DefaultRootSignature.
 
 #include "opaque.srt.h"
+#include "gobosample.h.fsl" // fixtureGoboVis() — the lamp's own cage/shade, as the list light has it
+#include "skyamb.h.fsl"   // skyAmbFactorAO() — the scene ambient a pool is measured against
 
 STRUCT(VSOutput)
 {
@@ -31,7 +36,20 @@ STRUCT(VSOutput)
     DATA(FLAT(float3), Colour,    TEXCOORD1);
     DATA(FLAT(float),  Intensity, TEXCOORD2);
     DATA(FLAT(float),  Fog,       TEXCOORD3);
+    DATA(FLAT(float),  Pool,      TEXCOORD4);
+    DATA(FLAT(float4), Lamp,      TEXCOORD5);
+    DATA(FLAT(float2), Gobo,      TEXCOORD6);
 };
+
+// Camera-relative surface position at a pixel, from the reverse-Z device depth (gSceneLinDepth)
+// and the main camera's invViewProj. Depth 0 (sky) is clamped to a far point.
+float3 glowPosAt(int2 ip)
+{
+    float  z  = LoadTex2D(gSceneLinDepth, NO_SAMPLER, ip, 0).r;
+    float2 uv = (float2(ip) + 0.5f) * gShadowParams.screenParams.zw;
+    float4 h  = mul(gShadowParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, max(z, 1.0e-6f), 1.0f));
+    return h.xyz / h.w;
+}
 
 ROOT_SIGNATURE(DefaultRootSignature)
 float4 PS_MAIN( VSOutput In )
@@ -39,11 +57,46 @@ float4 PS_MAIN( VSOutput In )
     INIT_MAIN;
     float r2 = dot(In.Uv, In.Uv);
     float f  = saturate(1.0f - r2);
-    f = f * f;                                  // saturate(1 - r²)²
-    // Fog fades the sprite toward 0, the ADDITIVE identity (glow.vert). On BOTH lanes: the PSO
-    // accumulates dst += rgb·a, so dimming only one of them still leaves the product carrying a
-    // fogged light at reduced-but-nonzero strength. Squaring the fade this way also matches the
-    // sprite's own f² contribution curve, so a light dims as it recedes rather than shrinking.
+    f = f * f;                                  // saturate(1 - r²)² (cores)
+    if (In.Pool > 0.5f)
+    {
+        // POOL = A LIGHT VOLUME. The sprite only bounds the lamp's reach on screen; what it lights is
+        // decided per pixel from the SCENE: the surface position rebuilt from depth (reverse-Z device
+        // depth, main camera's invViewProj, both in every PerFrame set), its real distance to the lamp,
+        // and its normal from the depth derivatives. Sky (depth 0) and anything outside the reach get 0.
+        // Water is not in this depth (copied before water), so over water a pool lights the seabed.
+        float2 px   = In.Position.xy;
+        int2   ip   = int2(px);
+        float  devZ = LoadTex2D(gSceneLinDepth, NO_SAMPLER, ip, 0).r;
+        float3 P    = glowPosAt(ip);
+        // NO NORMAL (12-19). Depth-derived normals — ddx/ddy, then best-of-two neighbours — both shimmered
+        // in motion: a pool is a far, few-pixel stand-in and a per-pixel normal is noise at that size.
+        // N.L = 1 and the scene light is taken for an up-facing surface.
+        float3 N    = float3(0.0f, 0.0f, 1.0f);
+        float3 toL  = In.Lamp.xyz - P;
+        float  dist = length(toL);
+        float  reach = max(In.Lamp.w, 1.0f);
+        if (devZ <= 0.0f || dist >= reach) { RETURN(float4(0.0f, 0.0f, 0.0f, 0.0f)); }
+        float  ndl  = 1.0f;
+        // MW's ini attenuation, q = 3.25/R^2 with R = reach / reachK, and the shared tail ramp.
+        float  reachK = max(gLights.lightParams.y, 0.05f);
+        float  x    = dist * reachK / reach;
+        float  att  = 1.0f / (0.36f + 3.25f * x * x);
+        att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, dist);
+        att *= fixtureGoboVis(toL, In.Gobo.x, In.Gobo.y);   // the fixture's cage/shade (terrain's distant loop)
+        // ADDITIVE: albedo x E_lamp. Albedo is estimated as scene / E_scene from the pre-water copy
+        // (gRefractColor, filled before water; this pass runs after) and CLAMPED TO 1: an emissive or
+        // fogged pixel is not albedo x light, and unclamped it would take the lamp's light x70.
+        // E_scene = terrain's ambient for THIS normal (lodSunAmb x the sky factor, AO 1) + the sun/moon
+        // direct (unshadowed: under a moon shadow the albedo reads low, the pool a little dim).
+        float3 eScene = gFrameData.lodSunAmb.rgb * skyAmbFactorAO(N, 1.0f)
+                      + gFrameData.sunCol.rgb * saturate(dot(N, -gFrameData.sunDir.xyz));
+        float3 eLamp  = In.Colour * (att * ndl);
+        float  fgP    = saturate(In.Fog);
+        float3 scene  = LoadTex2D(gRefractColor, NO_SAMPLER, int2(px), 0).rgb;
+        float3 albedo = saturate(scene / max(eScene, f3(1.0e-5f)));
+        RETURN(float4(albedo * eLamp * (In.Intensity * fgP), 0.0f));
+    }
     float fg = saturate(In.Fog);
     // ONE output for BOTH PSOs (12-17): the lit pool blends DST_COLOR/ONE, so this is the multiplier's
     // excess (dst * (1 + rgb)); the core blends ONE/ONE, so it is the added emissive. Alpha is not

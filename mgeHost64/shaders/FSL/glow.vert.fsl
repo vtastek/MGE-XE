@@ -25,6 +25,7 @@ STRUCT(VSInput)
     DATA(float4, Corner, POSITION);    // xy = corner [-1,1], zw = radial UV
     DATA(float4, I0,     TEXCOORD1);   // centre.xyz (cam-rel), worldSize
     DATA(float4, I1,     TEXCOORD2);   // colour.rgb, intensity
+    DATA(float4, I2,     TEXCOORD3);   // pool: fixture gobo layer+1, packed quat (raw bits)
 };
 
 STRUCT(VSOutput)
@@ -34,6 +35,9 @@ STRUCT(VSOutput)
     DATA(FLAT(float3), Colour,    TEXCOORD1);
     DATA(FLAT(float),  Intensity, TEXCOORD2);
     DATA(FLAT(float),  Fog,       TEXCOORD3);   // MW fog scalar (1 = clear, 0 = fully fogged)
+    DATA(FLAT(float),  Pool,      TEXCOORD4);   // 1 = a POOL (MW attenuation shape over the light's reach), 0 = a core
+    DATA(FLAT(float4), Lamp,      TEXCOORD5);   // pool: lamp centre (cam-rel) + reach
+    DATA(FLAT(float2), Gobo,      TEXCOORD6);   // pool: fixture gobo (layer+1, quat bits)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -43,7 +47,9 @@ VSOutput VS_MAIN( VSInput In )
     VSOutput Out;
 
     float3 centre    = In.I0.xyz;
-    float  worldSize = In.I0.w;
+    // A NEGATIVE size marks a pool record (dlDrawGlowBillboards): its quad spans the light's reach
+    // and glow.frag shapes it with MW's own attenuation. Cores keep the old saturate(1-r^2)^2.
+    float  worldSize = abs(In.I0.w);
 
     // Camera-relative → normalize(centre) is the eye→light direction. Point-facing quad basis.
     float3 fwd   = normalize(centre);
@@ -57,6 +63,9 @@ VSOutput VS_MAIN( VSInput In )
     Out.Uv        = In.Corner.zw;
     Out.Colour    = In.I1.rgb;
     Out.Intensity = In.I1.w;
+    Out.Pool      = (In.I0.w < 0.0f) ? 1.0f : 0.0f;
+    Out.Lamp      = float4(centre, worldSize);
+    Out.Gobo      = In.I2.xy;
 
     // Fog. These sprites carried NONE, so a lamp four cells into a fog bank punched through it at full
     // intensity — and once every other path started melting into the sampled sky, the distant lights
