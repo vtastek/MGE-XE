@@ -25323,7 +25323,7 @@ namespace {
     // the one where the refraction is visible and wanted. What is left is a resource bound, so it
     // belongs at the resource's edge. The legacy amplitude keeps the old range inside the shader
     // (kDistortLegacyHalf), so the angMix = 0 arm is still the pre-W22 image.
-    float g_waterDistortFrac = 1.0f;
+    float g_waterDistortFrac = 4.0f;   // 12-19: 4x on user judgement (sheogorad causticsstop: refraction ended too early)
 
     // ─── W22: THE DISTORTION'S AMPLITUDE, ANGULAR vs LEGACY (gShadowParams.waterDistort) ─────────
     // The block above capped the TOP of the distance ramp and left the ramp itself, which is the
@@ -27376,7 +27376,7 @@ namespace {
     // lodParams.w itself, so the two schedules cannot drift apart when the view distance moves.
     // 0 = no distance fade at all — and g_waterDistortFrac = 0, "the distortion is unbounded", means
     // the same thing here, correctly.
-    float g_causticDistFrac  = 1.0f;
+    float g_causticDistFrac  = 0.75f;  // 12-19: caustics fade at 3x nearViewRange (0.75 x the 4x distortion)
     // ─── W32: A SUBMERGED LAMP IS A CAUSTIC PROJECTOR ────────────────────────────────────────────
     // "If a light source is placed underwater, that's meant to be a caustics projector." It is, and
     // by a DIFFERENT mechanism than the sun's: light going UP from a submerged lamp hits the
@@ -28954,6 +28954,9 @@ namespace {
     // file has already paid for a control surface that disagreed with another one.
     //
     // The entries themselves are untouched and in their original order.
+    // Baked distant lights: stream radius (u) around the eye; knob dlLightStreamR.
+    float g_dlBakedLightStreamR = 8192.0f * 15.5f;  // 12-19: 6 -> 15.5 cells (user pick 127580): a high camera
+                                                    // lost every baked light past ~5 cells of ground
     struct FKnob { const char* name; float* p; };
     struct BKnob { const char* name; bool*  p; };
         // M1 4d added the third kind. `upscaleBackend` names a backend, and a float or a bool
@@ -29019,6 +29022,7 @@ namespace {
             // it does not, the taps are free and the weight arithmetic is the target.
             { "resolveDiameter",    &g_resolveDiameter    },
             { "emisSdrExpand",      &g_emisSdrExpand      },
+            { "dlLightStreamR",     &g_dlBakedLightStreamR },   // baked distant lights: stream radius (u)
             { "lampEmit",           &g_lampEmit           },   // emitter strength: lamp flux, near + far core   // emissive whiteness-falloff exponent p (0 = linear)
             // S2 THE ATMOSPHERE — first in the table because the S2b gate runs unattended and these
             // are the three lanes an unattended session has to be able to move: the march budget
@@ -31655,6 +31659,7 @@ namespace {
           t.sliderF("Terrain cache: blend band (fraction of radius)", &g_terrainCacheBand, 0.0f, 1.0f, 0.05f);
           t.sliderF("Terrain cache: cells built per frame", &g_terrainCacheBuilds, 1.0f, 8.0f, 1.0f);
           t.checkbox("Dist lights: enable (numpad- live A/B)", &g_drawDistLights);
+          t.sliderF("Dist lights: stream radius (u; 8192 = 1 cell) [dlLightStreamR]", &g_dlBakedLightStreamR, 8192.0f, 196608.0f, 8192.0f);
           t.checkbox("Dist lights: fixture gobos (cage shadow)", &g_distGobo);
           t.checkbox("Near lights: fixture gobos when unslotted", &g_nearGobo);
           t.checkbox("Near lights: FORCE gobo over the real shadow (oracle)", &g_goboForceNear);
@@ -33489,7 +33494,7 @@ namespace {
           // default rather than a 2x margin on top of it. The legacy amplitude keeps the old half
           // range whatever this reads, so the A/B arm does not move with it. 0 = unbounded.
           t.sliderF("Water: distortion fade (x nearViewRange; 0 = unbounded)",
-                    &g_waterDistortFrac, 0.0f, 2.0f, 0.05f, "%.02f");
+                    &g_waterDistortFrac, 0.0f, 6.0f, 0.05f, "%.02f");
           // W22 — the amplitude itself. 0 = the legacy distance-multiplied one, bit for bit; 1 = the
           // angular one, a constant pixel offset per unit wave slope. The test is to look UP from
           // underwater: at 0 the surface is still, at 1 it wobbles. Grazing open sea is the
@@ -63417,7 +63422,7 @@ void destroyHostWindow(Renderer* R);
     // meshless skips (6098/9504 were meshless), no per-frame colour math — not the full 20B×9504 set.
     struct GlowSrc { float x, y, z, lum, hueR, hueG, hueB; uint32_t visIndex; float radius; uint16_t fixture; };
     std::vector<GlowSrc> g_glowSrc;
-    float g_dlBakedLightStreamR = 8192.0f * 6.0f;   // ~6 cells: deferred/billboard working radius
+    // g_dlBakedLightStreamR: defined above the knob table (knob dlLightStreamR)
     // (g_drawDistLights / g_distLightIntensity / g_distLightRadiusScale declared up by the shadow
     //  knobs so the dev-panel UI setup — which runs earlier in the file — can bind sliders to them.)
 
@@ -73967,11 +73972,22 @@ void destroyHostWindow(Renderer* R);
             }
             const uint32_t streamed = (uint32_t)s_cand.size();
 
+            // Over the cap: NEAREST FIRST, except a lamp far enough that its glow sprite is fully in
+            // (past glowFadeStart + glowFadeLen) steps behind every meshless light. A meshless light has
+            // nothing else to stand for it (4103 of the 4125 below-sea lights are meshless); a far lamp
+            // has its sprite. Rejected 12-19 at a 15.5-cell radius (1124 in frustum):
+            //   mesh-first      — SHIPPED BRIEFLY: every MEDIUM-distance fixture went dark (no sprite yet);
+            //   radius/distance — not run: a radius-3000 seabed light 12 cells out outranks a radius-256
+            //                     lamp at 2 cells, the same darkening by another road.
             uint32_t nUp = streamed;
             if (nUp > kMaxPointLights) {
+                const float spriteR  = std::max(g_glowFadeStart + g_glowFadeLen, 0.0f);
+                const float spriteR2 = spriteR * spriteR;
                 std::nth_element(s_cand.begin(), s_cand.begin() + kMaxPointLights, s_cand.end(),
-                                 [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
-                                     return a.first < b.first;
+                                 [spriteR2](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
+                                     const bool sa = g_drawGlow && g_dlBakedLights[a.second].hasMesh && a.first > spriteR2;
+                                     const bool sb = g_drawGlow && g_dlBakedLights[b.second].hasMesh && b.first > spriteR2;
+                                     return (sa != sb) ? sb : (a.first < b.first);
                                  });
                 nUp = kMaxPointLights;
             }

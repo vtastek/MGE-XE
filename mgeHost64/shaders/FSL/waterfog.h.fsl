@@ -1036,7 +1036,13 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
         cdecay = (cd0 > 0.0f) ? exp(-pow(max(pathL, 0.0f) / cd0, 1.27f)) : 1.0f;
     }
 
-    float  k = saturate(strength) * tir * cdecay;
+    // The SUN's camera-distance fade (W26, line ~487), the same expression. Without it a lamp's
+    // caustic kept full strength past the point where the sun's had faded to plain light, and
+    // what was left on the far seabed was this channel alone: long paths index the deep, slow
+    // slices, so it read as the caustics PAUSING at a distance (sheogorad causticsstop, 12-19).
+    float  pdFar  = gShadowParams.waterCaustic2.y * max(gFrameData.lodParams.w, 4096.0f);
+    float  pdfade = (pdFar > 0.0f) ? 1.0f - smoothstep(0.5f * pdFar, pdFar, length(worldPosRel)) : 1.0f;
+    float  k = saturate(strength) * tir * cdecay * pdfade;
     if (k <= 0.0f) { return 1.0f; }
 
     // The three layers compose by multiplication, starting at the identity, exactly as the sun's do:
