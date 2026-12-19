@@ -197,7 +197,8 @@ float4 PS_MAIN( VSOutput In )
             const float3 vDir = normalize(gFrameData.eyePos.xyz - In.WorldPos);
             if (paraLive)
             {
-                const float3 Vts = parallaxViewTS(vDir, T, B, pbrNg);
+                const float3 Vts = parallaxViewTS(vDir, T, B,
+                                                  parallaxFacingNormal(pbrNg, pbrDPdx, pbrDPdy, vDir));
                 pbrUv = parallaxOffsetUVTex(In.ParamIndex, In.ClampMode, In.Uv, Vts,
                                             pbrDUVdx, pbrDUVdy,
                                             gShadowParams.parallax.z, gShadowParams.parallax.w,

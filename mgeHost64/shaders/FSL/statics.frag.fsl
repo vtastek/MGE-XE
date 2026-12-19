@@ -357,7 +357,9 @@ PSOut PS_MAIN( VSOutput In )
                 const uint paraSteps = (uint)gShadowParams.parallax2.x;
                 if (paraSteps > 0u)
                 {
-                    const float3 Vts = parallaxViewTS(normalize(gFrameData.eyePos.xyz - In.WorldPos), T, B, nGeom);
+                    const float3 vDirP = normalize(gFrameData.eyePos.xyz - In.WorldPos);
+                    const float3 Vts = parallaxViewTS(vDirP, T, B,
+                                                      parallaxFacingNormal(nGeom, pbrDPdx, pbrDPdy, vDirP));
                     pUv = staticsParallaxOffset(pslot, In.Uv, Vts, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.parallax.z * paraW, gShadowParams.parallax.w, paraSteps);
                 }

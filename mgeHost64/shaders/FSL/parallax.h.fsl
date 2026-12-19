@@ -73,6 +73,23 @@ float3 parallaxViewTS(float3 V, float3 T, float3 B, float3 N)
     return float3(dot(V, T), dot(V, B), dot(V, N));
 }
 
+// The interpolated normal, turned to the side of the surface the eye actually sees. Some authored
+// meshes carry INVERTED vertex normals (tr_ex_hla_narsis_b07.nif: 39 vertices at 180 deg to their
+// face). Fed to parallaxViewTS such a normal gives Vts.z ~ -1 on a wall seen head-on, so
+// parallaxLimitUV's denominator hits its 1e-3 floor and the offset is ~1000x full scale: the height
+// field's noise smears the texture into vertical "fur" (F12 mode 25 saturated, one flat colour per
+// triangle; parallax steps 0 cleared it). The visible face's own normal comes from the screen
+// derivatives, oriented toward the eye; N is flipped only when it disagrees with that face, so a
+// smooth mesh's silhouette (where a correct N may lean slightly away from the eye) is untouched.
+// Flipping N leaves pbrTangentFrame's T and B unchanged (det flips with it), so only Vts.z moves.
+// Degenerate derivatives give nf = 0 and leave N as it was.
+float3 parallaxFacingNormal(float3 N, float3 dPdx, float3 dPdy, float3 V)
+{
+    float3 nf = cross(dPdx, dPdy);
+    nf = (dot(nf, V) < 0.0f) ? -nf : nf;
+    return (dot(N, nf) < 0.0f) ? -N : N;
+}
+
 // ─── The iteration, once per RESIDENCY — the two live side by side so a drift is visible ────────
 // Two copies rather than one, because FSL cannot pass a resource as a parameter (the same
 // constraint that made landGradCdblur a separate function from pbrHeightGradUV). Keeping both in
