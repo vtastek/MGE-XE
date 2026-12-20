@@ -3025,6 +3025,11 @@ namespace {
         RenderTarget*  pDepth = nullptr;          // depth buffer for the scene
         Shader*        pOpaqueShader = nullptr;
         Shader*        pOpaqueShaderFull = nullptr;    // opaque_full.frag: SPECVIS + debug views (OpaqueTwin)
+        // LATE-Z builds (*_fp.frag) for the depth-WRITING FP / reflection-walk pipes: opaque.frag forces the
+        // early test (its mip-feedback UAV would otherwise push the test after the shader), which is only
+        // exact where the pass does not write depth. Fall back to the early build if a _fp file is missing.
+        Shader*        pOpaqueShaderFP = nullptr;
+        Shader*        pOpaqueShaderFullFP = nullptr;
         Pipeline*      pOpaquePipeline = nullptr;        // FRONT_FACE_CCW (non-mirrored)
         Pipeline*      pOpaquePipelineMirror = nullptr;  // FRONT_FACE_CW (negative-determinant world)
         // Phase 1 depth-takeover (tasks/forge-depth-ssao.md): Z-prepass. Same opaque.vert + the
@@ -3926,12 +3931,15 @@ namespace {
         // shader + layout + a parallel set of bone cbuffers + a skinned PerBatch set.
         Shader*        pSkinnedShader = nullptr;
         Shader*        pSkinnedShaderFull = nullptr;   // skinned.vert + opaque_full.frag (OpaqueTwin)
+        Shader*        pSkinnedShaderFP = nullptr;     // skinned.vert + opaque_fp.frag (late Z, see pOpaqueShaderFP)
+        Shader*        pSkinnedShaderFullFP = nullptr; // skinned.vert + opaque_full_fp.frag
         Pipeline*      pSkinnedPipeline = nullptr;       // FRONT_FACE_CCW (non-mirrored)
         Pipeline*      pSkinnedPipelineMirror = nullptr; // FRONT_FACE_CW (mirrored, neg-determinant bones)
         // Skinned parts with a GLOW MAP (12-05): skinned.vert + opaque_skinglow.frag. [0] CCW, [1] CW (mirror).
         // pSkinnedGlowPipeline = main colour (EQUAL, no write); pFPSkinnedGlowPipeline = the reflection /
         // probe-capture walk's twin (GEQUAL + write, as pFPSkinnedPipeline). Optional: absent, no glow.
         Shader*        pSkinnedGlowShader = nullptr;
+        Shader*        pSkinnedGlowShaderFP = nullptr; // opaque_skinglow_fp.frag (late Z) for pFPSkinnedGlowPipeline
         Pipeline*      pSkinnedGlowPipeline[2] = {};
         Pipeline*      pFPSkinnedGlowPipeline[2] = {};
         // Tier 1b Z-prepass: skinned.vert + the shared depthonly.frag (skinned VSOutput == opaque's),
@@ -4021,6 +4029,7 @@ namespace {
         // SrtData/default.rootsig + opaque frag-side lighting (duplicated in multimap.frag).
         // gBatch is bound to ONE 64KB world window (kMaxMultiMap=1024 == the 1024-matrix cap).
         Shader*        pMultiMapShader = nullptr;
+        Shader*        pMultiMapShaderFP = nullptr;   // multimap_fp.frag: late Z for the reflect / probe / FP pipes
         Pipeline*      pMultiMapPipeline = nullptr;        // FRONT_FACE_CCW (non-mirrored)
         Pipeline*      pMultiMapPipelineMirror = nullptr;  // FRONT_FACE_CW (mirrored world)
         // IR5 reflection pair: same shader/layout/formats, depth GEQUAL + WRITE. The reflect pass
@@ -5305,7 +5314,10 @@ namespace {
     // The distant-land pipeline-statistics queries (g_live.pDlStatsPool), one per span above.
     enum : uint32_t { kDlStatTerrain, kDlStatStatDepth, kDlStatStatColor, kDlStatGrass,
                       kDlStatReflTerrain, kDlStatReflStatDepth, kDlStatReflStatics, kDlStatCount };
-    const char* const kGpuPhaseNames[kGpuPhaseCount] = {
+    // UNSIZED on purpose, with the static_assert below: a [kGpuPhaseCount] array zero-fills a missing
+    // name, and kGpuPhaseHud shipped that way — every MGE_GPU_MARKERS run (= every Nsight capture)
+    // then died on strlen(nullptr) in the first frame that drew the host UI.
+    const char* const kGpuPhaseNames[] = {
         "Prepass", "PostDepth", "Reflect", "Color", "Water", "Resolve", "Cull", "Frame", "ReflGeo",
         "ColorSky", "ColorNear", "ColorSkin", "ColorMM", "ColorDL", "ColorAlpha", "Shadow",
         "ShadowMask", "Linearize", "ShadowStatic", "ShadowDyn", "ShadowSun", "ColorFP", "ColorGlow",
@@ -5318,8 +5330,11 @@ namespace {
         "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
         "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup",
         "PgiCapGeo", "PgiCapResolve", "PgiCapGather",
-        "DlTerrain", "DlStatDepth", "DlStatColor", "ReflTerrain", "ReflStatDepth", "ReflStatics"
+        "DlTerrain", "DlStatDepth", "DlStatColor", "ReflTerrain", "ReflStatDepth", "ReflStatics",
+        "Hud"
     };
+    static_assert(sizeof(kGpuPhaseNames) / sizeof(kGpuPhaseNames[0]) == kGpuPhaseCount,
+                  "kGpuPhaseNames must name every kGpuPhase* (one string per enum entry, same order)");
     bool gpuMarkersOn() {
         static const bool on = [] { const char* e = std::getenv("MGE_GPU_MARKERS"); return e && e[0] == '1'; }();
         return on;
@@ -13163,6 +13178,18 @@ namespace {
             addShader(R, &fDesc, &g_live.pOpaqueShaderFull);
             if (!g_live.pOpaqueShaderFull) { std::printf("[forge] addShader(opaque_full) FAILED\n"); }
         }
+        {   // late-Z builds for the depth-writing FP pipes (pOpaqueShaderFP)
+            ShaderLoadDesc d = {};
+            d.mVert.pFileName = "opaque.vert";
+            d.mFrag.pFileName = "opaque_fp.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderFP);
+            d.mFrag.pFileName = "opaque_full_fp.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderFullFP);
+            if (!g_live.pOpaqueShaderFP || !g_live.pOpaqueShaderFullFP) {
+                LOG::logline("!! [forge] addShader(opaque_fp / opaque_full_fp) FAILED — FP pipes fall back to the "
+                             "EARLY-Z build (alpha-tested FP texels would write depth)");
+            }
+        }
 
         // Vertex layout: binding 0 = mesh (IPC::GeomVertexWire, per-vertex: pos@0,
         // normal@12, UV@24, color@32, stride 36); binding 1 = per-INSTANCE DrawIndex (uint,
@@ -13305,18 +13332,23 @@ namespace {
             fpDepth.mDepthWrite = true;
             fpDepth.mDepthFunc = CMP_GEQUAL;
             g.pDepthState = &fpDepth;
+            // depth WRITE + a shader that can discard: the late-Z build (pOpaqueShaderFP)
+            Shader* fpLean = g_live.pOpaqueShaderFP     ? g_live.pOpaqueShaderFP     : g_live.pOpaqueShader;
+            Shader* fpFull = g_live.pOpaqueShaderFullFP ? g_live.pOpaqueShaderFullFP : g_live.pOpaqueShaderFull;
+            g.pShaderProgram = fpLean;
             g.pRasterizerState = &rasterDesc;
             addPipeline(R, &pd, &g_live.pFPOpaquePipeline);
-            opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pFPOpaquePipeline);
+            opaqueTwinAdd(R, pd, fpFull, &g_live.pFPOpaquePipeline);
             g.pRasterizerState = &rasterMirror;
             addPipeline(R, &pd, &g_live.pFPOpaquePipelineMirror);
-            opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pFPOpaquePipelineMirror);
+            opaqueTwinAdd(R, pd, fpFull, &g_live.pFPOpaquePipelineMirror);
             RasterizerStateDesc rasterNone = rasterDesc; rasterNone.mCullMode = CULL_MODE_NONE;
             g.pRasterizerState = &rasterNone;
             addPipeline(R, &pd, &g_live.pFPOpaquePipelineNone);
-            opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pFPOpaquePipelineNone);
+            opaqueTwinAdd(R, pd, fpFull, &g_live.pFPOpaquePipelineNone);
             g.pRasterizerState = &rasterDesc;   // restore for any later use of pd
             g.pDepthState = &depthDesc;
+            g.pShaderProgram = g_live.pOpaqueShader;
             if (!g_live.pFPOpaquePipeline || !g_live.pFPOpaquePipelineMirror) {
                 std::printf("[forge] addPipeline(FP opaque) FAILED\n");
                 return false;
@@ -14257,6 +14289,18 @@ namespace {
                 addShader(R, &skF, &g_live.pSkinnedShaderFull);
                 if (!g_live.pSkinnedShaderFull) { std::printf("[forge] addShader(skinned full) FAILED\n"); }
             }
+            {   // late-Z builds for the depth-writing FP skinned pipes (see pOpaqueShaderFP)
+                ShaderLoadDesc d = {};
+                d.mVert.pFileName = "skinned.vert";
+                d.mFrag.pFileName = "opaque_fp.frag";
+                addShader(R, &d, &g_live.pSkinnedShaderFP);
+                d.mFrag.pFileName = "opaque_full_fp.frag";
+                addShader(R, &d, &g_live.pSkinnedShaderFullFP);
+                if (!g_live.pSkinnedShaderFP || !g_live.pSkinnedShaderFullFP) {
+                    LOG::logline("!! [forge] addShader(skinned opaque_fp / opaque_full_fp) FAILED — FP skinned pipes "
+                                 "fall back to the EARLY-Z build");
+                }
+            }
 
             // Skinned vertex layout: binding 0 = mesh (IPC::SkinnedVertexWire, stride 52:
             // pos@0, normal@12, weights@24 float4, indices@40 UBYTE4→R8G8B8A8_UINT, uv@44);
@@ -14358,14 +14402,19 @@ namespace {
                 fpSkDepth.mDepthWrite = true;
                 fpSkDepth.mDepthFunc = CMP_GEQUAL;
                 sg.pDepthState = &fpSkDepth;
+                // depth WRITE + a shader that can discard: the late-Z build
+                Shader* fpSkLean = g_live.pSkinnedShaderFP     ? g_live.pSkinnedShaderFP     : g_live.pSkinnedShader;
+                Shader* fpSkFull = g_live.pSkinnedShaderFullFP ? g_live.pSkinnedShaderFullFP : g_live.pSkinnedShaderFull;
+                sg.pShaderProgram = fpSkLean;
                 sg.pRasterizerState = &skRaster;
                 addPipeline(R, &skPd, &g_live.pFPSkinnedPipeline);
-                opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pFPSkinnedPipeline);
+                opaqueTwinAdd(R, skPd, fpSkFull, &g_live.pFPSkinnedPipeline);
                 sg.pRasterizerState = &skRasterMirror;
                 addPipeline(R, &skPd, &g_live.pFPSkinnedPipelineMirror);
-                opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pFPSkinnedPipelineMirror);
+                opaqueTwinAdd(R, skPd, fpSkFull, &g_live.pFPSkinnedPipelineMirror);
                 sg.pRasterizerState = &skRaster;    // restore for any later use of skPd
                 sg.pDepthState = &skDepth;
+                sg.pShaderProgram = g_live.pSkinnedShader;
                 if (!g_live.pFPSkinnedPipeline || !g_live.pFPSkinnedPipelineMirror) {
                     std::printf("[forge] addPipeline(FP skinned) FAILED\n");
                     return false;
@@ -14379,16 +14428,23 @@ namespace {
                 sgD.mVert.pFileName = "skinned.vert";
                 sgD.mFrag.pFileName = "opaque_skinglow.frag";
                 addShader(R, &sgD, &g_live.pSkinnedGlowShader);
+                sgD.mFrag.pFileName = "opaque_skinglow_fp.frag";   // late Z for the GEQUAL + write twin
+                addShader(R, &sgD, &g_live.pSkinnedGlowShaderFP);
+                if (g_live.pSkinnedGlowShader && !g_live.pSkinnedGlowShaderFP) {
+                    LOG::logline("!! [forge] addShader(opaque_skinglow_fp) FAILED — FP glow pipes fall back to EARLY Z");
+                }
                 if (g_live.pSkinnedGlowShader) {
-                    sg.pShaderProgram = g_live.pSkinnedGlowShader;
+                    Shader* glowFP = g_live.pSkinnedGlowShaderFP ? g_live.pSkinnedGlowShaderFP : g_live.pSkinnedGlowShader;
                     DepthStateDesc fpD = {};
                     fpD.mDepthTest = true;
                     fpD.mDepthWrite = true;
                     fpD.mDepthFunc = CMP_GEQUAL;
                     for (int m = 0; m < 2; ++m) {
                         sg.pRasterizerState = m ? &skRasterMirror : &skRaster;
+                        sg.pShaderProgram = g_live.pSkinnedGlowShader;
                         sg.pDepthState = &skDepth;
                         addPipeline(R, &skPd, &g_live.pSkinnedGlowPipeline[m]);
+                        sg.pShaderProgram = glowFP;
                         sg.pDepthState = &fpD;
                         addPipeline(R, &skPd, &g_live.pFPSkinnedGlowPipeline[m]);
                     }
@@ -14737,6 +14793,11 @@ namespace {
                 std::printf("[forge] addShader(multimap) FAILED\n");
                 return false;
             }
+            mmDesc.mFrag.pFileName = "multimap_fp.frag";   // late Z for the depth-writing pipes
+            addShader(R, &mmDesc, &g_live.pMultiMapShaderFP);
+            if (!g_live.pMultiMapShaderFP) {
+                LOG::logline("!! [forge] addShader(multimap_fp) FAILED — reflect/FP multimap pipes fall back to EARLY Z");
+            }
 
             // Multi-map vertex layout: binding 0 = mesh (IPC::GeomVertexWireMM, stride 60:
             // pos@0, normal@12, color@24, uv0@28, uv1@36, uv2@44, uv3@52); binding 1 = per-INSTANCE
@@ -14840,6 +14901,8 @@ namespace {
                 mmReflDepth.mDepthWrite = true;
                 mmReflDepth.mDepthFunc = CMP_GEQUAL;
                 mg.pDepthState = &mmReflDepth;
+                // depth WRITE + a shader that can discard: the late-Z build (every PSO in this block)
+                mg.pShaderProgram = g_live.pMultiMapShaderFP ? g_live.pMultiMapShaderFP : g_live.pMultiMapShader;
                 mg.pRasterizerState = &mmRaster;
                 addPipeline(R, &mmPd, &g_live.pMultiMapReflectPipeline);
                 mg.pRasterizerState = &mmRasterMirror;
@@ -14869,6 +14932,7 @@ namespace {
                 addPipeline(R, &mmPd, &g_live.pFPMultiMapPipelineMirror);
                 mg.pRasterizerState = &mmRaster;    // restore for any later use of mmPd
                 mg.pDepthState = &mmDepth;
+                mg.pShaderProgram = g_live.pMultiMapShader;
                 if (!g_live.pFPMultiMapPipeline || !g_live.pFPMultiMapPipelineMirror) {
                     std::printf("[forge] addPipeline(multimap FP) FAILED\n");
                     return false;
@@ -87336,6 +87400,11 @@ namespace ForgeRender {
         if (g_live.pMMAlphaVLGrpShader)   { removeShader(R, g_live.pMMAlphaVLGrpShader); g_live.pMMAlphaVLGrpShader = nullptr; }
         if (g_live.pOpaqueShaderFull)  { removeShader(R, g_live.pOpaqueShaderFull);  g_live.pOpaqueShaderFull = nullptr; }
         if (g_live.pSkinnedShaderFull) { removeShader(R, g_live.pSkinnedShaderFull); g_live.pSkinnedShaderFull = nullptr; }
+        if (g_live.pOpaqueShaderFP)        { removeShader(R, g_live.pOpaqueShaderFP);        g_live.pOpaqueShaderFP = nullptr; }
+        if (g_live.pOpaqueShaderFullFP)    { removeShader(R, g_live.pOpaqueShaderFullFP);    g_live.pOpaqueShaderFullFP = nullptr; }
+        if (g_live.pSkinnedShaderFP)       { removeShader(R, g_live.pSkinnedShaderFP);       g_live.pSkinnedShaderFP = nullptr; }
+        if (g_live.pSkinnedShaderFullFP)   { removeShader(R, g_live.pSkinnedShaderFullFP);   g_live.pSkinnedShaderFullFP = nullptr; }
+        if (g_live.pSkinnedGlowShaderFP)   { removeShader(R, g_live.pSkinnedGlowShaderFP);   g_live.pSkinnedGlowShaderFP = nullptr; }
         if (g_live.pOpaquePipeline) { removePipeline(R, g_live.pOpaquePipeline); }
         if (g_live.pOpaquePipelineMirror) { removePipeline(R, g_live.pOpaquePipelineMirror); }
         if (g_live.pOpaquePrepassPipeline)       { removePipeline(R, g_live.pOpaquePrepassPipeline); }
@@ -87413,6 +87482,7 @@ namespace ForgeRender {
         if (g_live.pMultiMapShadowPipelineFrontMirror) { removePipeline(R, g_live.pMultiMapShadowPipelineFrontMirror); }
         if (g_live.pMultiMapDepthShader)    { removeShader(R, g_live.pMultiMapDepthShader); }
         if (g_live.pMultiMapShader)         { removeShader(R, g_live.pMultiMapShader); }
+        if (g_live.pMultiMapShaderFP)       { removeShader(R, g_live.pMultiMapShaderFP); g_live.pMultiMapShaderFP = nullptr; }
         // FP1a first-person teardown.
         if (g_live.pPerFrameSetFP)          { removeDescriptorSet(R, g_live.pPerFrameSetFP); }
         if (g_live.pPerLightsSetFP)         { removeDescriptorSet(R, g_live.pPerLightsSetFP); }

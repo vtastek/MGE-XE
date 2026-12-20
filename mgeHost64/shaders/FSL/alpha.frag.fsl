@@ -50,6 +50,9 @@ STRUCT(VSOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+// EARLY Z: mipFeedback()'s UAV write would otherwise move the depth test after the shader (opaque.frag.fsl
+// has the measurement). Exact here: every alpha PSO tests against the prepass and never writes depth.
+EARLY_FRAGMENT_TESTS
 ALPHA_PS_OUT PS_MAIN( VSOutput In )
 {
     INIT_MAIN;

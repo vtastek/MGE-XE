@@ -52,6 +52,28 @@
 #include "opaque.frag.fsl"
 #end
 
+// LATE-Z twins for the FIRST-PERSON pipes (opaque.frag.fsl EARLY_FRAGMENT_TESTS). The FP pass writes depth
+// with no prepass and the shader can discard (alpha test), so a forced early test would write depth for
+// texels the shader then throws away. Every other pipe tests EQUAL/GEQUAL against the prepass without
+// writing, where the early test is exact — and required, because the mip-feedback UAV otherwise makes
+// the driver run the test AFTER the shader (Narsis: 3.5x overdraw, ColorNear 19 ms -> 3 ms).
+#frag opaque_fp.frag
+#define OPAQUE_LATE_Z
+#include "opaque.frag.fsl"
+#end
+
+#frag opaque_full_fp.frag
+#define OPAQUE_FULL
+#define OPAQUE_LATE_Z
+#include "opaque.frag.fsl"
+#end
+
+#frag opaque_skinglow_fp.frag
+#define SKIN_GLOW
+#define OPAQUE_LATE_Z
+#include "opaque.frag.fsl"
+#end
+
 #frag depthonly.frag
 #include "depthonly.frag.fsl"
 #end
@@ -227,6 +249,12 @@
 #end
 
 #frag multimap.frag
+#include "multimap.frag.fsl"
+#end
+
+// LATE-Z twin for the depth-WRITING multimap pipes (reflect / probe / FP) — the opaque_fp.frag reasoning.
+#frag multimap_fp.frag
+#define MULTIMAP_LATE_Z
 #include "multimap.frag.fsl"
 #end
 

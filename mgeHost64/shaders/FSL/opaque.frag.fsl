@@ -70,6 +70,15 @@ STRUCT(VSOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+// ⚠ EARLY Z IS LOAD-BEARING. mipFeedback() writes a UAV (gMipFeedback), and a pixel shader with a UAV
+// write gets its depth test moved AFTER the shader by the driver — on every frame, although the write
+// runs one frame in eight. Without this the colour pass shades every occluded layer (Narsis foreign
+// quarter 12-20: 14.5 M shaded px for a 4.1 M px screen, ColorNear 19 ms; with it 2.9 ms).
+// Exact for every pipe that tests against the prepass without writing depth. The FP pipes WRITE depth
+// and can discard, so they take the OPAQUE_LATE_Z builds (*_fp.frag, shaders.list).
+#ifndef OPAQUE_LATE_Z
+EARLY_FRAGMENT_TESTS
+#endif
 float4 PS_MAIN( VSOutput In )
 {
     INIT_MAIN;

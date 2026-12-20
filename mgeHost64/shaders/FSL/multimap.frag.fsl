@@ -43,6 +43,12 @@ STRUCT(VSOutput)
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
+// ⚠ EARLY Z IS LOAD-BEARING: mipFeedback()'s UAV write would otherwise move the depth test after the
+// shader on every frame (opaque.frag.fsl has the measurement). Exact for the colour pair (EQUAL against
+// the prepass, no write); the depth-WRITING reflect / probe / FP pipes take multimap_fp.frag (late Z).
+#ifndef MULTIMAP_LATE_Z
+EARLY_FRAGMENT_TESTS
+#endif
 float4 PS_MAIN( VSOutput In )
 {
     INIT_MAIN;

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 153 "FSL/shaders.list"
+#line 175 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyoracle.frag.fsl"
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyoracle.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -4915,4 +4915,4 @@ PSOut PS_MAIN(VSOutput In)
     Out.C = float4(gtao, aoOn ? 1.0f : 0.0f, ambF, 1.0f);
     return (Out);
 }
-#line 154 "FSL/shaders.list"
+#line 176 "FSL/shaders.list"
