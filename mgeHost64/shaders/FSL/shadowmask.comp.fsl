@@ -580,6 +580,58 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             RETURN();
         }
 
+        // SHADOW BUDGET (budgetParams.x = K; 12-20, Fortuna: 71 lamps put ~32 slots over every pixel). Rank the in-range slots by
+        // their unshadowed IRRADIANCE scale here — luminance / (k0 + k1 d + k2 d^2), deliberately WITHOUT N.L: a sconce lights its
+        // own wall at grazing, so N.L ranked it weak exactly where its bracket's contact shadow lives (first try, 12-20: lit slivers
+        // round the bar's wall lanterns) — and give the full filter (PCF grid + contact) to the K strongest only. Every other slot STILL SHADOWS, with
+        // one bilinear compare tap: the 12-08 cap left its dropped slots LIT and drew box-edged lit blocks through walls; this
+        // drops only the filter's width, and only where the light is weak. The (K+1)th blends between the two by
+        //   t = (c[K] - c[K+1]) / (c[K-1] - c[K+1])          (0-based c, sorted descending)
+        // which is 1 where it ties the Kth (both full) and 0 where it ties the (K+2)th (both cheap), so a change of rank never
+        // switches a filter: there is no seam where the set changes. K = 0 or <= K slots in range: every slot full (the old path).
+        // Top-6 kept in registers (unrolled, constant indices), so K is clamped to 4.
+        uint  budgetFull = rangeBits;   // slots taking the full filter (weight 1 unless fadeSlot)
+        uint  fadeSlot   = 0xFFFFFFFFu;
+        float fadeT      = 1.0f;
+        {
+            const uint Kb = (uint)min(gShadowMaskParams.budgetParams.x, 4.0f);
+            if (Kb != 0u && nInRange > Kb && dbg == 0u)
+            {
+                float c0 = -1.0f, c1 = -1.0f, c2 = -1.0f, c3 = -1.0f, c4 = -1.0f, c5 = -1.0f;
+                uint  i0 = 0u, i1 = 0u, i2 = 0u, i3 = 0u, i4 = 0u, i5 = 0u;
+                uint  bscan = rangeBits;
+                while (bscan != 0u)
+                {
+                    uint bs = firstbitlow(bscan);
+                    bscan &= bscan - 1u;
+                    const float4 lp = gShadowMaskParams.slotLight[bs];
+                    const float3 Lv = gShadowMaskParams.slotPosRad[bs].xyz - P;
+                    const float  d2 = dot(Lv, Lv);
+                    const float  d  = sqrt(d2);
+                    float cv = lp.x / max(lp.y + lp.z * d + lp.w * d2, 1e-4f);
+                    uint  iv = bs;
+                    // insertion into the sorted top-6 (descending)
+                    if (cv > c0) { float tc = c0; c0 = cv; cv = tc; uint ti = i0; i0 = iv; iv = ti; }
+                    if (cv > c1) { float tc = c1; c1 = cv; cv = tc; uint ti = i1; i1 = iv; iv = ti; }
+                    if (cv > c2) { float tc = c2; c2 = cv; cv = tc; uint ti = i2; i2 = iv; iv = ti; }
+                    if (cv > c3) { float tc = c3; c3 = cv; cv = tc; uint ti = i3; i3 = iv; iv = ti; }
+                    if (cv > c4) { float tc = c4; c4 = cv; cv = tc; uint ti = i4; i4 = iv; iv = ti; }
+                    if (cv > c5) { c5 = cv; i5 = iv; }
+                }
+                // nInRange > Kb guarantees c[Kb] exists; c[Kb+1] may be -1 (only Kb+1 in range) -> treat as 0.
+                budgetFull = (1u << i0);
+                if (Kb >= 2u) { budgetFull |= (1u << i1); }
+                if (Kb >= 3u) { budgetFull |= (1u << i2); }
+                if (Kb >= 4u) { budgetFull |= (1u << i3); }
+                const float cK  = (Kb == 1u) ? c0 : (Kb == 2u) ? c1 : (Kb == 3u) ? c2 : c3;   // c[K-1]
+                const float cK1 = (Kb == 1u) ? c1 : (Kb == 2u) ? c2 : (Kb == 3u) ? c3 : c4;   // c[K]
+                const float cK2 = max((Kb == 1u) ? c2 : (Kb == 2u) ? c3 : (Kb == 3u) ? c4 : c5, 0.0f);   // c[K+1]
+                fadeSlot   = (Kb == 1u) ? i1 : (Kb == 2u) ? i2 : (Kb == 3u) ? i3 : i4;
+                fadeT      = saturate((cK1 - cK2) / max(cK - cK2, 1e-8f));
+                budgetFull |= (1u << fadeSlot);
+            }
+        }
+
         uint sscan = rangeBits;   // pixel-level range cull above; walk only the slots that survived
         while (sscan != 0u)
         {
@@ -640,6 +692,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // are both questions about the gap between these two arms, not about the gate.
             if      (filtForce == 1u) { gridMix = 0.0f; }
             else if (filtForce == 2u) { gridMix = 1.0f; }
+            // SHADOW BUDGET weight (see the ranking above): 1 = full filter, fadeT = the (K+1)th, 0 = one bilinear tap and no
+            // contact march. It scales the grid's existing bilinear->grid blend, so the filter width moves continuously.
+            const float budgetW = (((budgetFull >> s) & 1u) == 0u) ? 0.0f : ((s == fadeSlot) ? fadeT : 1.0f);
+            gridMix *= budgetW;
 
             float3 d      = Poff - posRad.xyz;         // light -> pixel (normal-offset applied)
             // Flicker "movement": rotate the lookup DIRECTION by a small time-varying angle for flicker-
@@ -878,7 +934,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // shadowed when the ray passes just behind a surface (within contactParams.z). GATE first: only where the atlas shows
                 // a caster within the march length (4 texels one march length out), so open lit floor never marches.
                 const float cLen = gShadowMaskParams.contactParams.x;
-                if (cLen > 0.0f && vis > 0.02f)
+                if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f)
                 {
                     const float3 Lc = posRad.xyz - P;
                     const float  dl = length(Lc);
@@ -911,7 +967,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                             const float3 Ok = Pc + ((k == 1u) ? T1 : (k == 2u) ? -T1 : (k == 3u) ? T2 : (k == 4u) ? -T2 : f3(0.0f)) * wC;
                             lit += contactBlocked(Ok, posRad.xyz, cLen, invScreen) ? 0.0f : 1.0f;
                         }
-                        vis = min(vis, lit * 0.2f);
+                        vis = lerp(vis, min(vis, lit * 0.2f), budgetW);   // budget: the (K+1)th fades its contact out too
                     }
                 }
                 vis = lerp(1.0f, vis, saturate(tile.w));

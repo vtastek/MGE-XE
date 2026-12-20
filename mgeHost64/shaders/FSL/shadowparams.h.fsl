@@ -1214,4 +1214,11 @@ STRUCT(ShadowMaskParams)
     // Per slot s: byte (s & 3) of component ((s >> 2) & 3) of slotDynFaces[s >> 4] = the 6-bit mask of cube faces (+X -X +Y
     // -Y +Z -Z) the dyn pass drew movers into this frame. 0x3F when unknown (conservative = every face). Appended last.
     DATA(uint4,    slotDynFaces[2],  None);
+    // SHADOW BUDGET (shadowmask.comp, 12-20). Per slot s: x = luminance of the slot light's forward colour THIS frame (flicker
+    // and all), yzw = MW falloff k0, k1, k2 — enough to rank the in-range slots by unshadowed contribution at a receiver.
+    // Appended last (pushed kShadowParamsBytes to 8 KB).
+    DATA(float4,   slotLight[MAX_SHADOW_SLOTS], None);
+    // x = FULL-FILTER BUDGET K: the K strongest slots at a pixel take the full filter (PCF grid + contact), the (K+1)th blends
+    //     to the cheap one, the rest take ONE bilinear compare tap — they still shadow (no lit leak), only harder. 0 = off.
+    DATA(float4,   budgetParams,     None);
 };

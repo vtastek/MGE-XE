@@ -1409,7 +1409,14 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 slotDynFaces[2];
-#line 1217
+
+
+
+    float4 slotLight[ 32 ];
+
+
+    float4 budgetParams;
+#line 1224
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

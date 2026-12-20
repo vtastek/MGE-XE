@@ -8833,7 +8833,10 @@ namespace {
     constexpr uint32_t kApFog3Float           = kFogMapRowFloat + 32;   // apFog3: x = 1: the seabed melts on the sea's schedule (knob seabedSeaMelt)
     constexpr uint32_t kMaskCullFloat         = kApFog3Float + 4;       // maskCull: bound early-out / dyn face gating / bound req bits
     constexpr uint32_t kSlotDynFacesFloat     = kMaskCullFloat + 4;     // slotDynFaces[2]: per-slot 6-bit dyn face masks (uint)
-    constexpr uint32_t kShadowParamsBytes = 4096;
+    constexpr uint32_t kSlotLightFloat        = kSlotDynFacesFloat + 8; // slotLight[32]: (luminance, k0, k1, k2) — the shadow budget's ranking
+    constexpr uint32_t kBudgetFloat           = kSlotLightFloat + 128;  // budgetParams: x = full-filter budget K (0 = off)
+    constexpr uint32_t kShadowParamsBytes = 8192;
+    static_assert((kBudgetFloat + 4) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
     static_assert((kPbrShade2Float + 4) * sizeof(float) <= kShadowParamsBytes,
@@ -8938,6 +8941,8 @@ namespace {
     static_assert((kApFog3Float + 4) * sizeof(float) <= kShadowParamsBytes, "apFog3 must fit inside the ShadowMaskParams CBV");
     static_assert(offsetof(ShadowMaskParams, maskCull) == kMaskCullFloat * sizeof(float), "kMaskCullFloat does not land on maskCull");
     static_assert(offsetof(ShadowMaskParams, slotDynFaces) == kSlotDynFacesFloat * sizeof(float), "kSlotDynFacesFloat does not land on slotDynFaces");
+    static_assert(offsetof(ShadowMaskParams, slotLight) == kSlotLightFloat * sizeof(float), "kSlotLightFloat does not land on slotLight");
+    static_assert(offsetof(ShadowMaskParams, budgetParams) == kBudgetFloat * sizeof(float), "kBudgetFloat does not land on budgetParams");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
                   "fogMapRow must fit inside the ShadowMaskParams CBV");
@@ -23581,6 +23586,9 @@ namespace {
     uint32_t g_lastReflMMDrawn   = 0;   // heartbeat: reflected multi-map draws (heads, glow lamps, trim)
     // The F12 view pinned from the HARNESS (knob debugForce): the client ships its own cycle every
     // frame, and a minimized run has nobody to press F12. 0 = follow the client.
+    // SHADOW BUDGET (shadowmask.comp, 12-20): the K strongest shadow slots at a pixel take the full filter (PCF grid +
+    // contact), the (K+1)th blends, the rest take one bilinear tap and still shadow. 0 = off (every slot full). Fortuna: 71 lamps.
+    float     g_shadowBudget = 3.0f;
     float     g_debugForce = 0.0f;
     // ...from this render frame on (knob debugForceAt; 0 = from the start). A view that only begins a
     // little before the dump leaves real frames in front of it, which SPECVIS needs: its colour source is
@@ -29267,6 +29275,7 @@ namespace {
             { "upscaleAntiRing",    &g_upscaleAntiRing    },
             { "dlOwnOff",           &g_dlOwnOff           },
             { "debugForce",         &g_debugForce         },
+            { "shadowBudget",       &g_shadowBudget       },   // full-filter shadow slots per pixel (0 = all)
             { "debugForceAt",       &g_debugForceAt       },   // ...from this render frame on (0 = always)
             { "lightKillX",         &g_lightKillX         },   // lights within lightKillR of this absolute point go dark
             { "lightKillY",         &g_lightKillY         },
@@ -30422,6 +30431,7 @@ namespace {
             { "sceneExport",         &g_sceneExport         },   // STARTUP: retain geometry + DDS bytes for the scene export
             { "shadowEmissiveLog",   &g_shadowEmissiveLog   },   // the [emhot] per-caster carve trace (panel checkbox)
             { "shadowEmissiveCast",  &g_shadowEmissiveCast  },   // 0 = a fixture's whole mesh dropped from its light's casters (the truth's model)
+            { "shadowRigidMovers",   &g_shadowRigidMovers },     // 0 = LIVE rigid parts (NPC equipment, doors) leave the dyn tiles
             { "shadowSkinned",       &g_shadowSkinnedCasters },  // 0 = no skinned bodies (nor the 1P body's off-view rigid parts) in the point shadows (the truth exports none)
             { "shadowMM",            &g_shadowMMCasters     },   // 0 = no multimap parts (NPC heads) in the point shadows
             { "vcolDrop",            &g_vcolDrop            },
@@ -52858,6 +52868,13 @@ void destroyHostWindow(Renderer* R);
                 mp[24 + s * 4 + 1] = sl.absPos[1] + sl.bakedOff[1] - g_eyeAbsShadow[1];   // (the light + the baked origin gap offset)
                 mp[24 + s * 4 + 2] = sl.absPos[2] + sl.bakedOff[2] - g_eyeAbsShadow[2];
                 mp[24 + s * 4 + 3] = sl.radius;
+                {   // slotLight[s]: the forward light's luminance THIS frame + MW falloff, for the shadow budget's ranking
+                    const float* lt = &lc[4 + sl.curLightIdx * 12];
+                    mp[kSlotLightFloat + s * 4 + 0] = std::max(0.0f, 0.2126f * lt[4] + 0.7152f * lt[5] + 0.0722f * lt[6]);
+                    mp[kSlotLightFloat + s * 4 + 1] = lt[8];    // k0 const
+                    mp[kSlotLightFloat + s * 4 + 2] = lt[9];    // k1 linear
+                    mp[kSlotLightFloat + s * 4 + 3] = lt[10];   // k2 quadratic
+                }
                 uint32_t bx, by, bs;
                 shadowSlotBlock(s, bx, by, bs);
                 // Ramp the temporal fade-in NOW the tile is baked+in-mask (this loop only reaches
@@ -52869,6 +52886,7 @@ void destroyHostWindow(Renderer* R);
                 lc[4 + sl.curLightIdx * 12 + 11] = (float)(s + 1);      // falloff.w = slot+1
             }
             mp[20] = g_shadowRangeK;              // maskParams.x = shadow test range in radii (live knob)
+            mp[kBudgetFloat + 0] = std::max(0.0f, std::floor(g_shadowBudget));   // budgetParams.x = full-filter budget K
             mp[21] = kShadowNearZ;                // maskParams.y = face near plane
             mp[22] = g_shadowSlack;               // maskParams.z = compare slack (live knob)
             mp[23] = g_shadowAtlasDebug ? 2.0f : (g_shadowFaceDebug ? 1.0f : 0.0f);
