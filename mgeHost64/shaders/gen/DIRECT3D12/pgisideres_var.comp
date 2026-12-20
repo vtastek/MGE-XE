@@ -1423,7 +1423,14 @@ STRUCT(ShadowMaskParams)
 
 
     float4 slotGobo[ 32  / 2];
-#line 1231
+
+
+
+    float4 slotDynOff[ 32  / 2];
+
+
+    uint4 atlasState[2];
+#line 1238
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
@@ -1580,71 +1587,70 @@ STRUCT(PgiLightData)
         Tex2D(float) gPgiSunOcc :  register(t25,space2);
         CBUFFER(PgiLightData) gPgiLights :  register(b26,space2);
         Tex2D(float) gPgiShadowAtlas :  register(t27,space2);
-        Tex2D(float) gPgiShadowAtlasDyn :  register(t28,space2);
-        RWTex2D(uint) gPgiGBufE :  register(u29,space2);
+        RWTex2D(uint) gPgiGBufE :  register(u28,space2);
 
 
-        RWTex2DArray(float4) gPgiCubeOut :  register(u30,space2);
-        RWTex2DArray(float4) gPgiCubeIn :  register(u31,space2);
+        RWTex2DArray(float4) gPgiCubeOut :  register(u29,space2);
+        RWTex2DArray(float4) gPgiCubeIn :  register(u30,space2);
 
 
-        Tex2DArray(float) gPgiGoboArray :  register(t32,space2);
-
-
-
-
-        RWTex2DArray(uint4) gPgiGBuf2 :  register(u33,space2);
-
-
-        RWTex2DArray(float4) gPgiLayOut :  register(u34,space2);
-        RWTex2DArray(float4) gPgiLayIn :  register(u35,space2);
-        RWTex2DArray(float) gPgiLayDOut :  register(u36,space2);
-        RWTex2DArray(float) gPgiLayDIn :  register(u37,space2);
-
-
-        RWTex2D(float2) gPgiVisOut :  register(u38,space2);
-        RWTex2DArray(uint4) gPgiVisListOut :  register(u39,space2);
-        RWTex2DArray(float) gPgiVisROut :  register(u40,space2);
-
-
-        RWTex2DArray(uint) gPgiVoxOut :  register(u41,space2);
-        RWBuffer(uint) gPgiVoxStats :  register(u42,space2);
-
-        RWTex2DArray(uint) gPgiVoxOutC :  register(u43,space2);
-
-
-
-        RWBuffer(float4) gPgiDdgiProbeOut :  register(u44,space2);
-        Tex2D(float4) gPgiDdgiIrr :  register(t45,space2);
-        Tex2D(float2) gPgiDdgiDist :  register(t46,space2);
-        RWTex2D(float4) gPgiDdgiIrrOut :  register(u47,space2);
-        RWTex2D(float2) gPgiDdgiDistOut :  register(u48,space2);
-        RWTex2D(float4) gPgiDdgiRays :  register(u49,space2);
-
-        Tex2DArray(uint) gPgiWallS :  register(t50,space2);
-
-
-        RWTex2DArray(uint) gPgiWallDistOut :  register(u51,space2);
-
-
-        RWTex2DArray(float4) gPgiFlowOut :  register(u52,space2);
+        Tex2DArray(float) gPgiGoboArray :  register(t31,space2);
 
 
 
 
+        RWTex2DArray(uint4) gPgiGBuf2 :  register(u32,space2);
 
-        Buffer(uint) gPgiSideCellIn :  register(t53,space2);
-        Buffer(uint) gPgiGridMapIn :  register(t54,space2);
-        Buffer(float4) gPgiVisProbesIn :  register(t55,space2);
-        Tex2DArray(float4) gPgiSHIn :  register(t56,space2);
-        Tex2D(float4) gPgiSceneNormal :  register(t57,space2);
-        RWTex2D(uint4) gPgiSideRes0Out :  register(u58,space2);
-        RWTex2D(uint4) gPgiSideRes1Out :  register(u59,space2);
-        RWTex2D(float4) gPgiSideResMOut :  register(u60,space2);
-        RWTex2D(uint4) gPgiSideRes2Out :  register(u61,space2);
-        RWTex2D(uint4) gPgiSideRes3Out :  register(u62,space2);
 
-        RWBuffer(uint4) gPgiSideNocOut :  register(u63,space2);
+        RWTex2DArray(float4) gPgiLayOut :  register(u33,space2);
+        RWTex2DArray(float4) gPgiLayIn :  register(u34,space2);
+        RWTex2DArray(float) gPgiLayDOut :  register(u35,space2);
+        RWTex2DArray(float) gPgiLayDIn :  register(u36,space2);
+
+
+        RWTex2D(float2) gPgiVisOut :  register(u37,space2);
+        RWTex2DArray(uint4) gPgiVisListOut :  register(u38,space2);
+        RWTex2DArray(float) gPgiVisROut :  register(u39,space2);
+
+
+        RWTex2DArray(uint) gPgiVoxOut :  register(u40,space2);
+        RWBuffer(uint) gPgiVoxStats :  register(u41,space2);
+
+        RWTex2DArray(uint) gPgiVoxOutC :  register(u42,space2);
+
+
+
+        RWBuffer(float4) gPgiDdgiProbeOut :  register(u43,space2);
+        Tex2D(float4) gPgiDdgiIrr :  register(t44,space2);
+        Tex2D(float2) gPgiDdgiDist :  register(t45,space2);
+        RWTex2D(float4) gPgiDdgiIrrOut :  register(u46,space2);
+        RWTex2D(float2) gPgiDdgiDistOut :  register(u47,space2);
+        RWTex2D(float4) gPgiDdgiRays :  register(u48,space2);
+
+        Tex2DArray(uint) gPgiWallS :  register(t49,space2);
+
+
+        RWTex2DArray(uint) gPgiWallDistOut :  register(u50,space2);
+
+
+        RWTex2DArray(float4) gPgiFlowOut :  register(u51,space2);
+
+
+
+
+
+        Buffer(uint) gPgiSideCellIn :  register(t52,space2);
+        Buffer(uint) gPgiGridMapIn :  register(t53,space2);
+        Buffer(float4) gPgiVisProbesIn :  register(t54,space2);
+        Tex2DArray(float4) gPgiSHIn :  register(t55,space2);
+        Tex2D(float4) gPgiSceneNormal :  register(t56,space2);
+        RWTex2D(uint4) gPgiSideRes0Out :  register(u57,space2);
+        RWTex2D(uint4) gPgiSideRes1Out :  register(u58,space2);
+        RWTex2D(float4) gPgiSideResMOut :  register(u59,space2);
+        RWTex2D(uint4) gPgiSideRes2Out :  register(u60,space2);
+        RWTex2D(uint4) gPgiSideRes3Out :  register(u61,space2);
+
+        RWBuffer(uint4) gPgiSideNocOut :  register(u62,space2);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
@@ -2550,28 +2556,28 @@ float2 atmosSkyViewUvFromDir(AtmosphereParams P, float r, float3 dir)
     return atmosSkyViewUv(P, r, clamp(dir.z, -1.0f, 1.0f), lightViewCos);
 }
 #line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
-#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
-#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
-float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot)
+#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
+float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     tp = clamp(tp, tmin, tmax);
     float stored = LoadTex2D( gPgiShadowAtlas , NO_SAMPLER, tp, 0).r;
-    if (dynSlot != 0u) { stored = max(stored, LoadTex2D( gPgiShadowAtlasDyn , NO_SAMPLER, tp, 0).r); }
+    if (dynSlot != 0u) { stored = max(stored, LoadTex2D( gPgiShadowAtlas , NO_SAMPLER, tp + dynOff, 0).r); }
     return (stored > thresh) ? 0.0f : 1.0f;
 }
 
 
 
-float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot)
+float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     float2 p = ap - 0.5f;
     int2 b = int2(floor(p));
     float2 f = p - float2(b);
-    float s00 = fpShadowLitAt(b + int2(0, 0), tmin, tmax, thresh, dynSlot);
-    float s10 = fpShadowLitAt(b + int2(1, 0), tmin, tmax, thresh, dynSlot);
-    float s01 = fpShadowLitAt(b + int2(0, 1), tmin, tmax, thresh, dynSlot);
-    float s11 = fpShadowLitAt(b + int2(1, 1), tmin, tmax, thresh, dynSlot);
+    float s00 = fpShadowLitAt(b + int2(0, 0), tmin, tmax, thresh, dynSlot, dynOff);
+    float s10 = fpShadowLitAt(b + int2(1, 0), tmin, tmax, thresh, dynSlot, dynOff);
+    float s01 = fpShadowLitAt(b + int2(0, 1), tmin, tmax, thresh, dynSlot, dynOff);
+    float s11 = fpShadowLitAt(b + int2(1, 1), tmin, tmax, thresh, dynSlot, dynOff);
     return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
 }
 
@@ -2634,7 +2640,7 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float2 fuv = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
     float2 ap = faceOrg + fuv * tile.z;
 
-    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot);
+    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot,  int2((((slot) & 1u) != 0u) ? gPgiShadow .slotDynOff[(slot) >> 1u].zw : gPgiShadow .slotDynOff[(slot) >> 1u].xy) );
     vis = lerp(1.0f, vis, saturate(tile.w));
     return vis;
 }
@@ -2654,7 +2660,7 @@ float capSlotVisibility(float3 P, float3 N, float3 lightPos)
     }
     return 1.0f;
 }
-#line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
 #line 33 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
 float2 pgiOctEncode(float3 d)
@@ -2675,7 +2681,7 @@ int2 pgiVisTile(uint p)
 {
     return int2((int)((p %  48u ) *  34u ) + 1, (int)((p /  48u ) *  34u ) + 1);
 }
-#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 #line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiddgi.h.fsl"
 uint pgiVoxPackAlbedo(float3 a)
@@ -2948,7 +2954,7 @@ float3 pgiDdgiTexelDir(int2 it, int n)
 {
     return pgiOctDecode((float2(it - int2(1, 1)) + 0.5f) / (float)n * 2.0f - 1.0f);
 }
-#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 
 
 
@@ -3064,7 +3070,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 2897 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2896 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 #line 49 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
 uint pgiSidePack(uint w)
@@ -3562,7 +3568,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     alpha = saturate(triValid / triIn);
     return alpha > 0.0f;
 }
-#line 2898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2897 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )

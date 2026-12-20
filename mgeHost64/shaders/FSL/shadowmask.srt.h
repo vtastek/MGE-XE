@@ -24,9 +24,6 @@ BEGIN_SRT(ShadowMaskSrtData)
         DECL_TEXTURE(PerBatch, Tex2D(float), gShadowLinDepth)
         DECL_TEXTURE(PerBatch, Tex2D(float), gShadowAtlas)
         DECL_RWTEXTURE(PerBatch, WTex2D(uint4), gShadowMaskOut)
-        // C4b composite: the parallel DYNAMIC atlas (same block layout as gShadowAtlas —
-        // movers only, re-rendered per frame). Appended LAST so existing indices stay put.
-        DECL_TEXTURE(PerBatch, Tex2D(float), gShadowAtlasDyn)
         // SHADOW ORIGIN GAP (SHADOW_ORIGIN variant only): per slot (direction to the nearest static caster, its distance u). Appended last.
         DECL_RWBUFFER(PerBatch, RWBuffer(float4), gShadowOriginOut)
         // THE CASTER MAP (flickParallax 1; shadowmask.comp.fsl SHADOW_CMAP_*): the static atlas at 1/8 per side, each texel the NEAREST

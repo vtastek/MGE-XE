@@ -1,22 +1,22 @@
 // mgeHost64 — shadow-atlas debug view (fragment stage).
 //
-// F12 mode 11 (static atlas) / mode 12 (dynamic atlas): map the screen pixel to an atlas pixel
-// (aspect-fit / letterboxed into the atlas), point-LOAD the selected D32 atlas (same access as the
-// shadowmask compute — NO_SAMPLER), and render depth as sqrt-greyscale. The atlas layout is fully
-// deterministic (mirror of the host shadowSlotBlock): from the atlas pixel we recover which slot's
-// 3x2 face block it lands in, then TINT by that slot's state — occupied = wash (green for static,
-// red for dynamic), empty = dim — plus a 1px block border. The per-slot 2-bit states ride
-// gFrameData.atlasDbg (real uints via asuint); the mode-11-vs-12 selector rides gFrameData.debugParams.x.
+// F12 mode 11 / 12: map the screen pixel to an atlas pixel (aspect-fit / letterboxed), point-LOAD the ONE D32 atlas
+// (12-20: static slots + dyn blocks in two 4096-row halves; same access as the shadowmask compute — NO_SAMPLER), and
+// render depth as sqrt-greyscale. The layout is deterministic (mirror of the host shadowSlotBlock / shadowDynBlock): from
+// the atlas pixel we recover the slot or dyn block it lands in, then TINT by its state (ShadowMaskParams.atlasState) —
+// green laned, blue retained, amber re-baked this frame (mode 11) / red has a dyn tile (mode 12), red dyn blocks in use,
+// dim = empty — plus a 1px block border. The mode rides gFrameData.debugParams.x.
 //
 // This is a pure debug overlay: it OVERWRITES the composited scene, alpha = 1 (opaque). Reuses the
-// opaque.srt.h SrtData PerFrame set (gFrameData + the two atlas SRVs appended there) so it needs no
+// opaque.srt.h SrtData PerFrame set (gFrameData, gShadowParams, gShadowAtlas) so it needs no
 // dedicated SRT/root-parameter frequency slot.
 
 #include "opaque.srt.h"
 
 // MUST match host kShadowAtlasW/H (forgerender.cpp).
 #define ATLAS_W 6144.0f
-#define ATLAS_H 4096.0f
+#define ATLAS_H 8192.0f      // the TEXTURE: two 4096-row halves (forgerender.cpp kShadowAtlasTexH)
+#define HALF_H  4096         // kShadowAtlasH: every block size derives from it
 
 STRUCT(VSOutput)
 {
@@ -24,21 +24,28 @@ STRUCT(VSOutput)
     DATA(float2, Uv,       TEXCOORD0);
 };
 
+// 2-bit state of static slot s (ShadowMaskParams.atlasState words 0-4): 0 empty, 1 retained, 2 laned, 3 highlight.
+uint atlasSlotState(int s)
+{
+    const uint w = (uint)s >> 4u;
+    const uint4 a = gShadowParams.atlasState[w >> 2u];
+    const uint word = ((w & 3u) == 0u) ? a.x : ((w & 3u) == 1u) ? a.y : ((w & 3u) == 2u) ? a.z : a.w;
+    return (word >> ((uint(s) & 15u) * 2u)) & 3u;
+}
+
 ROOT_SIGNATURE(DefaultRootSignature)
 float4 PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
 
-    // Aspect-fit the 1.5:1 atlas into the screen (invScreen = debugParams.yz → aspect = y/z).
     float screenAspect = gFrameData.debugParams.y / max(gFrameData.debugParams.z, 1e-6f);
-    float atlasAspect  = ATLAS_W / ATLAS_H;      // 1.5
+    float atlasAspect  = ATLAS_W / ATLAS_H;      // 0.75
     float2 fit;
     if (screenAspect > atlasAspect) { fit = float2(atlasAspect / screenAspect, 1.0f); }
     else                           { fit = float2(1.0f, screenAspect / atlasAspect); }
     float2 lo = 0.5f - 0.5f * fit;
     float2 hi = 0.5f + 0.5f * fit;
 
-    // Letterbox bars.
     if (In.Uv.x < lo.x || In.Uv.x > hi.x || In.Uv.y < lo.y || In.Uv.y > hi.y)
     {
         RETURN(float4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -48,48 +55,51 @@ float4 PS_MAIN( VSOutput In )
     int2   apx = int2(auv * float2(ATLAS_W, ATLAS_H));
     apx = clamp(apx, int2(0, 0), int2((int)ATLAS_W - 1, (int)ATLAS_H - 1));
 
-    // Inverse of host shadowSlotBlock(): atlas pixel -> slot index + block origin/face size.
-    // Everything derives from ATLAS_H exactly as the host derives it from kShadowAtlasH, so this
-    // view follows an atlas resize instead of silently mis-mapping.
-    // Tier A (slots 0-3): TA-px faces, one column of 3x2 blocks (3*TA wide) x 4 rows.
-    // Tier B (slots 4-51): TB-px faces, 6 columns (3*TB wide) x 8 rows from x = 3*TA, column-major
-    // (slot = 4 + col*8 + row). (The shadowHiRes test tier is not drawn specially.)
-    // NOTE: the face size drawn here is the BLOCK size. A soft slot renders a smaller 3x2 arrangement
-    // in the block's top-left corner, so its unused remainder shows as stale/empty — that is expected,
-    // and it is how you can SEE which slots are running low-res tiles.
-    int TA = int(ATLAS_H) / 8;                   // tier A face
-    int TB = int(ATLAS_H) / 16;                  // tier B face
-    int  slot;
+    // Layout (forgerender.cpp shadowSlotBlock / shadowDynBlock): per half, tier-A column x < 3*TA (4 blocks of 3TA x 2TA),
+    // then 6 columns x 8 rows of tier-B blocks (3TB x 2TB), column-major. TOP half: slots 0-3 (A) and 4-51 (B). BOTTOM half:
+    // the 4 tier-A blocks are DYN blocks 0-3, tier-B blocks 0-19 are slots 52-71, 20-47 are DYN blocks 4-31.
+    int TA = HALF_H / 8;                         // tier A face
+    int TB = HALF_H / 16;                        // tier B face
+    const bool bottom = apx.y >= HALF_H;
+    const int  hy = apx.y - (bottom ? HALF_H : 0);
+    int  slot = -1, dynK = -1;
     int2 blockOrigin;
     int  faceSize;
     if (apx.x < 3 * TA)
     {
-        int row = apx.y / (2 * TA);              // 0..3  (block = 2*TA tall)
-        blockOrigin = int2(0, row * (2 * TA));
+        int row = hy / (2 * TA);                 // 0..3  (block = 2*TA tall)
+        blockOrigin = int2(0, row * (2 * TA) + (bottom ? HALF_H : 0));
         faceSize = TA;
-        slot = row;
+        if (bottom) { dynK = row; } else { slot = row; }
     }
     else
     {
         int col  = (apx.x - 3 * TA) / (3 * TB);  // 0..5  (block = 3*TB wide)
-        int row2 = apx.y / (2 * TB);             // 0..7  (block = 2*TB tall)
-        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB));
+        int row2 = hy / (2 * TB);                // 0..7  (block = 2*TB tall)
+        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB) + (bottom ? HALF_H : 0));
         faceSize = TB;
-        slot = 4 + col * 8 + row2;
+        const int i = col * 8 + row2;            // tier-B block in this half
+        if (!bottom)      { slot = 4 + i; }
+        else if (i < 20)  { slot = 52 + i; }
+        else              { dynK = 4 + (i - 20); }
     }
 
-    bool  isDyn = (gFrameData.debugParams.x > 11.5f);       // mode 12 = dynamic atlas
-    // Per-slot 2-bit state, 16 slots per uint of atlasDbg (host shadow manager): 0 empty, 1 RETAINED
-    // (cached tile, no GPU lane this frame: out of view or laned out), 2 laned + cached, 3 = this view's
-    // highlight (static: re-baked THIS frame; dynamic: has a dyn tile THIS frame). Static occupancy =
-    // any tile (a turn visibly KEEPS tiles); dynamic occupancy = a dyn tile this frame only.
-    uint  word  = (slot < 16) ? asuint(gFrameData.atlasDbg.x) : (slot < 32) ? asuint(gFrameData.atlasDbg.y)
-                : (slot < 48) ? asuint(gFrameData.atlasDbg.z) : asuint(gFrameData.atlasDbg.w);
-    uint  state = (word >> (uint(slot & 15) * 2u)) & 3u;
-    bool  occupied = isDyn ? (state == 3u) : (state != 0u);
-    bool  active   = state >= 2u;
+    bool  isDyn = (gFrameData.debugParams.x > 11.5f);       // mode 12: highlight the slots with a dyn tile this frame
+    bool  occupied, active, highlight;
+    if (dynK >= 0)
+    {
+        occupied  = ((gShadowParams.atlasState[1].y >> uint(dynK)) & 1u) != 0u;   // word 5: dyn blocks in use
+        active    = occupied;
+        highlight = occupied;
+    }
+    else
+    {
+        const uint state = atlasSlotState(slot);
+        occupied  = state != 0u;
+        active    = state >= 2u;
+        highlight = state == 3u;
+    }
 
-    // 1px border around the slot's 3x2 face block.
     int blockW = faceSize * 3;
     int blockH = faceSize * 2;
     bool border = (apx.x - blockOrigin.x < 1) || (blockOrigin.x + blockW - 1 - apx.x < 1)
@@ -98,20 +108,14 @@ float4 PS_MAIN( VSOutput In )
     float3 col;
     if (occupied)
     {
-        float depth = isDyn ? LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, apx, 0).r
-                            : LoadTex2D(gShadowAtlas,    NO_SAMPLER, apx, 0).r;
+        float depth = LoadTex2D(gShadowAtlas, NO_SAMPLER, apx, 0).r;
         float g = sqrt(saturate(depth));         // reverse-Z: near caster bright, far dim
-        // Static view (mode 11): AMBER = re-rendered THIS frame (not cached), GREEN = active + cached,
-        // BLUE = retained/cached but light out of view this frame (the 360 case — kept, not emptied).
-        // Dynamic view (mode 12): RED = mover tile re-rendered this frame (they never cache).
         float3 wash;
-        if (isDyn) { wash = float3(1.0f, 0.35f, 0.35f); }
-        else {
-            bool reRendered = (state == 3u);
-            if (reRendered)   { wash = float3(1.0f, 0.65f, 0.1f); }   // amber: re-baked this frame
-            else if (active)  { wash = float3(0.35f, 1.0f, 0.35f); }  // green: active + cached
-            else              { wash = float3(0.25f, 0.5f, 1.0f); }   // blue: retained, out of view
-        }
+        if (dynK >= 0)              { wash = float3(1.0f, 0.35f, 0.35f); }   // red: a dyn block in use this frame
+        else if (highlight)         { wash = isDyn ? float3(1.0f, 0.35f, 0.35f)     // mode 12: this slot has a dyn tile
+                                                   : float3(1.0f, 0.65f, 0.1f); }   // mode 11 amber: re-baked this frame
+        else if (active)            { wash = float3(0.35f, 1.0f, 0.35f); }   // green: active + cached
+        else                        { wash = float3(0.25f, 0.5f, 1.0f); }    // blue: retained, out of view
         col = border ? wash : (g * wash + 0.04f * wash);
     }
     else

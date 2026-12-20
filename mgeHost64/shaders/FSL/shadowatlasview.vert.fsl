@@ -1,9 +1,9 @@
 // mgeHost64 — shadow-atlas debug view (vertex stage).
 //
 // Fullscreen triangle (SV_VertexID, no vertex buffer) — the F12 mode-11/12 debug overlay that
-// blits the whole D32 shadow atlas (static or dynamic) onto the screen so static/dynamic/empty
+// blits the whole D32 shadow atlas (static slots + dyn blocks) onto the screen so static/dynamic/empty
 // tiles are directly visible. Shares opaque.srt.h / DefaultRootSignature with the frag (which
-// samples gShadowAtlas/gShadowAtlasDyn from the PerFrame set + reads gFrameData for the atlas
+// samples gShadowAtlas (static + dyn blocks) from the PerFrame set + reads gFrameData for the atlas
 // selector + per-slot active/dyn bitmasks). uv (0,0) = top-left so atlas row 0 sits at screen top.
 
 #include "opaque.srt.h"

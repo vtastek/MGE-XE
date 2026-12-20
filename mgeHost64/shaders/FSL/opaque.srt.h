@@ -301,12 +301,11 @@ BEGIN_SRT_NO_AB(SrtData)
         // opaque.frag's light loop when a light's falloff.w lane carries slot+1 (host-patched);
         // multimap.frag joins in P4. All other frags ignore it (harmless null tail elsewhere).
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gShadowMask)
-        // Shadow-atlas debug view (F12 mode 11/12): the two D32 shadow atlases sampled read-only
+        // Shadow-atlas debug view (F12 mode 11/12): the D32 shadow atlas (static + dyn blocks, 12-20) sampled read-only
         // by shadowatlasview.frag. Appended AFTER gShadowMask so every existing PerFrame offset
         // stays stable; only the debug-view frag references them (harmless null tail elsewhere —
         // they are bound ONLY into the main pPerFrameSet, like the water/mask SRVs).
         DECL_TEXTURE(PerFrame, Tex2D(float), gShadowAtlas)
-        DECL_TEXTURE(PerFrame, Tex2D(float), gShadowAtlasDyn)
         // SUN (directional) shadow moments map — the DL-statics-primary MSM map, RGBA16_UNORM
         // (packed 4 moments). Phase A: read only by sunshadowview.frag (F12 mode 13 blit). Phase B:
         // the opaque/alpha receiver samples it for sun shadows. Bound into pPerFrameSet like the
@@ -319,7 +318,7 @@ BEGIN_SRT_NO_AB(SrtData)
         // SRV). Rests in SHADER_RESOURCE like gSunMoments; only DEPTH_WRITE inside the caster pass.
         DECL_TEXTURE(PerFrame, Tex2D(float), gSunDepth)
         // Clustered forward lighting: the froxel light-mask (128 bits/froxel = 4 uint), written by
-        // froxelassign.comp (UAV) and read here as an SRV. Appended AFTER gShadowAtlasDyn so every
+        // froxelassign.comp (UAV) and read here as an SRV. Appended AFTER gShadowAtlas so every
         // existing PerFrame offset stays stable. Bound once into pPerFrameSet (like gShadowMask); only
         // distantland.frag / statics.frag index it, and only when gFrameData.froxelDims.x > 0 (else the
         // brute loop). All other frags ignore it (harmless null tail).
@@ -342,7 +341,7 @@ BEGIN_SRT_NO_AB(SrtData)
         // First-person shadow reception (direct cube-atlas test). The FP arms are a post-composite
         // overlay drawn under the ARM camera — the screen-space gShadowMask reconstructs the WORLD
         // behind each arm pixel, not the arm, so opaque.frag's FP path (gFrameData.alphaShadowParams.y
-        // set) instead samples gShadowAtlas/gShadowAtlasDyn DIRECTLY using the interpolated world pos +
+        // set) instead samples gShadowAtlas (static + dyn blocks) DIRECTLY using the interpolated world pos +
         // vertex normal, driven by these per-slot params. A 2nd CBV in the set → register b1 (gFrameData
         // is b0); textures/buffers keep their registers. Host binds the SAME pShadowMaskParamsCbv the
         // compute mask uses (slots are camera-relative → identical for the arm view). Read only when the

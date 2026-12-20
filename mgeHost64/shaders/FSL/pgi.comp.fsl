@@ -15,7 +15,6 @@
 #include "skyamb.h.fsl"
 #include "atmosphere.h.fsl"   // atmosSkyViewUvFromDir — the relight's LIVE sky (pgiSkyLive below)
 #define gShadowAtlas    gPgiShadowAtlas
-#define gShadowAtlasDyn gPgiShadowAtlasDyn
 #include "fpshadow.h.fsl"     // fpShadowVisibility — the point lights' shadows at a hit (pgiPointLight)
 #include "pgivis.h.fsl"       // the depth moments' atlas (PGI_VISGATHER, PGI_VISLIST)
 #include "pgiddgi.h.fsl"      // the voxel surface cache (PGI_VOXSPLAT, PGI_VOXCLEAR, PGI_VOXHOLES) + its probes (PGI_DDGI*)

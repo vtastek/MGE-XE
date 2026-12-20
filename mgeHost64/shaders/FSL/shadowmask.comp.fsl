@@ -97,13 +97,16 @@
 // C4b composite: when the slot's DYNAMIC tile is valid this frame (dynSlot != 0), the
 // occluder depth is max(static, dynamic) — reverse-Z nearer-wins — so cached statics and
 // per-frame movers shadow together without the static tile ever re-rendering for a mover.
+// ONE ATLAS (12-20): the dyn tile is a block of the same texture, s_dynOff texels from the static one (the slot loop sets
+// it per lane from slotDynOff before any read, so every helper below reads the current lane's dyn block).
+static int2 s_dynOff = int2(0, 0);
 float shadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot)
 {
     tp = clamp(tp, tmin, tmax);
     float stored = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
     if (dynSlot != 0u)
     {
-        stored = max(stored, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r);
+        stored = max(stored, LoadTex2D(gShadowAtlas, NO_SAMPLER, tp + s_dynOff, 0).r);
     }
     return (stored > thresh) ? 0.0f : 1.0f;
 }
@@ -168,7 +171,7 @@ float shadowCasterT(float3 d, float4 tile, float uvScale, float nearZ, float far
     {
         int2  tp = clamp(b + int2((int)(k & 1u), (int)(k >> 1u)), tmin, tmax);
         float z  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
-        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlas, NO_SAMPLER, tp + s_dynOff, 0).r); }
         float maO = (z > 1.0e-6f) ? nearZ * farZ / (z * (farZ - nearZ) + nearZ) : ma;   // refZ inverted; empty = the receiver
         tq[k] = saturate(maO / ma);
         lq[k] = (z > thresh) ? 0.0f : 1.0f;                                           // shadowLitAt's compare
@@ -204,7 +207,7 @@ float shadowCasterTC(float3 d, float4 tile, float uvScale, float nearZ, float fa
     {
         int2  tp = clamp(b + int2((int)(k & 1u), (int)(k >> 1u)), tmin, tmax);
         float z  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
-        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+        if (dynSlot != 0u) { z = max(z, LoadTex2D(gShadowAtlas, NO_SAMPLER, tp + s_dynOff, 0).r); }
         const float tq = (z > 1.0e-6f) ? saturate(nearZ * farZ / (z * (farZ - nearZ) + nearZ) / ma) : 1.0f;
         const float wq = ((k & 1u) != 0u ? fr.x : 1.0f - fr.x) * ((k >> 1u) != 0u ? fr.y : 1.0f - fr.y);
         if (tq < 0.99f) { acc += wq * tq; wC += wq; }
@@ -699,6 +702,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 const uint  q  = (s >> 2u) & 3u;
                 const uint  w  = (q == 0u) ? dw.x : (q == 1u) ? dw.y : (q == 2u) ? dw.z : dw.w;
                 dynFaces = (gShadowMaskParams.maskCull.y > 0.5f) ? ((w >> ((s & 3u) * 8u)) & 0x3Fu) : 0x3Fu;
+                s_dynOff = SHADOW_DYN_OFF(gShadowMaskParams, s);
             }
             float4 tile   = gShadowMaskParams.slotTile[s];
 
@@ -1034,7 +1038,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 float2 suv = float2(px) * invScreen;
                 int2   tpx = int2(tile.x + suv.x * tile.z * 3.0f, tile.y + suv.y * tile.z * 2.0f);
                 float  az  = LoadTex2D(gShadowAtlas, NO_SAMPLER, tpx, 0).r;
-                if (dynFaces != 0u) { az = max(az, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tpx, 0).r); }
+                if (dynFaces != 0u) { az = max(az, LoadTex2D(gShadowAtlas, NO_SAMPLER, tpx + s_dynOff, 0).r); }
                 nib = (uint)(saturate(sqrt(az)) * 15.0f);
             }
 

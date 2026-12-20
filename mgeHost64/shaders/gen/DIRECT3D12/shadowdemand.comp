@@ -1423,7 +1423,14 @@ STRUCT(ShadowMaskParams)
 
 
     float4 slotGobo[ 32  / 2];
-#line 1231
+
+
+
+    float4 slotDynOff[ 32  / 2];
+
+
+    uint4 atlasState[2];
+#line 1238
 };
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowdemand.srt.h"
 

@@ -11,32 +11,33 @@
 // position and the true vertex normal, so it runs the same analytic cube-face atlas test
 // shadowmask.comp does, directly, per shadow-slotted light. Correct by construction. Arms are a
 // small screen region and few draws, so a single bilinear PCF tap (no grid/flicker/K-cap) is
-// plenty. Reads gShadowParams / gShadowAtlas / gShadowAtlasDyn — all bound in the opaque PerFrame
+// plenty. Reads gShadowParams / gShadowAtlas (static + dyn blocks) — all bound in the opaque PerFrame
 // set — so this must be included AFTER opaque.srt.h.
 #pragma once
 
 // One atlas texel, clamped inside the face sub-tile. Composite the static + (if valid) dynamic
 // tile — reverse-Z nearer wins. Returns 1 = lit, 0 = shadowed. Mirrors shadowmask.comp's
 // shadowLitAt so the arm shadow matches what the world receives from the same light.
-float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot)
+// dynOff = the lane's dyn block offset (SHADOW_DYN_OFF): the dyn tile is a block of the same atlas (12-20).
+float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     tp = clamp(tp, tmin, tmax);
     float stored = LoadTex2D(gShadowAtlas, NO_SAMPLER, tp, 0).r;
-    if (dynSlot != 0u) { stored = max(stored, LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, tp, 0).r); }
+    if (dynSlot != 0u) { stored = max(stored, LoadTex2D(gShadowAtlas, NO_SAMPLER, tp + dynOff, 0).r); }
     return (stored > thresh) ? 0.0f : 1.0f;
 }
 
 // Sub-texel bilinear PCF: compare the 4 texels around the fractional atlas position and bilerp the
 // BINARY results (compare-then-filter — correct at depth discontinuities).
-float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot)
+float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     float2 p = ap - 0.5f;                 // texel-centre space
     int2   b = int2(floor(p));
     float2 f = p - float2(b);
-    float s00 = fpShadowLitAt(b + int2(0, 0), tmin, tmax, thresh, dynSlot);
-    float s10 = fpShadowLitAt(b + int2(1, 0), tmin, tmax, thresh, dynSlot);
-    float s01 = fpShadowLitAt(b + int2(0, 1), tmin, tmax, thresh, dynSlot);
-    float s11 = fpShadowLitAt(b + int2(1, 1), tmin, tmax, thresh, dynSlot);
+    float s00 = fpShadowLitAt(b + int2(0, 0), tmin, tmax, thresh, dynSlot, dynOff);
+    float s10 = fpShadowLitAt(b + int2(1, 0), tmin, tmax, thresh, dynSlot, dynOff);
+    float s01 = fpShadowLitAt(b + int2(0, 1), tmin, tmax, thresh, dynSlot, dynOff);
+    float s11 = fpShadowLitAt(b + int2(1, 1), tmin, tmax, thresh, dynSlot, dynOff);
     return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
 }
 
@@ -99,7 +100,7 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float2 fuv     = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
     float2 ap      = faceOrg + fuv * tile.z;
 
-    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot);
+    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot, SHADOW_DYN_OFF(gShadowParams, slot));
     vis = lerp(1.0f, vis, saturate(tile.w));   // temporal fade-in for a far reclaim (matches world)
     return vis;
 }

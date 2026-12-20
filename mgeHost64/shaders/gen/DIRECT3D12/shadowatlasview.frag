@@ -974,7 +974,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 11 "FSL/shaders.list"
 #line 785 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowatlasview.frag.fsl"
-#line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowatlasview.frag.fsl"
+#line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowatlasview.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
@@ -1423,7 +1423,14 @@ STRUCT(ShadowMaskParams)
 
 
     float4 slotGobo[ 32  / 2];
-#line 1231
+
+
+
+    float4 slotDynOff[ 32  / 2];
+
+
+    uint4 atlasState[2];
+#line 1238
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1643,24 +1650,23 @@ STRUCT(LightData)
 
 
         Tex2D(float) gShadowAtlas :  register(t7,space1);
-        Tex2D(float) gShadowAtlasDyn :  register(t8,space1);
 
 
 
 
-        Tex2D(float4) gSunMoments :  register(t9,space1);
+        Tex2D(float4) gSunMoments :  register(t8,space1);
 
 
 
 
 
-        Tex2D(float) gSunDepth :  register(t10,space1);
+        Tex2D(float) gSunDepth :  register(t9,space1);
 
 
 
 
 
-        Buffer(uint) gFroxelMask :  register(t11,space1);
+        Buffer(uint) gFroxelMask :  register(t10,space1);
 
 
 
@@ -1668,14 +1674,14 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint) gFroxelMaskNear :  register(t12,space1);
+        Buffer(uint) gFroxelMaskNear :  register(t11,space1);
 
 
 
 
 
 
-        Buffer(float4) gUVAnim :  register(t13,space1);
+        Buffer(float4) gUVAnim :  register(t12,space1);
 
 
 
@@ -1684,7 +1690,7 @@ STRUCT(LightData)
 
 
 
-        CBUFFER(ShadowMaskParams) gShadowParams :  register(b14,space1);
+        CBUFFER(ShadowMaskParams) gShadowParams :  register(b13,space1);
 
 
 
@@ -1693,7 +1699,7 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint4) gAlphaStages :  register(t15,space1);
+        Buffer(uint4) gAlphaStages :  register(t14,space1);
 
 
 
@@ -1703,8 +1709,8 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint) gTerrainHeights :  register(t16,space1);
-        Buffer(uint) gTerrainColor :  register(t17,space1);
+        Buffer(uint) gTerrainHeights :  register(t15,space1);
+        Buffer(uint) gTerrainColor :  register(t16,space1);
 
 
 
@@ -1714,14 +1720,14 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint) gTerrainTex :  register(t18,space1);
-        Buffer(uint) gTerrainCellGrid :  register(t19,space1);
+        Buffer(uint) gTerrainTex :  register(t17,space1);
+        Buffer(uint) gTerrainCellGrid :  register(t18,space1);
 
 
 
 
 
-        Tex2DArray(float4) gTerrainArrays[ 32 ] :  register(t20,space1);
+        Tex2DArray(float4) gTerrainArrays[ 32 ] :  register(t19,space1);
 
 
 
@@ -1732,7 +1738,7 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float) gSkyHeight :  register(t52,space1);
+        Tex2D(float) gSkyHeight :  register(t51,space1);
 
 
 
@@ -1740,15 +1746,15 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float) gSunOcc :  register(t53,space1);
-#line 425 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gSkyColor :  register(t54,space1);
-#line 438 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gReflectMips :  register(t55,space1);
-#line 461 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2DArray(float) gWaterSlopeVar :  register(t56,space1);
-#line 478 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float) gReflectDepth :  register(t57,space1);
+        Tex2D(float) gSunOcc :  register(t52,space1);
+#line 424 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gSkyColor :  register(t53,space1);
+#line 437 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gReflectMips :  register(t54,space1);
+#line 460 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gWaterSlopeVar :  register(t55,space1);
+#line 477 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float) gReflectDepth :  register(t56,space1);
 
 
 
@@ -1758,43 +1764,43 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float4) gRippleField :  register(t58,space1);
+        Tex2D(float4) gRippleField :  register(t57,space1);
 
 
 
 
 
 
-        Tex2D(float4) gWakeField :  register(t59,space1);
-#line 518 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gPortalGate :  register(t60,space1);
-#line 539 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2DArray(float) gCausticField :  register(t61,space1);
-#line 553 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gGrassCrush :  register(t62,space1);
-#line 566 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gAtmosSkyView :  register(t63,space1);
+        Tex2D(float4) gWakeField :  register(t58,space1);
+#line 517 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gPortalGate :  register(t59,space1);
+#line 538 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gCausticField :  register(t60,space1);
+#line 552 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gGrassCrush :  register(t61,space1);
+#line 565 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gAtmosSkyView :  register(t62,space1);
 
 
 
 
 
-        Tex2D(float4) gAtmosTransmittance :  register(t64,space1);
+        Tex2D(float4) gAtmosTransmittance :  register(t63,space1);
 
 
 
 
 
 
-        CBUFFER(AtmosphereParams) gAtmosParams :  register(b65,space1);
-#line 598 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float2) gMotionVectors :  register(t66,space1);
+        CBUFFER(AtmosphereParams) gAtmosParams :  register(b64,space1);
+#line 597 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float2) gMotionVectors :  register(t65,space1);
 
 
 
 
 
-        Tex2D(float) gReactiveMask :  register(t67,space1);
+        Tex2D(float) gReactiveMask :  register(t66,space1);
 
 
 
@@ -1803,157 +1809,157 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float4) gAtmosSkyViewClear :  register(t68,space1);
-#line 640 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Buffer(uint) gTerrainParamTex :  register(t69,space1);
-        Tex2DArray(float4) gTerrainParamArrays[ 32 ] :  register(t70,space1);
-#line 670 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Buffer(uint) gStaticsParamSlot :  register(t102,space1);
-        Tex2DArray(float4) gStaticsParamArrays[ 48 ] :  register(t103,space1);
+        Tex2D(float4) gAtmosSkyViewClear :  register(t67,space1);
+#line 639 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gTerrainParamTex :  register(t68,space1);
+        Tex2DArray(float4) gTerrainParamArrays[ 32 ] :  register(t69,space1);
+#line 669 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gStaticsParamSlot :  register(t101,space1);
+        Tex2DArray(float4) gStaticsParamArrays[ 48 ] :  register(t102,space1);
 
 
 
 
 
-        Tex2DArray(float) gGoboArray :  register(t151,space1);
+        Tex2DArray(float) gGoboArray :  register(t150,space1);
 
 
 
 
 
 
-        Tex2D(float4) gSkyVisScreen :  register(t152,space1);
-#line 697 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Depth2D(float) gSceneDepthMS :  register(t153,space1);
+        Tex2D(float4) gSkyVisScreen :  register(t151,space1);
+#line 696 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Depth2D(float) gSceneDepthMS :  register(t152,space1);
 
 
 
 
 
-        Tex2D(float4) gGiField :  register(t154,space1);
+        Tex2D(float4) gGiField :  register(t153,space1);
 
 
 
-        Tex2D(float4) gWaterBodies :  register(t155,space1);
+        Tex2D(float4) gWaterBodies :  register(t154,space1);
 
-        Tex2D(float4) gWaterFlow :  register(t156,space1);
+        Tex2D(float4) gWaterFlow :  register(t155,space1);
 
 
 
 
-        Tex2D(float4) gSwField :  register(t157,space1);
+        Tex2D(float4) gSwField :  register(t156,space1);
 
 
 
 
-        Tex2D(float) gSkyHeightLow :  register(t158,space1);
+        Tex2D(float) gSkyHeightLow :  register(t157,space1);
 
 
 
 
-        Tex2DArray(float4) gPgiSH :  register(t159,space1);
+        Tex2DArray(float4) gPgiSH :  register(t158,space1);
 
 
 
-        Tex2D(uint4) gPgiGBufView :  register(t160,space1);
+        Tex2D(uint4) gPgiGBufView :  register(t159,space1);
 
 
-        Tex2D(float4) gPgiPeekView :  register(t161,space1);
+        Tex2D(float4) gPgiPeekView :  register(t160,space1);
 
 
 
-        Tex2DArray(float4) gPgiVol :  register(t162,space1);
+        Tex2DArray(float4) gPgiVol :  register(t161,space1);
 
-        Tex2D(float4) gPgiLitView :  register(t163,space1);
+        Tex2D(float4) gPgiLitView :  register(t162,space1);
 
 
 
 
 
-        Tex2D(float2) gEnvBRDF :  register(t164,space1);
+        Tex2D(float2) gEnvBRDF :  register(t163,space1);
 
 
 
 
 
-        TexCube(float4) gPgiWorldCube :  register(t165,space1);
+        TexCube(float4) gPgiWorldCube :  register(t164,space1);
 
 
 
 
-        TexCubeArray(float4) gPgiNearCubes :  register(t166,space1);
+        TexCubeArray(float4) gPgiNearCubes :  register(t165,space1);
 
 
 
-        TexCubeArray(float4) gPgiNearLay :  register(t167,space1);
-        TexCubeArray(float) gPgiNearLayD :  register(t168,space1);
+        TexCubeArray(float4) gPgiNearLay :  register(t166,space1);
+        TexCubeArray(float) gPgiNearLayD :  register(t167,space1);
 
 
 
 
-        Tex2D(float4) gSkyVisEye :  register(t169,space1);
+        Tex2D(float4) gSkyVisEye :  register(t168,space1);
 
 
 
 
 
-        Tex2D(float4) gAtmosAerial :  register(t170,space1);
+        Tex2D(float4) gAtmosAerial :  register(t169,space1);
 
 
 
 
 
-        Tex2D(float4) gSpecVis :  register(t171,space1);
+        Tex2D(float4) gSpecVis :  register(t170,space1);
 
 
 
-        Tex2D(float4) gLocalVis :  register(t172,space1);
+        Tex2D(float4) gLocalVis :  register(t171,space1);
 
 
-        Tex2D(float4) gLocalDir :  register(t173,space1);
+        Tex2D(float4) gLocalDir :  register(t172,space1);
 
 
 
-        Tex2D(float2) gSpecVisUv :  register(t174,space1);
-        Tex2D(float4) gSpecVisColorPyr :  register(t175,space1);
+        Tex2D(float2) gSpecVisUv :  register(t173,space1);
+        Tex2D(float4) gSpecVisColorPyr :  register(t174,space1);
 
 
 
 
-        Tex2D(float2) gPgiVisAtlas :  register(t176,space1);
-        Tex2DArray(uint4) gPgiVisList :  register(t177,space1);
-        Buffer(float4) gPgiVisProbes :  register(t178,space1);
+        Tex2D(float2) gPgiVisAtlas :  register(t175,space1);
+        Tex2DArray(uint4) gPgiVisList :  register(t176,space1);
+        Buffer(float4) gPgiVisProbes :  register(t177,space1);
 
-        Tex2DArray(float) gPgiVisR :  register(t179,space1);
+        Tex2DArray(float) gPgiVisR :  register(t178,space1);
 
 
-        Buffer(uint) gPgiGridMap :  register(t180,space1);
+        Buffer(uint) gPgiGridMap :  register(t179,space1);
 
 
 
-        Buffer(uint) gPgiSideCell :  register(t181,space1);
+        Buffer(uint) gPgiSideCell :  register(t180,space1);
 
 
 
-        Buffer(float4) gPgiDdgiProbeV :  register(t182,space1);
-        Tex2D(float4) gPgiDdgiIrrV :  register(t183,space1);
-        Tex2D(float2) gPgiDdgiDistV :  register(t184,space1);
+        Buffer(float4) gPgiDdgiProbeV :  register(t181,space1);
+        Tex2D(float4) gPgiDdgiIrrV :  register(t182,space1);
+        Tex2D(float2) gPgiDdgiDistV :  register(t183,space1);
 
 
 
-        Tex2DArray(uint) gPgiWallV :  register(t185,space1);
+        Tex2DArray(uint) gPgiWallV :  register(t184,space1);
 
-        Tex2DArray(uint) gPgiWallDistV :  register(t186,space1);
+        Tex2DArray(uint) gPgiWallDistV :  register(t185,space1);
 
-        Tex2DArray(float4) gPgiFlowV :  register(t187,space1);
+        Tex2DArray(float4) gPgiFlowV :  register(t186,space1);
 
 
 
-        Tex2D(uint4) gPgiSideRes0 :  register(t188,space1);
-        Tex2D(uint4) gPgiSideRes1 :  register(t189,space1);
-        Tex2D(float4) gPgiSideResM :  register(t190,space1);
-        Tex2D(uint4) gPgiSideRes2 :  register(t191,space1);
-        Tex2D(uint4) gPgiSideRes3 :  register(t192,space1);
+        Tex2D(uint4) gPgiSideRes0 :  register(t187,space1);
+        Tex2D(uint4) gPgiSideRes1 :  register(t188,space1);
+        Tex2D(float4) gPgiSideResM :  register(t189,space1);
+        Tex2D(uint4) gPgiSideRes2 :  register(t190,space1);
+        Tex2D(uint4) gPgiSideRes3 :  register(t191,space1);
 
 
 
@@ -1964,14 +1970,14 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float4) gAddGroup :  register(t193,space1);
+        Tex2D(float4) gAddGroup :  register(t192,space1);
 
 
 
 
-        Tex2D(float4) gSeaSkyRefl :  register(t194,space1);
-        Tex2D(float4) gSeaSkyCol :  register(t195,space1);
-        Tex2D(float4) gSeaSkyAir :  register(t196,space1);
+        Tex2D(float4) gSeaSkyRefl :  register(t193,space1);
+        Tex2D(float4) gSeaSkyCol :  register(t194,space1);
+        Tex2D(float4) gSeaSkyAir :  register(t195,space1);
 
 
 
@@ -1980,19 +1986,19 @@ STRUCT(LightData)
 
 
 
-        Tex2DArray(float4) gTCacheA[3] :  register(t197,space1);
-        Tex2DArray(float4) gTCacheB[3] :  register(t200,space1);
-        Tex2DArray(float4) gTCacheC[3] :  register(t203,space1);
-        Buffer(uint) gTCacheGrid :  register(t206,space1);
+        Tex2DArray(float4) gTCacheA[3] :  register(t196,space1);
+        Tex2DArray(float4) gTCacheB[3] :  register(t199,space1);
+        Tex2DArray(float4) gTCacheC[3] :  register(t202,space1);
+        Buffer(uint) gTCacheGrid :  register(t205,space1);
 
 
 
 
-        Tex2D(float4) gSkyStreak :  register(t207,space1);
+        Tex2D(float4) gSkyStreak :  register(t206,space1);
 
 
 
-        Tex2D(float4) gAirSkyTab :  register(t208,space1);
+        Tex2D(float4) gAirSkyTab :  register(t207,space1);
 
 
 
@@ -2009,7 +2015,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 896 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 895 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -2027,9 +2033,10 @@ STRUCT(LightData)
 
         RWBuffer(uint) gMipFeedback :  register(u4209,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 927 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 926 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
-#line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowatlasview.frag.fsl"
+#line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowatlasview.frag.fsl"
+
 
 
 
@@ -2042,20 +2049,27 @@ STRUCT(VSOutput)
 #line 25
 };
 
+
+uint atlasSlotState(int s)
+{
+    const uint w = (uint)s >> 4u;
+    const uint4 a = gShadowParams.atlasState[w >> 2u];
+    const uint word = ((w & 3u) == 0u) ? a.x : ((w & 3u) == 1u) ? a.y : ((w & 3u) == 2u) ? a.z : a.w;
+    return (word >> ((uint(s) & 15u) * 2u)) & 3u;
+}
+
 [RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 float4 PS_MAIN( VSOutput In ): SV_TARGET
 {
     //INIT_MAIN;
 
-
     float screenAspect = gFrameData.debugParams.y / max(gFrameData.debugParams.z, 1e-6f);
-    float atlasAspect =  6144.0f  /  4096.0f ;
+    float atlasAspect =  6144.0f  /  8192.0f ;
     float2 fit;
     if (screenAspect > atlasAspect) { fit = float2(atlasAspect / screenAspect, 1.0f); }
     else { fit = float2(1.0f, screenAspect / atlasAspect); }
     float2 lo = 0.5f - 0.5f * fit;
     float2 hi = 0.5f + 0.5f * fit;
-
 
     if (In.Uv.x < lo.x || In.Uv.x > hi.x || In.Uv.y < lo.y || In.Uv.y > hi.y)
     {
@@ -2063,50 +2077,53 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
 
     float2 auv = (In.Uv - lo) / fit;
-    int2 apx = int2(auv * float2( 6144.0f ,  4096.0f ));
-    apx = clamp(apx, int2(0, 0), int2((int) 6144.0f  - 1, (int) 4096.0f  - 1));
+    int2 apx = int2(auv * float2( 6144.0f ,  8192.0f ));
+    apx = clamp(apx, int2(0, 0), int2((int) 6144.0f  - 1, (int) 8192.0f  - 1));
 
 
 
 
-
-
-
-
-
-
-    int TA = int( 4096.0f ) / 8;
-    int TB = int( 4096.0f ) / 16;
-    int slot;
+    int TA =  4096  / 8;
+    int TB =  4096  / 16;
+    const bool bottom = apx.y >=  4096 ;
+    const int hy = apx.y - (bottom ?  4096  : 0);
+    int slot = -1, dynK = -1;
     int2 blockOrigin;
     int faceSize;
     if (apx.x < 3 * TA)
     {
-        int row = apx.y / (2 * TA);
-        blockOrigin = int2(0, row * (2 * TA));
+        int row = hy / (2 * TA);
+        blockOrigin = int2(0, row * (2 * TA) + (bottom ?  4096  : 0));
         faceSize = TA;
-        slot = row;
+        if (bottom) { dynK = row; } else { slot = row; }
     }
     else
     {
         int col = (apx.x - 3 * TA) / (3 * TB);
-        int row2 = apx.y / (2 * TB);
-        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB));
+        int row2 = hy / (2 * TB);
+        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB) + (bottom ?  4096  : 0));
         faceSize = TB;
-        slot = 4 + col * 8 + row2;
+        const int i = col * 8 + row2;
+        if (!bottom) { slot = 4 + i; }
+        else if (i < 20) { slot = 52 + i; }
+        else { dynK = 4 + (i - 20); }
     }
 
     bool isDyn = (gFrameData.debugParams.x > 11.5f);
-
-
-
-
-    uint word = (slot < 16) ? asuint(gFrameData.atlasDbg.x) : (slot < 32) ? asuint(gFrameData.atlasDbg.y)
-                : (slot < 48) ? asuint(gFrameData.atlasDbg.z) : asuint(gFrameData.atlasDbg.w);
-    uint state = (word >> (uint(slot & 15) * 2u)) & 3u;
-    bool occupied = isDyn ? (state == 3u) : (state != 0u);
-    bool active = state >= 2u;
-
+    bool occupied, active, highlight;
+    if (dynK >= 0)
+    {
+        occupied = ((gShadowParams.atlasState[1].y >> uint(dynK)) & 1u) != 0u;
+        active = occupied;
+        highlight = occupied;
+    }
+    else
+    {
+        const uint state = atlasSlotState(slot);
+        occupied = state != 0u;
+        active = state >= 2u;
+        highlight = state == 3u;
+    }
 
     int blockW = faceSize * 3;
     int blockH = faceSize * 2;
@@ -2116,20 +2133,14 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     float3 col;
     if (occupied)
     {
-        float depth = isDyn ? LoadTex2D(gShadowAtlasDyn, NO_SAMPLER, apx, 0).r
-                            : LoadTex2D(gShadowAtlas, NO_SAMPLER, apx, 0).r;
+        float depth = LoadTex2D(gShadowAtlas, NO_SAMPLER, apx, 0).r;
         float g = sqrt(saturate(depth));
-
-
-
         float3 wash;
-        if (isDyn) { wash = float3(1.0f, 0.35f, 0.35f); }
-        else {
-            bool reRendered = (state == 3u);
-            if (reRendered) { wash = float3(1.0f, 0.65f, 0.1f); }
-            else if (active) { wash = float3(0.35f, 1.0f, 0.35f); }
-            else { wash = float3(0.25f, 0.5f, 1.0f); }
-        }
+        if (dynK >= 0) { wash = float3(1.0f, 0.35f, 0.35f); }
+        else if (highlight) { wash = isDyn ? float3(1.0f, 0.35f, 0.35f)
+                                                   : float3(1.0f, 0.65f, 0.1f); }
+        else if (active) { wash = float3(0.35f, 1.0f, 0.35f); }
+        else { wash = float3(0.25f, 0.5f, 1.0f); }
         col = border ? wash : (g * wash + 0.04f * wash);
     }
     else

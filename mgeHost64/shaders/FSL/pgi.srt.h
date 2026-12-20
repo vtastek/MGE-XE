@@ -145,7 +145,6 @@ BEGIN_SRT(PgiSrtData)
         DECL_TEXTURE  (PerBatch, Tex2D(float),   gPgiSunOcc)                // = gSunOcc: the long-range sun occlusion
         DECL_CBUFFER  (PerBatch, CBUFFER(PgiLightData), gPgiLights)         // = pLightCbv (the near live lights)
         DECL_TEXTURE  (PerBatch, Tex2D(float),   gPgiShadowAtlas)           // = pShadowAtlas (point shadows)
-        DECL_TEXTURE  (PerBatch, Tex2D(float),   gPgiShadowAtlasDyn)        // = pShadowAtlasDyn
         DECL_RWTEXTURE(PerBatch, RWTex2D(uint),  gPgiGBufE)                 // G-buffer EMISSION lane (R11G11B10 packed), gPgiGBuf's layout
         // HI-RES WORLD PROBE (knob pgiHiRes): the cube's mip this dispatch writes, and the one it reads
         // (the mip above; mip 0's build reads the peek atlas's world-lit row instead). Per set instance.

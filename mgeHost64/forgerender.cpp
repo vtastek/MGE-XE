@@ -3583,8 +3583,7 @@ namespace {
         // shadowmask.comp then does ALL sampling in screen space (pLinearDepth reconstruct →
         // analytic face pick → atlas compare) and writes the R32G32B32A32_UINT visibility mask
         // the forward frags load — no atlas code in any colour shader, whole path hot-reloadable.
-        RenderTarget*  pShadowAtlas = nullptr;            // 6144x4096 D32; RESTS in SHADER_RESOURCE
-        RenderTarget*  pShadowAtlasDyn = nullptr;         // C4b: parallel DYNAMIC atlas (movers: skinned+MM), same block layout
+        RenderTarget*  pShadowAtlas = nullptr;            // 6144x8192 D32 (two 4096-row halves: 72 static slots + 32 dyn blocks); RESTS in SHADER_RESOURCE
         // ⚠ The shadow cube faces MIRROR winding vs the main view (buildShadowFaceVP), so in this pass CULL_BACK
         // keeps the faces turned AWAY from the light and CULL_FRONT keeps the LIGHT-FACING ones.
         Pipeline*      pShadowPipeline = nullptr;         // CULL_BACK, FRONT_FACE_CCW, depth-only (stores away faces)
@@ -3602,7 +3601,7 @@ namespace {
         Shader*        pShadowCasterShader = nullptr;     // opaque.vert + shadowcaster.frag (alpha + emissive carve)
         Shader*        pShadowClearShader = nullptr;      // shadowclear.vert/.frag
         Pipeline*      pShadowClearPipeline = nullptr;    // CMP_ALWAYS + write, no layout
-        Buffer*        pShadowFaceCbv[52 * 6] = {};       // per-face FrameData copies (512B, persistent-mapped); >= kShadowFaceCbvs
+        Buffer*        pShadowFaceCbv[72 * 6] = {};       // per-face FrameData copies (512B, persistent-mapped); >= kShadowFaceCbvs
         DescriptorSet* pShadowFaceSet = nullptr;          // SrtData PerFrame, maxSets = kShadowFaceCbvs (instance = face)
         Texture*       pShadowMask = nullptr;             // R32G32B32A32_UINT screen-size mask (SRV|UAV, UAV/SRV ping-pong)
         Shader*        pShadowMaskShader = nullptr;       // shadowmask.comp (hot-reloadable)
@@ -3619,8 +3618,8 @@ namespace {
         // THE BOUND MAP (knob maskBound; shadowmask.comp.fsl SHADOW_BOUND_DOWN): RG32F at 1/8 of the atlas, per block (min, max).
         Texture*       pShadowBoundMap = nullptr;
         Shader*        pShadowBoundShader = nullptr;    Pipeline* pShadowBoundPipeline = nullptr;
-        uint32_t       shadowBoundFor[52] = {};           // per SLOT (kMaxShadowSlots): the lastRenderFrame its bound blocks were built from (0 = none)
-        uint32_t       shadowCMapFor[52] = {};            // per SLOT: the lastRenderFrame its caster-map blocks were built from (0 = none)
+        uint32_t       shadowBoundFor[72] = {};           // per SLOT (kMaxShadowSlots): the lastRenderFrame its bound blocks were built from (0 = none)
+        uint32_t       shadowCMapFor[72] = {};            // per SLOT: the lastRenderFrame its caster-map blocks were built from (0 = none)
         Pipeline*      pShadowMaskPipeline = nullptr;
         Buffer*        pShadowMaskParamsCbv = nullptr;    // ShadowMaskParams (invVP/screen/knobs/slots), persistent-mapped
         DescriptorSet* pShadowMaskSet = nullptr;          // ShadowMaskSrtData PerBatch: CBV + linDepth + atlas + mask UAV
@@ -5566,13 +5565,20 @@ namespace {
     // (If VRAM ever must come back, spend SLOTS or the tier-B size — not the tier-A face size.)
     // The whole layout derives from kShadowAtlasH; ATLAS_W/H in shadowatlasview.frag (the F12 debug
     // view) mirrors it and must be kept in step.
+    // ONE ATLAS, TWO HALVES (12-20, Part 3 of the shadow-demand plan): the static and dyn atlases were two 6144x4096 D32
+    // textures with the same block layout, and the dyn one was mostly empty (one block per laned slot with a mover). Now
+    // they are one 6144x8192 texture (same 201 MB): the top half is today's layout (52 static slots), the bottom half
+    // holds 20 more static slots and the 32 dyn blocks (shadowSlotBlock / shadowDynBlock). The mask still max()es the
+    // static and dyn texels, both read from this texture, the dyn one at a per-lane offset (slotDynOff).
+    // kShadowAtlasH is the HALF height: every block size derives from it, exactly as before.
     constexpr uint32_t kShadowAtlasW     = 6144;
     constexpr uint32_t kShadowAtlasH     = 4096;
+    constexpr uint32_t kShadowAtlasTexH  = 2 * kShadowAtlasH;   // the texture (and the bound / caster maps x8)
     // SLOTS vs LANES. A SLOT owns a cached tile (an atlas block + its host state); a LANE is one of the GPU's 32 per-light
     // entries (the mask's uint4 of 4-bit visibilities, slotBits, the forward falloff.w). 52 slots hold the lights a turn
     // brings back (Fortuna's demanded set peaks ~51) so their tiles stay cached; each frame the 32 most important ACTIVE
     // slots get a lane (g_slotLane) and only those bake, mask and shadow. Everything GPU-facing is indexed by LANE.
-    constexpr uint32_t kMaxShadowSlots   = 52;     // cached tiles (host tables, atlas blocks, face CBVs)
+    constexpr uint32_t kMaxShadowSlots   = 72;     // cached tiles (host tables, atlas blocks, face CBVs)
     constexpr uint32_t kMaxShadowLanes   = 32;     // MUST match MAX_SHADOW_SLOTS (shadowparams.h.fsl)
     constexpr uint32_t kShadowFaceCbvs   = kMaxShadowSlots * 6;   // per-SLOT face wall (C4b: any/all slots may re-render in one frame)
     constexpr uint32_t kShadowMaxCasters = 768;    // per-light caster cap (sphere-filtered, one list for all 6 faces)
@@ -7557,7 +7563,7 @@ namespace {
     // The gain the relight is handed: 0 unless the light list and both shadow atlases exist (the probe
     // set binds stand-ins for them otherwise).
     inline float pgiPointGain() {
-        return (g_live.pLightCbv && g_live.pShadowAtlas && g_live.pShadowAtlasDyn) ? std::max(0.0f, g_pgiPoint) : 0.0f;
+        return (g_live.pLightCbv && g_live.pShadowAtlas) ? std::max(0.0f, g_pgiPoint) : 0.0f;
     }
     // knob pgiEmis (tasks/forge-gi.md P2): EMISSION in the probes. The capture becomes the checkerboard
     // (skyamb.h.fsl PGI_CAPTURE_EMIS: odd pixels the emitted radiance — distant statics' emissive and
@@ -8851,8 +8857,10 @@ namespace {
     constexpr uint32_t kSlotLightFloat        = kSlotDynFacesFloat + 8; // slotLight[32]: (luminance, k0, k1, k2) — the shadow budget's ranking
     constexpr uint32_t kBudgetFloat           = kSlotLightFloat + 128;  // budgetParams: x = full-filter budget K (0 = off)
     constexpr uint32_t kSlotGoboFloat         = kBudgetFloat + 4;       // slotGobo[16]: per lane (layer+1, rot bits), 2 lanes per float4
+    constexpr uint32_t kSlotDynOffFloat       = kSlotGoboFloat + 2 * kMaxShadowLanes;   // slotDynOff[16]: per lane dyn block - static block (px)
+    constexpr uint32_t kAtlasStateFloat       = kSlotDynOffFloat + 2 * kMaxShadowLanes; // atlasState[2] (uint): the F12 atlas view's slot states
     constexpr uint32_t kShadowParamsBytes = 8192;
-    static_assert((kSlotGoboFloat + 2 * kMaxShadowLanes) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
+    static_assert((kAtlasStateFloat + 8) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
     static_assert((kPbrShade2Float + 4) * sizeof(float) <= kShadowParamsBytes,
@@ -8960,7 +8968,9 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, slotLight) == kSlotLightFloat * sizeof(float), "kSlotLightFloat does not land on slotLight");
     static_assert(offsetof(ShadowMaskParams, budgetParams) == kBudgetFloat * sizeof(float), "kBudgetFloat does not land on budgetParams");
     static_assert(offsetof(ShadowMaskParams, slotGobo) == kSlotGoboFloat * sizeof(float), "kSlotGoboFloat does not land on slotGobo");
-    static_assert(sizeof(ShadowMaskParams) == (kSlotGoboFloat + 2 * kMaxShadowLanes) * sizeof(float), "slotGobo is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, slotDynOff) == kSlotDynOffFloat * sizeof(float), "kSlotDynOffFloat does not land on slotDynOff");
+    static_assert(offsetof(ShadowMaskParams, atlasState) == kAtlasStateFloat * sizeof(float), "kAtlasStateFloat does not land on atlasState");
+    static_assert(sizeof(ShadowMaskParams) == (kAtlasStateFloat + 8) * sizeof(float), "atlasState is not the last field / wrong size");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
                   "fogMapRow must fit inside the ShadowMaskParams CBV");
@@ -10000,9 +10010,10 @@ namespace {
     // is the single source of truth for the bake viewport, the per-tile clear, the mask, and the F12
     // atlas view (shadowatlasview.frag mirrors it): shrink `size` here and all four follow.
     // The block ORIGIN is fixed by the tier and never moves with the slot's lane, so a cached tile survives lane changes:
-    //   tier A = slots 0-3, 512² faces, one column of 1536x1024 blocks at x 0..1535 (4 rows);
+    //   tier A = slots 0-3, 512² faces, one column of 1536x1024 blocks at x 0..1535 (4 rows), top half;
     //   tier B = slots 4-51, 256² faces, 6 columns x 8 rows of 768x512 blocks at x 1536..6143, column-major
-    //            (slot 4 + col*8 + row).
+    //            (slot 4 + col*8 + row), top half; slots 52-71 = the BOTTOM half's tier-B blocks 0-19 (shadowTierBBlock).
+    //   The bottom half's tier-A column and tier-B blocks 20-47 are the 32 DYN blocks (shadowDynBlock).
     // The rendered face SIZE is that tier size >> the slot's faceShift — a soft slot renders a smaller 3x2 arrangement in the
     // same corner of its block, leaving the rest of its block unused; nothing reads outside the rendered rect.
     // HI-RES TEST TIER (knob shadowHiRes, A/B only): slot 0 bakes 1024² faces into one 3072x2048 block at the origin, over
@@ -10014,6 +10025,29 @@ namespace {
         if (g_shadowHiRes == 0u) { return false; }
         return slot == 1u || (slot >= 4u && slot <= 7u) || (slot >= 12u && slot <= 15u);
     }
+    // Tier-B block b (768x512, 256² faces) of the two halves: b 0..47 in the top half, 48..95 in the bottom, each half 6
+    // columns x 8 rows at x 1536.., column-major.
+    constexpr uint32_t kShadowTierBPerHalf = 48;
+    inline void shadowTierBBlock(uint32_t b, uint32_t& x, uint32_t& y) {
+        const uint32_t sz = kShadowAtlasH / 16;
+        const uint32_t half = b / kShadowTierBPerHalf, i = b % kShadowTierBPerHalf;
+        x = 3 * (kShadowAtlasH / 8) + (i / 8) * (3 * sz);
+        y = half * kShadowAtlasH + (i % 8) * (2 * sz);
+    }
+    // DYN blocks: k 0..3 = the bottom half's tier-A blocks (1536x1024), k 4..31 = its tier-B blocks 20..47. A dyn tile is
+    // drawn at the slot's own face size, so a tier-B slot fits any block and a tier-A slot needs k < 4.
+    constexpr uint32_t kShadowDynBlocks   = 32;
+    constexpr uint32_t kShadowStaticBHalf1 = 20;   // static tier-B blocks in the bottom half (slots 52..71)
+    inline void shadowDynBlock(uint32_t k, uint32_t& x, uint32_t& y) {
+        if (k < kShadowTierA) { x = 0; y = kShadowAtlasH + k * (2 * (kShadowAtlasH / 8)); return; }
+        shadowTierBBlock(kShadowTierBPerHalf + kShadowStaticBHalf1 + (k - kShadowTierA), x, y);
+    }
+    static_assert(kShadowTierA + kShadowTierBPerHalf + kShadowStaticBHalf1 == 72, "static slots = top half + 20 bottom tier-B");
+    static_assert(kShadowTierA + (kShadowTierBPerHalf - kShadowStaticBHalf1) == kShadowDynBlocks, "dyn blocks = 4 A + 28 B");
+    static_assert(kShadowDynBlocks >= 32, "one dyn block per lane");
+    // This frame's dyn block origin per SLOT (valid iff the slot is in g_shadowRendersDyn), set by the dyn scheduler.
+    uint32_t g_slotDynX[72] = {}, g_slotDynY[72] = {};
+    uint32_t g_dynBlockBits = 0;   // dyn blocks in use this frame (bit k), for the F12 atlas view
     inline void shadowSlotBlock(uint32_t slot, uint32_t& x, uint32_t& y, uint32_t& size) {
         if (g_shadowHiRes != 0u && slot == 0u) {
             size = kShadowAtlasH / 4;                          // HI-RES test tier: 1024² faces
@@ -10024,17 +10058,18 @@ namespace {
             y = slot * (2 * size);
         } else {
             size = kShadowAtlasH / 16;                         // tier B face (256)
-            const uint32_t b = slot - kShadowTierA;
-            x = 3 * (kShadowAtlasH / 8) + (b / 8) * (3 * size);   // columns at x = 1536 + 768*col
-            y = (b % 8) * (2 * size);
+            // Tier-B blocks 0..47 fill the top half; 48..67 (slots 52..71) the first 20 tier-B blocks of the BOTTOM half
+            // (shadowTierBBlock); the bottom half's other 28 tier-B blocks and its 4 tier-A blocks are the dyn blocks.
+            shadowTierBBlock(slot - kShadowTierA, x, y);
         }
         // Floor at 64px. Beware raising faceShift past 1: a soft tile's penumbra is (2R+2) texels
         // wide, so every extra shift DOUBLES it, and the mask can only carry 16 visibility levels —
         // push it far enough and the gradient bands. Shift 1 (tier-A 256²) is the tuned look.
         size = std::max(size >> g_shadowSlots[slot].faceShift, 64u);   // low-res soft tile
     }
-    static_assert(3 * (kShadowAtlasH / 8) + ((kMaxShadowSlots - kShadowTierA + 7) / 8) * 3 * (kShadowAtlasH / 16) <= kShadowAtlasW,
+    static_assert(3 * (kShadowAtlasH / 8) + (kShadowTierBPerHalf / 8) * 3 * (kShadowAtlasH / 16) <= kShadowAtlasW,
                   "tier-B columns overrun the atlas width");
+    static_assert(kMaxShadowSlots == kShadowTierA + kShadowTierBPerHalf + kShadowStaticBHalf1, "slot count vs the two halves");
     static_assert(kShadowTierA * 2 * (kShadowAtlasH / 8) <= kShadowAtlasH, "tier-A column overruns the atlas height");
 
     // Last cell epoch seen from the client (lighting[19]). A load-door transition bumps it; when it
@@ -13142,7 +13177,7 @@ namespace {
         {
             RenderTargetDesc sd = {};
             sd.mWidth = kShadowAtlasW;
-            sd.mHeight = kShadowAtlasH;
+            sd.mHeight = kShadowAtlasTexH;   // both halves: static slots + the dyn blocks
             sd.mDepth = 1;
             sd.mArraySize = 1;
             sd.mMipLevels = 1;
@@ -13156,13 +13191,7 @@ namespace {
             sd.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
             sd.pName = "shadowAtlas";
             addRenderTarget(R, &sd, &g_live.pShadowAtlas);
-
-            // C4b composite: the parallel DYNAMIC atlas — same size/format/block layout, holds
-            // ONLY movers (skinned + multimap), re-rendered every frame for slots with a mover in
-            // reach. The mask takes max(static, dyn) per texel, so the static atlas stays cached.
-            sd.pName = "shadowAtlasDyn";
             vramMark(R, "  skyHeight + LUTs");
-            addRenderTarget(R, &sd, &g_live.pShadowAtlasDyn);
 
             TextureDesc md = {};
             md.mWidth = width; md.mHeight = height; md.mDepth = 1;
@@ -13230,7 +13259,7 @@ namespace {
             addFrameBuf(&si);
 
             waitForAllResourceLoads();
-            if (!g_live.pShadowAtlas || !g_live.pShadowAtlasDyn || !g_live.pShadowMask
+            if (!g_live.pShadowAtlas || !g_live.pShadowMask
                 || !g_live.pShadowFaceCbv[kShadowFaceCbvs - 1] || !g_live.pShadowMaskParamsCbv
                 || !g_live.pShadowWorldsBuf || !g_live.pShadowInstanceBuf
                 || !g_live.pShadowWorldsBufX[kShadowWindowsTotal - 2]) {
@@ -14028,14 +14057,10 @@ namespace {
             // shadowatlasview.frag. They rest in SHADER_RESOURCE after the mask pass, so binding the
             // views here is stable (the atlas-view pass runs after the FP pass, well past the atlas
             // face re-renders). Bound only into this main set — no other pass samples them.
-            if (g_live.pShadowAtlas && g_live.pShadowAtlasDyn) {
+            if (g_live.pShadowAtlas) {
                 p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlas);
                 p[np].mCount = 1;
                 p[np].ppTextures = &g_live.pShadowAtlas->pTexture;
-                ++np;
-                p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlasDyn);
-                p[np].mCount = 1;
-                p[np].ppTextures = &g_live.pShadowAtlasDyn->pTexture;
                 ++np;
             }
             // SUN moments map — read by sunshadowview.frag (F12 13) + the Phase-B receiver. Bound
@@ -17562,12 +17587,9 @@ namespace {
                 // directly (fpShadowVisibility, alphaShadowParams.y on the capture's frame cbuffer). Both
                 // rest in SHADER_RESOURCE from the end of passPointLightShadowFaces, which records
                 // before the reflect pass.
-                if (g_live.pShadowAtlas && g_live.pShadowAtlasDyn) {
+                if (g_live.pShadowAtlas) {
                     p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlas);
                     p[rn].mCount = 1; p[rn].ppTextures = &g_live.pShadowAtlas->pTexture;
-                    ++rn;
-                    p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlasDyn);
-                    p[rn].mCount = 1; p[rn].ppTextures = &g_live.pShadowAtlasDyn->pTexture;
                     ++rn;
                 }
                 // Phase B: the mirror pass redraws statics + distant land with the SAME receiver frags,
@@ -20755,7 +20777,7 @@ namespace {
                     // whenever flickParallax is 1.
                     for (int k = 0; k < 2; ++k) {
                         TextureDesc td = {};
-                        td.mWidth = kShadowAtlasW / 8u; td.mHeight = kShadowAtlasH / 8u; td.mDepth = 1; td.mArraySize = 1;
+                        td.mWidth = kShadowAtlasW / 8u; td.mHeight = kShadowAtlasTexH / 8u; td.mDepth = 1; td.mArraySize = 1;
                         td.mMipLevels = 1; td.mSampleCount = SAMPLE_COUNT_1;
                         td.mFormat = TinyImageFormat_R32_SFLOAT;
                         td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -20778,7 +20800,7 @@ namespace {
                     g_live.shadowCMapInit = false;
                     {   // THE BOUND MAP: RG32F at 1/8 of the atlas (768 x 512, 3 MB) + its pass (the mask's exact early-out, knob maskBound).
                         TextureDesc td = {};
-                        td.mWidth = kShadowAtlasW / 8u; td.mHeight = kShadowAtlasH / 8u; td.mDepth = 1; td.mArraySize = 1;
+                        td.mWidth = kShadowAtlasW / 8u; td.mHeight = kShadowAtlasTexH / 8u; td.mDepth = 1; td.mArraySize = 1;
                         td.mMipLevels = 1; td.mSampleCount = SAMPLE_COUNT_1;
                         td.mFormat = TinyImageFormat_R32G32_SFLOAT;
                         td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -20815,7 +20837,7 @@ namespace {
                         od.ppBuffers = &g_live.pShadowOrgOut;
                         updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 1, &od);
                     }
-                    DescriptorData d[6] = {};
+                    DescriptorData d[5] = {};
                     d[0].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowMaskParams);
                     d[0].ppBuffers = &g_live.pShadowMaskParamsCbv;
                     d[1].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowLinDepth);
@@ -20827,14 +20849,11 @@ namespace {
                     d[3].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowMaskOut);
                     d[3].mCount = 1;
                     d[3].ppTextures = &g_live.pShadowMask;
-                    d[4].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowAtlasDyn);
-                    d[4].mCount = 1;
-                    d[4].ppTextures = &g_live.pShadowAtlasDyn->pTexture;
                     // The smooth normal (shadowVtxN); never read without it (sunPcf1.w = 0).
-                    d[5].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowNormal);
-                    d[5].mCount = 1;
-                    d[5].ppTextures = g_live.pSceneNormal1x ? &g_live.pSceneNormal1x : &g_live.pLinearDepth;
-                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 6, d);
+                    d[4].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowNormal);
+                    d[4].mCount = 1;
+                    d[4].ppTextures = g_live.pSceneNormal1x ? &g_live.pSceneNormal1x : &g_live.pLinearDepth;
+                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 5, d);
                     ForgeRender::shadowMaskBindGobo();   // no-op until the gobo bake exists (then the bake binds it)
                 }
                 {   // SHADOW DEMAND pass (see g_demandBuf). Optional: absent, slots keep the r/dist ranking.
@@ -20901,7 +20920,7 @@ namespace {
                 // (No alpha shadow-mask set any more — alpha receivers test the atlas directly.)
                 // (No FP shadow-mask set — first-person reception is a direct cube-atlas test in the
                 // FP colour frag, so there's no arm-depth screen-space mask dispatch.)
-                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowAtlasDyn && g_live.pShadowMask
+                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask
                                   && g_live.pShadowPipeline && g_live.pShadowPipelineMirror
                                   && g_live.pShadowPipelineNone && g_live.pShadowPipelineFront
                                   && g_live.pShadowPipelineFrontMirror
@@ -21322,17 +21341,14 @@ namespace {
                     p[fpn].mCount = 1; p[fpn].ppBuffers = &g_live.pAlphaStagesBuf;
                     ++fpn;
                 }
-                // FP direct-atlas shadow reception: the arms sample gShadowAtlas/gShadowAtlasDyn
+                // FP direct-atlas shadow reception: the arms sample gShadowAtlas (static + dyn blocks)
                 // DIRECTLY (opaque.frag's fpShadowVisibility) using the per-slot gShadowParams. Both
                 // atlases rest in SHADER_RESOURCE after the mask pass, well before this FP pass — the
                 // same state the main set's atlas-debug bind relies on. Bound REAL here (unlike the
                 // reflect sets' type-valid fillers) because the FP frag actually reads them.
-                if (g_live.pShadowAtlas && g_live.pShadowAtlasDyn && g_live.pShadowMaskParamsCbv) {
+                if (g_live.pShadowAtlas && g_live.pShadowMaskParamsCbv) {
                     p[fpn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlas);
                     p[fpn].mCount = 1; p[fpn].ppTextures = &g_live.pShadowAtlas->pTexture;
-                    ++fpn;
-                    p[fpn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowAtlasDyn);
-                    p[fpn].mCount = 1; p[fpn].ppTextures = &g_live.pShadowAtlasDyn->pTexture;
                     ++fpn;
                     p[fpn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowParams);
                     p[fpn].ppBuffers = &g_live.pShadowMaskParamsCbv;
@@ -38189,10 +38205,10 @@ namespace {
         if (g_shadowAtlasDumpAt <= 0.0f || g_shadowAtlasDumped || g_renderFrame < (uint32_t)g_shadowAtlasDumpAt) { return; }
         g_shadowAtlasDumped = true;
         Renderer* R = g_live.pRenderer;
-        if (!R || !g_live.pShadowAtlas || !g_live.pShadowAtlasDyn) { return; }
+        if (!R || !g_live.pShadowAtlas) { return; }
         const uint32_t rowAlign = (R->pGpu->mUploadBufferTextureRowAlignment > 1u) ? R->pGpu->mUploadBufferTextureRowAlignment : 1u;
         const uint32_t texAlign = (R->pGpu->mUploadBufferTextureAlignment > 1u) ? R->pGpu->mUploadBufferTextureAlignment : 1u;
-        const uint32_t W = kShadowAtlasW, H = kShadowAtlasH, pitch = roundUp(W * 4u, rowAlign);
+        const uint32_t W = kShadowAtlasW, H = kShadowAtlasTexH, pitch = roundUp(W * 4u, rowAlign);
         waitQueueIdle(g_live.pQueue);
         auto readAtlas = [&](RenderTarget* rt) -> Buffer* {
             BufferLoadDesc bd = {};
@@ -38211,8 +38227,7 @@ namespace {
             SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
             return b;
         };
-        Buffer* rbS = readAtlas(g_live.pShadowAtlas);
-        Buffer* rbD = readAtlas(g_live.pShadowAtlasDyn);
+        Buffer* rbS = readAtlas(g_live.pShadowAtlas);   // one texture: static blocks + this frame's dyn blocks
         CreateDirectoryA("hdrdump", nullptr);
         char path[MAX_PATH] = {};
         unsigned n = 0;
@@ -38221,7 +38236,9 @@ namespace {
             if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
         }
         uint32_t nAct = 0;
-        if (rbS && rbD && rbS->pCpuMappedAddress && rbD->pCpuMappedAddress) {
+        if (rbS && rbS->pCpuMappedAddress) {
+            bool dynOf[kMaxShadowSlots] = {};
+            for (uint32_t s : g_shadowRendersDyn) { if (s < kMaxShadowSlots) { dynOf[s] = true; } }
             if (FILE* f = std::fopen(path, "wb")) {
                 std::vector<uint32_t> act;
                 for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
@@ -38248,12 +38265,15 @@ namespace {
                     std::fwrite(sf, 4, 12, f);
                     for (const ShadowCaster& c : sl.bakedCasters) { std::fwrite(&c.slot, 4, 1, f); }
                     blk.resize((size_t)3u * bs * 2u * bs);
-                    for (Buffer* rb : { rbS, rbD }) {
-                        const uint8_t* base = (const uint8_t*)rb->pCpuMappedAddress;
+                    for (int pass = 0; pass < 2; ++pass) {   // the static block, then the dyn block (zeros: no dyn tile this frame)
+                        const uint8_t* base = (const uint8_t*)rbS->pCpuMappedAddress;
+                        const bool dyn = pass == 1;
+                        if (dyn && !dynOf[s]) { std::fill(blk.begin(), blk.end(), 0.0f); std::fwrite(blk.data(), 4, blk.size(), f); continue; }
+                        const uint32_t ox = dyn ? g_slotDynX[s] : bx, oy = dyn ? g_slotDynY[s] : by;
                         for (uint32_t y = 0; y < 2u * bs; ++y) {
-                            const uint32_t yy = std::min(by + y, H - 1u);
+                            const uint32_t yy = std::min(oy + y, H - 1u);
                             const float* row = (const float*)(base + (size_t)yy * pitch);
-                            for (uint32_t x = 0; x < 3u * bs; ++x) { blk[(size_t)y * 3u * bs + x] = row[std::min(bx + x, W - 1u)]; }
+                            for (uint32_t x = 0; x < 3u * bs; ++x) { blk[(size_t)y * 3u * bs + x] = row[std::min(ox + x, W - 1u)]; }
                         }
                         std::fwrite(blk.data(), 4, blk.size(), f);
                     }
@@ -38262,7 +38282,6 @@ namespace {
             }
         }
         if (rbS) { removeResource(rbS); }
-        if (rbD) { removeResource(rbD); }
         LOG::logline(">> [shadowatlas] %s: %u active slots at frame %u (static + dynamic blocks, baked vs live pos)",
                      path, nAct, g_renderFrame);
         LOG::flush();
@@ -46066,14 +46085,14 @@ void destroyHostWindow(Renderer* R);
             cmdBindRenderTargets(g_live.pCmd, nullptr);   // end whatever pass is open
             {
                 RenderTargetBarrier rtb = {};
-                rtb.pRenderTarget = g_live.pShadowAtlasDyn;
+                rtb.pRenderTarget = g_live.pShadowAtlas;   // the dyn blocks (bottom half of the one atlas)
                 rtb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
                 rtb.mNewState = RESOURCE_STATE_DEPTH_WRITE;
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rtb);
             }
             BindRenderTargetsDesc dbind = {};
             dbind.mRenderTargetCount = 0;
-            dbind.mDepthStencil = { g_live.pShadowAtlasDyn, LOAD_ACTION_LOAD };
+            dbind.mDepthStencil = { g_live.pShadowAtlas, LOAD_ACTION_LOAD };
             cmdBindRenderTargets(g_live.pCmd, &dbind);
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.5f, 0.1f, "SHADOW FACES (dynamic movers)");
 
@@ -46106,6 +46125,19 @@ void destroyHostWindow(Renderer* R);
             mmHits.reserve(g_mmCasters.size());
             rmHits.reserve(g_dynMoverCasters.size());
 
+            // [shadow-dynuse] (12-20 probe, Part 3 sizing): per 300 frames, dyn tiles per frame (min/mean/max), how many
+            // are tier A, faces actually drawn, tiles with NO face hit (a dyn tile only cleared), and the hit kinds.
+            static uint32_t s_duFrames = 0, s_duMin = ~0u, s_duMax = 0, s_duSum = 0, s_duAMax = 0, s_duASum = 0;
+            static uint32_t s_duFaceSum = 0, s_duFaceMax = 0, s_duEmptySum = 0, s_duSk = 0, s_duMm = 0, s_duRm = 0;
+            static uint32_t s_duFrameFaces = 0;
+            {
+                const uint32_t n = (uint32_t)g_shadowRendersDyn.size();
+                uint32_t a = 0;
+                for (const uint32_t s : g_shadowRendersDyn) { if (s < 4u) { ++a; } }
+                ++s_duFrames; s_duSum += n; s_duMin = std::min(s_duMin, n); s_duMax = std::max(s_duMax, n);
+                s_duASum += a; s_duAMax = std::max(s_duAMax, a);
+                s_duFrameFaces = 0;
+            }
             for (const uint32_t s : g_shadowRendersDyn) {
                 const ShadowSlot& sl = g_shadowSlots[s];
                 const float lrx = sl.absPos[0] - g_eyeAbsShadow[0];
@@ -46115,7 +46147,8 @@ void destroyHostWindow(Renderer* R);
                 // mover prewalk: a caster wholly farther from the light than every receiver it is tested against shadows none.
                 const float reach = std::min(2.0f * sl.radius, g_shadowRangeK * sl.radius);
                 uint32_t bx, by, bs;
-                shadowSlotBlock(s, bx, by, bs);
+                shadowSlotBlock(s, bx, by, bs);   // bs = the slot's face size; the dyn tile goes to its DYN block
+                bx = g_slotDynX[s]; by = g_slotDynY[s];
 
                 // ONE clear triangle over the whole 3x2 face block (was 6 per-tile clears).
                 cmdSetViewport(g_live.pCmd, (float)bx, (float)by, (float)(3 * bs), (float)(2 * bs), 0.0f, 1.0f);
@@ -46159,6 +46192,14 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
 
+                {   // [shadow-dynuse] counters
+                    const uint32_t nf = (uint32_t)__popcnt(faceUnion & 0x3Fu);
+                    s_duFrameFaces += nf; s_duFaceSum += nf;
+                    if (nf == 0u) { ++s_duEmptySum; }
+                    if (!skHits.empty()) { ++s_duSk; }
+                    if (!mmHits.empty()) { ++s_duMm; }
+                    if (!rmHits.empty()) { ++s_duRm; }
+                }
                 {   // maskDynFaces: the mask reads this slot's dyn tile only in the faces drawn below (the clear left the rest empty)
                     const uint32_t gl = shadowLane(s) < kMaxShadowLanes ? shadowLane(s) : 0u;   // by LANE (scheduled => laned)
                     uint32_t* dfw = reinterpret_cast<uint32_t*>(fbw(g_live.pShadowMaskParamsCbv)) + kSlotDynFacesFloat + (gl >> 2);
@@ -46290,11 +46331,22 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
             }
+            s_duFaceMax = std::max(s_duFaceMax, s_duFrameFaces);
+            if (s_duFrames >= 300u) {
+                LOG::logline(">> [shadow-dynuse] %u frames: dyn tiles/frame min %u mean %.1f max %u (tier A mean %.1f max %u) | "
+                             "faces drawn/frame mean %.1f max %u (of 6 x tiles) | tiles with no face hit/frame %.1f | "
+                             "tiles hit by skinned %.1f, MM %.1f, rigid %.1f",
+                             s_duFrames, s_duMin, (double)s_duSum / s_duFrames, s_duMax, (double)s_duASum / s_duFrames, s_duAMax,
+                             (double)s_duFaceSum / s_duFrames, s_duFaceMax, (double)s_duEmptySum / s_duFrames,
+                             (double)s_duSk / s_duFrames, (double)s_duMm / s_duFrames, (double)s_duRm / s_duFrames);
+                s_duFrames = 0; s_duMin = ~0u; s_duMax = 0; s_duSum = 0; s_duAMax = 0; s_duASum = 0;
+                s_duFaceSum = 0; s_duFaceMax = 0; s_duEmptySum = 0; s_duSk = 0; s_duMm = 0; s_duRm = 0;
+            }
             cmdEndDebugMarker(g_live.pCmd);
             cmdBindRenderTargets(g_live.pCmd, nullptr);
             {
                 RenderTargetBarrier rtb = {};
-                rtb.pRenderTarget = g_live.pShadowAtlasDyn;
+                rtb.pRenderTarget = g_live.pShadowAtlas;
                 rtb.mCurrentState = RESOURCE_STATE_DEPTH_WRITE;
                 rtb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rtb);
@@ -50588,8 +50640,8 @@ void destroyHostWindow(Renderer* R);
             // meaningless, so they publish together and unconditionally. Floor is not cosmetic —
             // pow(0, 0) evaluates to 1, which would apply FULL extinction at zero distance.
             dp[83] = std::max(0.05f, std::min(g_fogSkyShape, 4.0f));
-            // atlasDbg (float index 72/73): shadow-atlas debug-view per-slot state bitmasks. Default
-            // 0 (every tile dim); the shadow manager overwrites with the real active/dyn masks below.
+            // atlasDbg (float index 72-74): zero in the main frame. The F12 atlas view's slot states moved to
+            // ShadowMaskParams.atlasState (12-20, 72 slots); the shadow FACE cbuffers reuse .z/.w (emissive carve, slot).
             reinterpret_cast<uint32_t*>(dp)[72] = 0u;
             reinterpret_cast<uint32_t*>(dp)[73] = 0u;
             reinterpret_cast<uint32_t*>(dp)[74] = 0u;
@@ -53244,10 +53296,41 @@ void destroyHostWindow(Renderer* R);
             // this frame still needs CURRENT camera-relative face VPs (the camera moved).
             const double tBlkDyn0 = hostNowMs();
             uint32_t dynBits = 0;
+            // DYN BLOCKS (one atlas, bottom half): a tier-A slot takes dyn block k = its slot (0..3), a tier-B slot the next of
+            // the 28 tier-B dyn blocks, overflowing into a tier-A dyn block no tier-A slot took. 32 blocks >= 32 lanes, so every
+            // laned slot with a mover gets one. The mask reads the dyn texel at static + slotDynOff[lane].
+            float* const dynOff = (float*)fbw(g_live.pShadowMaskParamsCbv) + kSlotDynOffFloat;
+            std::memset(dynOff, 0, 2u * kMaxShadowLanes * sizeof(float));
+            bool     dynBlockUsed[kShadowDynBlocks] = {};
+            uint32_t dynNextB = kShadowTierA;
+            g_dynBlockBits = 0;
             for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
                 if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0) { continue; }
                 if (!dynHit[s]) { continue; }
+                uint32_t dynK = kShadowDynBlocks;
+                if (g_shadowHiRes != 0u && s == 0u) {
+                    continue;   // the HI-RES test tier's 1024² faces fit no dyn block: that A/B light shadows statics only
+                } else if (s < kShadowTierA) {
+                    dynK = s;
+                } else {
+                    while (dynNextB < kShadowDynBlocks && dynBlockUsed[dynNextB]) { ++dynNextB; }
+                    if (dynNextB < kShadowDynBlocks) { dynK = dynNextB++; }
+                    else { for (uint32_t k = 0; k < kShadowTierA; ++k) { if (!dynBlockUsed[k]) { dynK = k; break; } } }   // tier-A slots ran first
+                }
+                if (dynK >= kShadowDynBlocks || dynBlockUsed[dynK]) { continue; }   // cannot happen with <= 32 lanes; never overlap
+                dynBlockUsed[dynK] = true;
+                g_dynBlockBits |= 1u << dynK;
+                shadowDynBlock(dynK, g_slotDynX[s], g_slotDynY[s]);
+                {
+                    uint32_t bx, by, bs;
+                    shadowSlotBlock(s, bx, by, bs);
+                    const uint32_t gl = g_slotLane[s];
+                    if (gl < kMaxShadowLanes) {
+                        dynOff[gl * 2 + 0] = (float)g_slotDynX[s] - (float)bx;
+                        dynOff[gl * 2 + 1] = (float)g_slotDynY[s] - (float)by;
+                    }
+                }
                 if (sl.lastRenderFrame != frame) {
                     const float reach = 2.0f * sl.radius;
                     const float lightRel[3] = { sl.absPos[0] + sl.bakedOff[0] - g_eyeAbsShadow[0],   // the static tile's origin
@@ -53634,14 +53717,16 @@ void destroyHostWindow(Renderer* R);
             reinterpret_cast<uint32_t*>(mp)[286] = flickerBits;  // slotBits.z (flicker-class slots → dir wobble)
             reinterpret_cast<uint32_t*>(mp)[287] = softBits;     // slotBits.w (low-res tile → skip the tap grid)
             // F12 mode 11/12 shadow-atlas view (shadowatlasview.frag), per SLOT (the view maps an atlas pixel to its slot): a
-            // 2-bit state per slot packed 16 to a uint in gFrameData.atlasDbg — 0 empty, 1 RETAINED (holds a rendered tile,
-            // no lane this frame: out of view or laned out), 2 laned + cached, 3 = the view's own highlight: static view (11)
-            // re-baked THIS frame, dyn view (12) has a dyn tile THIS frame. 52 x 2 = 104 bits.
+            // 2-bit state per slot packed 16 to a uint in ShadowMaskParams.atlasState words 0-4 — 0 empty, 1 RETAINED (holds a
+            // rendered tile, no lane this frame: out of view or laned out), 2 laned + cached, 3 = the view's own highlight:
+            // static view (11) re-baked THIS frame, dyn view (12) has a dyn tile THIS frame. 72 x 2 = 144 bits. Word 5 = the
+            // dyn blocks in use this frame (bit k, shadowDynBlock). (Was gFrameData.atlasDbg: 128 bits, too few for 72.)
             {
                 const bool dynView = (g_debugMode == 12u);
                 bool dynSlot[kMaxShadowSlots] = {};
                 for (uint32_t s : g_shadowRendersDyn) { if (s < kMaxShadowSlots) { dynSlot[s] = true; } }
-                uint32_t dbg[4] = { 0u, 0u, 0u, 0u };
+                uint32_t dbg[8] = {};
+                static_assert(kMaxShadowSlots * 2 <= 5 * 32, "atlasState words 0-4 hold the slot states");
                 for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                     const ShadowSlot& sl = g_shadowSlots[s];
                     if (!sl.valid || sl.lastRenderFrame == 0) { continue; }
@@ -53650,8 +53735,8 @@ void destroyHostWindow(Renderer* R);
                     const uint32_t code = !laned ? 1u : (hi ? 3u : 2u);
                     dbg[s >> 4] |= code << ((s & 15u) * 2u);
                 }
-                float* fdb = (float*)fbw(g_live.pFrameCbv);
-                for (uint32_t k = 0; k < 4; ++k) { reinterpret_cast<uint32_t*>(fdb)[72 + k] = dbg[k]; }
+                dbg[5] = g_dynBlockBits;
+                for (uint32_t k = 0; k < 8; ++k) { reinterpret_cast<uint32_t*>(mp)[kAtlasStateFloat + k] = dbg[k]; }
             }
             g_shadowFrameActive = !g_shadowRenders.empty() || !g_shadowRendersDyn.empty();
 
@@ -54046,7 +54131,7 @@ void destroyHostWindow(Renderer* R);
         // bound in pPerFrameSetFP. Needs the shadow atlas + per-slot params resident.
         const bool fpWantShadow = fpActive && g_fpReceiveShadows && g_live.shadowReady
                                && g_live.pShadowMaskParamsCbv
-                               && g_live.pShadowAtlas && g_live.pShadowAtlasDyn;
+                               && g_live.pShadowAtlas;
         // MB-1d: the ARM camera, kept at FUNCTION scope. The FP object-velocity replay is recorded
         // ~5600 lines below and needs the very matrix the arms were rasterised with — jitter,
         // half-pixel and reverse-Z flip included — and the alternative (reading the first 16 floats
@@ -60336,7 +60421,7 @@ void destroyHostWindow(Renderer* R);
         // so nothing overdraws it, before the resolve. Reuses pPerFrameSet (gFrameData + the atlas
         // SRVs); depth OFF, no VB. Debug-only — costs nothing unless the mode is selected.
         if ((g_debugMode == 11 || g_debugMode == 12) && g_live.pShadowAtlasViewPipeline
-            && g_live.pShadowAtlas && g_live.pShadowAtlasDyn) {
+            && g_live.pShadowAtlas) {
             BindRenderTargetsDesc avbind = {};
             avbind.mRenderTargetCount = 1;
             avbind.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
@@ -62546,7 +62631,7 @@ void destroyHostWindow(Renderer* R);
                 addPipeline(R, &smp, &g_live.pShadowMaskPipeline);
             }
             if (g_live.pShadowMaskPipeline) {
-                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowAtlasDyn && g_live.pShadowMask
+                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask
                                   && g_live.pShadowPipeline && g_live.pShadowPipelineMirror
                                   && g_live.pShadowPipelineNone && g_live.pShadowPipelineFront
                                   && g_live.pShadowPipelineFrontMirror
@@ -80959,7 +81044,7 @@ namespace ForgeRender {
         Texture* camDepth = g_live.pLinearDepth;
         if (!camDepth) { return fail("camera depth"); }
         for (uint32_t i = 0; i < kPgiSetN; ++i) {
-            DescriptorData d[32] = {};
+            DescriptorData d[31] = {};
             d[0].mIndex  = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiParams);    d[0].ppBuffers  = &g_pgi.cbv[i];
             d[1].mIndex  = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiShadow);    d[1].ppBuffers  = &g_live.pShadowMaskParamsCbv;
             d[2].mIndex  = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSkyAO);     d[2].ppTextures = skyAOHeightTexPP();
@@ -81000,9 +81085,7 @@ namespace ForgeRender {
             d[26].ppBuffers  = g_pgi.lightCbv ? &g_pgi.lightCbv : g_live.pLightCbv ? &g_live.pLightCbv : &g_pgi.cbv[i];
             d[27].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiShadowAtlas);
             d[27].ppTextures = g_live.pShadowAtlas ? &g_live.pShadowAtlas->pTexture : &skyTop;
-            d[28].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiShadowAtlasDyn);
-            d[28].ppTextures = g_live.pShadowAtlasDyn ? &g_live.pShadowAtlasDyn->pTexture : &skyTop;
-            d[29].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGBufE);     d[29].ppTextures = &g_pgi.gbufE;
+            d[28].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGBufE);     d[28].ppTextures = &g_pgi.gbufE;
             // The cube: instance 7 + k writes mip k and reads mip k - 1 (mip 0's build reads the atlas);
             // every other instance binds mip 0 for both and never touches it.
             // H2: instance kPgiNearMipInst + c * mips + k does the same for near CUBE c — the cube array's mip k
@@ -81015,15 +81098,15 @@ namespace ForgeRender {
                 cubeK = (i - kPgiNearMipInst) % kPgiCubeMips; cubeW = true;
                 cubeT = &g_pgi.nearCubes;
             }
-            d[30].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiCubeOut);   d[30].ppTextures = cubeT;
-            d[30].mUAVMipSlice = (uint16_t)(cubeW ? cubeK : 0u);
-            d[31].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiCubeIn);    d[31].ppTextures = cubeT;
-            d[31].mUAVMipSlice = (uint16_t)((cubeW && cubeK > 0u) ? cubeK - 1u : 0u);
+            d[29].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiCubeOut);   d[29].ppTextures = cubeT;
+            d[29].mUAVMipSlice = (uint16_t)(cubeW ? cubeK : 0u);
+            d[30].mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiCubeIn);    d[30].ppTextures = cubeT;
+            d[30].mUAVMipSlice = (uint16_t)((cubeW && cubeK > 0u) ? cubeK - 1u : 0u);
             for (DescriptorData& x : d) { x.mCount = 1; }
-            updateDescriptorSet(R, i, g_pgi.set, 32, d);
+            updateDescriptorSet(R, i, g_pgi.set, 31, d);
         }
         pgiBindGobo();   // the fixture gobos, if the bake already landed (else the bake binds them)
-        {   // the split layers (pgiSplit): past the 32-entry block above
+        {   // the split layers (pgiSplit): past the 31-entry block above
             DescriptorData g2 = {};
             g2.mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiGBuf2);
             g2.mCount = 1; g2.ppTextures = &g_pgi.gbuf2;
@@ -88507,7 +88590,6 @@ namespace ForgeRender {
         }
         g_live.skyVisReady = false; g_live.svmScreenInSR = false;
         if (g_live.pShadowAtlas)         { removeRenderTarget(R, g_live.pShadowAtlas); }
-        if (g_live.pShadowAtlasDyn)      { removeRenderTarget(R, g_live.pShadowAtlasDyn); }
         // P3: drop the persistent slot cache — the recreated atlas is undefined, so no slot may
         // claim a "cached" (lastRenderFrame != 0) tile after a device reinit.
         for (uint32_t s = 0; s < kMaxShadowSlots; ++s) { g_shadowSlots[s] = ShadowSlot{}; }
