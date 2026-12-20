@@ -5,7 +5,7 @@
 // shadowmask compute — NO_SAMPLER), and render depth as sqrt-greyscale. The atlas layout is fully
 // deterministic (mirror of the host shadowSlotBlock): from the atlas pixel we recover which slot's
 // 3x2 face block it lands in, then TINT by that slot's state — occupied = wash (green for static,
-// red for dynamic), empty = dim — plus a 1px block border. The per-slot active/dyn bitmasks ride
+// red for dynamic), empty = dim — plus a 1px block border. The per-slot 2-bit states ride
 // gFrameData.atlasDbg (real uints via asuint); the mode-11-vs-12 selector rides gFrameData.debugParams.x.
 //
 // This is a pure debug overlay: it OVERWRITES the composited scene, alpha = 1 (opaque). Reuses the
@@ -50,10 +50,10 @@ float4 PS_MAIN( VSOutput In )
 
     // Inverse of host shadowSlotBlock(): atlas pixel -> slot index + block origin/face size.
     // Everything derives from ATLAS_H exactly as the host derives it from kShadowAtlasH, so this
-    // view follows an atlas resize instead of silently mis-mapping (it was hardcoded to the old
-    // 6144x4096 sizes, which is precisely the drift this avoids).
-    // Tier A (slots 0-7): TA-px faces, 2 cols x 4 rows of 3x2 blocks filling x in [0, 6*TA).
-    // Tier B (slots 8-31): TB-px faces, 3 strips (stride 4*TB, 3*TB wide) x 8 rows. gap = dead space.
+    // view follows an atlas resize instead of silently mis-mapping.
+    // Tier A (slots 0-3): TA-px faces, one column of 3x2 blocks (3*TA wide) x 4 rows.
+    // Tier B (slots 4-51): TB-px faces, 6 columns (3*TB wide) x 8 rows from x = 3*TA, column-major
+    // (slot = 4 + col*8 + row). (The shadowHiRes test tier is not drawn specially.)
     // NOTE: the face size drawn here is the BLOCK size. A soft slot renders a smaller 3x2 arrangement
     // in the block's top-left corner, so its unused remainder shows as stale/empty — that is expected,
     // and it is how you can SEE which slots are running low-res tiles.
@@ -62,41 +62,32 @@ float4 PS_MAIN( VSOutput In )
     int  slot;
     int2 blockOrigin;
     int  faceSize;
-    bool gap = false;
-    if (apx.x < 6 * TA)
+    if (apx.x < 3 * TA)
     {
-        int col = apx.x / (3 * TA);              // 0..1  (block = 3*TA wide)
         int row = apx.y / (2 * TA);              // 0..3  (block = 2*TA tall)
-        blockOrigin = int2(col * (3 * TA), row * (2 * TA));
+        blockOrigin = int2(0, row * (2 * TA));
         faceSize = TA;
-        slot = row * 2 + col;
+        slot = row;
     }
     else
     {
-        int localX   = apx.x - 6 * TA;
-        int strip    = localX / (4 * TB);        // 0..2  (stride 4*TB)
-        int inStripX = localX - strip * (4 * TB);
-        int row2     = apx.y / (2 * TB);         // 0..7  (block = 2*TB tall)
-        blockOrigin = int2(6 * TA + strip * (4 * TB), row2 * (2 * TB));
+        int col  = (apx.x - 3 * TA) / (3 * TB);  // 0..5  (block = 3*TB wide)
+        int row2 = apx.y / (2 * TB);             // 0..7  (block = 2*TB tall)
+        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB));
         faceSize = TB;
-        slot = 8 + strip * 8 + row2;
-        if (inStripX >= 3 * TB || strip > 2) { gap = true; }   // TB-wide gap between strips
-    }
-
-    // Gap between tier-B strips: draw dim, no slot.
-    if (gap)
-    {
-        RETURN(float4(0.03f, 0.03f, 0.04f, 1.0f));
+        slot = 4 + col * 8 + row2;
     }
 
     bool  isDyn = (gFrameData.debugParams.x > 11.5f);       // mode 12 = dynamic atlas
-    // Static mode occupancy = VALID/cached (atlasDbg.w): a slot that holds a rendered tile shows even
-    // when its light is out of view this frame, so a camera turn visibly KEEPS tiles instead of
-    // emptying to the few active ones. 'active' (atlasDbg.x) then only picks the tint. Dynamic tiles
-    // never cache, so mode 12 keeps dyn-bits (atlasDbg.y) as occupancy.
-    uint  occBits  = isDyn ? asuint(gFrameData.atlasDbg.y) : asuint(gFrameData.atlasDbg.w);
-    bool  occupied = (occBits & (1u << (uint)slot)) != 0u;
-    bool  active   = (asuint(gFrameData.atlasDbg.x) & (1u << (uint)slot)) != 0u;
+    // Per-slot 2-bit state, 16 slots per uint of atlasDbg (host shadow manager): 0 empty, 1 RETAINED
+    // (cached tile, no GPU lane this frame: out of view or laned out), 2 laned + cached, 3 = this view's
+    // highlight (static: re-baked THIS frame; dynamic: has a dyn tile THIS frame). Static occupancy =
+    // any tile (a turn visibly KEEPS tiles); dynamic occupancy = a dyn tile this frame only.
+    uint  word  = (slot < 16) ? asuint(gFrameData.atlasDbg.x) : (slot < 32) ? asuint(gFrameData.atlasDbg.y)
+                : (slot < 48) ? asuint(gFrameData.atlasDbg.z) : asuint(gFrameData.atlasDbg.w);
+    uint  state = (word >> (uint(slot & 15) * 2u)) & 3u;
+    bool  occupied = isDyn ? (state == 3u) : (state != 0u);
+    bool  active   = state >= 2u;
 
     // 1px border around the slot's 3x2 face block.
     int blockW = faceSize * 3;
@@ -116,7 +107,7 @@ float4 PS_MAIN( VSOutput In )
         float3 wash;
         if (isDyn) { wash = float3(1.0f, 0.35f, 0.35f); }
         else {
-            bool reRendered = (asuint(gFrameData.atlasDbg.z) & (1u << (uint)slot)) != 0u;
+            bool reRendered = (state == 3u);
             if (reRendered)   { wash = float3(1.0f, 0.65f, 0.1f); }   // amber: re-baked this frame
             else if (active)  { wash = float3(0.35f, 1.0f, 0.35f); }  // green: active + cached
             else              { wash = float3(0.25f, 0.5f, 1.0f); }   // blue: retained, out of view

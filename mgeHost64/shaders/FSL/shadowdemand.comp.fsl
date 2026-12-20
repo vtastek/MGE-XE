@@ -1,0 +1,71 @@
+// mgeHost64 — SHADOW DEMAND: which near lights are among the K+1 strongest at some VISIBLE pixel
+// (tasks/forge-shadow-demand.md).
+//
+// The shadow budget (shadowmask.comp, budgetParams.x = K) gives the full filter to a pixel's K strongest slots and a
+// blend to the (K+1)th, so a light needs a shadow slot exactly when it is among the K+1 strongest somewhere on screen.
+// This pass measures that: one thread per SD_STEP^2 pixels of the resolved depth, a brute loop over the near lights
+// with the FORWARD attenuation (opaque.frag: 1/(k0 + k1 d + k2 d^2) x the reach ramp), luminance-weighted, no N.L and
+// no shadow — the unshadowed contribution, exactly what the mask's ranking approximates — and one count per winner.
+// The host reads the counts back a few frames later and hands the slots to the lights with demand.
+
+#include "shadowdemand.srt.h"
+#include "shadowbudget.h.fsl"   // shadowBudgetK()
+
+#define SD_TAIL 0.75f   // opaque.srt.h POINT_LIGHT_TAIL: the reach ramp starts here
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    // NB: every RETURN() MUST start its own line (fsl.py only rewrites a line-leading RETURN).
+    const int2 scr = int2(gShadowMaskParams.screenParams.xy);
+    const int2 px  = int2(DispatchThreadID.xy) * SD_STEP + (SD_STEP / 2);
+    if (px.x >= scr.x || px.y >= scr.y)
+        RETURN();
+    const float dz = LoadTex2D(gDemandDepth, NO_SAMPLER, px, 0).r;
+    if (dz <= 0.0f)   // reverse-Z cleared = sky / nothing
+        RETURN();
+    const float2 uv = (float2(px) + 0.5f) * gShadowMaskParams.screenParams.zw;
+    const float4 wp = mul(gShadowMaskParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, dz, 1.0f));
+    const float3 P  = wp.xyz / wp.w;   // camera-relative, the near lights' space
+
+    const uint  nL     = min((uint)gDemandLights.lightParams.x, (uint)SD_MAX_LIGHTS);
+    const float reachK = gDemandLights.lightParams.y;
+    float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f;
+    uint  i0 = 0u, i1 = 0u, i2 = 0u, i3 = 0u;
+    LOOP for (uint i = 0u; i < nL; ++i)
+    {
+        const float4 posR  = gDemandLights.lights[i * 3u + 0u];
+        const float  reach = posR.w * reachK;
+        const float3 L     = posR.xyz - P;
+        const float  d2    = dot(L, L);
+        if (d2 >= reach * reach) { continue; }
+        const float3 rgb = gDemandLights.lights[i * 3u + 1u].rgb;
+        const float3 fo  = gDemandLights.lights[i * 3u + 2u].xyz;
+        const float  d   = sqrt(d2);
+        float cv = dot(max(rgb, f3(0.0f)), float3(0.2126f, 0.7152f, 0.0722f))
+                 / max(fo.z * d2 + fo.y * d + fo.x, 1e-4f)
+                 * (1.0f - smoothstep(SD_TAIL * reach, reach, d));
+        if (cv <= 0.0f) { continue; }
+        uint iv = i;
+        if (cv > c0) { float tc = c0; c0 = cv; cv = tc; uint ti = i0; i0 = iv; iv = ti; }
+        if (cv > c1) { float tc = c1; c1 = cv; cv = tc; uint ti = i1; i1 = iv; iv = ti; }
+        if (cv > c2) { float tc = c2; c2 = cv; cv = tc; uint ti = i2; i2 = iv; iv = ti; }
+        if (cv > c3) { c3 = cv; i3 = iv; }
+    }
+    if (c0 <= 0.0f)
+        RETURN();
+    // The ranks the mask gives any weight at THIS receiver's distance (shadowbudget.h.fsl): floor(K) full + the fade slot,
+    // + the next one while K is fractional. Budget off (0) -> the 4 strongest.
+    const float Kf = shadowBudgetK(gShadowMaskParams.budgetParams, length(P));
+    const uint  Kb = (uint)floor(Kf);
+    const uint  nWin = (Kb == 0u) ? 4u : min(Kb + 1u + ((Kf > (float)Kb) ? 1u : 0u), 4u);
+    uint prev;
+    InterlockedAdd(gDemandOut[SD_MAX_LIGHTS], 1u, prev);
+    InterlockedAdd(gDemandOut[i0], 1u, prev);
+    if (nWin >= 2u && c1 > 0.0f) { InterlockedAdd(gDemandOut[i1], 1u, prev); }
+    if (nWin >= 3u && c2 > 0.0f) { InterlockedAdd(gDemandOut[i2], 1u, prev); }
+    if (nWin >= 4u && c3 > 0.0f) { InterlockedAdd(gDemandOut[i3], 1u, prev); }
+    RETURN();
+}

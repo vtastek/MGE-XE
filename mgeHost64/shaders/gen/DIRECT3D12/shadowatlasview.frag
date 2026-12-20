@@ -1415,8 +1415,15 @@ STRUCT(ShadowMaskParams)
     float4 slotLight[ 32 ];
 
 
+
+
     float4 budgetParams;
-#line 1224
+
+
+
+
+    float4 slotGobo[ 32  / 2];
+#line 1231
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2073,31 +2080,20 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     int slot;
     int2 blockOrigin;
     int faceSize;
-    bool gap = false;
-    if (apx.x < 6 * TA)
+    if (apx.x < 3 * TA)
     {
-        int col = apx.x / (3 * TA);
         int row = apx.y / (2 * TA);
-        blockOrigin = int2(col * (3 * TA), row * (2 * TA));
+        blockOrigin = int2(0, row * (2 * TA));
         faceSize = TA;
-        slot = row * 2 + col;
+        slot = row;
     }
     else
     {
-        int localX = apx.x - 6 * TA;
-        int strip = localX / (4 * TB);
-        int inStripX = localX - strip * (4 * TB);
+        int col = (apx.x - 3 * TA) / (3 * TB);
         int row2 = apx.y / (2 * TB);
-        blockOrigin = int2(6 * TA + strip * (4 * TB), row2 * (2 * TB));
+        blockOrigin = int2(3 * TA + col * (3 * TB), row2 * (2 * TB));
         faceSize = TB;
-        slot = 8 + strip * 8 + row2;
-        if (inStripX >= 3 * TB || strip > 2) { gap = true; }
-    }
-
-
-    if (gap)
-    {
-        return (float4(0.03f, 0.03f, 0.04f, 1.0f));
+        slot = 4 + col * 8 + row2;
     }
 
     bool isDyn = (gFrameData.debugParams.x > 11.5f);
@@ -2105,9 +2101,11 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-    uint occBits = isDyn ? asuint(gFrameData.atlasDbg.y) : asuint(gFrameData.atlasDbg.w);
-    bool occupied = (occBits & (1u << (uint)slot)) != 0u;
-    bool active = (asuint(gFrameData.atlasDbg.x) & (1u << (uint)slot)) != 0u;
+    uint word = (slot < 16) ? asuint(gFrameData.atlasDbg.x) : (slot < 32) ? asuint(gFrameData.atlasDbg.y)
+                : (slot < 48) ? asuint(gFrameData.atlasDbg.z) : asuint(gFrameData.atlasDbg.w);
+    uint state = (word >> (uint(slot & 15) * 2u)) & 3u;
+    bool occupied = isDyn ? (state == 3u) : (state != 0u);
+    bool active = state >= 2u;
 
 
     int blockW = faceSize * 3;
@@ -2127,7 +2125,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         float3 wash;
         if (isDyn) { wash = float3(1.0f, 0.35f, 0.35f); }
         else {
-            bool reRendered = (asuint(gFrameData.atlasDbg.z) & (1u << (uint)slot)) != 0u;
+            bool reRendered = (state == 3u);
             if (reRendered) { wash = float3(1.0f, 0.65f, 0.1f); }
             else if (active) { wash = float3(0.35f, 1.0f, 0.35f); }
             else { wash = float3(0.25f, 0.5f, 1.0f); }

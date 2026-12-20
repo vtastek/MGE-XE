@@ -1,0 +1,17 @@
+// mgeHost64 — SHADOW BUDGET by distance (shadowmask.comp + shadowdemand.comp; shader-only, never host-included).
+//
+// The full-filter budget K (budgetParams.x) is what a pixel near the eye gets. Farther out a receiver needs fewer full
+// shadows: a pixel lit by many lamps 5 m away shows its 2 strongest shadows' shape, and at 8 m one is enough (user,
+// 12-20, after slot churn). K is FRACTIONAL in distance so the weights a slot gets never step at a distance line:
+//   K(d) = K0 up to budgetParams.y, falls to 2 at .z, to 1 at .w (all camera-relative world units), never above K0.
+// y <= 0 (or K0 0) = off: K = K0 everywhere (the 99811858 behaviour).
+float shadowBudgetK(float4 bp, float eyeDist)
+{
+    const float K0 = bp.x;
+    if (K0 <= 0.0f || bp.y <= 0.0f) { return K0; }
+    float k;
+    if (eyeDist <= bp.y)      { k = K0; }
+    else if (eyeDist <= bp.z) { k = lerp(K0, 2.0f, saturate((eyeDist - bp.y) / max(bp.z - bp.y, 1.0f))); }
+    else                      { k = lerp(2.0f, 1.0f, saturate((eyeDist - bp.z) / max(bp.w - bp.z, 1.0f))); }
+    return clamp(min(k, K0), 1.0f, 4.0f);
+}

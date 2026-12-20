@@ -1220,5 +1220,12 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   slotLight[MAX_SHADOW_SLOTS], None);
     // x = FULL-FILTER BUDGET K: the K strongest slots at a pixel take the full filter (PCF grid + contact), the (K+1)th blends
     //     to the cheap one, the rest take ONE bilinear compare tap — they still shadow (no lit leak), only harder. 0 = off.
+    //     yzw = eye distances (units) where that K starts falling, reaches 2, reaches 1 — fractional between, see
+    //     shadowbudget.h.fsl (y 0 = K everywhere).
     DATA(float4,   budgetParams,     None);
+    // FADE FROM THE GOBO (shadowmask.comp, 12-20). Per LANE s: the slot light's fixture gobo entry in .xy (even s) / .zw
+    // (odd s) of slotGobo[s >> 1] = (layer+1, rotation bits) — the near light cbuffer's goboNear entry copied as-is (G4b
+    // negative layer included; 0 = no gobo). A slot fading in (slotTile.w < 1) eases from this gobo, not from lit, so the
+    // fixture's cage never drops out while the world shadow arrives. Appended last.
+    DATA(float4,   slotGobo[MAX_SHADOW_SLOTS / 2], None);
 };

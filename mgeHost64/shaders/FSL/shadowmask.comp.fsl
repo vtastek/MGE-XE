@@ -24,6 +24,8 @@
 // experiments never need a host restart.
 
 #include "shadowmask.srt.h"
+#include "shadowbudget.h.fsl"   // shadowBudgetK(): the full-filter budget by eye distance
+#include "gobo.h.fsl"           // goboQuatUnpack / goboQuatRotateInv / goboOctEncode: a fading slot starts from its gobo
 
 // PCF grid radius in bilinear taps. R=1 → a 3x3 grid (each tap = 4 loads, but the separable form
 // in shadowGrid() collapses the shared fetches). The grid is what SAMPLES the penumbra; a lone
@@ -282,6 +284,31 @@ float3 reconstructWorldPx(int2 p, float dz, float2 invScreen)
     float  ndcY = 1.0f - uv.y * 2.0f;
     float4 wp   = mul(gShadowMaskParams.invViewProj, float4(ndcX, ndcY, dz, 1.0f));
     return wp.xyz / wp.w;
+}
+
+// FADE FROM THE GOBO (12-20): lane s's fixture gobo visibility toward a receiver, toL = light - receiver. The same lookup
+// as gobosample.h.fsl fixtureGoboNear (entry decode incl. the G4b negative layer, model-space octahedral uv) but a manual
+// bilinear-clamp of four Loads: this pass binds no sampler. 1 = open / no gobo.
+float maskSlotGoboVis(uint s, float3 toL)
+{
+    const float4 g = gShadowMaskParams.slotGobo[s >> 1u];
+    const float2 e = ((s & 1u) != 0u) ? g.zw : g.xy;
+    const float  layerP1 = (e.x < 0.0f) ? (-e.x - 1.0f) : e.x;
+    if (layerP1 < 0.5f) { return 1.0f; }
+    const float4 q  = goboQuatUnpack(asuint(e.y));
+    const float2 uv = goboOctEncode(goboQuatRotateInv(q, -toL));   // light -> receiver, in model space
+    uint w, h, n;
+    gShadowGoboArray.GetDimensions(w, h, n);
+    const int2   hi = int2(int(w) - 1, int(h) - 1);
+    const float2 p  = uv * float2(float(w), float(h)) - 0.5f;
+    const int2   b  = int2(floor(p));
+    const float2 f  = p - float2(b);
+    const int    L  = int(layerP1 - 1.0f + 0.5f);
+    const float o00 = gShadowGoboArray.Load(int4(clamp(b,               int2(0, 0), hi), L, 0)).r;
+    const float o10 = gShadowGoboArray.Load(int4(clamp(b + int2(1, 0), int2(0, 0), hi), L, 0)).r;
+    const float o01 = gShadowGoboArray.Load(int4(clamp(b + int2(0, 1), int2(0, 0), hi), L, 0)).r;
+    const float o11 = gShadowGoboArray.Load(int4(clamp(b + int2(1, 1), int2(0, 0), hi), L, 0)).r;
+    return 1.0f - lerp(lerp(o00, o10, f.x), lerp(o01, o11, f.x), f.y);
 }
 
 // CONTACT SHADOWS (knob contactShadow; the mask's slot loop): march from O toward the light L over min(cLen, half the
@@ -590,12 +617,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // which is 1 where it ties the Kth (both full) and 0 where it ties the (K+2)th (both cheap), so a change of rank never
         // switches a filter: there is no seam where the set changes. K = 0 or <= K slots in range: every slot full (the old path).
         // Top-6 kept in registers (unrolled, constant indices), so K is clamped to 4.
-        uint  budgetFull = rangeBits;   // slots taking the full filter (weight 1 unless fadeSlot)
+        // BY DISTANCE (shadowbudget.h.fsl): K falls with eye distance and is FRACTIONAL there. Between integer K and K+1 the
+        // weights are the lerp of the two integer sets: ranks < K full, rank K lerp(t_K, 1, f), rank K+1 f * t_{K+1}
+        // (t = the rank fade above for that K, f = frac(K)). Continuous in distance AND in rank: no seam anywhere.
+        uint  budgetFull = rangeBits;   // slots taking the full filter (weight 1 unless one of the two fade slots)
         uint  fadeSlot   = 0xFFFFFFFFu;
         float fadeT      = 1.0f;
+        uint  fadeSlot2  = 0xFFFFFFFFu;
+        float fadeT2     = 0.0f;
         {
-            const uint Kb = (uint)min(gShadowMaskParams.budgetParams.x, 4.0f);
-            if (Kb != 0u && nInRange > Kb && dbg == 0u)
+            const float Kf = (dbg == 0u) ? shadowBudgetK(gShadowMaskParams.budgetParams, eyeDist) : 0.0f;
+            const uint  Kb = (uint)min(floor(Kf), 4.0f);
+            const float Kfr = (Kb < 4u) ? (Kf - (float)Kb) : 0.0f;
+            if (Kb != 0u && nInRange > Kb)
             {
                 float c0 = -1.0f, c1 = -1.0f, c2 = -1.0f, c3 = -1.0f, c4 = -1.0f, c5 = -1.0f;
                 uint  i0 = 0u, i1 = 0u, i2 = 0u, i3 = 0u, i4 = 0u, i5 = 0u;
@@ -618,7 +652,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     if (cv > c4) { float tc = c4; c4 = cv; cv = tc; uint ti = i4; i4 = iv; iv = ti; }
                     if (cv > c5) { c5 = cv; i5 = iv; }
                 }
-                // nInRange > Kb guarantees c[Kb] exists; c[Kb+1] may be -1 (only Kb+1 in range) -> treat as 0.
+                // nInRange > Kb guarantees c[Kb] exists; c[Kb+1], c[Kb+2] may be -1 (not in range) -> treat as 0.
                 budgetFull = (1u << i0);
                 if (Kb >= 2u) { budgetFull |= (1u << i1); }
                 if (Kb >= 3u) { budgetFull |= (1u << i2); }
@@ -629,6 +663,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 fadeSlot   = (Kb == 1u) ? i1 : (Kb == 2u) ? i2 : (Kb == 3u) ? i3 : i4;
                 fadeT      = saturate((cK1 - cK2) / max(cK - cK2, 1e-8f));
                 budgetFull |= (1u << fadeSlot);
+                if (Kfr > 0.0f)
+                {
+                    // Partway to K+1: rank K leans to full, rank K+1 (if in range) fades in with ITS rank fade.
+                    fadeT = lerp(fadeT, 1.0f, Kfr);
+                    const float cK3 = max((Kb == 1u) ? c3 : (Kb == 2u) ? c4 : c5, 0.0f);       // c[K+2] (Kb <= 3 here)
+                    if (cK2 > 0.0f)
+                    {
+                        fadeSlot2 = (Kb == 1u) ? i2 : (Kb == 2u) ? i3 : i4;
+                        fadeT2    = Kfr * saturate((cK2 - cK3) / max(cK1 - cK3, 1e-8f));
+                        budgetFull |= (1u << fadeSlot2);
+                    }
+                }
             }
         }
 
@@ -694,7 +740,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             else if (filtForce == 2u) { gridMix = 1.0f; }
             // SHADOW BUDGET weight (see the ranking above): 1 = full filter, fadeT = the (K+1)th, 0 = one bilinear tap and no
             // contact march. It scales the grid's existing bilinear->grid blend, so the filter width moves continuously.
-            const float budgetW = (((budgetFull >> s) & 1u) == 0u) ? 0.0f : ((s == fadeSlot) ? fadeT : 1.0f);
+            const float budgetW = (((budgetFull >> s) & 1u) == 0u) ? 0.0f
+                                : ((s == fadeSlot) ? fadeT : ((s == fadeSlot2) ? fadeT2 : 1.0f));
             gridMix *= budgetW;
 
             float3 d      = Poff - posRad.xyz;         // light -> pixel (normal-offset applied)
@@ -970,7 +1017,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                         vis = lerp(vis, min(vis, lit * 0.2f), budgetW);   // budget: the (K+1)th fades its contact out too
                     }
                 }
-                vis = lerp(1.0f, vis, saturate(tile.w));
+                // FADE FROM THE GOBO (12-20, user: "fixture shadows are also fading in, shouldn't they be always on?"):
+                // the fade starts from the fixture's gobo, not from lit — until this slot had a lane, its light shaded
+                // with that gobo (the forward fixtureGoboNear), so the cage stays on and only the world shadow eases
+                // in. No gobo = 1 = the old fade from lit. tile.w < 1 only for the ~20 frames of a far fade-in.
+                const float fadeW = saturate(tile.w);
+                if (fadeW < 1.0f) { vis = lerp(maskSlotGoboVis(s, posRad.xyz - P), vis, fadeW); }
                 nib = (uint)(saturate(vis) * 15.0f + 0.5f);
             }
             if (dbg == 1u) { nib = (face + 1u) * 2u; }   // face-id bands (convention check FIRST)

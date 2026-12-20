@@ -1415,8 +1415,15 @@ STRUCT(ShadowMaskParams)
     float4 slotLight[ 32 ];
 
 
+
+
     float4 budgetParams;
-#line 1224
+
+
+
+
+    float4 slotGobo[ 32  / 2];
+#line 1231
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

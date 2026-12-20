@@ -1015,6 +1015,12 @@
 #include "shadowmask.comp.fsl"
 #end
 
+// SHADOW DEMAND (tasks/forge-shadow-demand.md): per near light, the visible samples where it is among the K+1
+// strongest — the host gives the shadow slots to the lights with demand.
+#comp shadowdemand.comp
+#include "shadowdemand.comp.fsl"
+#end
+
 // ...and the SHADOW ORIGIN GAP (knob shadowOriginGap): the nearest static caster per requested slot.
 #comp shadoworigin.comp
 #define SHADOW_ORIGIN 1

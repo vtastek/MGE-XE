@@ -40,5 +40,8 @@ BEGIN_SRT(ShadowMaskSrtData)
         // THE BOUND MAP (maskCull.x; shadowmask.comp.fsl SHADOW_BOUND_DOWN): per 8x8 block of each slot's STATIC tile, (min, max) stored
         // reverse-Z, rebuilt for a slot whenever its static tile re-bakes. Kept UAV (read with LoadRWTex2D). Appended last.
         DECL_RWTEXTURE(PerBatch, RWTex2D(float2), gShadowBoundMap)
+        // The fixture gobo array (gobo.h.fsl; OCCLUSION, 0 = open) for a fading slot's start point (slotGobo). Bound by
+        // the host once the gobo bake exists; read only for a lane with a gobo entry, which the host writes only then.
+        DECL_TEXTURE(PerBatch, Tex2DArray(float), gShadowGoboArray)
     END_SRT_SET(PerBatch)
 END_SRT(ShadowMaskSrtData)
