@@ -1998,11 +1998,11 @@ float3 pgibSunPos(uint c, int2 p, float2 tile)
 bool pgibLightHit(uint s, uint f, float2 t, out float3 P)
 {
     P = f3(0.0f);
-    const float4 posRad = gPgiShadow.slotPosRad[s];
-    const float4 tile   = gPgiShadow.slotTile[s];
+    const float4 posRad = SLOT_POSRAD(gPgiShadow, s);
+    const float4 tile   = SLOT_TILE(gPgiShadow, s);
     const float  nearZ  = gPgiShadow.maskParams.y;
     const float  farZ   = 2.0f * posRad.w;
-    float uvScale = gPgiShadow.slotFlick[s].z;
+    float uvScale = SLOT_FLICK(gPgiShadow, s).z;
     uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
     const int2 tp = int2(float2(tile.x + (float)(f % 3u) * tile.z, tile.y + (float)(f / 3u) * tile.z) + t);
     const float z = LoadTex2D(gPgiShadowAtlas, NO_SAMPLER, tp, 0).r;
@@ -2168,19 +2168,20 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     } else if (i >= nCam + nSun) {
         // LIGHT: a texel of an active shadow slot's static cube = where that light's ray stopped. The lit
         // side faces the light; a depth edge between texels stands back toward the light.
-        const uint bits = gPgiShadow.slotBits.x;
-        const uint nAct = countbits(bits);
+        const uint2 bits = SLOT_ACTIVE2(gPgiShadow);
+        const uint nAct = countbits(bits.x) + countbits(bits.y);
         if (nAct > 0u) {
             uint k = min((uint)(pgibRand(s) * (float)nAct), nAct - 1u);
-            uint bb = bits;
-            for (uint j = 0u; j < k; ++j) { bb &= bb - 1u; }
-            const uint sl = firstbitlow(bb);
-            const float T = gPgiShadow.slotTile[sl].z;
+            uint2 bb = bits;
+            for (uint j = 0u; j < k; ++j) { uint dropped; POP_LOW64(bb, dropped); }
+            uint sl;
+            POP_LOW64(bb, sl);
+            const float T = SLOT_TILE(gPgiShadow, sl).z;
             const uint f = min((uint)(pgibRand(s) * 6.0f), 5u);
             const float2 t = floor(clamp(float2(pgibRand(s), pgibRand(s)) * (T - 1.0f), f2(0.0f), f2(T - 2.0f)));
             float3 P, Pr, Pd;
             if (T >= 4.0f && pgibLightHit(sl, f, t, P)) {
-                const float3 Lp = gPgiShadow.slotPosRad[sl].xyz;
+                const float3 Lp = SLOT_POSRAD(gPgiShadow, sl).xyz;
                 const float3 toL = normalize(Lp - P);
                 float3 n = toL;
                 if (pgibLightHit(sl, f, t + float2(1.0f, 0.0f), Pr) && pgibLightHit(sl, f, t + float2(0.0f, 1.0f), Pd)) {

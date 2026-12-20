@@ -1,6 +1,6 @@
 // mgeHost64 — Follow-on 3: occlusion-cull shadow lights vs the Hi-Z pyramid.
 //
-// One compute thread per shadow slot (kMaxShadowLights = 32). Each slot's INFLUENCE SPHERE
+// One compute thread per shadow LANE (kMaxShadowLanes = 64). Each slot's INFLUENCE SPHERE
 // (center = current camera-relative world, radius = the mask TEST reach = g_shadowRangeK·r) is
 // tested against the PREVIOUS frame's depth pyramid, reprojected via hizEyeDelta — the exact
 // same one-pass test the statics cull runs (hizocclusion.h.fsl). A fully-occluded slot ORs its
@@ -21,13 +21,13 @@ STRUCT(LightCullParams)
     DATA(float4x4, hizVP,       None);  // 0..15  prev-frame relative world -> clip (raw rzViewProj)
     DATA(float4,   hizParams,   None);  // 16..19 x=mip0 W, y=mip0 H, z=mipCount-1, w=valid (0 = pass-through)
     DATA(float4,   hizEyeDelta, None);  // 20..23 xyz = eyeNow - hizEye (rebase cam-rel center into hiz space)
-    DATA(float4,   spheres[32], None);  // 24..151 per slot: xyz = center (absPos - lodEye), w = radius (<=0 inactive)
+    DATA(float4,   spheres[64], None);  // 24..279 per LANE (64, 12-20): xyz = center (absPos - lodEye), w = radius (<=0 inactive)
 };
 
 BEGIN_SRT(ShadowLightCullSrtData)
     BEGIN_SRT_SET(PerBatch)
         DECL_CBUFFER (PerBatch, CBUFFER(LightCullParams), gCullParams)     // named for hizocclusion.h.fsl
-        DECL_RWBUFFER(PerBatch, RWBuffer(uint),           gLightOccBits)   // [0] = occluded-slot bitmask
+        DECL_RWBUFFER(PerBatch, RWBuffer(uint),           gLightOccBits)   // [0] = occluded lanes 0-31, [1] = lanes 32-63
         DECL_TEXTURE (PerBatch, Tex2D(float),             gCullHiz)        // named for hizocclusion.h.fsl
     END_SRT_SET(PerBatch)
 END_SRT(ShadowLightCullSrtData)

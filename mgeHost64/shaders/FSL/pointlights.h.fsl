@@ -2,6 +2,7 @@
 #define POINT_LIGHTS_H
 
 #include "gobosample.h.fsl" // fixtureGoboVis() — distant arm only (G2)
+#include "shadowreceive.h.fsl" // shadowMaskNib() — the one decoder of the 64-lane screen mask
 
 // Clustered forward POINT-LIGHT diffuse, factored out of statics.frag so a fourth surface does not
 // mean a fourth transcription of it.
@@ -168,11 +169,7 @@ float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2
             const uint slotP1 = (uint)fo.w;
             if (maskOk && slotP1 != 0u && gLightsNear.lightParams.z < 0.5f)
             {
-                const uint4 mw   = LoadTex2D(gShadowMask, NO_SAMPLER, maskPx, 0).xyzw;
-                const uint  s    = slotP1 - 1u;
-                const uint  lane = s >> 3u;
-                const uint  word = lane == 0u ? mw.x : (lane == 1u ? mw.y : (lane == 2u ? mw.z : mw.w));
-                const uint  nib  = (word >> ((s & 7u) * 4u)) & 0xFu;
+                const uint  nib  = shadowMaskNib(maskPx, slotP1 - 1u);
                 att *= goboSlotFade(float(nib) * (1.0f / 15.0f), gLightsNear.goboNear[i >> 1u], i, toL, worldPosRel,
                                     gLightsNear.lightParams.w);   // G4: fade to the gobo before the handover
             }

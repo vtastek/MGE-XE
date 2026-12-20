@@ -76,3 +76,16 @@ int2 shadowMaskPixel(float4 svPos)
     }
     return px;
 }
+
+// The 4-bit mask visibility of shadow LANE `lane` (0-63) at mask texel maskPx, 0..15 (15 = lit). Lanes 0-31 live in
+// gShadowMask, 32-63 in gShadowMask2 (written only on a frame with a lane >= 32, and only then does a light carry one):
+// texture lane >> 5, word (lane >> 3) & 3, nibble lane & 7 — shadowmask.comp's packing. The ONE place a forward frag
+// decodes the mask; every reader goes through it.
+uint shadowMaskNib(int2 maskPx, uint lane)
+{
+    const uint4 mw   = (lane < 32u) ? LoadTex2D(gShadowMask,  NO_SAMPLER, maskPx, 0).xyzw
+                                    : LoadTex2D(gShadowMask2, NO_SAMPLER, maskPx, 0).xyzw;
+    const uint  q    = (lane >> 3u) & 3u;
+    const uint  word = (q == 0u) ? mw.x : ((q == 1u) ? mw.y : ((q == 2u) ? mw.z : mw.w));
+    return (word >> ((lane & 7u) * 4u)) & 0xFu;
+}

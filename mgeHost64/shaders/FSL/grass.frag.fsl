@@ -259,7 +259,7 @@ PSOut PS_MAIN( VSOutput In )
     // The point lights' shadows: the screen mask, but only in the prepass pair (grass_eq) — there this
     // blade's depth was in the buffer the mask was built from. Resolved at top level (derivatives).
 #if GRASS_EARLY_Z
-    const bool maskOk = gShadowParams.slotBits.x != 0u;
+    const bool maskOk = ANY64(SLOT_ACTIVE2(gShadowParams));
     const int2 maskPx = maskOk ? shadowMaskPixel(In.Position) : int2(In.Position.xy);
 #else
     const bool maskOk = false;

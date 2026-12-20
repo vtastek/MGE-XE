@@ -294,7 +294,7 @@ float3 reconstructWorldPx(int2 p, float dz, float2 invScreen)
 // bilinear-clamp of four Loads: this pass binds no sampler. 1 = open / no gobo.
 float maskSlotGoboVis(uint s, float3 toL)
 {
-    const float4 g = gShadowMaskParams.slotGobo[s >> 1u];
+    const float4 g = SLOT_GOBO4(gShadowMaskParams, s);
     const float2 e = ((s & 1u) != 0u) ? g.zw : g.xy;
     const float  layerP1 = (e.x < 0.0f) ? (-e.x - 1.0f) : e.x;
     if (layerP1 < 0.5f) { return 1.0f; }
@@ -364,16 +364,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
     const uint tid = DispatchThreadID.x & 255u, s = DispatchThreadID.x >> 8u;
-    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.shadowOrg.x) >> s) & 1u)
-                               : ((((uint)gShadowMaskParams.shadowOrg.y) >> (s - 24u)) & 1u);
+    const uint req = (s < MAX_SHADOW_LANES) ? BIT64(gShadowMaskParams.laneReq[1].xy, s) : 0u;   // origin request bits
     float best[6] = { 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f, 1.0e9f };
-    if (req != 0u && s < MAX_SHADOW_SLOTS)
+    if (req != 0u)
     {
-        const float4 tile = gShadowMaskParams.slotTile[s];
-        float uvScale = gShadowMaskParams.slotFlick[s].z;
+        const float4 tile = SLOT_TILE(gShadowMaskParams, s);
+        float uvScale = SLOT_FLICK(gShadowMaskParams, s).z;
         uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
         const float nearZ = gShadowMaskParams.maskParams.y;
-        const float farZ  = 2.0f * gShadowMaskParams.slotPosRad[s].w;
+        const float farZ  = 2.0f * SLOT_POSRAD(gShadowMaskParams, s).w;
         const uint  n = max((uint)tile.z, 1u);
         const uint  stride = max(n / 128u, 1u);
         const uint  per = (n + stride - 1u) / stride;
@@ -414,11 +413,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
     const uint s = DispatchThreadID.z;
-    if (s >= MAX_SHADOW_SLOTS) { return; }
-    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.maskCull.z) >> s) & 1u)
-                               : ((((uint)gShadowMaskParams.maskCull.w) >> (s - 24u)) & 1u);
-    if (req == 0u) { return; }
-    const float4 tile = gShadowMaskParams.slotTile[s];
+    if (s >= MAX_SHADOW_LANES) { return; }
+    if (BIT64(gShadowMaskParams.laneReq[0].xy, s) == 0u) { return; }   // bound-map request bits
+    const float4 tile = SLOT_TILE(gShadowMaskParams, s);
     const int nb = max((int)tile.z / 8, 1);                       // blocks per face side
     const int2 id = int2(DispatchThreadID.xy);
     if (id.x >= 3 * nb || id.y >= 2 * nb) { return; }
@@ -447,10 +444,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
     const uint s = DispatchThreadID.z;
-    const uint req = (s < 24u) ? ((((uint)gShadowMaskParams.shadowOrg.z) >> s) & 1u)
-                               : ((((uint)gShadowMaskParams.shadowOrg.w) >> (s - 24u)) & 1u);
-    if (req == 0u || s >= MAX_SHADOW_SLOTS) { return; }
-    const float4 tile = gShadowMaskParams.slotTile[s];
+    if (s >= MAX_SHADOW_LANES) { return; }
+    if (BIT64(gShadowMaskParams.laneReq[0].zw, s) == 0u) { return; }   // caster-map request bits
+    const float4 tile = SLOT_TILE(gShadowMaskParams, s);
     const int nb = max((int)tile.z / 8, 1);                       // blocks per face side
     const int2 id = int2(DispatchThreadID.xy);
     if (id.x >= 3 * nb || id.y >= 2 * nb) { return; }
@@ -488,10 +484,13 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     INIT_MAIN;
     int2  px   = int2(DispatchThreadID.xy);
     uint4 mask = uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);   // default: every slot fully lit
+    // LANES 32-63 (12-20): their nibbles go to the second mask, written only while the host has a lane >= 32 in use.
+    uint4 mask2 = mask;
+    const bool hiOn = gShadowMaskParams.laneReq[1].z != 0u;
 
 
     float2 invScreen  = gShadowMaskParams.screenParams.zw;
-    uint   activeBits = gShadowMaskParams.slotBits.x;   // real uint — float lanes drop bits >= 24
+    uint2  activeBits = SLOT_ACTIVE2(gShadowMaskParams);   // 64 lane bits (lo, hi) — real uints
     uint   dbg        = (uint)gShadowMaskParams.maskParams.w;
     // Cost-profile lanes (shadowparams.h.fsl::maskProf) — all zero on the shipped path. prof cuts
     // the pass short after a named stage so each stage's cost is ONE SUBTRACTION from the full run,
@@ -503,7 +502,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // Reverse-Z far/cleared = 0.0 (sky / no geometry) → leave fully lit.
     // prof 1 = THE FLOOR: one depth load and one 16-byte write per pixel, nothing else. Everything
     // this pass could ever cost above that number is work we have some control over.
-    if (deviceZ > 0.0f && activeBits != 0u && prof != 1u)
+    if (deviceZ > 0.0f && ANY64(activeBits) && prof != 1u)
     {
         float3 P = reconstructWorldPx(px, deviceZ, invScreen);   // camera-relative world position
 
@@ -528,26 +527,26 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // the two loops below whose mask is wave-uniform that is a uniform trip count as well.
         // Same idiom as pointlights.h.fsl.
         float rangeK    = gShadowMaskParams.maskParams.x;
-        uint  rangeBits = 0u;
+        uint2 rangeBits = uint2(0u, 0u);
         uint  nInRange  = 0u;
-        uint  scan      = activeBits;
-        while (scan != 0u)
+        uint2 scan      = activeBits;
+        while (ANY64(scan))
         {
-            uint rs = firstbitlow(scan);
-            scan &= scan - 1u;
-            float4 pr  = gShadowMaskParams.slotPosRad[rs];
+            uint rs;
+            POP_LOW64(scan, rs);
+            float4 pr  = SLOT_POSRAD(gShadowMaskParams, rs);
             float3 adr = abs(P - pr.xyz);
             float  mar = max(adr.x, max(adr.y, adr.z));
-            if (mar < rangeK * pr.w) { rangeBits |= (1u << rs); ++nInRange; }
+            if (mar < rangeK * pr.w) { SET64(rangeBits, rs); ++nInRange; }
         }
         if (dbg != 0u) { rangeBits = activeBits; }
         // prof 2 = floor + the range scan. (The K-strongest cap below is counted with stage 3; it
         // engages only where MORE than K slots overlap, which is never in a <=K-slot scene.)
-        if (rangeBits == 0u || prof == 2u)
+        if (!ANY64(rangeBits) || prof == 2u)
         {
             // prof 4 suppresses exactly this store — the all-lit one, taken by every pixel no light
             // reaches. See the tail of the shader.
-            if (prof != 4u) { Write2D(gShadowMaskOut, px, mask); }
+            if (prof != 4u) { Write2D(gShadowMaskOut, px, mask); if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); } }
             RETURN();
         }
 
@@ -593,11 +592,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             }
         }
         float  normalOffsetK = gShadowMaskParams.biasParams.y;   // offset in atlas texels (live)
-        uint   dynBits       = gShadowMaskParams.slotBits.y;   // C4b: slots with a valid dyn tile
+        uint2  dynBits       = SLOT_DYN2(gShadowMaskParams);   // C4b: slots with a valid dyn tile
         // Drop the C4b composite entirely: one atlas load per tap instead of two, so the pass's
         // dynamic-tile tax is measured rather than assumed. Movers stop casting while this is on.
-        if (gShadowMaskParams.maskProf.y != 0.0f) { dynBits = 0u; }
-        uint   softBits      = gShadowMaskParams.slotBits.w;  // low-res tiles → wider grid, longer reach
+        if (gShadowMaskParams.maskProf.y != 0.0f) { dynBits = uint2(0u, 0u); }
+        uint2  softBits      = SLOT_SOFT2(gShadowMaskParams);  // low-res tiles → wider grid, longer reach
 
         // Eye distance of this receiver — one component of the grid gate below (the other, the
         // texel's world size, is per-SLOT and so is computed inside the loop).
@@ -607,6 +606,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         if (prof == 3u)
         {
             Write2D(gShadowMaskOut, px, mask);
+            if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); }
             RETURN();
         }
 
@@ -623,7 +623,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // BY DISTANCE (shadowbudget.h.fsl): K falls with eye distance and is FRACTIONAL there. Between integer K and K+1 the
         // weights are the lerp of the two integer sets: ranks < K full, rank K lerp(t_K, 1, f), rank K+1 f * t_{K+1}
         // (t = the rank fade above for that K, f = frac(K)). Continuous in distance AND in rank: no seam anywhere.
-        uint  budgetFull = rangeBits;   // slots taking the full filter (weight 1 unless one of the two fade slots)
+        uint2 budgetFull = rangeBits;   // slots taking the full filter (weight 1 unless one of the two fade slots)
         uint  fadeSlot   = 0xFFFFFFFFu;
         float fadeT      = 1.0f;
         uint  fadeSlot2  = 0xFFFFFFFFu;
@@ -636,13 +636,13 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             {
                 float c0 = -1.0f, c1 = -1.0f, c2 = -1.0f, c3 = -1.0f, c4 = -1.0f, c5 = -1.0f;
                 uint  i0 = 0u, i1 = 0u, i2 = 0u, i3 = 0u, i4 = 0u, i5 = 0u;
-                uint  bscan = rangeBits;
-                while (bscan != 0u)
+                uint2 bscan = rangeBits;
+                while (ANY64(bscan))
                 {
-                    uint bs = firstbitlow(bscan);
-                    bscan &= bscan - 1u;
-                    const float4 lp = gShadowMaskParams.slotLight[bs];
-                    const float3 Lv = gShadowMaskParams.slotPosRad[bs].xyz - P;
+                    uint bs;
+                    POP_LOW64(bscan, bs);
+                    const float4 lp = SLOT_LIGHT(gShadowMaskParams, bs);
+                    const float3 Lv = SLOT_POSRAD(gShadowMaskParams, bs).xyz - P;
                     const float  d2 = dot(Lv, Lv);
                     const float  d  = sqrt(d2);
                     float cv = lp.x / max(lp.y + lp.z * d + lp.w * d2, 1e-4f);
@@ -656,16 +656,17 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     if (cv > c5) { c5 = cv; i5 = iv; }
                 }
                 // nInRange > Kb guarantees c[Kb] exists; c[Kb+1], c[Kb+2] may be -1 (not in range) -> treat as 0.
-                budgetFull = (1u << i0);
-                if (Kb >= 2u) { budgetFull |= (1u << i1); }
-                if (Kb >= 3u) { budgetFull |= (1u << i2); }
-                if (Kb >= 4u) { budgetFull |= (1u << i3); }
+                budgetFull = uint2(0u, 0u);
+                SET64(budgetFull, i0);
+                if (Kb >= 2u) { SET64(budgetFull, i1); }
+                if (Kb >= 3u) { SET64(budgetFull, i2); }
+                if (Kb >= 4u) { SET64(budgetFull, i3); }
                 const float cK  = (Kb == 1u) ? c0 : (Kb == 2u) ? c1 : (Kb == 3u) ? c2 : c3;   // c[K-1]
                 const float cK1 = (Kb == 1u) ? c1 : (Kb == 2u) ? c2 : (Kb == 3u) ? c3 : c4;   // c[K]
                 const float cK2 = max((Kb == 1u) ? c2 : (Kb == 2u) ? c3 : (Kb == 3u) ? c4 : c5, 0.0f);   // c[K+1]
                 fadeSlot   = (Kb == 1u) ? i1 : (Kb == 2u) ? i2 : (Kb == 3u) ? i3 : i4;
                 fadeT      = saturate((cK1 - cK2) / max(cK - cK2, 1e-8f));
-                budgetFull |= (1u << fadeSlot);
+                SET64(budgetFull, fadeSlot);
                 if (Kfr > 0.0f)
                 {
                     // Partway to K+1: rank K leans to full, rank K+1 (if in range) fades in with ITS rank fade.
@@ -675,18 +676,18 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     {
                         fadeSlot2 = (Kb == 1u) ? i2 : (Kb == 2u) ? i3 : i4;
                         fadeT2    = Kfr * saturate((cK2 - cK3) / max(cK1 - cK3, 1e-8f));
-                        budgetFull |= (1u << fadeSlot2);
+                        SET64(budgetFull, fadeSlot2);
                     }
                 }
             }
         }
 
-        uint sscan = rangeBits;   // pixel-level range cull above; walk only the slots that survived
-        while (sscan != 0u)
+        uint2 sscan = rangeBits;   // pixel-level range cull above; walk only the slots that survived
+        while (ANY64(sscan))
         {
-            uint s = firstbitlow(sscan);
-            sscan &= sscan - 1u;
-            float4 posRad = gShadowMaskParams.slotPosRad[s];
+            uint s;
+            POP_LOW64(sscan, s);
+            float4 posRad = SLOT_POSRAD(gShadowMaskParams, s);
             float3 ad0  = abs(P - posRad.xyz);
             float  ma0  = max(ad0.x, max(ad0.y, ad0.z));
             float  range = rangeK * posRad.w;          // shadow TEST range (live knob)
@@ -696,15 +697,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 
             // The 6-bit mask of faces whose dyn tile holds movers this frame (0 = no dyn tile; every face when maskCull.y is off).
             uint dynFaces = 0u;
-            if (((dynBits >> s) & 1u) != 0u)
+            if (BIT64(dynBits, s) != 0u)
             {
-                const uint4 dw = gShadowMaskParams.slotDynFaces[s >> 4u];
+                const uint4 dw = SLOT_DYNFACES4(gShadowMaskParams, s);
                 const uint  q  = (s >> 2u) & 3u;
                 const uint  w  = (q == 0u) ? dw.x : (q == 1u) ? dw.y : (q == 2u) ? dw.z : dw.w;
                 dynFaces = (gShadowMaskParams.maskCull.y > 0.5f) ? ((w >> ((s & 3u) * 8u)) & 0x3Fu) : 0x3Fu;
                 s_dynOff = SHADOW_DYN_OFF(gShadowMaskParams, s);
             }
-            float4 tile   = gShadowMaskParams.slotTile[s];
+            float4 tile   = SLOT_TILE(gShadowMaskParams, s);
 
             // Normal-offset bias: push the sample OFF the surface along N before the atlas test,
             // scaled by grazing (sin of the N·L angle) and by the world size of one atlas texel
@@ -717,7 +718,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // 90°, so the 90° wedge covers only tile.z*uvScale texels and ONE TEXEL IS CORRESPONDINGLY
             // WIDER in world space. Everything derived from texel size — the normal-offset bias below
             // and the grid gate — has to use that, or both are quietly under-scaled on a gutter'd face.
-            float4 flick   = gShadowMaskParams.slotFlick[s];   // (wobble.xy, uvScale, wobble.z)
+            float4 flick   = SLOT_FLICK(gShadowMaskParams, s);   // (wobble.xy, uvScale, wobble.z)
             float  uvScale = flick.z;
             uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;      // stale/zero lane ⇒ exactly 90°
             float  texelW = 2.0f * ma0 / max(tile.z * uvScale, 1.0f);
@@ -744,7 +745,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             else if (filtForce == 2u) { gridMix = 1.0f; }
             // SHADOW BUDGET weight (see the ranking above): 1 = full filter, fadeT = the (K+1)th, 0 = one bilinear tap and no
             // contact march. It scales the grid's existing bilinear->grid blend, so the filter width moves continuously.
-            const float budgetW = (((budgetFull >> s) & 1u) == 0u) ? 0.0f
+            const float budgetW = (BIT64(budgetFull, s) == 0u) ? 0.0f
                                 : ((s == fadeSlot) ? fadeT : ((s == fadeSlot2) ? fadeT2 : 1.0f));
             gridMix *= budgetW;
 
@@ -761,8 +762,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // moved, so the steady shadow's inside flickered ~15% brighter on average (keepjag) and its outline stayed as a faint
             // edge. visSteady comes from shadowCasterT's own four reads (no extra loads); 1 = no clamp (steady or parallax off).
             float visSteady = 1.0f, visDummy = 1.0f;
-            uint flickerBits = gShadowMaskParams.slotBits.z;
-            if (((flickerBits >> s) & 1u) != 0u)
+            uint2 flickerBits = SLOT_FLICKER2(gShadowMaskParams);
+            if (BIT64(flickerBits, s) != 0u)
             {
                 // wvec = the flame's ANGULAR-VELOCITY VECTOR (radians), already amplitude- and
                 // gust-scaled. It is a function of the slot's phase and index ONLY — the same three
@@ -927,7 +928,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 bool boundHit = false;
                 if (gShadowMaskParams.maskCull.x > 0.5f)
                 {
-                    const int  Rb = (gridMix <= 0.0f) ? 0 : ((((softBits >> s) & 1u) != 0u) ? SHADOW_PCF_R_SOFT : SHADOW_PCF_R);
+                    const int  Rb = (gridMix <= 0.0f) ? 0 : ((BIT64(softBits, s) != 0u) ? SHADOW_PCF_R_SOFT : SHADOW_PCF_R);
                     const int2 fb = int2(floor(ap - 0.5f));
                     const int2 lo = clamp(fb - int2(Rb, Rb), tmin, tmax) / 8;
                     const int2 hi = clamp(fb + int2(Rb + 1, Rb + 1), tmin, tmax) / 8;   // the footprint spans at most 2x2 blocks
@@ -947,7 +948,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 }
                 else
                 {
-                    float g = (((softBits >> s) & 1u) != 0u)
+                    float g = (BIT64(softBits, s) != 0u)
                             ? shadowGrid(ap, tmin, tmax, thresh, dynSlot, SHADOW_PCF_R_SOFT)
                             : shadowGrid(ap, tmin, tmax, thresh, dynSlot, SHADOW_PCF_R);
                     vis = (gridMix >= 1.0f) ? g
@@ -1006,7 +1007,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                         // pixel and four origins across the surface at the PCF kernel's half-width here (grid R texels near the eye,
                         // half a texel for the bilinear arm, blended by the same gridMix), so the contact edge is as soft as the
                         // atlas edge beside it. Visibility = the share that get through; it only ever darkens (min with the PCF).
-                        const float Rk = (((softBits >> s) & 1u) != 0u) ? (float)SHADOW_PCF_R_SOFT : (float)SHADOW_PCF_R;
+                        const float Rk = (BIT64(softBits, s) != 0u) ? (float)SHADOW_PCF_R_SOFT : (float)SHADOW_PCF_R;
                         const float wC = lerp(0.5f, Rk + 0.5f, gridMix) * texelW;
                         float3 T1 = cross(N, abs(N.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f));
                         T1 = normalize(T1);
@@ -1042,12 +1043,15 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 nib = (uint)(saturate(sqrt(az)) * 15.0f);
             }
 
+            // Lane s -> texture s >> 5 (mask / mask2), word (s >> 3) & 3, nibble s & 7 (shadowreceive.h.fsl shadowMaskNib).
             uint sh   = (s & 7u) * 4u;
-            uint lane = s >> 3u;
-            if      (lane == 0u) { mask.x = (mask.x & ~(0xFu << sh)) | (nib << sh); }
-            else if (lane == 1u) { mask.y = (mask.y & ~(0xFu << sh)) | (nib << sh); }
-            else if (lane == 2u) { mask.z = (mask.z & ~(0xFu << sh)) | (nib << sh); }
-            else                 { mask.w = (mask.w & ~(0xFu << sh)) | (nib << sh); }
+            uint word = (s >> 3u) & 3u;
+            uint4 mm  = (s < 32u) ? mask : mask2;
+            if      (word == 0u) { mm.x = (mm.x & ~(0xFu << sh)) | (nib << sh); }
+            else if (word == 1u) { mm.y = (mm.y & ~(0xFu << sh)) | (nib << sh); }
+            else if (word == 2u) { mm.z = (mm.z & ~(0xFu << sh)) | (nib << sh); }
+            else                 { mm.w = (mm.w & ~(0xFu << sh)) | (nib << sh); }
+            if (s < 32u) { mask = mm; } else { mask2 = mm; }
         }
     }
 
@@ -1055,10 +1059,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // depth load and one 16-byte store today, and this arm is the only way to price that store
     // against the ~13% of pixels that carry any shadow at all. ⚠ It leaves stale mask content
     // behind, so it is a timing arm only.
-    if (prof != 4u || mask.x != 0xFFFFFFFFu || mask.y != 0xFFFFFFFFu
-                   || mask.z != 0xFFFFFFFFu || mask.w != 0xFFFFFFFFu)
+    if (prof != 4u || any(mask != uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu))
+                   || any(mask2 != uint4(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu)))
     {
         Write2D(gShadowMaskOut, px, mask);
+        if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); }
     }
     RETURN();
 }

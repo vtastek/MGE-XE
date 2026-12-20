@@ -10,7 +10,8 @@
 // binds the SAME pShadowMaskParamsCbv to either root signature.
 #pragma once
 
-#define MAX_SHADOW_SLOTS 32   // MUST match host kMaxShadowLights (forgerender.cpp)
+#define MAX_SHADOW_SLOTS 32   // per-lane ARRAY HALF: lanes 0-31 live in slotPosRad[] & co., 32-63 in the ...Hi[] twins
+#define MAX_SHADOW_LANES 64   // MUST match host kMaxShadowLanes (forgerender.cpp): the GPU lane count (12-20: 32 -> 64)
 
 // SUN (directional) shadow CASCADE count. MUST match host kSunCascades (forgerender.cpp) — it sizes
 // the matrix array below, so a mismatch silently shifts every float offset publishSunShadowParams
@@ -1235,6 +1236,43 @@ STRUCT(ShadowMaskParams)
     // F12 atlas view (shadowatlasview.frag): words 0-4 = a 2-bit state per SLOT (72 slots, 16 per word), word 5 = the dyn
     // blocks in use this frame (bit k), 6-7 spare. Host-only layout, see forgerender.cpp. Appended last.
     DATA(uint4,    atlasState[2], None);
+    // LANES 32-63 (12-20, 64 lanes): the per-lane arrays above hold lanes 0-31 and are NOT moved (dozens of host offsets are
+    // literals); these twins hold lanes 32-63 with the same layout each. Read them through the SLOT_* accessors below, never
+    // directly. slotBitsHi = slotBits' words for lanes 32-63 (x active, y dyn, z flicker, w soft). laneReq: the request
+    // masks of the per-lane side passes, lo/hi words: [0].xy = the bound map (SHADOW_BOUND_DOWN), [0].zw = the caster map
+    // (SHADOW_CMAP_*), [1].xy = the origin gap (SHADOW_ORIGIN), [1].z = 1: lanes >= 32 are in use this frame (the mask writes
+    // gShadowMaskOut2), [1].w spare. Appended last.
+    DATA(float4,   slotPosRadHi[MAX_SHADOW_SLOTS], None);
+    DATA(float4,   slotTileHi[MAX_SHADOW_SLOTS],   None);
+    DATA(float4,   slotFlickHi[MAX_SHADOW_SLOTS],  None);
+    DATA(float4,   slotLightHi[MAX_SHADOW_SLOTS],  None);
+    DATA(float4,   slotGoboHi[MAX_SHADOW_SLOTS / 2],   None);
+    DATA(float4,   slotDynOffHi[MAX_SHADOW_SLOTS / 2], None);
+    DATA(uint4,    slotDynFacesHi[2], None);
+    DATA(uint4,    slotBitsHi,        None);
+    DATA(uint4,    laneReq[2],        None);
 };
-// The dyn texel offset of lane s (slotDynOff), as an int2. `P` names the cbuffer (gShadowMaskParams / gShadowParams).
-#define SHADOW_DYN_OFF(P, s) int2((((s) & 1u) != 0u) ? P.slotDynOff[(s) >> 1u].zw : P.slotDynOff[(s) >> 1u].xy)
+// PER-LANE ACCESSORS (64 lanes, 12-20). `P` names the cbuffer (gShadowMaskParams / gShadowParams / gPgiShadow), s = the
+// lane (uint, < MAX_SHADOW_LANES). Lanes 0-31 read the original arrays, 32-63 their ...Hi twins; both index with s & 31.
+#define SLOT_LANE_ARR(P, A, AHi, s) (((s) < 32u) ? P.A[(s) & 31u] : P.AHi[(s) & 31u])
+#define SLOT_POSRAD(P, s) SLOT_LANE_ARR(P, slotPosRad, slotPosRadHi, s)
+#define SLOT_TILE(P, s)   SLOT_LANE_ARR(P, slotTile,   slotTileHi,   s)
+#define SLOT_FLICK(P, s)  SLOT_LANE_ARR(P, slotFlick,  slotFlickHi,  s)
+#define SLOT_LIGHT(P, s)  SLOT_LANE_ARR(P, slotLight,  slotLightHi,  s)
+#define SLOT_GOBO4(P, s)  ((((s) < 32u) ? P.slotGobo[((s) & 31u) >> 1u] : P.slotGoboHi[((s) & 31u) >> 1u]))
+#define SLOT_DYNOFF4(P, s) ((((s) < 32u) ? P.slotDynOff[((s) & 31u) >> 1u] : P.slotDynOffHi[((s) & 31u) >> 1u]))
+#define SLOT_DYNFACES4(P, s) ((((s) < 32u) ? P.slotDynFaces[((s) & 31u) >> 4u] : P.slotDynFacesHi[((s) & 31u) >> 4u]))
+// The lane masks as uint2 (lo = lanes 0-31, hi = 32-63): x active, y dyn, z flicker, w soft.
+#define SLOT_ACTIVE2(P)  uint2(P.slotBits.x, P.slotBitsHi.x)
+#define SLOT_DYN2(P)     uint2(P.slotBits.y, P.slotBitsHi.y)
+#define SLOT_FLICKER2(P) uint2(P.slotBits.z, P.slotBitsHi.z)
+#define SLOT_SOFT2(P)    uint2(P.slotBits.w, P.slotBitsHi.w)
+// 64-bit lane-mask helpers on uint2 (macros: this header is also compiled as C++ by the host). BIT64 = bit s (0/1);
+// SET64 sets it; POP_LOW64 = the lowest set bit into `outS`, cleared from m (m must be non-zero) — the firstbitlow +
+// clear-lowest walk over .x then .y, so a loop runs popcount times, never 0..63.
+#define BIT64(m, s)  (((((s) < 32u) ? (m).x : (m).y) >> ((s) & 31u)) & 1u)
+#define SET64(m, s)  { if ((s) < 32u) { (m).x |= (1u << (s)); } else { (m).y |= (1u << ((s) - 32u)); } }
+#define POP_LOW64(m, outS) { if ((m).x != 0u) { outS = firstbitlow((m).x); (m).x &= (m).x - 1u; } else { outS = 32u + firstbitlow((m).y); (m).y &= (m).y - 1u; } }
+#define ANY64(m)     (((m).x | (m).y) != 0u)
+// The dyn texel offset of lane s (slotDynOff), as an int2.
+#define SHADOW_DYN_OFF(P, s) int2((((s) & 1u) != 0u) ? SLOT_DYNOFF4(P, s).zw : SLOT_DYNOFF4(P, s).xy)

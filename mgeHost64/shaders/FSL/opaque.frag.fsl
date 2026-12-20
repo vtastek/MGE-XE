@@ -334,7 +334,7 @@ float4 PS_MAIN( VSOutput In )
     bool   isFP     = (gFrameData.alphaShadowParams.z > 0.5f);
     bool   aoValid  = !inReflect && !isFP;
     int2   srcPx    = int2(In.Position.xy);
-    if (aoValid && (aoUsed || gShadowParams.slotBits.x != 0u)) {
+    if (aoValid && (aoUsed || ANY64(SLOT_ACTIVE2(gShadowParams)))) {
         srcPx = shadowMaskPixel(In.Position);
     }
     // LOAD, not Sample: gAO is ALLOCATION-sized and read 1:1 (the render rect starts at 0,0), so the
@@ -592,11 +592,7 @@ float4 PS_MAIN( VSOutput In )
                     {
                         // maskPx, not our own pixel: under MSAA the mask at a silhouette pixel can
                         // belong to the geometry behind us (see shadowreceive.h.fsl).
-                        uint4 mw   = LoadTex2D(gShadowMask, NO_SAMPLER, maskPx, 0).xyzw;
-                        uint  s    = slotP1 - 1u;
-                        uint  lane = s >> 3u;
-                        uint  word = lane == 0u ? mw.x : (lane == 1u ? mw.y : (lane == 2u ? mw.z : mw.w));
-                        uint  nib  = (word >> ((s & 7u) * 4u)) & 0xFu;
+                        uint  nib  = shadowMaskNib(maskPx, slotP1 - 1u);
                         att *= goboSlotFade(float(nib) * (1.0f / 15.0f), gLights.goboNear[i >> 1u], i, toLight, In.WorldPos,
                                         gLights.lightParams.w);   // G4: fade to the gobo before the handover
                     }

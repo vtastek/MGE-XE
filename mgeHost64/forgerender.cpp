@@ -3604,6 +3604,7 @@ namespace {
         Buffer*        pShadowFaceCbv[72 * 6] = {};       // per-face FrameData copies (512B, persistent-mapped); >= kShadowFaceCbvs
         DescriptorSet* pShadowFaceSet = nullptr;          // SrtData PerFrame, maxSets = kShadowFaceCbvs (instance = face)
         Texture*       pShadowMask = nullptr;             // R32G32B32A32_UINT screen-size mask (SRV|UAV, UAV/SRV ping-pong)
+        Texture*       pShadowMask2 = nullptr;            // ...lanes 32-63 (64 lanes, 12-20): same format, written only while a lane >= 32 is in use
         Shader*        pShadowMaskShader = nullptr;       // shadowmask.comp (hot-reloadable)
         Shader*        pShadowOrgShader = nullptr;        // shadoworigin.comp (knob shadowOriginGap; not hot-reloaded)
         Pipeline*      pShadowOrgPipeline = nullptr;
@@ -5574,12 +5575,16 @@ namespace {
     constexpr uint32_t kShadowAtlasW     = 6144;
     constexpr uint32_t kShadowAtlasH     = 4096;
     constexpr uint32_t kShadowAtlasTexH  = 2 * kShadowAtlasH;   // the texture (and the bound / caster maps x8)
-    // SLOTS vs LANES. A SLOT owns a cached tile (an atlas block + its host state); a LANE is one of the GPU's 32 per-light
-    // entries (the mask's uint4 of 4-bit visibilities, slotBits, the forward falloff.w). 52 slots hold the lights a turn
-    // brings back (Fortuna's demanded set peaks ~51) so their tiles stay cached; each frame the 32 most important ACTIVE
+    // SLOTS vs LANES. A SLOT owns a cached tile (an atlas block + its host state); a LANE is one of the GPU's 64 per-light
+    // entries (a 4-bit visibility in one of the two screen masks, a bit of the 64-bit lane masks, the forward falloff.w).
+    // 72 slots hold the lights a turn brings back so their tiles stay cached; each frame the 64 most important ACTIVE
     // slots get a lane (g_slotLane) and only those bake, mask and shadow. Everything GPU-facing is indexed by LANE.
+    // 64 lanes (12-20, was 32): Fortuna's in-view demanded set peaks at 58 during a turn, and 32 lanes dropped one lit
+    // light's shadow for another 66 times in that turn (the pop the user saw). Per-pixel filter cost is the budget K's.
     constexpr uint32_t kMaxShadowSlots   = 72;     // cached tiles (host tables, atlas blocks, face CBVs)
-    constexpr uint32_t kMaxShadowLanes   = 32;     // MUST match MAX_SHADOW_SLOTS (shadowparams.h.fsl)
+    constexpr uint32_t kMaxShadowLanes   = 64;     // MUST match MAX_SHADOW_LANES (shadowparams.h.fsl)
+    constexpr uint32_t kLaneHalf         = 32;     // MUST match MAX_SHADOW_SLOTS (shadowparams.h.fsl): lanes per array half
+    static_assert(kMaxShadowLanes == 2u * kLaneHalf, "the per-lane arrays are two halves (lo + Hi) of kLaneHalf each");
     constexpr uint32_t kShadowFaceCbvs   = kMaxShadowSlots * 6;   // per-SLOT face wall (C4b: any/all slots may re-render in one frame)
     constexpr uint32_t kShadowMaxCasters = 768;    // per-light caster cap (sphere-filtered, one list for all 6 faces)
     // SUN (directional) shadow — MSM moments map (forge-sun-shadows.md, Phase A). Declared early so
@@ -8857,10 +8862,33 @@ namespace {
     constexpr uint32_t kSlotLightFloat        = kSlotDynFacesFloat + 8; // slotLight[32]: (luminance, k0, k1, k2) — the shadow budget's ranking
     constexpr uint32_t kBudgetFloat           = kSlotLightFloat + 128;  // budgetParams: x = full-filter budget K (0 = off)
     constexpr uint32_t kSlotGoboFloat         = kBudgetFloat + 4;       // slotGobo[16]: per lane (layer+1, rot bits), 2 lanes per float4
-    constexpr uint32_t kSlotDynOffFloat       = kSlotGoboFloat + 2 * kMaxShadowLanes;   // slotDynOff[16]: per lane dyn block - static block (px)
-    constexpr uint32_t kAtlasStateFloat       = kSlotDynOffFloat + 2 * kMaxShadowLanes; // atlasState[2] (uint): the F12 atlas view's slot states
-    constexpr uint32_t kShadowParamsBytes = 8192;
-    static_assert((kAtlasStateFloat + 8) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
+    constexpr uint32_t kSlotDynOffFloat       = kSlotGoboFloat + 2 * kLaneHalf;   // slotDynOff[16]: per lane dyn block - static block (px)
+    constexpr uint32_t kAtlasStateFloat       = kSlotDynOffFloat + 2 * kLaneHalf; // atlasState[2] (uint): the F12 atlas view's slot states
+    // LANES 32-63 (12-20): the ...Hi twins of the per-lane arrays, appended (the lo arrays keep their literal offsets).
+    constexpr uint32_t kSlotPosRadFloat       = 24;                              // slotPosRad[32] (lanes 0-31)
+    constexpr uint32_t kSlotTileFloat         = 152;                             // slotTile[32]
+    constexpr uint32_t kSlotFlickFloat        = 288;                             // slotFlick[32]
+    constexpr uint32_t kSlotBitsFloat         = 284;                             // slotBits (uint4): active / dyn / flicker / soft, lanes 0-31
+    constexpr uint32_t kSlotPosRadHiFloat     = kAtlasStateFloat + 8;            // slotPosRadHi[32]
+    constexpr uint32_t kSlotTileHiFloat       = kSlotPosRadHiFloat + 4 * kLaneHalf; // slotTileHi[32]
+    constexpr uint32_t kSlotFlickHiFloat      = kSlotTileHiFloat + 4 * kLaneHalf;   // slotFlickHi[32]
+    constexpr uint32_t kSlotLightHiFloat      = kSlotFlickHiFloat + 4 * kLaneHalf;  // slotLightHi[32]
+    constexpr uint32_t kSlotGoboHiFloat       = kSlotLightHiFloat + 4 * kLaneHalf;  // slotGoboHi[16]
+    constexpr uint32_t kSlotDynOffHiFloat     = kSlotGoboHiFloat + 2 * kLaneHalf;   // slotDynOffHi[16]
+    constexpr uint32_t kSlotDynFacesHiFloat   = kSlotDynOffHiFloat + 2 * kLaneHalf; // slotDynFacesHi[2] (uint)
+    constexpr uint32_t kSlotBitsHiFloat       = kSlotDynFacesHiFloat + 8;           // slotBitsHi (uint4): lanes 32-63
+    constexpr uint32_t kLaneReqFloat          = kSlotBitsHiFloat + 4;               // laneReq[2] (uint): side-pass request masks + hiOn
+    constexpr uint32_t kShadowParamsBytes = 12288;
+    // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
+    constexpr uint32_t laneF4(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 4u : hi + (gl - kLaneHalf) * 4u; }
+    constexpr uint32_t laneF2(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 2u : hi + (gl - kLaneHalf) * 2u; }
+    constexpr uint32_t laneDynFacesU32(uint32_t gl) { return gl < kLaneHalf ? kSlotDynFacesFloat + (gl >> 2) : kSlotDynFacesHiFloat + ((gl - kLaneHalf) >> 2); }
+    // A 64-bit lane mask into its (lo, hi) uint words at float index f (slotBits / slotBitsHi components, laneReq pairs).
+    inline void putLaneBits(float* mp, uint32_t fLo, uint32_t fHi, uint64_t bits) {
+        reinterpret_cast<uint32_t*>(mp)[fLo] = (uint32_t)bits;
+        reinterpret_cast<uint32_t*>(mp)[fHi] = (uint32_t)(bits >> 32);
+    }
+    static_assert((kLaneReqFloat + 8) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kAoBounceFloat + 4) * sizeof(float) <= kShadowParamsBytes,
                   "ShadowMaskParams overflows its CBV — too many sun cascades");
     static_assert((kPbrShade2Float + 4) * sizeof(float) <= kShadowParamsBytes,
@@ -8970,7 +8998,21 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, slotGobo) == kSlotGoboFloat * sizeof(float), "kSlotGoboFloat does not land on slotGobo");
     static_assert(offsetof(ShadowMaskParams, slotDynOff) == kSlotDynOffFloat * sizeof(float), "kSlotDynOffFloat does not land on slotDynOff");
     static_assert(offsetof(ShadowMaskParams, atlasState) == kAtlasStateFloat * sizeof(float), "kAtlasStateFloat does not land on atlasState");
-    static_assert(sizeof(ShadowMaskParams) == (kAtlasStateFloat + 8) * sizeof(float), "atlasState is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, slotPosRad) == kSlotPosRadFloat * sizeof(float), "kSlotPosRadFloat does not land on slotPosRad");
+    static_assert(offsetof(ShadowMaskParams, slotTile) == kSlotTileFloat * sizeof(float), "kSlotTileFloat does not land on slotTile");
+    static_assert(offsetof(ShadowMaskParams, slotFlick) == kSlotFlickFloat * sizeof(float), "kSlotFlickFloat does not land on slotFlick");
+    static_assert(offsetof(ShadowMaskParams, slotBits) == kSlotBitsFloat * sizeof(float), "kSlotBitsFloat does not land on slotBits");
+    static_assert(offsetof(ShadowMaskParams, slotPosRadHi) == kSlotPosRadHiFloat * sizeof(float), "kSlotPosRadHiFloat does not land on slotPosRadHi");
+    static_assert(offsetof(ShadowMaskParams, slotTileHi) == kSlotTileHiFloat * sizeof(float), "kSlotTileHiFloat does not land on slotTileHi");
+    static_assert(offsetof(ShadowMaskParams, slotFlickHi) == kSlotFlickHiFloat * sizeof(float), "kSlotFlickHiFloat does not land on slotFlickHi");
+    static_assert(offsetof(ShadowMaskParams, slotLightHi) == kSlotLightHiFloat * sizeof(float), "kSlotLightHiFloat does not land on slotLightHi");
+    static_assert(offsetof(ShadowMaskParams, slotGoboHi) == kSlotGoboHiFloat * sizeof(float), "kSlotGoboHiFloat does not land on slotGoboHi");
+    static_assert(offsetof(ShadowMaskParams, slotDynOffHi) == kSlotDynOffHiFloat * sizeof(float), "kSlotDynOffHiFloat does not land on slotDynOffHi");
+    static_assert(offsetof(ShadowMaskParams, slotDynFacesHi) == kSlotDynFacesHiFloat * sizeof(float), "kSlotDynFacesHiFloat does not land on slotDynFacesHi");
+    static_assert(offsetof(ShadowMaskParams, slotBitsHi) == kSlotBitsHiFloat * sizeof(float), "kSlotBitsHiFloat does not land on slotBitsHi");
+    static_assert(offsetof(ShadowMaskParams, laneReq) == kLaneReqFloat * sizeof(float), "kLaneReqFloat does not land on laneReq");
+    static_assert(sizeof(ShadowMaskParams) == (kLaneReqFloat + 8) * sizeof(float), "laneReq is not the last field / wrong size");
+    static_assert(sizeof(ShadowMaskParams) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
                   "fogMapRow must fit inside the ShadowMaskParams CBV");
@@ -9633,6 +9675,7 @@ namespace {
     constexpr uint32_t kShadowDynMoverCap    = kShadowWorldMatrices;   // C4d: max LIVE rigid casters packed per frame,
                                                       // one slot-independent matrix each in their OWN window
                                                       // (kShadowMoverWindow); overflow keeps the nearest-to-eye.
+    float g_shadowWhy = 0.0f;           // DIAG knob shadowWhy: 1 = [movelight] caster listing for EVERY baking light, every bake
     bool g_shadowRigidMovers = true;    // C4d: LIVE-category rigid casters (client-shipped TES3 category in
                                         // DrawItemWire.casterFlags: NPC/creature body parts + bone-attached
                                         // equipment/weapons, activators, doors) render in the DYNAMIC tile every
@@ -9666,7 +9709,7 @@ namespace {
     // Follow-on 3: shadow-light occlusion cull runtime state. A tiny GPU dispatch tests each slot's
     // influence sphere vs the PREVIOUS frame's Hi-Z pyramid; the host reads it back with 1-frame
     // latency and skips the BAKE for fully-occluded slots (never the cached tile / mask — pop-free).
-    uint32_t g_lightOccludedBits = 0;     // latched post-fence: bit s = slot s fully occluded last frame
+    uint64_t g_lightOccludedBits = 0;     // latched post-fence: bit s = slot s fully occluded last frame
     bool     g_lightOccValid     = false; // a fresh readback exists (false until the first latch)
     uint32_t g_lightOccTestId[kMaxShadowLanes] = {}; // the lightId each slot held when its sphere was
                                           // filled → keyed consumption (a reassigned slot disarms the veto)
@@ -10044,10 +10087,15 @@ namespace {
     }
     static_assert(kShadowTierA + kShadowTierBPerHalf + kShadowStaticBHalf1 == 72, "static slots = top half + 20 bottom tier-B");
     static_assert(kShadowTierA + (kShadowTierBPerHalf - kShadowStaticBHalf1) == kShadowDynBlocks, "dyn blocks = 4 A + 28 B");
-    static_assert(kShadowDynBlocks >= 32, "one dyn block per lane");
+    static_assert(kShadowDynBlocks >= 32, "32 dyn blocks: past 32 laned movers the lowest-ranked shadow statics only (g_dynBlockShort)");
     // This frame's dyn block origin per SLOT (valid iff the slot is in g_shadowRendersDyn), set by the dyn scheduler.
     uint32_t g_slotDynX[72] = {}, g_slotDynY[72] = {};
     uint32_t g_dynBlockBits = 0;   // dyn blocks in use this frame (bit k), for the F12 atlas view
+    uint32_t g_dynBlockShort = 0;  // cumulative: laned lights with a mover in reach that found no dyn block (> 32 such lanes)
+    uint32_t g_slotDynBlock[72] = {};   // per SLOT: last frame's dyn block (kShadowDynBlocks = none) — [shadow-demand] listing
+    uint32_t g_dynBlockLost  = 0;
+    uint32_t g_dynDemShort = 0, g_dynDemVetoed = 0;
+    float    g_dynDemShortMax = 0.0f, g_dynLostMax = 0.0f;   // probe: the strongest demand that went without / lost a block   // cumulative, DEMANDED lights only: mover in reach but no block / occlusion-vetoed  // cumulative: ...of which the light HAD a block last frame (a mover's shadow went off)
     inline void shadowSlotBlock(uint32_t slot, uint32_t& x, uint32_t& y, uint32_t& size) {
         if (g_shadowHiRes != 0u && slot == 0u) {
             size = kShadowAtlasH / 4;                          // HI-RES test tier: 1024² faces
@@ -10256,6 +10304,7 @@ namespace {
     uint32_t       g_fadeLaneFrames = 0;       // lane-frames a slot spent fading in (slotTile.w < 1), cumulative...
     uint32_t       g_fadeLaneFramesGobo = 0;   // ...and of those, with a fixture gobo to fade from (shadowmask maskSlotGoboVis)
     uint32_t       g_laneDrops = 0;            // laned slots outranked out of their lane while their light was present (visible pop)
+    uint32_t       g_laneDropsDem = 0;         // ...of which the light had measured demand (> 0.002, the withDemand test): the drops that can be SEEN
     uint32_t       g_mmCastersDyn = 0;         // of g_mmCasters, how many the POINT dyn tile draws (MMCaster::pointDyn)
 
     // ---- MEMORY ALARMS: the envelope for compact DL + 100 m streaming -------------------------
@@ -13205,6 +13254,9 @@ namespace {
             mld.ppTexture = &g_live.pShadowMask;
             mld.pDesc = &md;
             addResource(&mld, nullptr);
+            md.pName = "shadowMask2";                           // lanes 32-63, same format (shadowreceive.h.fsl shadowMaskNib)
+            mld.ppTexture = &g_live.pShadowMask2;
+            addResource(&mld, nullptr);
 
             for (uint32_t f = 0; f < kShadowFaceCbvs; ++f) {
                 BufferLoadDesc fc = {};
@@ -13259,7 +13311,7 @@ namespace {
             addFrameBuf(&si);
 
             waitForAllResourceLoads();
-            if (!g_live.pShadowAtlas || !g_live.pShadowMask
+            if (!g_live.pShadowAtlas || !g_live.pShadowMask || !g_live.pShadowMask2
                 || !g_live.pShadowFaceCbv[kShadowFaceCbvs - 1] || !g_live.pShadowMaskParamsCbv
                 || !g_live.pShadowWorldsBuf || !g_live.pShadowInstanceBuf
                 || !g_live.pShadowWorldsBufX[kShadowWindowsTotal - 2]) {
@@ -14003,7 +14055,7 @@ namespace {
             // (pAOBlur), not raw pAO; pAOBlur's per-frame UAV<->SHADER_RESOURCE ping-pong (renderScene)
             // leaves it SHADER_RESOURCE before the colour pass samples it. (Raw pAO still feeds the
             // blur as an SRV, and the DebugTextures/readback paths still inspect pAO directly.)
-            DescriptorData p[28] = {};   // was 9; +gLocalDir; +the cone's two; +gSkyVisScreen, +gSunMoments, +gAlphaStages, +gSkyHeight, +gSunOcc,
+            DescriptorData p[30] = {};   // +gShadowMask2; was 9; +gLocalDir; +the cone's two; +gSkyVisScreen, +gSunMoments, +gAlphaStages, +gSkyHeight, +gSunOcc,
                                          // +gAtmosSkyView, +gAtmosParams (and headroom)
             p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
             p[0].ppBuffers = &g_live.pFrameCbv;
@@ -14051,6 +14103,10 @@ namespace {
                 p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowMask);
                 p[np].mCount = 1;
                 p[np].ppTextures = &g_live.pShadowMask;
+                ++np;
+                p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowMask2);   // lanes 32-63
+                p[np].mCount = 1;
+                p[np].ppTextures = g_live.pShadowMask2 ? &g_live.pShadowMask2 : &g_live.pShadowMask;
                 ++np;
             }
             // Shadow-atlas debug view (F12 mode 11/12): the two D32 atlases sampled read-only by
@@ -17550,7 +17606,7 @@ namespace {
             }
             {
                 Texture* vol = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
-                DescriptorData p[30] = {};   // was 13; +gLocalDir; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +the point atlases (and headroom)
+                DescriptorData p[32] = {};   // +gShadowMask2; was 13; +gLocalDir; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +the point atlases (and headroom)
                 p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
                 p[0].ppBuffers = &g_live.pReflectFrameCbvGeo;
                 p[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gAO);
@@ -17614,6 +17670,9 @@ namespace {
                 if (g_live.pShadowMask) {
                     p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowMask);
                     p[rn].mCount = 1; p[rn].ppTextures = &g_live.pShadowMask;
+                    ++rn;
+                    p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowMask2);   // lanes 32-63 (never read in the mirror either)
+                    p[rn].mCount = 1; p[rn].ppTextures = g_live.pShadowMask2 ? &g_live.pShadowMask2 : &g_live.pShadowMask;
                     ++rn;
                 }
                 if (g_live.pFroxelMaskNear) {
@@ -20837,7 +20896,7 @@ namespace {
                         od.ppBuffers = &g_live.pShadowOrgOut;
                         updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 1, &od);
                     }
-                    DescriptorData d[5] = {};
+                    DescriptorData d[6] = {};
                     d[0].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowMaskParams);
                     d[0].ppBuffers = &g_live.pShadowMaskParamsCbv;
                     d[1].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowLinDepth);
@@ -20853,7 +20912,10 @@ namespace {
                     d[4].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowNormal);
                     d[4].mCount = 1;
                     d[4].ppTextures = g_live.pSceneNormal1x ? &g_live.pSceneNormal1x : &g_live.pLinearDepth;
-                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 5, d);
+                    d[5].mIndex = SRT_RES_IDX(ShadowMaskSrtData, PerBatch, gShadowMaskOut2);   // lanes 32-63
+                    d[5].mCount = 1;
+                    d[5].ppTextures = g_live.pShadowMask2 ? &g_live.pShadowMask2 : &g_live.pShadowMask;
+                    updateDescriptorSet(R, 0, g_live.pShadowMaskSet, 6, d);
                     ForgeRender::shadowMaskBindGobo();   // no-op until the gobo bake exists (then the bake binds it)
                 }
                 {   // SHADOW DEMAND pass (see g_demandBuf). Optional: absent, slots keep the r/dist ranking.
@@ -20920,7 +20982,7 @@ namespace {
                 // (No alpha shadow-mask set any more — alpha receivers test the atlas directly.)
                 // (No FP shadow-mask set — first-person reception is a direct cube-atlas test in the
                 // FP colour frag, so there's no arm-depth screen-space mask dispatch.)
-                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask
+                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask && g_live.pShadowMask2
                                   && g_live.pShadowPipeline && g_live.pShadowPipelineMirror
                                   && g_live.pShadowPipelineNone && g_live.pShadowPipelineFront
                                   && g_live.pShadowPipelineFrontMirror
@@ -21304,7 +21366,7 @@ namespace {
                 Texture* vol  = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
                 Texture* refr = g_live.pRefractColor   ? g_live.pRefractColor   : g_live.pDefaultWhite;
                 Texture* lin  = g_live.pLinearDepth    ? g_live.pLinearDepth    : g_live.pDefaultWhite;
-                DescriptorData p[29] = {};   // was 15; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +SPECVIS's two (and headroom)
+                DescriptorData p[31] = {};   // +gShadowMask2; was 15; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +SPECVIS's two (and headroom)
                 p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
                 p[0].ppBuffers = &g_live.pFPFrameCbv;
                 p[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gAO);
@@ -21319,7 +21381,9 @@ namespace {
                 p[5].mCount = 1; p[5].ppTextures = &lin;
                 p[6].mIndex = SRT_RES_IDX(SrtData, PerFrame, gReflectColor);
                 p[6].mCount = 1; p[6].ppTextures = &refr;
-                uint32_t fpn = 7;
+                p[7].mIndex = SRT_RES_IDX(SrtData, PerFrame, gShadowMask2);
+                p[7].mCount = 1; p[7].ppTextures = &g_live.pFPMaskAllLit;   // inert (never loaded), like gShadowMask
+                uint32_t fpn = 8;
                 // opaque.frag (used by FP) references gFroxelMaskNear — bind a type-valid buffer even
                 // though the FP path forces the brute loop (froxelDimsNear.x=0 in pFPLightCbv), so the
                 // descriptor is valid and never dereferenced. Mirrors the "bind every slot" pattern.
@@ -28850,7 +28914,7 @@ namespace {
                                         // When the pool can't cover every dirty slot, refreshes arrive late →
                                         // laggy/partial body shadows. Dropping N concentrates the pool on the
                                         // lights that matter; deactivated slots keep their cached tile and fall
-                                        // out of activeBits + the pool contention. 32 = no cap.
+                                        // out of activeBits + the pool contention. 64 = no cap (kMaxShadowLanes).
     bool  g_shadowExpireMovers = true;  // PROOF TOGGLE: the mover-expiry sweep forgets an everMoved caster
                                         // kMoverFresh frames after it leaves view. everMoved is permanent-once-set
                                         // (first >0.1u abs move — incl. FP reconstruction jitter far from origin),
@@ -29430,6 +29494,7 @@ namespace {
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
             { "maskBound",          &g_maskBound          },
+            { "shadowWhy",          &g_shadowWhy          },   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
             { "flickParallax",      &g_flickParallax      },
             { "contactShadow",      &g_contactShadow      },
@@ -30708,6 +30773,7 @@ namespace {
             // Point-shadow caster cull (g_shadowCasterCull): 0 back, 1 none (two-sided), 2 front.
             { "shadowCasterCull", &g_shadowCasterCull, 2u },
             { "shadowHiRes", &g_shadowHiRes, 1u },   // test: slot 0 at 1024² faces (slots 1-3 unused)
+            { "shadowMaxActive", &g_shadowMaxActiveLights, 64u },   // GPU shadow lanes in use (1..64; 32 = the pre-12-20 cap, the cost A/B)
             // The path-traced comparison views (see g_specVisView): 1 ambient, 2 env, 3 direct diffuse.
             { "specVisView",    &g_specVisView,    3u },
             // AO MODE (the panel's dropdown): 0 GTAO, 1 HBAO, 2 VBAO, 3 SSAO-fast (default). Here so a
@@ -34442,7 +34508,7 @@ namespace {
           t.checkbox("Shadow: first-person arms RECEIVE shadows", &g_fpReceiveShadows);
           t.checkbox("Shadow: rigid movers dyn-tile (hands/weapons)", &g_shadowRigidMovers);
           t.checkbox("Shadow: source-mover (dyn only if transform-animated)", &g_shadowSourceMover);
-          t.sliderU("Shadow: max active lights (32 = no cap)", &g_shadowMaxActiveLights, 1, kMaxShadowLanes, 1);
+          t.sliderU("Shadow: max active lights (64 = no cap)", &g_shadowMaxActiveLights, 1, kMaxShadowLanes, 1);
           t.sliderF("Shadow: vertical rank weight (multi-floor)", &g_shadowVertWeight, 1.0f, 8.0f, 0.25f);
           t.checkbox("Shadow: fixture-only gate (drop window/ambient fill)", &g_shadowFixtureGate);
           t.sliderF("Shadow: fixture emissive-vouch box (0 = name only)", &g_shadowFixtureEmissiveBox, 0.0f, 64.0f, 1.0f);
@@ -44098,7 +44164,7 @@ void destroyHostWindow(Renderer* R);
         // rather than assuming freshness, so the extra frame is tolerated by construction.
         if (g_live.shadowLightCullReady && g_live.pLightOccReadback
             && fbr(g_live.pLightOccReadback)) {
-            g_lightOccludedBits = *(const uint32_t*)rbLane(g_live.pLightOccReadback);
+            g_lightOccludedBits = *(const uint64_t*)rbLane(g_live.pLightOccReadback);   // 64 lanes: [0] lo, [1] hi
             g_lightOccValid     = true;
         }
         // APL instrument: mean RGB + mean log-luma of the frame that just finished — one frame late,
@@ -45062,24 +45128,24 @@ void destroyHostWindow(Renderer* R);
     // baked since its blocks were last built (a fresh slot, a re-bake, the knob turning on). One pass, a UAV barrier after.
     void shadowBoundMapRecord() {
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
-        mp[kMaskCullFloat + 2] = 0.0f; mp[kMaskCullFloat + 3] = 0.0f;
+        mp[kMaskCullFloat + 2] = 0.0f; mp[kMaskCullFloat + 3] = 0.0f;   // unused since 64 lanes (laneReq[0].xy)
+        putLaneBits(mp, kLaneReqFloat + 0, kLaneReqFloat + 1, 0ull);
         if (!g_live.pShadowBoundPipeline || !g_live.pShadowBoundMap || g_maskBound <= 0.5f) {
             std::memset(g_live.shadowBoundFor, 0, sizeof(g_live.shadowBoundFor));
             return;
         }
         // Bits by LANE (the pass reads slotTile[lane]); the blocks live at the SLOT's atlas block, so the built-from
         // frame is kept per slot and survives lane changes.
-        uint32_t bits = 0u;
+        uint64_t bits = 0ull;
         for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
             const ShadowSlot& sl = g_shadowSlots[s];
             if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0 || shadowLane(s) == kNoLane) { continue; }
             if (g_live.shadowBoundFor[s] == sl.lastRenderFrame) { continue; }
             g_live.shadowBoundFor[s] = sl.lastRenderFrame;
-            bits |= 1u << shadowLane(s);
+            bits |= 1ull << shadowLane(s);
         }
-        if (bits == 0u) { return; }
-        mp[kMaskCullFloat + 2] = (float)(bits & 0xFFFFFFu);
-        mp[kMaskCullFloat + 3] = (float)(bits >> 24u);
+        if (bits == 0ull) { return; }
+        putLaneBits(mp, kLaneReqFloat + 0, kLaneReqFloat + 1, bits);   // laneReq[0].xy
         const uint32_t nbMax = (kShadowAtlasH / 4u) / 8u;   // the largest face (hi-res tier 1024), in blocks
         cmdBindPipeline(g_live.pCmd, g_live.pShadowBoundPipeline);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowMaskSet);
@@ -45092,7 +45158,8 @@ void destroyHostWindow(Renderer* R);
 
     void shadowCasterMapRecord() {
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
-        mp[kShadowOrgFloat + 2] = 0.0f; mp[kShadowOrgFloat + 3] = 0.0f;
+        mp[kShadowOrgFloat + 2] = 0.0f; mp[kShadowOrgFloat + 3] = 0.0f;   // unused since 64 lanes (laneReq[0].zw)
+        putLaneBits(mp, kLaneReqFloat + 2, kLaneReqFloat + 3, 0ull);
         if (!g_live.pShadowCMapDownPipeline || !g_live.pShadowCMapDilPipeline || !g_live.pShadowCMap0 || !g_live.pShadowCMap1) { return; }
         if (g_flickParallax < 4.5f) {   // the map is flickParallax 5 (TEST) only
             g_live.shadowCMapInit = false;
@@ -45100,18 +45167,17 @@ void destroyHostWindow(Renderer* R);
             return;
         }
         // Like the bound map: bits by LANE, the built-from frame per SLOT (the blocks sit at the slot's atlas block).
-        uint32_t bits = 0u;
+        uint64_t bits = 0ull;
         for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
             const ShadowSlot& sl = g_shadowSlots[s];
             if (!sl.valid || sl.lastRenderFrame == 0 || shadowLane(s) == kNoLane) { continue; }
             if (g_live.shadowCMapFor[s] == sl.lastRenderFrame) { continue; }
             g_live.shadowCMapFor[s] = sl.lastRenderFrame;
-            bits |= 1u << shadowLane(s);
+            bits |= 1ull << shadowLane(s);
         }
         g_live.shadowCMapInit = true;
-        if (bits == 0u) { return; }
-        mp[kShadowOrgFloat + 2] = (float)(bits & 0xFFFFFFu);
-        mp[kShadowOrgFloat + 3] = (float)(bits >> 24u);
+        if (bits == 0ull) { return; }
+        putLaneBits(mp, kLaneReqFloat + 2, kLaneReqFloat + 3, bits);   // laneReq[0].zw
         const uint32_t nbMax = (kShadowAtlasH / 8u) / 8u;   // the largest face, in blocks (tier-A 512 / 8)
         TextureBarrier ub = {};
         ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -45132,7 +45198,7 @@ void destroyHostWindow(Renderer* R);
     //    nearest static caster in each cube face. Per axis: both sides close -> the origin CENTRED between them; one side close
     //    -> pushed off it until it is the gap away, but never past the middle. The light stays put. One move per tenant (from the
     //    light's own bake), then a re-bake. 2. the slots due a read -> shadowOrg, one group each, copied to this lane.
-    uint32_t g_orgReqBits[kFrameSlots] = {};
+    uint64_t g_orgReqBits[kFrameSlots] = {};
     uint32_t g_orgReqRender[kFrameSlots][kMaxShadowLanes] = {};   // per readback lane x GPU LANE: what was asked,
     uint32_t g_orgReqLight[kFrameSlots][kMaxShadowLanes] = {};    // of which light,
     uint8_t  g_orgReqSlot[kFrameSlots][kMaxShadowLanes] = {};     // in which SLOT (lanes move; the answer goes to the slot)
@@ -45226,10 +45292,10 @@ void destroyHostWindow(Renderer* R);
         }
         if (!g_live.pShadowOrgPipeline || !g_live.pShadowOrgOut || !g_live.pShadowOrgRb) { return; }
         // 1. the answers
-        if (g_orgReqBits[lane] != 0u) {
+        if (g_orgReqBits[lane] != 0ull) {
             const float* rb = (const float*)((const uint8_t*)g_live.pShadowOrgRb->pCpuMappedAddress + 32ull * kMaxShadowLanes * lane);
             for (uint32_t gl = 0; gl < kMaxShadowLanes; ++gl) {
-                if (((g_orgReqBits[lane] >> gl) & 1u) == 0u) { continue; }
+                if (((g_orgReqBits[lane] >> gl) & 1ull) == 0ull) { continue; }
                 const uint32_t s = g_orgReqSlot[lane][gl];
                 if (s >= kMaxShadowSlots) { continue; }
                 ShadowSlot& sl = g_shadowSlots[s];
@@ -45257,26 +45323,25 @@ void destroyHostWindow(Renderer* R);
                              (double)std::min(d[3], 9999.0f), (double)std::min(d[4], 9999.0f), (double)std::min(d[5], 9999.0f),
                              (double)off[0], (double)off[1], (double)off[2]);
             }
-            g_orgReqBits[lane] = 0u;
+            g_orgReqBits[lane] = 0ull;
         }
         // 2. the questions: a tenant's first bake (at its light) only
-        uint32_t bits = 0u;
+        uint64_t bits = 0ull;
         if (G > 0.0f) {
             for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
                 const uint32_t gl = shadowLane(s);   // the pass reads slotTile/slotPosRad by LANE
                 if (!sl.valid || !sl.orgWant || sl.orgIter != 0u || sl.lastRenderFrame == 0 || sl.dirty || gl == kNoLane) { continue; }
-                bits |= 1u << gl;
+                bits |= 1ull << gl;
                 sl.orgWant = false;
                 g_orgReqRender[lane][gl] = sl.lastRenderFrame;
                 g_orgReqLight[lane][gl]  = sl.lightId;
                 g_orgReqSlot[lane][gl]   = (uint8_t)s;
             }
         }
-        if (bits == 0u) { return; }
+        if (bits == 0ull) { return; }
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
-        mp[kShadowOrgFloat + 0] = (float)(bits & 0xFFFFFFu);
-        mp[kShadowOrgFloat + 1] = (float)(bits >> 24u);
+        putLaneBits(mp, kLaneReqFloat + 4, kLaneReqFloat + 5, bits);   // laneReq[1].xy (shadowOrg.xy unused since 64 lanes)
         cmdBindPipeline(g_live.pCmd, g_live.pShadowOrgPipeline);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowMaskSet);
         cmdDispatch(g_live.pCmd, kMaxShadowLanes, 1, 1);
@@ -45919,11 +45984,12 @@ void destroyHostWindow(Renderer* R);
             g_live.shadowMaskPrimed = true;
             gpuPhaseBegin(kGpuPhaseShadowMask);
             if (!g_live.firstFrame) {
-                TextureBarrier tb = {};
-                tb.pTexture = g_live.pShadowMask;
-                tb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
-                tb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &tb, 0, nullptr);
+                TextureBarrier tb[2] = {};   // both masks (lanes 0-31, 32-63) ride the same UAV/SRV ping-pong
+                tb[0].pTexture = g_live.pShadowMask;
+                tb[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+                tb[0].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                tb[1] = tb[0]; tb[1].pTexture = g_live.pShadowMask2;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
             }
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.8f, 0.2f, "SHADOW MASK (atlas -> per-pixel visibility)");
             shadowCasterMapRecord();   // flickParallax 1: the slots baked this frame -> the caster map the mask reads
@@ -45935,11 +46001,12 @@ void destroyHostWindow(Renderer* R);
             shadowOriginRecord();   // knob shadowOriginGap: the requested slots' nearest static caster -> readback
             shadowDemandRecord();   // per near light: visible samples where it is among the K+1 strongest -> readback
             {
-                TextureBarrier tb = {};
-                tb.pTexture = g_live.pShadowMask;
-                tb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
-                tb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
-                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &tb, 0, nullptr);
+                TextureBarrier tb[2] = {};
+                tb[0].pTexture = g_live.pShadowMask;
+                tb[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+                tb[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                tb[1] = tb[0]; tb[1].pTexture = g_live.pShadowMask2;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
             }
             gpuPhaseEnd(kGpuPhaseShadowMask);
         }
@@ -46202,7 +46269,7 @@ void destroyHostWindow(Renderer* R);
                 }
                 {   // maskDynFaces: the mask reads this slot's dyn tile only in the faces drawn below (the clear left the rest empty)
                     const uint32_t gl = shadowLane(s) < kMaxShadowLanes ? shadowLane(s) : 0u;   // by LANE (scheduled => laned)
-                    uint32_t* dfw = reinterpret_cast<uint32_t*>(fbw(g_live.pShadowMaskParamsCbv)) + kSlotDynFacesFloat + (gl >> 2);
+                    uint32_t* dfw = reinterpret_cast<uint32_t*>(fbw(g_live.pShadowMaskParamsCbv)) + laneDynFacesU32(gl);
                     const uint32_t sh = (gl & 3u) * 8u;
                     *dfw = (*dfw & ~(0xFFu << sh)) | ((faceUnion & 0x3Fu) << sh);
                 }
@@ -52655,7 +52722,11 @@ void destroyHostWindow(Renderer* R);
                         g_shadowSlots[s].activeThisFrame = false;
                         if (g_slotLane[s] != kNoLane) {   // outranked while its light is present: its shadow goes this frame
                             g_laneSlot[g_slotLane[s]] = kNoLane; g_slotLane[s] = kNoLane;
-                            if (g_shadowSlots[s].lastRenderFrame != 0) { ++g_laneDrops; }
+                            if (g_shadowSlots[s].lastRenderFrame != 0) {
+                                ++g_laneDrops;
+                                const auto dm = g_demandById.find(g_shadowSlots[s].lightId);
+                                if (dm != g_demandById.end() && dm->second > 0.002f) { ++g_laneDropsDem; }   // = the heartbeat's withDemand test
+                            }
                         }
                     }
                     act.resize(nLanes);
@@ -52713,7 +52784,7 @@ void destroyHostWindow(Renderer* R);
                 static uint32_t s_dmLog = 0;
                 if ((++s_dmLog % 240u) == 1u && !lights.empty()) {
                     uint32_t nDem = 0, nDemSlotted = 0, nDemLaned = 0, nSlotted = 0, nSlottedNoDem = 0;
-                    std::string missing;
+                    std::string missing, demList;
                     for (const LightInfo& L : lights) {
                         const auto it = g_demandById.find(L.id);
                         const float dm = (it != g_demandById.end()) ? it->second : 0.0f;
@@ -52726,6 +52797,19 @@ void destroyHostWindow(Renderer* R);
                         const bool dem = dm > 0.002f;
                         if (dem) { ++nDem; if (slotted) { ++nDemSlotted; } if (laned) { ++nDemLaned; } }
                         if (slotted) { ++nSlotted; if (!dem) { ++nSlottedNoDem; } }
+                        if (dem && demList.size() < 700) {   // every demanded light: slot, lane, dyn block (- = none, x = no mover)
+                            for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
+                                if (!g_shadowSlots[s].valid || g_shadowSlots[s].lightId != L.id) { continue; }
+                                char b[96];
+                                const uint32_t db = g_slotDynBlock[s];
+                                std::snprintf(b, sizeof(b), " [s%u L%d dyn%s%d dm=%.3f r=%.0f]", s,
+                                              g_slotLane[s] == kNoLane ? -1 : (int)g_slotLane[s],
+                                              db == 0xFFu ? "x" : (db >= kShadowDynBlocks ? "-" : ""), db < kShadowDynBlocks ? (int)db : 0,
+                                              dm, L.radius);
+                                demList += b;
+                                break;
+                            }
+                        }
                         if (dem && !laned && missing.size() < 500) {
                             char b[96];
                             std::snprintf(b, sizeof(b), " [d=%.0f r=%.0f dm=%.3f %s]",
@@ -52735,12 +52819,12 @@ void destroyHostWindow(Renderer* R);
                         }
                     }
                     LOG::logline(">> [shadow-demand] %s | managed=%zu inView=%zu withDemand=%u (slotted %u, laned %u) | slotted=%u (no demand %u) | samples=%u | "
-                                 "churn: evictions=%u moves=%u (mean gap %.1f frames) lane drops=%u fade lane-frames=%u (from gobo %u) | mmCasters=%zu (actor %u, point-dyn %u) | demand without a lane:%s",
+                                 "churn: evictions=%u moves=%u (mean gap %.1f frames) lane drops=%u (with demand %u) fade lane-frames=%u (from gobo %u) dyn-block short=%u lost=%u (max dm %.3f) (demanded: short %u max dm %.3f, vetoed %u) | mmCasters=%zu (actor %u, point-dyn %u) | demand without a lane:%s | demanded:%s",
                                  (g_shadowDemand > 0.5f && g_demandValid) ? "slots r/dist, LANES BY DEMAND" : "slots + lanes by r/dist",
                                  lights.size(), g_demandInView.size(), nDem, nDemSlotted, nDemLaned, nSlotted, nSlottedNoDem, g_demandSamples,
-                                 g_slotEvictions, g_slotMoves, g_slotMoves ? (double)g_slotMoveGapSum / g_slotMoves : 0.0, g_laneDrops,
-                                 g_fadeLaneFrames, g_fadeLaneFramesGobo,
-                                 g_mmCasters.size(), g_mmCastersActor, g_mmCastersDyn, missing.empty() ? " none" : missing.c_str());
+                                 g_slotEvictions, g_slotMoves, g_slotMoves ? (double)g_slotMoveGapSum / g_slotMoves : 0.0, g_laneDrops, g_laneDropsDem,
+                                 g_fadeLaneFrames, g_fadeLaneFramesGobo, g_dynBlockShort, g_dynBlockLost, (double)g_dynLostMax, g_dynDemShort, (double)g_dynDemShortMax, g_dynDemVetoed,
+                                 g_mmCasters.size(), g_mmCastersActor, g_mmCastersDyn, missing.empty() ? " none" : missing.c_str(), demList.c_str());
                 }
             }
 
@@ -52882,7 +52966,7 @@ void destroyHostWindow(Renderer* R);
                 // that also covers the slot-reassignment case (assignSlot resets lastRenderFrame=0).
                 const bool occCulled = !must && g_shadowOcclusionCull && g_lightOccValid
                                        && shadowLane(s) != kNoLane
-                                       && ((g_lightOccludedBits >> shadowLane(s)) & 1u) != 0u
+                                       && ((g_lightOccludedBits >> shadowLane(s)) & 1ull) != 0ull
                                        && g_lightOccTestId[shadowLane(s)] == sl.lightId;   // spheres ride by LANE
                 // C4a: a skinned part in reach re-poses every frame. C4b: that no longer dirties
                 // the STATIC tile — it schedules the slot's cheap DYNAMIC tile instead (below).
@@ -52934,6 +53018,10 @@ void destroyHostWindow(Renderer* R);
                 // (dynHit forced false, the recurring win) and the static re-bake (not pushed to
                 // dirty). sl.dirty is LEFT SET so it bakes the frame it disoccludes (occCulled clears).
                 dynHit[s] = (skinnedHit || mmHit || rigidHit) && !occCulled;
+                if ((skinnedHit || mmHit || rigidHit) && occCulled) {   // [shadow-demand] probe: a DEMANDED light's movers vetoed
+                    const auto dm = g_demandById.find(sl.lightId);
+                    if (dm != g_demandById.end() && dm->second > 0.002f) { ++g_dynDemVetoed; }
+                }
                 if (occCulled) { ++g_lightOccVetoed; }
                 if (must || (stale && !occCulled)) { dirty.push_back(s); }   // C4b: movers no longer force a static re-render
             }
@@ -52947,7 +53035,7 @@ void destroyHostWindow(Renderer* R);
             // spheres[] ride IN the cbuffer at float 24 (after hizVP@0 / hizParams@16 / hizEyeDelta@20).
             if (g_live.pLightHizCbv && fbr(g_live.pLightHizCbv)) {
                 float* sph = (float*)fbw(g_live.pLightHizCbv) + 24;
-                for (uint32_t L = 0; L < kMaxShadowLanes; ++L) {   // one sphere per LANE (the cull's 32 bits)
+                for (uint32_t L = 0; L < kMaxShadowLanes; ++L) {   // one sphere per LANE (the cull's 64 bits)
                     const uint32_t s = g_laneSlot[L];
                     const ShadowSlot* sl = (s < kMaxShadowSlots) ? &g_shadowSlots[s] : nullptr;
                     const bool on = sl && sl->valid && sl->activeThisFrame;
@@ -52999,12 +53087,16 @@ void destroyHostWindow(Renderer* R);
             // NEAREST casters (the gather is ranked by surface distance) and drops its farthest, faintest ones,
             // and every one of them re-bakes this frame. Still lights keep the full cap; they bake rarely, so
             // taking turns costs them nothing visible.
+            // ⚠ STILL MEANS STILL, FRESH OR NOT (12-20): a fresh tile (lastRenderFrame 0) used to count as moving.
+            // After a load every laned tile is fresh, so 64 of them split the pool at 16 casters each, and a still
+            // light's tile is CACHED: the truncated bake stayed until something dirtied it (Fortuna corner: a
+            // candle kept its candlestick and the tapestries, lost the table; F12's scatter view re-baked it).
+            // A fresh still tile bakes its full gather and waits its turn (never-rendered first in `dirty`).
             uint32_t movingCap = kShadowMaxCasters;
             {
                 uint32_t nMoving = 0;
                 for (const uint32_t s : dirty) {
-                    const ShadowSlot& ms = g_shadowSlots[s];
-                    if (ms.liveMoveFrame != 0 || ms.lastRenderFrame == 0) { ++nMoving; }
+                    if (g_shadowSlots[s].liveMoveFrame != 0) { ++nMoving; }
                 }
                 const uint32_t freeMats = kShadowWorldMatrices;   // the movers have their own window now
                 if (nMoving > 1) { movingCap = std::min(kShadowMaxCasters, freeMats / nMoving); }
@@ -53106,11 +53198,11 @@ void destroyHostWindow(Renderer* R);
                 // [movelight] DIAG (prison-ship swinging lantern ignores the hull): for a LIVE-moving light,
                 // the six BIGGEST meshes in reach and the filter each one met, once a second per slot. The
                 // hull is by far the largest thing near it, so this names the rule that drops it.
-                if (sl.liveMoveFrame != 0) {
+                if (sl.liveMoveFrame != 0 || g_shadowWhy > 0.5f) {   // knob shadowWhy: every baking light (diag)
                     static uint32_t s_mlLast[kMaxShadowSlots] = {};
-                    if (frame - s_mlLast[s] >= 60) {
+                    if (frame - s_mlLast[s] >= 60 || g_shadowWhy > 0.5f) {
                         s_mlLast[s] = frame;
-                        struct MlC { float wr, d; uint32_t slot; const char* why; };
+                        struct MlC { float wr, d; uint32_t slot; const char* why; uint8_t live, anim, swing; };
                         static std::vector<MlC> ml; ml.clear();
                         for (uint32_t slot : g_casterSlots) {
                             const HostMesh& hm = g_meshes[slot];
@@ -53134,17 +53226,18 @@ void destroyHostWindow(Renderer* R);
                             else if (hm.emissiveHot && !g_shadowEmissiveCast)      { why = "emissive-drop"; }
                             else if (g_shadowRigidMovers && isRigidMover(hm))      { why = "rigid-mover(dyn)"; }
                             else if (hm.everMoved)                                 { why = "kept(everMoved)"; }
-                            ml.push_back({ wr, d, slot, why });
+                            ml.push_back({ wr, d, slot, why, (uint8_t)hm.isLive, (uint8_t)hm.animated, (uint8_t)hm.swingMover });
                         }
                         std::sort(ml.begin(), ml.end(), [](const MlC& a, const MlC& b) { return a.wr > b.wr; });
-                        char buf[900]; int o = 0;
+                        char buf[1400]; int o = 0;
                         o += std::snprintf(buf + o, sizeof(buf) - o,
-                                           "[movelight] slot=%u id=%u r=%.0f pos=(%.0f,%.0f,%.0f) inReach=%u gathered=%u mm=%zu dynMovers=%zu:",
-                                           s, sl.lightId, sl.radius, lax, lay, laz, (unsigned)ml.size(),
+                                           "[movelight] slot=%u id=%u lane=%d r=%.0f pos=(%.0f,%.0f,%.0f) must=%d cap=%u inReach=%u gathered=%u mm=%zu dynMovers=%zu:",
+                                           s, sl.lightId, g_slotLane[s] == kNoLane ? -1 : (int)g_slotLane[s], sl.radius, lax, lay, laz,
+                                           wasMust ? 1 : 0, (sl.liveMoveFrame != 0) ? movingCap : kShadowMaxCasters, (unsigned)ml.size(),
                                            (unsigned)gc.size(), g_mmCasters.size(), g_dynMoverCasters.size());
-                        for (size_t k = 0; k < ml.size() && k < 6 && o < (int)sizeof(buf) - 80; ++k) {
-                            o += std::snprintf(buf + o, sizeof(buf) - o, " [mesh%u wr=%.0f d=%.0f %s]",
-                                               ml[k].slot, ml[k].wr, ml[k].d, ml[k].why);
+                        for (size_t k = 0; k < ml.size() && k < 10 && o < (int)sizeof(buf) - 90; ++k) {
+                            o += std::snprintf(buf + o, sizeof(buf) - o, " [mesh%u wr=%.0f d=%.0f %s L%uA%uS%u]",
+                                               ml[k].slot, ml[k].wr, ml[k].d, ml[k].why, ml[k].live, ml[k].anim, ml[k].swing);
                         }
                         LOG::logline(">> %s", buf);
                     }
@@ -53159,7 +53252,7 @@ void destroyHostWindow(Renderer* R);
                 sl.lantEncl  = minEncl;
                 sl.isLantern = (minEncl <= g_shadowLanternEnclose);
                 const double tPkCap0 = hostNowMs();
-                const uint32_t slotCap = (sl.liveMoveFrame != 0 || wasMust) ? movingCap : kShadowMaxCasters;
+                const uint32_t slotCap = (sl.liveMoveFrame != 0) ? movingCap : kShadowMaxCasters;   // still = full gather
                 if (gc.size() > slotCap) {
                     std::nth_element(gc.begin(), gc.begin() + slotCap, gc.end(),
                                      [](const GatherC& a, const GatherC& b) { return a.surf < b.surf; });
@@ -53295,31 +53388,71 @@ void destroyHostWindow(Renderer* R);
             // below, so the mask never reads an undefined slot). A slot NOT statically rendered
             // this frame still needs CURRENT camera-relative face VPs (the camera moved).
             const double tBlkDyn0 = hostNowMs();
-            uint32_t dynBits = 0;
+            uint64_t dynBits = 0;
             // DYN BLOCKS (one atlas, bottom half): a tier-A slot takes dyn block k = its slot (0..3), a tier-B slot the next of
-            // the 28 tier-B dyn blocks, overflowing into a tier-A dyn block no tier-A slot took. 32 blocks >= 32 lanes, so every
-            // laned slot with a mover gets one. The mask reads the dyn texel at static + slotDynOff[lane].
-            float* const dynOff = (float*)fbw(g_live.pShadowMaskParamsCbv) + kSlotDynOffFloat;
-            std::memset(dynOff, 0, 2u * kMaxShadowLanes * sizeof(float));
+            // the 28 tier-B dyn blocks, overflowing into a tier-A dyn block no tier-A slot took. 32 blocks for up to 64 lanes:
+            // past 32 laned slots with a mover in the same frame, the rest shadow statics only this frame (counted:
+            // g_dynBlockShort). The mask reads the dyn texel at static + slotDynOff[lane].
+            float* const mpDyn = (float*)fbw(g_live.pShadowMaskParamsCbv);
+            std::memset(mpDyn + kSlotDynOffFloat, 0, 2u * kLaneHalf * sizeof(float));
+            std::memset(mpDyn + kSlotDynOffHiFloat, 0, 2u * kLaneHalf * sizeof(float));
             bool     dynBlockUsed[kShadowDynBlocks] = {};
             uint32_t dynNextB = kShadowTierA;
             g_dynBlockBits = 0;
+            // Block choice BY LANE RANK (64 lanes > 32 blocks): the most important laned movers' lights take the blocks, so
+            // past 32 it is the weakest lights whose movers stop casting (they keep their static shadow), never the
+            // player's torch. A tier-A slot takes its own block; tier-B the tier-B blocks in rank order, then (after every
+            // tier-A slot has claimed its own) the tier-A blocks no tier-A slot took.
+            uint32_t dynKOf[kMaxShadowSlots];
+            {
+                static std::vector<uint32_t> cand; cand.clear();
+                for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
+                    dynKOf[s] = kShadowDynBlocks;
+                    const ShadowSlot& sl = g_shadowSlots[s];
+                    if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0 || !dynHit[s]) { continue; }
+                    if (g_shadowHiRes != 0u && s == 0u) { continue; }   // the HI-RES test tier's 1024² faces fit no dyn block
+                    cand.push_back(s);
+                }
+                // Hysteresis as for lanes: a light that held a dyn block last frame ranks x kShadowChallengeRatio, so two
+                // lights near the 32nd place do not trade the block (= a mover's shadow blinking between them) every frame.
+                static uint32_t s_dynHeldId[kMaxShadowSlots] = {};
+                auto dynRank = [&](uint32_t s) {
+                    return g_shadowSlots[s].laneRank * (s_dynHeldId[s] == g_shadowSlots[s].lightId ? kShadowChallengeRatio : 1.0f);
+                };
+                std::sort(cand.begin(), cand.end(), [&](uint32_t a, uint32_t b) {
+                    const float ra = dynRank(a), rb = dynRank(b);
+                    return ra != rb ? ra > rb : a < b;
+                });
+                static std::vector<uint32_t> over; over.clear();
+                for (uint32_t s : cand) {
+                    if (s < kShadowTierA) { dynKOf[s] = s; dynBlockUsed[s] = true; continue; }
+                    while (dynNextB < kShadowDynBlocks && dynBlockUsed[dynNextB]) { ++dynNextB; }
+                    if (dynNextB < kShadowDynBlocks) { dynKOf[s] = dynNextB; dynBlockUsed[dynNextB++] = true; }
+                    else { over.push_back(s); }
+                }
+                uint32_t kA = 0;
+                for (uint32_t s : over) {
+                    while (kA < kShadowTierA && dynBlockUsed[kA]) { ++kA; }
+                    if (kA < kShadowTierA) { dynKOf[s] = kA; dynBlockUsed[kA++] = true; }
+                    else { ++g_dynBlockShort; }   // > 32 laned lights with movers: this one shadows statics only this frame
+                }
+                for (uint32_t s : cand) {   // held a block last frame, still has a mover in reach, lost it: a mover shadow blinked
+                    if (dynKOf[s] >= kShadowDynBlocks) {   // probe: a DEMANDED light with a mover in reach and no block
+                        const auto dm = g_demandById.find(g_shadowSlots[s].lightId);
+                        const float d = (dm != g_demandById.end()) ? dm->second : 0.0f;
+                        if (d > 0.002f) { ++g_dynDemShort; g_dynDemShortMax = std::max(g_dynDemShortMax, d); }
+                        if (s_dynHeldId[s] == g_shadowSlots[s].lightId) { ++g_dynBlockLost; g_dynLostMax = std::max(g_dynLostMax, d); }
+                    }
+                }
+                for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
+                    s_dynHeldId[s] = (dynKOf[s] < kShadowDynBlocks) ? g_shadowSlots[s].lightId : 0u;
+                    g_slotDynBlock[s] = dynHit[s] ? dynKOf[s] : 0xFFu;   // 0xFF = no mover in reach
+                }
+            }
             for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
-                if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0) { continue; }
-                if (!dynHit[s]) { continue; }
-                uint32_t dynK = kShadowDynBlocks;
-                if (g_shadowHiRes != 0u && s == 0u) {
-                    continue;   // the HI-RES test tier's 1024² faces fit no dyn block: that A/B light shadows statics only
-                } else if (s < kShadowTierA) {
-                    dynK = s;
-                } else {
-                    while (dynNextB < kShadowDynBlocks && dynBlockUsed[dynNextB]) { ++dynNextB; }
-                    if (dynNextB < kShadowDynBlocks) { dynK = dynNextB++; }
-                    else { for (uint32_t k = 0; k < kShadowTierA; ++k) { if (!dynBlockUsed[k]) { dynK = k; break; } } }   // tier-A slots ran first
-                }
-                if (dynK >= kShadowDynBlocks || dynBlockUsed[dynK]) { continue; }   // cannot happen with <= 32 lanes; never overlap
-                dynBlockUsed[dynK] = true;
+                const uint32_t dynK = dynKOf[s];
+                if (dynK >= kShadowDynBlocks) { continue; }
                 g_dynBlockBits |= 1u << dynK;
                 shadowDynBlock(dynK, g_slotDynX[s], g_slotDynY[s]);
                 {
@@ -53327,8 +53460,9 @@ void destroyHostWindow(Renderer* R);
                     shadowSlotBlock(s, bx, by, bs);
                     const uint32_t gl = g_slotLane[s];
                     if (gl < kMaxShadowLanes) {
-                        dynOff[gl * 2 + 0] = (float)g_slotDynX[s] - (float)bx;
-                        dynOff[gl * 2 + 1] = (float)g_slotDynY[s] - (float)by;
+                        const uint32_t o = laneF2(kSlotDynOffFloat, kSlotDynOffHiFloat, gl);
+                        mpDyn[o + 0] = (float)g_slotDynX[s] - (float)bx;
+                        mpDyn[o + 1] = (float)g_slotDynY[s] - (float)by;
                     }
                 }
                 if (sl.lastRenderFrame != frame) {
@@ -53353,7 +53487,7 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
                 g_shadowRendersDyn.push_back(s);
-                dynBits |= (1u << g_slotLane[s]);   // active => laned (4b)
+                dynBits |= (1ull << g_slotLane[s]);   // active => laned (4b)
             }
             g_setupBlkMs[kSetupBlkDyn] += hostNowMs() - tBlkDyn0;
 
@@ -53361,27 +53495,27 @@ void destroyHostWindow(Renderer* R);
             // Gate on lastRenderFrame != 0: a slot assigned this frame but not yet rendered (budget
             // spill) must NOT be sampled — its atlas tile is still undefined. It stays dirty and
             // activates once rendered (graceful: the shadow appears a frame or two late, never as garbage).
-            uint32_t activeBits = 0;
+            uint64_t activeBits = 0;
             bool staticReSlots[kMaxShadowSlots] = {};   // slots whose STATIC tile re-rendered THIS frame (not cached; F12 view)
-            uint32_t flickerBits = 0;    // slots whose light is FLICKER-class (fClass==2) → mask dir wobble
-            uint32_t softBits = 0;       // slots whose tile was BAKED low-res (lantern / big light) → already
+            uint64_t flickerBits = 0;    // slots whose light is FLICKER-class (fClass==2) → mask dir wobble
+            uint64_t softBits = 0;       // slots whose tile was BAKED low-res (lantern / big light) → already
                                          // soft in the atlas, so the mask skips its near-bubble tap grid
             // Everything written here for the GPU is indexed by the slot's LANE (gl); the slot's own atlas block rides
             // slotTile, so a tile never moves when its lane does. activeBits & co. are lane bits.
             // slotGobo[lane] = the light's goboNear entry (filled this frame by goboFillNear; 0 = none): a fading slot
             // eases in from its fixture gobo, not from lit (shadowmask.comp maskSlotGoboVis). Unlaned lanes stay 0.
-            float* const slotGobo = mp + kSlotGoboFloat;
             const float* const goboNear = lc + kLightGoboNearOff / 4u;
             static_assert(kLightGoboNearOff % 4u == 0u, "goboNear must be float-aligned");
-            std::memset(slotGobo, 0, 2u * kMaxShadowLanes * sizeof(float));
+            std::memset(mp + kSlotGoboFloat, 0, 2u * kLaneHalf * sizeof(float));
+            std::memset(mp + kSlotGoboHiFloat, 0, 2u * kLaneHalf * sizeof(float));
             for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
                 if (!sl.valid || !sl.activeThisFrame || sl.lastRenderFrame == 0) { continue; }
                 const uint32_t gl = g_slotLane[s];   // active => laned (4b)
                 if (gl >= kMaxShadowLanes) { continue; }
-                activeBits |= (1u << gl);
+                activeBits |= (1ull << gl);
                 if (sl.lastRenderFrame == frame) { staticReSlots[s] = true; }
-                if (sl.faceShift != 0) { softBits |= (1u << gl); }   // low-res tile → no tap grid in the mask
+                if (sl.faceShift != 0) { softBits |= (1ull << gl); }   // low-res tile → no tap grid in the mask
                 // Per-slot flame: PHASE (integrated above at this slot's own motion/wind-boosted rate) and
                 // AMPLITUDE GAIN, which together produce the wobble VECTOR published in slotFlick[s] — so
                 // a carried torch dances harder than the sconce beside it. The amp gains stay small on
@@ -53400,16 +53534,21 @@ void destroyHostWindow(Renderer* R);
                     const float wobAmp = g_flickShadowMove * ampGain;   // base amp * this slot's gain
                     if (wobAmp > 0.0f) {
                         shadowFlickerWobble(s, flickA, wobAmp, wob);
-                        flickerBits |= (1u << gl);   // shadow "movement" applies here only
+                        flickerBits |= (1ull << gl);   // shadow "movement" applies here only
                     }
                 }
-                mp[288 + gl * 4 + 0] = wob[0];    // slotFlick[lane].x = wobble.x
-                mp[288 + gl * 4 + 1] = wob[1];    // slotFlick[lane].y = wobble.y
+                const uint32_t oFlick = laneF4(kSlotFlickFloat, kSlotFlickHiFloat, gl);   // lanes 32-63 -> the Hi twins
+                const uint32_t oPos   = laneF4(kSlotPosRadFloat, kSlotPosRadHiFloat, gl);
+                const uint32_t oTile  = laneF4(kSlotTileFloat, kSlotTileHiFloat, gl);
+                const uint32_t oLight = laneF4(kSlotLightFloat, kSlotLightHiFloat, gl);
+                const uint32_t oGobo  = laneF2(kSlotGoboFloat, kSlotGoboHiFloat, gl);
+                mp[oFlick + 0] = wob[0];    // slotFlick[lane].x = wobble.x
+                mp[oFlick + 1] = wob[1];    // slotFlick[lane].y = wobble.y
                 // .z = the face-frustum uvScale this slot's tile was BAKED with (overlap gutter). The
                 // mask must divide its face UV by exactly this, or every face is sampled off-centre.
                 // The wobble is split AROUND it rather than moved: fpshadow.h.fsl reads uvScale at .z.
-                mp[288 + gl * 4 + 2] = sl.faceUvScale;
-                mp[288 + gl * 4 + 3] = wob[2];    // slotFlick[lane].w = wobble.z
+                mp[oFlick + 2] = sl.faceUvScale;
+                mp[oFlick + 3] = wob[2];    // slotFlick[lane].w = wobble.z
                 if (sl.fClass == 2u) {
                     // Intensity match: modulate this flicker light's FORWARD brightness with the SAME flame
                     // signal (seed + gust + a fast term IN PHASE with the dominant sway octave). Drives
@@ -53434,10 +53573,10 @@ void destroyHostWindow(Renderer* R);
                         }
                     }
                 }
-                mp[24 + gl * 4 + 0] = sl.absPos[0] + sl.bakedOff[0] - g_eyeAbsShadow[0];   // slotPosRad[lane] CAMERA-RELATIVE: the SHADOW origin
-                mp[24 + gl * 4 + 1] = sl.absPos[1] + sl.bakedOff[1] - g_eyeAbsShadow[1];   // (the light + the baked origin gap offset)
-                mp[24 + gl * 4 + 2] = sl.absPos[2] + sl.bakedOff[2] - g_eyeAbsShadow[2];
-                mp[24 + gl * 4 + 3] = sl.radius;
+                mp[oPos + 0] = sl.absPos[0] + sl.bakedOff[0] - g_eyeAbsShadow[0];   // slotPosRad[lane] CAMERA-RELATIVE: the SHADOW origin
+                mp[oPos + 1] = sl.absPos[1] + sl.bakedOff[1] - g_eyeAbsShadow[1];   // (the light + the baked origin gap offset)
+                mp[oPos + 2] = sl.absPos[2] + sl.bakedOff[2] - g_eyeAbsShadow[2];
+                mp[oPos + 3] = sl.radius;
                 {   // slotLight[s]: the light's STEADY luminance + MW falloff, for the shadow budget's ranking.
                     // Steady = this frame's colour scaled up to the slot's tracked PEAK (fMaxI, classifyFlickerSlot's envelope:
                     // instant attack, ~4 s release). This frame's own luminance flickered, so two lights near the K/K+1 rank
@@ -53447,10 +53586,10 @@ void destroyHostWindow(Renderer* R);
                     const float  lum  = std::max(0.0f, 0.2126f * lt[4] + 0.7152f * lt[5] + 0.0722f * lt[6]);
                     const float  cur  = std::max(lt[4], std::max(lt[5], lt[6]));
                     const float  peak = (sl.fMaxI > 1e-4f && cur > 1e-4f) ? std::clamp(sl.fMaxI / cur, 1.0f, 8.0f) : 1.0f;
-                    mp[kSlotLightFloat + gl * 4 + 0] = lum * peak;
-                    mp[kSlotLightFloat + gl * 4 + 1] = lt[8];    // k0 const
-                    mp[kSlotLightFloat + gl * 4 + 2] = lt[9];    // k1 linear
-                    mp[kSlotLightFloat + gl * 4 + 3] = lt[10];   // k2 quadratic
+                    mp[oLight + 0] = lum * peak;
+                    mp[oLight + 1] = lt[8];    // k0 const
+                    mp[oLight + 2] = lt[9];    // k1 linear
+                    mp[oLight + 3] = lt[10];   // k2 quadratic
                 }
                 uint32_t bx, by, bs;
                 shadowSlotBlock(s, bx, by, bs);
@@ -53458,14 +53597,14 @@ void destroyHostWindow(Renderer* R);
                 // rendered active slots), then ride it in slotTile[s].w. Far reclaims start at 0
                 // (assignSlot) and climb; steady/near slots are already at 1.0 (no visible ramp).
                 sl.fadeLevel = std::min(1.0f, sl.fadeLevel + g_shadowFadeInStep);
-                mp[152 + gl * 4 + 0] = (float)bx; mp[152 + gl * 4 + 1] = (float)by;   // the SLOT's block
-                mp[152 + gl * 4 + 2] = (float)bs; mp[152 + gl * 4 + 3] = sl.fadeLevel;
+                mp[oTile + 0] = (float)bx; mp[oTile + 1] = (float)by;   // the SLOT's block
+                mp[oTile + 2] = (float)bs; mp[oTile + 3] = sl.fadeLevel;
                 lc[4 + sl.curLightIdx * 12 + 11] = (float)(gl + 1);     // falloff.w = LANE+1
                 if (sl.curLightIdx < nL) {
-                    slotGobo[gl * 2 + 0] = goboNear[sl.curLightIdx * 2 + 0];   // layer+1 (G4b negative kept)
-                    slotGobo[gl * 2 + 1] = goboNear[sl.curLightIdx * 2 + 1];   // rotation bits
+                    mp[oGobo + 0] = goboNear[sl.curLightIdx * 2 + 0];   // layer+1 (G4b negative kept)
+                    mp[oGobo + 1] = goboNear[sl.curLightIdx * 2 + 1];   // rotation bits
                 }
-                if (sl.fadeLevel < 1.0f) { ++g_fadeLaneFrames; if (slotGobo[gl * 2 + 0] != 0.0f) { ++g_fadeLaneFramesGobo; } }
+                if (sl.fadeLevel < 1.0f) { ++g_fadeLaneFrames; if (mp[oGobo + 0] != 0.0f) { ++g_fadeLaneFramesGobo; } }
             }
             mp[20] = g_shadowRangeK;              // maskParams.x = shadow test range in radii (live knob)
             mp[kBudgetFloat + 0] = std::max(0.0f, std::floor(g_shadowBudget));   // budgetParams.x = full-filter budget K (near)
@@ -53487,7 +53626,10 @@ void destroyHostWindow(Renderer* R);
             mp[kMaskCullFloat + 1] = (g_maskDynFaces > 0.5f) ? 1.0f : 0.0f;
             mp[kMaskCullFloat + 2] = 0.0f;
             mp[kMaskCullFloat + 3] = 0.0f;
-            for (uint32_t k = 0; k < 8; ++k) { reinterpret_cast<uint32_t*>(mp)[kSlotDynFacesFloat + k] = 0x3F3F3F3Fu; }
+            for (uint32_t k = 0; k < 8; ++k) {
+                reinterpret_cast<uint32_t*>(mp)[kSlotDynFacesFloat + k]   = 0x3F3F3F3Fu;
+                reinterpret_cast<uint32_t*>(mp)[kSlotDynFacesHiFloat + k] = 0x3F3F3F3Fu;
+            }
             mp[kMaskProfFloat + 3] = (g_flickParallax > 4.5f) ? 5.0f : (g_flickParallax > 3.5f) ? 4.0f : (g_flickParallax > 2.5f) ? 3.0f : (g_flickParallax > 1.5f) ? 2.0f
                                    : (g_flickParallax > 0.5f) ? 1.0f : 0.0f;   // flicker parallax: 1 first caster, 2 own 2x2, 3 / 4 / 5 (caster map) TESTS   // flicker parallax (3 = TEST: path search, self-shadows floors)
             // AO multi-bounce look dials — see aomultibounce.h.fsl for why they exist. Published
@@ -53636,31 +53778,33 @@ void destroyHostWindow(Renderer* R);
             // diagnostic view and for anything that wants to know what the knob was set to.
             mp[282] = std::max(0.0f, g_shadowGap); // biasParams.z = contact gap in texels (shadowmask, fpshadow)
             mp[283] = g_flickShadowMove;          // biasParams.w = BASE rotation amplitude (radians; 0 = off)
-            // slotBits (uint4): the 32-bit slot masks as REAL uints — a float lane is exact only
-            // to 24 bits, so at 32 slots the top-8 would silently vanish.
-            reinterpret_cast<uint32_t*>(mp)[284] = activeBits;   // slotBits.x
-            g_pgiShadowBits = activeBits;
+            // slotBits / slotBitsHi (uint4 each): the 64-bit lane masks as REAL uints — a float lane is exact only
+            // to 24 bits. laneReq[1].z = lanes >= 32 in use: the mask writes its second texture only then.
+            putLaneBits(mp, kSlotBitsFloat + 0, kSlotBitsHiFloat + 0, activeBits);   // slotBits.x
+            reinterpret_cast<uint32_t*>(mp)[kLaneReqFloat + 6] = (activeBits >> 32) != 0ull ? 1u : 0u;
+            g_pgiShadowBits = (uint32_t)activeBits;   // diag only (pgiPlaceTrace log): lanes 0-31
             // Heartbeat: popcount(activeBits) is the INDEPENDENT VARIABLE of the mask dispatch —
             // it loops the active slots per pixel. The heartbeat used to expose only shadowCasters
             // (a geometry count) and the froxel near-light count, and NEITHER tracks mask cost: a
             // scene sweep measured 83 froxel lights at 0.58ms against 22 at 1.36ms. Without this
             // number the mask's cost model is unfalsifiable, so log it beside the phase it explains.
-            g_lastShadowActive = (unsigned)__popcnt(activeBits);
-            g_lastShadowDyn    = (unsigned)__popcnt(dynBits);
+            g_lastShadowActive = (unsigned)__popcnt64(activeBits);
+            g_lastShadowDyn    = (unsigned)__popcnt64(dynBits);
             // [shadow-flick] (2026-12-07, uncommitted probe): 3rd-person rotation / walking backwards flickers every
             // shadow but the player's. Per second: frame-to-frame TOGGLES of each slot mask (a slot blinking on/off
             // reads as flicker), occlusion vetoes, static re-renders, and the rigid-LIVE mover count's range.
             {
-                static uint32_t s_pa = 0, s_pd = 0, s_po = 0, s_frames = 0;
+                static uint64_t s_pa = 0, s_pd = 0, s_po = 0;
+                static uint32_t s_frames = 0;
                 static uint32_t s_ta = 0, s_td = 0, s_to = 0, s_veto = 0, s_re = 0;
                 static size_t s_mvLo = ~size_t(0), s_mvHi = 0;
                 static uint32_t s_preHi = 0, s_prePtHi = 0, s_churn = 0;
                 static double s_t0 = 0.0;
-                const uint32_t occB = g_lightOccludedBits;
+                const uint64_t occB = g_lightOccludedBits;
                 if (s_frames) {
-                    s_ta += __popcnt(activeBits ^ s_pa);
-                    s_td += __popcnt(dynBits ^ s_pd);
-                    s_to += __popcnt(occB ^ s_po);
+                    s_ta += (uint32_t)__popcnt64(activeBits ^ s_pa);
+                    s_td += (uint32_t)__popcnt64(dynBits ^ s_pd);
+                    s_to += (uint32_t)__popcnt64(occB ^ s_po);
                 }
                 s_pa = activeBits; s_pd = dynBits; s_po = occB;
                 s_veto += g_lightOccVetoed;
@@ -53704,7 +53848,7 @@ void destroyHostWindow(Renderer* R);
                     LOG::logline(">> [shadow-flick] 1s: frames=%u toggles active=%u dyn=%u occ=%u | vetoes=%u staticRe=%u | "
                                  "rigid movers %zu..%zu (pre-cap max %u, point-reach max %u, entered %u) | now active=%u dyn=%u |%s",
                                  s_frames, s_ta, s_td, s_to, s_veto, s_re, s_mvLo, s_mvHi, s_preHi, s_prePtHi, s_churn,
-                                 (unsigned)__popcnt(activeBits), (unsigned)__popcnt(dynBits), per);
+                                 (unsigned)__popcnt64(activeBits), (unsigned)__popcnt64(dynBits), per);
                     s_t0 = tn; s_frames = 0; s_ta = s_td = s_to = s_veto = s_re = 0;
                     s_mvLo = ~size_t(0); s_mvHi = 0; s_preHi = s_prePtHi = s_churn = 0;
                 }
@@ -53713,9 +53857,9 @@ void destroyHostWindow(Renderer* R);
                 const ShadowSlot& sl = g_shadowSlots[s];
                 if (sl.valid && sl.activeThisFrame && sl.liveMoveFrame == 0 && (sl.dirty || sl.lastRenderFrame == 0)) { ++g_shadowPendingSlots; }
             }
-            reinterpret_cast<uint32_t*>(mp)[285] = dynBits;      // slotBits.y (C4b dyn tile valid THIS frame)
-            reinterpret_cast<uint32_t*>(mp)[286] = flickerBits;  // slotBits.z (flicker-class slots → dir wobble)
-            reinterpret_cast<uint32_t*>(mp)[287] = softBits;     // slotBits.w (low-res tile → skip the tap grid)
+            putLaneBits(mp, kSlotBitsFloat + 1, kSlotBitsHiFloat + 1, dynBits);      // slotBits.y (C4b dyn tile valid THIS frame)
+            putLaneBits(mp, kSlotBitsFloat + 2, kSlotBitsHiFloat + 2, flickerBits);  // slotBits.z (flicker-class slots → dir wobble)
+            putLaneBits(mp, kSlotBitsFloat + 3, kSlotBitsHiFloat + 3, softBits);     // slotBits.w (low-res tile → skip the tap grid)
             // F12 mode 11/12 shadow-atlas view (shadowatlasview.frag), per SLOT (the view maps an atlas pixel to its slot): a
             // 2-bit state per slot packed 16 to a uint in ShadowMaskParams.atlasState words 0-4 — 0 empty, 1 RETAINED (holds a
             // rendered tile, no lane this frame: out of view or laned out), 2 laned + cached, 3 = the view's own highlight:
@@ -53774,7 +53918,7 @@ void destroyHostWindow(Renderer* R);
                     for (const auto& dm : g_dynMoverCasters) {
                         if (dm.slot < g_meshHigh && g_meshes[dm.slot].animated) { ++nMovAnim; }
                     }
-                    LOG::logline(">> [p3-shadow] f=%u dt=%.1fms wind=%.2f(drive=%.2f) maxSpd=%.0f(drive=%.2f) rad=%.0f..%.0f lant=%u(lowres=%u shift=%u) valid=%u active=%u lights=%u flk=%u/%u/%u(F/P/S) churn(free=%u chal=%u) renders=%u (must=%u stale=%u) dyn=%u skinC=%zu mmC=%zu movers=%u (anim=%u) srcMover=%d rigidMov=%d occCull=%d occ=%u occBits=0x%08X activeBits=0x%08X dynBits=0x%08X casters=%u",
+                    LOG::logline(">> [p3-shadow] f=%u dt=%.1fms wind=%.2f(drive=%.2f) maxSpd=%.0f(drive=%.2f) rad=%.0f..%.0f lant=%u(lowres=%u shift=%u) valid=%u active=%u lights=%u flk=%u/%u/%u(F/P/S) churn(free=%u chal=%u) renders=%u (must=%u stale=%u) dyn=%u skinC=%zu mmC=%zu movers=%u (anim=%u) srcMover=%d rigidMov=%d occCull=%d occ=%u occBits=0x%016llX activeBits=0x%016llX dynBits=0x%016llX casters=%u",
                                  frame, flickDt * 1000.0f, g_flickWind, windDrive,
                                  maxSpd, (g_flickMotionRef > 1e-3f) ? std::min(1.0f, maxSpd / g_flickMotionRef) : 0.0f,
                                  radLo, radHi,
@@ -53785,8 +53929,8 @@ void destroyHostWindow(Renderer* R);
                                  nMov, nMovAnim,
                                  g_shadowSourceMover ? 1 : 0, g_shadowRigidMovers ? 1 : 0,
                                  g_shadowOcclusionCull ? 1 : 0, g_lightOccVetoed,
-                                 (g_lightOccValid ? g_lightOccludedBits : 0u),
-                                 activeBits, dynBits, (unsigned)g_shadowCasters.size());
+                                 (unsigned long long)(g_lightOccValid ? g_lightOccludedBits : 0ull),
+                                 (unsigned long long)activeBits, (unsigned long long)dynBits, (unsigned)g_shadowCasters.size());
                     s_lastShadowLog = frame;
                 }
                 // TEMP DIAG: per-slot OWNERSHIP snapshot (which light id holds each of the 32 slots +
@@ -54432,7 +54576,7 @@ void destroyHostWindow(Renderer* R);
             // reset gLightOccBits[0] -> 0 (UAV -> COPY_DEST, copy zeros, -> UAV)
             bufBarrier2(g_live.pLightOccBits, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_COPY_DEST);
             cl2->CopyBufferRegion(g_live.pLightOccBits->mDx.pResource, 0,
-                                  g_live.pLightOccZero->mDx.pResource, 0, sizeof(uint32_t));
+                                  g_live.pLightOccZero->mDx.pResource, 0, 2 * sizeof(uint32_t));
             bufBarrier2(g_live.pLightOccBits, RESOURCE_STATE_COPY_DEST, RESOURCE_STATE_UNORDERED_ACCESS);
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.6f, 0.2f, "SHADOW-LIGHT occlusion cull");
             cmdBindPipeline(g_live.pCmd, g_live.pShadowLightCullPipeline);
@@ -54442,7 +54586,7 @@ void destroyHostWindow(Renderer* R);
             // readback gLightOccBits[0]: UAV -> COPY_SOURCE, copy to readback, -> UAV
             bufBarrier2(g_live.pLightOccBits, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_COPY_SOURCE);
             cl2->CopyBufferRegion(g_live.pLightOccReadback->mDx.pResource, rbLaneOff(),
-                                  g_live.pLightOccBits->mDx.pResource, 0, sizeof(uint32_t));
+                                  g_live.pLightOccBits->mDx.pResource, 0, 2 * sizeof(uint32_t));
             bufBarrier2(g_live.pLightOccBits, RESOURCE_STATE_COPY_SOURCE, RESOURCE_STATE_UNORDERED_ACCESS);
         }
 
@@ -62631,7 +62775,7 @@ void destroyHostWindow(Renderer* R);
                 addPipeline(R, &smp, &g_live.pShadowMaskPipeline);
             }
             if (g_live.pShadowMaskPipeline) {
-                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask
+                g_live.shadowReady = g_live.pShadowAtlas && g_live.pShadowMask && g_live.pShadowMask2
                                   && g_live.pShadowPipeline && g_live.pShadowPipelineMirror
                                   && g_live.pShadowPipelineNone && g_live.pShadowPipelineFront
                                   && g_live.pShadowPipelineFrontMirror
@@ -73307,8 +73451,8 @@ void destroyHostWindow(Renderer* R);
         ob.mDesc.mDescriptors  = DESCRIPTOR_TYPE_RW_BUFFER;
         ob.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
         ob.mDesc.mStructStride = sizeof(uint32_t);
-        ob.mDesc.mElementCount = 1;
-        ob.mDesc.mSize         = sizeof(uint32_t);
+        ob.mDesc.mElementCount = 2;                    // 64 lanes: [0] lanes 0-31, [1] lanes 32-63
+        ob.mDesc.mSize         = 2 * sizeof(uint32_t);
         ob.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
         ob.mDesc.pName         = "lightOccBits";
         ob.ppBuffer            = &g_live.pLightOccBits;
@@ -73341,7 +73485,8 @@ void destroyHostWindow(Renderer* R);
         hb.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         hb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
         hb.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
-        hb.mDesc.mSize        = 1024;                         // >= sizeof(LightCullParams) (608B), CBV-aligned
+        hb.mDesc.mSize        = 2048;                         // >= sizeof(LightCullParams) (1120B: 64 spheres), CBV-aligned
+        static_assert(sizeof(LightCullParams) <= 2048, "LightCullParams outgrew lightHizCbv");
         hb.mDesc.pName        = "lightHizCbv";
         hb.ppBuffer           = &g_live.pLightHizCbv;
         addFrameBuf(&hb);
@@ -88545,6 +88690,7 @@ namespace ForgeRender {
         }
         if (g_live.pShadowMaskParamsCbv) { removeFrameBuf(g_live.pShadowMaskParamsCbv); }
         if (g_live.pShadowMask)          { removeResource(g_live.pShadowMask); }
+        if (g_live.pShadowMask2)         { removeResource(g_live.pShadowMask2); }
         // Sun moments blur — drop the set/pipeline/shader BEFORE the textures they reference.
         g_live.sunBlurReady = false;
         if (g_live.pSunBlurSet)      { removeDescriptorSet(R, g_live.pSunBlurSet); g_live.pSunBlurSet = nullptr; }

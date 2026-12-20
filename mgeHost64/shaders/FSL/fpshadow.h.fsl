@@ -48,8 +48,8 @@ float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSl
 // stays still while the world's dances; acceptable for a small overlay, and it keeps this cheap.
 float fpShadowVisibility(float3 P, float3 N, uint slot)
 {
-    float4 posRad = gShadowParams.slotPosRad[slot];
-    float4 tile   = gShadowParams.slotTile[slot];
+    float4 posRad = SLOT_POSRAD(gShadowParams, slot);
+    float4 tile   = SLOT_TILE(gShadowParams, slot);
     float  rangeK = gShadowParams.maskParams.x;
     float  nearZ  = gShadowParams.maskParams.y;
     float  range  = rangeK * posRad.w;
@@ -59,8 +59,8 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float  ma0 = max(ad0.x, max(ad0.y, ad0.z));   // Chebyshev dist, pre-offset (range + texelW)
     if (ma0 <= nearZ || ma0 >= range) { return 1.0f; }
 
-    uint  dynSlot = (gShadowParams.slotBits.y >> slot) & 1u;
-    float uvScale = gShadowParams.slotFlick[slot].z;
+    uint  dynSlot = BIT64(SLOT_DYN2(gShadowParams), slot);
+    float uvScale = SLOT_FLICK(gShadowParams, slot).z;
     uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;   // stale/zero lane => exactly 90°
 
     // Normal-offset bias along the TRUE vertex normal (no depth-derived normal to go degenerate),
@@ -111,11 +111,11 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
 // or nothing), so this loop runs only in captures. 1 = no slot casts for this light.
 float capSlotVisibility(float3 P, float3 N, float3 lightPos)
 {
-    uint bits = gShadowParams.slotBits.x;
-    while (bits != 0u) {
-        const uint s = firstbitlow(bits);
-        bits &= bits - 1u;
-        const float3 dl = gShadowParams.slotPosRad[s].xyz - lightPos;
+    uint2 bits = SLOT_ACTIVE2(gShadowParams);
+    while (ANY64(bits)) {
+        uint s;
+        POP_LOW64(bits, s);
+        const float3 dl = SLOT_POSRAD(gShadowParams, s).xyz - lightPos;
         if (dot(dl, dl) < 4.0f) { return fpShadowVisibility(P, N, s); }
     }
     return 1.0f;

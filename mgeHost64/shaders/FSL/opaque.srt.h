@@ -301,6 +301,9 @@ BEGIN_SRT_NO_AB(SrtData)
         // opaque.frag's light loop when a light's falloff.w lane carries slot+1 (host-patched);
         // multimap.frag joins in P4. All other frags ignore it (harmless null tail elsewhere).
         DECL_TEXTURE(PerFrame, Tex2D(uint4), gShadowMask)
+        // LANES 32-63 (12-20, 64 lanes): the second mask, same format; read only through shadowreceive.h.fsl shadowMaskNib for a
+        // light whose lane is >= 32. Bound wherever gShadowMask is (main, mirror, FP: the all-lit placeholder there).
+        DECL_TEXTURE(PerFrame, Tex2D(uint4), gShadowMask2)
         // Shadow-atlas debug view (F12 mode 11/12): the D32 shadow atlas (static + dyn blocks, 12-20) sampled read-only
         // by shadowatlasview.frag. Appended AFTER gShadowMask so every existing PerFrame offset
         // stays stable; only the debug-view frag references them (harmless null tail elsewhere —

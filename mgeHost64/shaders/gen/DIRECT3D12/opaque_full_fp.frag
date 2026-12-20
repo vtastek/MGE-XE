@@ -978,7 +978,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
-#line 26 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 STRUCT(ShadowMaskParams)
 {
     float4x4 invViewProj;
@@ -1002,7 +1002,7 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 slotBits;
-#line 60 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 slotFlick[ 32 ];
 
 
@@ -1015,12 +1015,12 @@ STRUCT(ShadowMaskParams)
 
 
     float4x4 sunViewProj[ 2 ];
-#line 85 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunParams;
 
 
     float4 sunCascadeTexel;
-#line 104 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 105 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunPcf0;
 
 
@@ -1057,7 +1057,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 volFog3;
-#line 162 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 163 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 volFog4;
 
 
@@ -1067,11 +1067,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 screenAlloc;
-#line 182 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 183 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 shAr;
     float4 shAg;
     float4 shAb;
-#line 197 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 198 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 skyParams;
 
 
@@ -1084,19 +1084,19 @@ STRUCT(ShadowMaskParams)
 
 
     float4 skyAOMap;
-#line 230 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 231 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunOcc;
-#line 246 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 247 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 skyAO2;
-#line 295 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 296 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 toneParams;
-#line 309 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 310 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogCol;
-#line 328 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 329 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogPlane;
-#line 345 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 346 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogLight;
-#line 362 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 363 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogExt;
 
 
@@ -1125,9 +1125,9 @@ STRUCT(ShadowMaskParams)
 
 
     float4 waterFogKd;
-#line 426 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 calParams;
-#line 445 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 446 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 agxCurve;
     float4 agxCurveScale;
     float4 agxLookParams;
@@ -1140,32 +1140,32 @@ STRUCT(ShadowMaskParams)
 
 
     float4 waterFogSun;
-#line 472 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 473 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterDistort;
-#line 486 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 487 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic;
-#line 525 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 526 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic2;
-#line 542 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 543 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticRip;
     float4 waterCausticWake;
-#line 563 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 564 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticDyn;
-#line 584 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic3;
-#line 597 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 598 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCut;
-#line 628 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 629 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticProj;
-#line 646 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 647 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams;
-#line 662 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 663 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams2;
-#line 675 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 676 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams3;
-#line 690 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 691 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams4;
-#line 706 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 707 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams5;
 
 
@@ -1189,31 +1189,31 @@ STRUCT(ShadowMaskParams)
 
 
     float4 grassParams7;
-#line 743 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 744 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams8;
-#line 764 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 765 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 maskProf;
-#line 782 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 783 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 aoBounce;
-#line 794 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 795 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrParams;
-#line 822 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 823 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrTerrain;
-#line 834 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 835 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrTerrainAO;
-#line 851 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrStatics;
-#line 864 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 865 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainTex;
-#line 888 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 889 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax;
-#line 902 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 903 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax2;
-#line 919 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 920 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax3;
-#line 936 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 937 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainDisp;
-#line 949 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 950 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainDisp2;
 
 
@@ -1221,9 +1221,9 @@ STRUCT(ShadowMaskParams)
 
 
     float4 terrainDisp3;
-#line 978 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 979 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainMacro;
-#line 990 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 991 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainMacro2;
 
 
@@ -1234,11 +1234,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 terrainMacro3;
-#line 1019 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1020 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade;
-#line 1032 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1033 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade2;
-#line 1047 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1048 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunny16;
 
 
@@ -1430,7 +1430,22 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 atlasState[2];
-#line 1238
+
+
+
+
+
+
+    float4 slotPosRadHi[ 32 ];
+    float4 slotTileHi[ 32 ];
+    float4 slotFlickHi[ 32 ];
+    float4 slotLightHi[ 32 ];
+    float4 slotGoboHi[ 32  / 2];
+    float4 slotDynOffHi[ 32  / 2];
+    uint4 slotDynFacesHi[2];
+    uint4 slotBitsHi;
+    uint4 laneReq[2];
+#line 1254
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1647,61 +1662,62 @@ STRUCT(LightData)
         Tex2D(uint4) gShadowMask :  register(t6,space1);
 
 
+        Tex2D(uint4) gShadowMask2 :  register(t7,space1);
 
 
-        Tex2D(float) gShadowAtlas :  register(t7,space1);
 
 
+        Tex2D(float) gShadowAtlas :  register(t8,space1);
 
 
-        Tex2D(float4) gSunMoments :  register(t8,space1);
 
 
+        Tex2D(float4) gSunMoments :  register(t9,space1);
 
 
 
-        Tex2D(float) gSunDepth :  register(t9,space1);
 
 
+        Tex2D(float) gSunDepth :  register(t10,space1);
 
 
 
-        Buffer(uint) gFroxelMask :  register(t10,space1);
 
 
+        Buffer(uint) gFroxelMask :  register(t11,space1);
 
 
 
 
 
-        Buffer(uint) gFroxelMaskNear :  register(t11,space1);
 
 
+        Buffer(uint) gFroxelMaskNear :  register(t12,space1);
 
 
 
 
-        Buffer(float4) gUVAnim :  register(t12,space1);
 
 
+        Buffer(float4) gUVAnim :  register(t13,space1);
 
 
 
 
 
 
-        CBUFFER(ShadowMaskParams) gShadowParams :  register(b13,space1);
 
 
+        CBUFFER(ShadowMaskParams) gShadowParams :  register(b14,space1);
 
 
 
 
 
 
-        Buffer(uint4) gAlphaStages :  register(t14,space1);
 
 
+        Buffer(uint4) gAlphaStages :  register(t15,space1);
 
 
 
@@ -1709,10 +1725,10 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint) gTerrainHeights :  register(t15,space1);
-        Buffer(uint) gTerrainColor :  register(t16,space1);
 
 
+        Buffer(uint) gTerrainHeights :  register(t16,space1);
+        Buffer(uint) gTerrainColor :  register(t17,space1);
 
 
 
@@ -1720,16 +1736,16 @@ STRUCT(LightData)
 
 
 
-        Buffer(uint) gTerrainTex :  register(t17,space1);
-        Buffer(uint) gTerrainCellGrid :  register(t18,space1);
 
 
+        Buffer(uint) gTerrainTex :  register(t18,space1);
+        Buffer(uint) gTerrainCellGrid :  register(t19,space1);
 
 
 
-        Tex2DArray(float4) gTerrainArrays[ 32 ] :  register(t19,space1);
 
 
+        Tex2DArray(float4) gTerrainArrays[ 32 ] :  register(t20,space1);
 
 
 
@@ -1738,25 +1754,25 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float) gSkyHeight :  register(t51,space1);
 
 
+        Tex2D(float) gSkyHeight :  register(t52,space1);
 
 
 
 
 
-        Tex2D(float) gSunOcc :  register(t52,space1);
-#line 424 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gSkyColor :  register(t53,space1);
-#line 437 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gReflectMips :  register(t54,space1);
-#line 460 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2DArray(float) gWaterSlopeVar :  register(t55,space1);
-#line 477 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float) gReflectDepth :  register(t56,space1);
 
 
+        Tex2D(float) gSunOcc :  register(t53,space1);
+#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gSkyColor :  register(t54,space1);
+#line 440 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gReflectMips :  register(t55,space1);
+#line 463 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gWaterSlopeVar :  register(t56,space1);
+#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float) gReflectDepth :  register(t57,space1);
 
 
 
@@ -1764,204 +1780,204 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float4) gRippleField :  register(t57,space1);
 
 
+        Tex2D(float4) gRippleField :  register(t58,space1);
 
 
 
 
-        Tex2D(float4) gWakeField :  register(t58,space1);
-#line 517 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gPortalGate :  register(t59,space1);
-#line 538 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2DArray(float) gCausticField :  register(t60,space1);
-#line 552 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gGrassCrush :  register(t61,space1);
-#line 565 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float4) gAtmosSkyView :  register(t62,space1);
 
 
+        Tex2D(float4) gWakeField :  register(t59,space1);
+#line 520 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gPortalGate :  register(t60,space1);
+#line 541 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gCausticField :  register(t61,space1);
+#line 555 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gGrassCrush :  register(t62,space1);
+#line 568 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gAtmosSkyView :  register(t63,space1);
 
 
 
-        Tex2D(float4) gAtmosTransmittance :  register(t63,space1);
 
 
+        Tex2D(float4) gAtmosTransmittance :  register(t64,space1);
 
 
 
 
-        CBUFFER(AtmosphereParams) gAtmosParams :  register(b64,space1);
-#line 597 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Tex2D(float2) gMotionVectors :  register(t65,space1);
 
 
+        CBUFFER(AtmosphereParams) gAtmosParams :  register(b65,space1);
+#line 600 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float2) gMotionVectors :  register(t66,space1);
 
 
 
-        Tex2D(float) gReactiveMask :  register(t66,space1);
 
 
+        Tex2D(float) gReactiveMask :  register(t67,space1);
 
 
 
 
 
 
-        Tex2D(float4) gAtmosSkyViewClear :  register(t67,space1);
-#line 639 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Buffer(uint) gTerrainParamTex :  register(t68,space1);
-        Tex2DArray(float4) gTerrainParamArrays[ 32 ] :  register(t69,space1);
-#line 669 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Buffer(uint) gStaticsParamSlot :  register(t101,space1);
-        Tex2DArray(float4) gStaticsParamArrays[ 48 ] :  register(t102,space1);
 
 
+        Tex2D(float4) gAtmosSkyViewClear :  register(t68,space1);
+#line 642 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gTerrainParamTex :  register(t69,space1);
+        Tex2DArray(float4) gTerrainParamArrays[ 32 ] :  register(t70,space1);
+#line 672 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gStaticsParamSlot :  register(t102,space1);
+        Tex2DArray(float4) gStaticsParamArrays[ 48 ] :  register(t103,space1);
 
 
 
-        Tex2DArray(float) gGoboArray :  register(t150,space1);
 
 
+        Tex2DArray(float) gGoboArray :  register(t151,space1);
 
 
 
 
-        Tex2D(float4) gSkyVisScreen :  register(t151,space1);
-#line 696 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
-        Depth2D(float) gSceneDepthMS :  register(t152,space1);
 
 
+        Tex2D(float4) gSkyVisScreen :  register(t152,space1);
+#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Depth2D(float) gSceneDepthMS :  register(t153,space1);
 
 
 
-        Tex2D(float4) gGiField :  register(t153,space1);
 
 
+        Tex2D(float4) gGiField :  register(t154,space1);
 
-        Tex2D(float4) gWaterBodies :  register(t154,space1);
 
-        Tex2D(float4) gWaterFlow :  register(t155,space1);
 
+        Tex2D(float4) gWaterBodies :  register(t155,space1);
 
+        Tex2D(float4) gWaterFlow :  register(t156,space1);
 
 
-        Tex2D(float4) gSwField :  register(t156,space1);
 
 
+        Tex2D(float4) gSwField :  register(t157,space1);
 
 
-        Tex2D(float) gSkyHeightLow :  register(t157,space1);
 
 
+        Tex2D(float) gSkyHeightLow :  register(t158,space1);
 
 
-        Tex2DArray(float4) gPgiSH :  register(t158,space1);
 
 
+        Tex2DArray(float4) gPgiSH :  register(t159,space1);
 
-        Tex2D(uint4) gPgiGBufView :  register(t159,space1);
 
 
-        Tex2D(float4) gPgiPeekView :  register(t160,space1);
+        Tex2D(uint4) gPgiGBufView :  register(t160,space1);
 
 
+        Tex2D(float4) gPgiPeekView :  register(t161,space1);
 
-        Tex2DArray(float4) gPgiVol :  register(t161,space1);
 
-        Tex2D(float4) gPgiLitView :  register(t162,space1);
 
+        Tex2DArray(float4) gPgiVol :  register(t162,space1);
 
+        Tex2D(float4) gPgiLitView :  register(t163,space1);
 
 
 
-        Tex2D(float2) gEnvBRDF :  register(t163,space1);
 
 
+        Tex2D(float2) gEnvBRDF :  register(t164,space1);
 
 
 
-        TexCube(float4) gPgiWorldCube :  register(t164,space1);
 
 
+        TexCube(float4) gPgiWorldCube :  register(t165,space1);
 
 
-        TexCubeArray(float4) gPgiNearCubes :  register(t165,space1);
 
 
+        TexCubeArray(float4) gPgiNearCubes :  register(t166,space1);
 
-        TexCubeArray(float4) gPgiNearLay :  register(t166,space1);
-        TexCubeArray(float) gPgiNearLayD :  register(t167,space1);
 
 
+        TexCubeArray(float4) gPgiNearLay :  register(t167,space1);
+        TexCubeArray(float) gPgiNearLayD :  register(t168,space1);
 
 
-        Tex2D(float4) gSkyVisEye :  register(t168,space1);
 
 
+        Tex2D(float4) gSkyVisEye :  register(t169,space1);
 
 
 
-        Tex2D(float4) gAtmosAerial :  register(t169,space1);
 
 
+        Tex2D(float4) gAtmosAerial :  register(t170,space1);
 
 
 
-        Tex2D(float4) gSpecVis :  register(t170,space1);
 
 
+        Tex2D(float4) gSpecVis :  register(t171,space1);
 
-        Tex2D(float4) gLocalVis :  register(t171,space1);
 
 
-        Tex2D(float4) gLocalDir :  register(t172,space1);
+        Tex2D(float4) gLocalVis :  register(t172,space1);
 
 
+        Tex2D(float4) gLocalDir :  register(t173,space1);
 
-        Tex2D(float2) gSpecVisUv :  register(t173,space1);
-        Tex2D(float4) gSpecVisColorPyr :  register(t174,space1);
 
 
+        Tex2D(float2) gSpecVisUv :  register(t174,space1);
+        Tex2D(float4) gSpecVisColorPyr :  register(t175,space1);
 
 
-        Tex2D(float2) gPgiVisAtlas :  register(t175,space1);
-        Tex2DArray(uint4) gPgiVisList :  register(t176,space1);
-        Buffer(float4) gPgiVisProbes :  register(t177,space1);
 
-        Tex2DArray(float) gPgiVisR :  register(t178,space1);
 
+        Tex2D(float2) gPgiVisAtlas :  register(t176,space1);
+        Tex2DArray(uint4) gPgiVisList :  register(t177,space1);
+        Buffer(float4) gPgiVisProbes :  register(t178,space1);
 
-        Buffer(uint) gPgiGridMap :  register(t179,space1);
+        Tex2DArray(float) gPgiVisR :  register(t179,space1);
 
 
+        Buffer(uint) gPgiGridMap :  register(t180,space1);
 
-        Buffer(uint) gPgiSideCell :  register(t180,space1);
 
 
+        Buffer(uint) gPgiSideCell :  register(t181,space1);
 
-        Buffer(float4) gPgiDdgiProbeV :  register(t181,space1);
-        Tex2D(float4) gPgiDdgiIrrV :  register(t182,space1);
-        Tex2D(float2) gPgiDdgiDistV :  register(t183,space1);
 
 
+        Buffer(float4) gPgiDdgiProbeV :  register(t182,space1);
+        Tex2D(float4) gPgiDdgiIrrV :  register(t183,space1);
+        Tex2D(float2) gPgiDdgiDistV :  register(t184,space1);
 
-        Tex2DArray(uint) gPgiWallV :  register(t184,space1);
 
-        Tex2DArray(uint) gPgiWallDistV :  register(t185,space1);
 
-        Tex2DArray(float4) gPgiFlowV :  register(t186,space1);
+        Tex2DArray(uint) gPgiWallV :  register(t185,space1);
 
+        Tex2DArray(uint) gPgiWallDistV :  register(t186,space1);
 
+        Tex2DArray(float4) gPgiFlowV :  register(t187,space1);
 
-        Tex2D(uint4) gPgiSideRes0 :  register(t187,space1);
-        Tex2D(uint4) gPgiSideRes1 :  register(t188,space1);
-        Tex2D(float4) gPgiSideResM :  register(t189,space1);
-        Tex2D(uint4) gPgiSideRes2 :  register(t190,space1);
-        Tex2D(uint4) gPgiSideRes3 :  register(t191,space1);
 
 
+        Tex2D(uint4) gPgiSideRes0 :  register(t188,space1);
+        Tex2D(uint4) gPgiSideRes1 :  register(t189,space1);
+        Tex2D(float4) gPgiSideResM :  register(t190,space1);
+        Tex2D(uint4) gPgiSideRes2 :  register(t191,space1);
+        Tex2D(uint4) gPgiSideRes3 :  register(t192,space1);
 
 
 
@@ -1970,35 +1986,37 @@ STRUCT(LightData)
 
 
 
-        Tex2D(float4) gAddGroup :  register(t192,space1);
 
 
+        Tex2D(float4) gAddGroup :  register(t193,space1);
 
 
-        Tex2D(float4) gSeaSkyRefl :  register(t193,space1);
-        Tex2D(float4) gSeaSkyCol :  register(t194,space1);
-        Tex2D(float4) gSeaSkyAir :  register(t195,space1);
 
 
+        Tex2D(float4) gSeaSkyRefl :  register(t194,space1);
+        Tex2D(float4) gSeaSkyCol :  register(t195,space1);
+        Tex2D(float4) gSeaSkyAir :  register(t196,space1);
 
 
 
 
 
 
-        Tex2DArray(float4) gTCacheA[3] :  register(t196,space1);
-        Tex2DArray(float4) gTCacheB[3] :  register(t199,space1);
-        Tex2DArray(float4) gTCacheC[3] :  register(t202,space1);
-        Buffer(uint) gTCacheGrid :  register(t205,space1);
 
 
+        Tex2DArray(float4) gTCacheA[3] :  register(t197,space1);
+        Tex2DArray(float4) gTCacheB[3] :  register(t200,space1);
+        Tex2DArray(float4) gTCacheC[3] :  register(t203,space1);
+        Buffer(uint) gTCacheGrid :  register(t206,space1);
 
 
-        Tex2D(float4) gSkyStreak :  register(t206,space1);
 
 
+        Tex2D(float4) gSkyStreak :  register(t207,space1);
 
-        Tex2D(float4) gAirSkyTab :  register(t207,space1);
+
+
+        Tex2D(float4) gAirSkyTab :  register(t208,space1);
 
 
 
@@ -2015,7 +2033,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 895 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -2033,7 +2051,7 @@ STRUCT(LightData)
 
         RWBuffer(uint) gMipFeedback :  register(u4209,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 926 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 929 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 11 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
@@ -2875,8 +2893,8 @@ float fpShadowBilinear(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSl
 
 float fpShadowVisibility(float3 P, float3 N, uint slot)
 {
-    float4 posRad = gShadowParams.slotPosRad[slot];
-    float4 tile = gShadowParams.slotTile[slot];
+    float4 posRad =  (((slot) < 32u) ? gShadowParams.slotPosRad[(slot) & 31u] : gShadowParams.slotPosRadHi[(slot) & 31u]) ;
+    float4 tile =  (((slot) < 32u) ? gShadowParams.slotTile[(slot) & 31u] : gShadowParams.slotTileHi[(slot) & 31u]) ;
     float rangeK = gShadowParams.maskParams.x;
     float nearZ = gShadowParams.maskParams.y;
     float range = rangeK * posRad.w;
@@ -2886,8 +2904,8 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float ma0 = max(ad0.x, max(ad0.y, ad0.z));
     if (ma0 <= nearZ || ma0 >= range) { return 1.0f; }
 
-    uint dynSlot = (gShadowParams.slotBits.y >> slot) & 1u;
-    float uvScale = gShadowParams.slotFlick[slot].z;
+    uint dynSlot =  (((((slot) < 32u) ? ( uint2(gShadowParams.slotBits.y, gShadowParams.slotBitsHi.y) ).x : ( uint2(gShadowParams.slotBits.y, gShadowParams.slotBitsHi.y) ).y) >> ((slot) & 31u)) & 1u) ;
+    float uvScale =  (((slot) < 32u) ? gShadowParams.slotFlick[(slot) & 31u] : gShadowParams.slotFlickHi[(slot) & 31u]) .z;
     uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
 
 
@@ -2927,7 +2945,7 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
     float2 fuv = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
     float2 ap = faceOrg + fuv * tile.z;
 
-    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot,  int2((((slot) & 1u) != 0u) ? gShadowParams.slotDynOff[(slot) >> 1u].zw : gShadowParams.slotDynOff[(slot) >> 1u].xy) );
+    float vis = fpShadowBilinear(ap, tmin, tmax, thresh, dynSlot,  int2((((slot) & 1u) != 0u) ? ((((slot) < 32u) ? gShadowParams.slotDynOff[((slot) & 31u) >> 1u] : gShadowParams.slotDynOffHi[((slot) & 31u) >> 1u])) .zw : ((((slot) < 32u) ? gShadowParams.slotDynOff[((slot) & 31u) >> 1u] : gShadowParams.slotDynOffHi[((slot) & 31u) >> 1u])) .xy) );
     vis = lerp(1.0f, vis, saturate(tile.w));
     return vis;
 }
@@ -2938,11 +2956,11 @@ float fpShadowVisibility(float3 P, float3 N, uint slot)
 
 float capSlotVisibility(float3 P, float3 N, float3 lightPos)
 {
-    uint bits = gShadowParams.slotBits.x;
-    while (bits != 0u) {
-        const uint s = firstbitlow(bits);
-        bits &= bits - 1u;
-        const float3 dl = gShadowParams.slotPosRad[s].xyz - lightPos;
+    uint2 bits =  uint2(gShadowParams.slotBits.x, gShadowParams.slotBitsHi.x) ;
+    while ( (((bits).x | (bits).y) != 0u) ) {
+        uint s;
+        { if ((bits).x != 0u) { s = firstbitlow((bits).x); (bits).x &= (bits).x - 1u; } else { s = 32u + firstbitlow((bits).y); (bits).y &= (bits).y - 1u; } } ;
+        const float3 dl =  (((s) < 32u) ? gShadowParams.slotPosRad[(s) & 31u] : gShadowParams.slotPosRadHi[(s) & 31u]) .xyz - lightPos;
         if (dot(dl, dl) < 4.0f) { return fpShadowVisibility(P, N, s); }
     }
     return 1.0f;
@@ -3009,6 +3027,19 @@ int2 shadowMaskPixel(float4 svPos)
         if (abs(LoadTex2D(gSceneLinDepth, NO_SAMPLER, q, 0).r - zq) <= ntol) { return q; }
     }
     return px;
+}
+
+
+
+
+
+uint shadowMaskNib(int2 maskPx, uint lane)
+{
+    const uint4 mw = (lane < 32u) ? LoadTex2D(gShadowMask, NO_SAMPLER, maskPx, 0).xyzw
+                                    : LoadTex2D(gShadowMask2, NO_SAMPLER, maskPx, 0).xyzw;
+    const uint q = (lane >> 3u) & 3u;
+    const uint word = (q == 0u) ? mw.x : ((q == 1u) ? mw.y : ((q == 2u) ? mw.z : mw.w));
+    return (word >> ((lane & 7u) * 4u)) & 0xFu;
 }
 #line 35 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
@@ -8375,7 +8406,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     bool isFP = (gFrameData.alphaShadowParams.z > 0.5f);
     bool aoValid = !inReflect && !isFP;
     int2 srcPx = int2(In.Position.xy);
-    if (aoValid && (aoUsed || gShadowParams.slotBits.x != 0u)) {
+    if (aoValid && (aoUsed ||  ((( uint2(gShadowParams.slotBits.x, gShadowParams.slotBitsHi.x) ).x | ( uint2(gShadowParams.slotBits.x, gShadowParams.slotBitsHi.x) ).y) != 0u) )) {
         srcPx = shadowMaskPixel(In.Position);
     }
 
@@ -8599,11 +8630,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
                     {
 
 
-                        uint4 mw = LoadTex2D(gShadowMask, NO_SAMPLER, maskPx, 0).xyzw;
-                        uint s = slotP1 - 1u;
-                        uint lane = s >> 3u;
-                        uint word = lane == 0u ? mw.x : (lane == 1u ? mw.y : (lane == 2u ? mw.z : mw.w));
-                        uint nib = (word >> ((s & 7u) * 4u)) & 0xFu;
+                        uint nib = shadowMaskNib(maskPx, slotP1 - 1u);
                         att *= goboSlotFade(float(nib) * (1.0f / 15.0f), gLights.goboNear[i >> 1u], i, toLight, In.WorldPos,
                                         gLights.lightParams.w);
                     }
@@ -8648,10 +8675,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     d *= gFrameData.dbgScales.y;
     const float3 svViewDirect = d;
-#line 658 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 654 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 emis = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive)
                 * gShadowParams.calParams.x;
-#line 684 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 680 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 albedo;
     if (paraLive) {
         albedo = sampleBaseGrad(In.TexIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy,
@@ -8662,7 +8689,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     mipFeedback(In.TexIndex, In.Uv);
     if (In.ParamIndex != 0u) { mipFeedback(In.ParamIndex, In.Uv); }
     if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
-#line 706 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 702 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.OverlayIndex != 0u) {
         float3 ov;
         if (paraLive) {
@@ -8677,7 +8704,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     albedo.rgb = physAlbedo(albedo.rgb);
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);
-#line 732 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 728 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -8751,7 +8778,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
     float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
-#line 819 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 815 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (a2cCoverageMask(albedo.a, In.AlphaRef) == 0u) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
@@ -8830,7 +8857,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         if (svView ==  2u ) { RETURN(float4(svViewEnv, 1.0f)); }
         if (svView ==  3u ) { RETURN(float4(svViewDirect, 1.0f)); }
     }
-#line 912 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 908 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;
     c = tonemapInPass(c);

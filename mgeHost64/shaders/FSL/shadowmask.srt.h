@@ -40,5 +40,8 @@ BEGIN_SRT(ShadowMaskSrtData)
         // The fixture gobo array (gobo.h.fsl; OCCLUSION, 0 = open) for a fading slot's start point (slotGobo). Bound by
         // the host once the gobo bake exists; read only for a lane with a gobo entry, which the host writes only then.
         DECL_TEXTURE(PerBatch, Tex2DArray(float), gShadowGoboArray)
+        // LANES 32-63 (12-20): the second mask, same format and layout as gShadowMaskOut (uint4 = 32 x 4-bit), lanes 32-63.
+        // Written only on a frame with a lane >= 32 (laneReq[1].z); the forward readers pick it by lane >> 5. Appended last.
+        DECL_RWTEXTURE(PerBatch, WTex2D(uint4), gShadowMaskOut2)
     END_SRT_SET(PerBatch)
 END_SRT(ShadowMaskSrtData)

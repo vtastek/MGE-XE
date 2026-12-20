@@ -1,6 +1,6 @@
 // mgeHost64 — Follow-on 3: occlusion-cull shadow lights vs the Hi-Z pyramid.
 //
-// One thread per shadow slot (32-wide, ONE group). Reads the slot's influence sphere, tests it
+// One thread per shadow LANE (64-wide, ONE group). Reads the slot's influence sphere, tests it
 // against the PREVIOUS frame's Hi-Z pyramid with the SAME one-pass test the statics cull uses
 // (hizocclusion.h.fsl — hizEyeDelta rebases this frame's camera-relative center into the pyramid
 // camera's space), and ORs the slot's bit into gLightOccBits[0] when fully occluded. The host
@@ -13,13 +13,13 @@
 #include "hizocclusion.h.fsl"
 
 ROOT_SIGNATURE(ComputeRootSignature)
-NUM_THREADS(32, 1, 1)
+NUM_THREADS(64, 1, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
     // NB: every RETURN() MUST start its own line (fsl.py only rewrites a line-leading RETURN).
     uint s = DispatchThreadID.x;
-    if (s >= 32u)
+    if (s >= 64u)
         RETURN();
 
     float4 sp = gCullParams.spheres[s];
@@ -32,7 +32,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     if (hizOccluded(sp.xyz + gCullParams.hizEyeDelta.xyz, effR))
     {
         uint prev;
-        AtomicOr(gLightOccBits[0], (1u << s), prev);
+        AtomicOr(gLightOccBits[s >> 5u], (1u << (s & 31u)), prev);
     }
     RETURN();
 }
