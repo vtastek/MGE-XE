@@ -33,7 +33,8 @@
 --   pitch     fly only: degrees below the horizon to look and glide along, with `heading`, instead
 --             of the save's camera (absent = the save's camera).
 --   route     [[x, y], ...] waypoints walked in turn, in place of `heading` and `distance`.
---   keepFacing true = the walk never turns the player: route legs strafe with the save's facing (probe GI camera tests).
+--   keepFacing true = the walk never turns the player: route legs strafe with the save's facing (probe GI camera tests);
+--              in the interior timeline the 360 ends on the save's facing and `out` strafes along `heading`.
 --   holdZ     true = keep the start altitude instead of following the ground (a high-altitude camera walked backwards).
 --
 -- INTERIOR TIMELINE (tasks/forge-gi.md, interior ramp): the same path every arm, so a convergence run
@@ -402,6 +403,8 @@ local function beginInterior()
     iv = { phase = "still", frame = 0, phaseT = 0.0, x0 = p.x, y0 = p.y, z = p.z, floorOfs = 0.0,
            head = cfg.heading >= 0 and math.rad(cfg.heading) or o.z, dist = 0.0, far = 0.0, nextTurn = 0.25 }
     dirX, dirY = math.sin(iv.head), math.cos(iv.head)
+    -- keepFacing: walk along `heading` but keep the save's facing (the 360 ends where it began) - a side STEP.
+    if cfg.keepFacing then iv.head = o.z end
     wroteBad, nextMark = 0, 0.0
     local floor = ivFloor(p.x, p.y, p.z)
     iv.floorOfs = floor and math.max(p.z - floor, 0.0) or 0.0

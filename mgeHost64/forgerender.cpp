@@ -9675,7 +9675,8 @@ namespace {
     constexpr uint32_t kShadowDynMoverCap    = kShadowWorldMatrices;   // C4d: max LIVE rigid casters packed per frame,
                                                       // one slot-independent matrix each in their OWN window
                                                       // (kShadowMoverWindow); overflow keeps the nearest-to-eye.
-    float g_shadowWhy = 0.0f;           // DIAG knob shadowWhy: 1 = [movelight] caster listing for EVERY baking light, every bake
+    float g_shadowWhy = 0.0f;
+    float g_dynRankView = 1.0f;         // knob dynRankView: dyn blocks go first to lights on a skinned mover IN VIEW (0 = laneRank only)           // DIAG knob shadowWhy: 1 = [movelight] caster listing for EVERY baking light, every bake
     bool g_shadowRigidMovers = true;    // C4d: LIVE-category rigid casters (client-shipped TES3 category in
                                         // DrawItemWire.casterFlags: NPC/creature body parts + bone-attached
                                         // equipment/weapons, activators, doors) render in the DYNAMIC tile every
@@ -29494,7 +29495,8 @@ namespace {
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
             { "maskBound",          &g_maskBound          },
-            { "shadowWhy",          &g_shadowWhy          },   // diag: [movelight] caster listing for every baking light
+            { "shadowWhy",          &g_shadowWhy          },
+            { "dynRankView",        &g_dynRankView        },   // dyn blocks: lights on a mover in view first (0 = by demand, A/B)   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
             { "flickParallax",      &g_flickParallax      },
             { "contactShadow",      &g_contactShadow      },
@@ -52952,6 +52954,7 @@ void destroyHostWindow(Renderer* R);
                 if (g_shadowRangeK != s_bakedRangeK) { s_bakedRangeK = g_shadowRangeK; markAllSlotsDirty(); }
             }
             bool dynHit[kMaxShadowSlots] = {};   // C4b: slot has a mover (skinned/MM) in reach → dyn tile re-renders
+            bool dynVetoed[kMaxShadowSlots] = {};   // [dyngap] probe: a mover in reach but the occlusion cull vetoed the dyn tile
             for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
                 ShadowSlot& sl = g_shadowSlots[s];
                 if (!sl.valid || !sl.activeThisFrame) { continue; }
@@ -53018,6 +53021,7 @@ void destroyHostWindow(Renderer* R);
                 // (dynHit forced false, the recurring win) and the static re-bake (not pushed to
                 // dirty). sl.dirty is LEFT SET so it bakes the frame it disoccludes (occCulled clears).
                 dynHit[s] = (skinnedHit || mmHit || rigidHit) && !occCulled;
+                dynVetoed[s] = (skinnedHit || mmHit || rigidHit) && occCulled;
                 if ((skinnedHit || mmHit || rigidHit) && occCulled) {   // [shadow-demand] probe: a DEMANDED light's movers vetoed
                     const auto dm = g_demandById.find(sl.lightId);
                     if (dm != g_demandById.end() && dm->second > 0.002f) { ++g_dynDemVetoed; }
@@ -53413,13 +53417,64 @@ void destroyHostWindow(Renderer* R);
                     if (g_shadowHiRes != 0u && s == 0u) { continue; }   // the HI-RES test tier's 1024² faces fit no dyn block
                     cand.push_back(s);
                 }
-                // Hysteresis as for lanes: a light that held a dyn block last frame ranks x kShadowChallengeRatio, so two
-                // lights near the 32nd place do not trade the block (= a mover's shadow blinking between them) every frame.
+                // RANK BY THE MOVERS IN VIEW (12-20, Robere): a dyn tile exists to shadow MOVERS, so the light that matters is the
+                // one shining on a mover the camera sees NOW. Demand is the wrong clock for that: it is a smoothed, read-back
+                // share of lit samples, and a light whose pool was hidden (behind a beam, turned away) ranks ~0 for a beat after
+                // its pool comes back — the NPC stood in view, unshadowed, until the EWMA caught up (Fortuna stage, 8+ frames).
+                // Tier 1 = lights with a skinned caster in reach AND in the view frustum, by the light's irradiance scale at the
+                // brightest such caster (luminance / MW falloff, the shadow budget's metric); tier 2 = the rest, by laneRank.
+                // Hysteresis as for lanes within a tier: a light that held a dyn block last frame ranks x kShadowChallengeRatio,
+                // so two lights near the 32nd place do not trade the block (= a mover's shadow blinking between them) every frame.
                 static uint32_t s_dynHeldId[kMaxShadowSlots] = {};
+                static std::vector<uint8_t> skinInView; skinInView.assign(g_skinnedCasters.size(), 0u);
+                {
+                    const float* M = (g_live.pFrameCbv && fbr(g_live.pFrameCbv)) ? (const float*)fbr(g_live.pFrameCbv) : nullptr;
+                    if (M) {   // viewProj @ [0..15], camera-relative, row-vector D3DX (as g_demandInView's test)
+                        float P[5][4];
+                        for (int k = 0; k < 4; ++k) {
+                            const float c0 = M[k * 4 + 0], c1 = M[k * 4 + 1], c2 = M[k * 4 + 2], c3 = M[k * 4 + 3];
+                            P[0][k] = c3 + c0; P[1][k] = c3 - c0; P[2][k] = c3 + c1; P[3][k] = c3 - c1; P[4][k] = c3 - c2;
+                        }
+                        for (int q = 0; q < 5; ++q) {
+                            const float n = std::sqrt(P[q][0]*P[q][0] + P[q][1]*P[q][1] + P[q][2]*P[q][2]);
+                            if (n > 0.0f) { for (int k = 0; k < 4; ++k) { P[q][k] /= n; } }
+                        }
+                        for (size_t i = 0; i < g_skinnedCasters.size(); ++i) {
+                            const SkinnedCaster& sc = g_skinnedCasters[i];
+                            bool in = true;
+                            for (int q = 0; q < 5 && in; ++q) {
+                                in = (P[q][0]*sc.cRel[0] + P[q][1]*sc.cRel[1] + P[q][2]*sc.cRel[2] + P[q][3]) >= -sc.rad;
+                            }
+                            skinInView[i] = in ? 1u : 0u;
+                        }
+                    }
+                }
+                float visMov[kMaxShadowSlots] = {};   // irradiance scale at the brightest in-view skinned caster in reach (0 = none)
+                const uint32_t nLc = std::min((uint32_t)lc[0], 512u);
+                for (uint32_t s : cand) {
+                    const ShadowSlot& sl = g_shadowSlots[s];
+                    if (g_dynRankView < 0.5f || sl.curLightIdx >= nLc) { continue; }   // knob dynRankView 0 = by laneRank only (A/B)
+                    const float* lt = &lc[4 + sl.curLightIdx * 12];
+                    const float  lum = std::max(0.0f, 0.2126f * lt[4] + 0.7152f * lt[5] + 0.0722f * lt[6]);
+                    const float  lrx = sl.absPos[0] - g_eyeAbsShadow[0], lry = sl.absPos[1] - g_eyeAbsShadow[1], lrz = sl.absPos[2] - g_eyeAbsShadow[2];
+                    const float  reach = g_shadowRangeK * sl.radius;
+                    for (size_t i = 0; i < g_skinnedCasters.size(); ++i) {
+                        if (!skinInView[i]) { continue; }
+                        const SkinnedCaster& sc = g_skinnedCasters[i];
+                        const float dx = sc.cRel[0] - lrx, dy = sc.cRel[1] - lry, dz = sc.cRel[2] - lrz;
+                        const float d2 = dx*dx + dy*dy + dz*dz, rr = reach + sc.rad;
+                        if (d2 > rr*rr) { continue; }
+                        const float d = std::sqrt(d2);
+                        visMov[s] = std::max(visMov[s], lum / std::max(lt[8] + lt[9] * d + lt[10] * d2, 1e-4f));
+                    }
+                }
                 auto dynRank = [&](uint32_t s) {
-                    return g_shadowSlots[s].laneRank * (s_dynHeldId[s] == g_shadowSlots[s].lightId ? kShadowChallengeRatio : 1.0f);
+                    const float held = (s_dynHeldId[s] == g_shadowSlots[s].lightId) ? kShadowChallengeRatio : 1.0f;
+                    return (visMov[s] > 0.0f ? visMov[s] : g_shadowSlots[s].laneRank) * held;
                 };
                 std::sort(cand.begin(), cand.end(), [&](uint32_t a, uint32_t b) {
+                    const bool va = visMov[a] > 0.0f, vb = visMov[b] > 0.0f;
+                    if (va != vb) { return va; }   // a light on a mover in view outranks every light without one
                     const float ra = dynRank(a), rb = dynRank(b);
                     return ra != rb ? ra > rb : a < b;
                 });
@@ -53442,6 +53497,65 @@ void destroyHostWindow(Renderer* R);
                         const float d = (dm != g_demandById.end()) ? dm->second : 0.0f;
                         if (d > 0.002f) { ++g_dynDemShort; g_dynDemShortMax = std::max(g_dynDemShortMax, d); }
                         if (s_dynHeldId[s] == g_shadowSlots[s].lightId) { ++g_dynBlockLost; g_dynLostMax = std::max(g_dynLostMax, d); }
+                    }
+                }
+                // [stagelight] probe (12-20, user: "turn to the stage, the NPC shadow appears after a beat"): the
+                // highest-demand laned light, per frame; one line whenever its mover state changes.
+                {
+                    int ts = -1; float tdm = 0.0f;
+                    for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
+                        const ShadowSlot& sl = g_shadowSlots[s];
+                        if (!sl.valid || g_slotLane[s] == kNoLane) { continue; }
+                        const auto dm = g_demandById.find(sl.lightId);
+                        if (dm != g_demandById.end() && dm->second > tdm) { tdm = dm->second; ts = (int)s; }
+                    }
+                    static int s_ts = -2; static uint32_t s_n = ~0u, s_dyn = ~0u, s_id = 0; static int s_near = -1;
+                    if (ts >= 0) {
+                        const ShadowSlot& sl = g_shadowSlots[ts];
+                        const float lrx = sl.absPos[0] - g_eyeAbsShadow[0], lry = sl.absPos[1] - g_eyeAbsShadow[1], lrz = sl.absPos[2] - g_eyeAbsShadow[2];
+                        const float reach = g_shadowRangeK * sl.radius;
+                        uint32_t n = 0; float nearD = 1e9f;
+                        for (const SkinnedCaster& sc : g_skinnedCasters) {
+                            const float dx = sc.cRel[0] - lrx, dy = sc.cRel[1] - lry, dz = sc.cRel[2] - lrz;
+                            const float d = std::sqrt(dx*dx + dy*dy + dz*dz);
+                            if (d <= reach + sc.rad) { ++n; }
+                            nearD = std::min(nearD, d);
+                        }
+                        const uint32_t dk = dynKOf[ts] < kShadowDynBlocks ? dynKOf[ts] : (dynHit[ts] ? 98u : 99u);
+                        const int nearQ = (int)(nearD / 32.0f);
+                        if (ts != s_ts || sl.lightId != s_id || n != s_n || dk != s_dyn || (n == 0 && nearQ != s_near)) {
+                            LOG::logline(">> [stagelight] f=%u slot=%d id=%u lane=%u dm=%.3f r=%.0f reach=%.0f | skinned parts: in reach %u of %zu, nearest %.0f u | dyn=%s%u | static baked f%u",
+                                         frame, ts, sl.lightId, (unsigned)g_slotLane[ts], (double)tdm, sl.radius, reach, n, g_skinnedCasters.size(),
+                                         (double)nearD, dk == 99u ? "none(no mover)" : (dk == 98u ? "NO BLOCK" : "block "), dk < 98u ? dk : 0u,
+                                         sl.lastRenderFrame);
+                            s_ts = ts; s_id = sl.lightId; s_n = n; s_dyn = dk; s_near = nearQ;
+                        }
+                    }
+                }
+                // [dyngap] probe (12-20, Robere): per SLOT, a streak of frames where a DEMANDED light (dm > 0.02) had a mover in
+                // reach but drew no dyn tile — cause VETO (occlusion cull) or NOBLOCK — logged when the streak ends.
+                {
+                    static uint32_t s_gapStart[kMaxShadowSlots] = {}, s_gapId[kMaxShadowSlots] = {};
+                    static uint8_t  s_gapWhy[kMaxShadowSlots] = {};
+                    for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
+                        const ShadowSlot& sl = g_shadowSlots[s];
+                        uint8_t why = 0;
+                        if (sl.valid && sl.activeThisFrame && sl.lastRenderFrame != 0 && dynKOf[s] >= kShadowDynBlocks) {
+                            const auto dm = g_demandById.find(sl.lightId);
+                            if (dm != g_demandById.end() && dm->second > 0.02f) {
+                                if (dynVetoed[s]) { why = 1; } else if (dynHit[s]) { why = 2; }
+                            }
+                        }
+                        if (s_gapWhy[s] != 0 && (why != s_gapWhy[s] || sl.lightId != s_gapId[s])) {
+                            const ShadowSlot& gs = g_shadowSlots[s];
+                            const auto dm = g_demandById.find(s_gapId[s]);
+                            LOG::logline(">> [dyngap] slot=%u id=%u lane=%d dm=%.3f r=%.0f pos=(%.0f,%.0f,%.0f): NO MOVER SHADOW for %u frames (f%u-f%u) cause=%s",
+                                         s, s_gapId[s], g_slotLane[s] == kNoLane ? -1 : (int)g_slotLane[s],
+                                         (double)(dm != g_demandById.end() ? dm->second : 0.0f), gs.radius, gs.absPos[0], gs.absPos[1], gs.absPos[2],
+                                         frame - s_gapStart[s], s_gapStart[s], frame - 1u, s_gapWhy[s] == 1 ? "OCCLUSION VETO" : "NO DYN BLOCK");
+                            s_gapWhy[s] = 0;
+                        }
+                        if (why != 0 && s_gapWhy[s] == 0) { s_gapWhy[s] = why; s_gapStart[s] = frame; s_gapId[s] = sl.lightId; }
                     }
                 }
                 for (uint32_t s = 0; s < kMaxShadowSlots; ++s) {
