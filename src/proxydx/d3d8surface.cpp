@@ -2,6 +2,7 @@
 #include "d3d8device.h"
 #include "d3d8surface.h"
 #include "d3d8texture.h"
+#include "mge/mwstall.h"
 
 
 
@@ -84,6 +85,7 @@ HRESULT _stdcall ProxySurface::GetDesc(D3DSURFACE_DESC8* pDesc) {
 }
 
 HRESULT _stdcall ProxySurface::LockRect(D3DLOCKED_RECT* pLockedRect, CONST RECT* pRect, DWORD Flags) {
+    const MwLine::Timed line(MwLine::Lock);
     return realSurface->LockRect(pLockedRect, pRect, Flags);
 }
 HRESULT _stdcall ProxySurface::UnlockRect() {

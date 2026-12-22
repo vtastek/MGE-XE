@@ -608,6 +608,8 @@ namespace MGE::GeometryCache {
     // Clear every flag we set. Called at the UI transition and at Present: the roots are shared
     // with MW's off-screen targets (local map), which must never render culled.
     void restoreWorldSuppression();
+    // The local-map camera's scene root: culled while a tile is bound, MW's tile click draws nothing.
+    void cullMapRoot(bool cull);
 
     const std::unordered_map<uint32_t, CachedGeometry>& cache();
 

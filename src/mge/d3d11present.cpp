@@ -8,7 +8,9 @@
 #include <dxgi1_6.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace D3D11Present {
 namespace {
@@ -253,7 +255,93 @@ namespace {
         return true;
     }
 
+    // ─── The frame graph (d3d11present.h) ───
+    constexpr int kBars = 400;      // presents kept
+    struct Bar { float ms = 0.f; Kind kind = Kind::World; };
+    Bar           s_bars[kBars];
+    int           s_barAt = 0, s_barN = 0;
+    LARGE_INTEGER s_lastPresentQpc = {};
+    Kind          s_nextKind = Kind::World;
+
+    void noteBar() {
+        static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if (s_lastPresentQpc.QuadPart) {
+            s_bars[s_barAt] = { (float)(1000.0 * (double)(now.QuadPart - s_lastPresentQpc.QuadPart) / (double)freq.QuadPart), s_nextKind };
+            s_barAt = (s_barAt + 1) % kBars;
+            s_barN = std::min(s_barN + 1, kBars);
+        }
+        s_lastPresentQpc = now;
+        s_nextKind = Kind::World;
+    }
+
+    // Solid rectangles through ClearView: no shaders and no pipeline state of ours to disturb.
+    void drawFrameGraph() {
+        if (!frameGraph() || s_barN < 2) { return; }
+        if (!s_bbRtv) {
+            ID3D11Texture2D* bb = nullptr;
+            if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return; }
+            const HRESULT hr = s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv);
+            bb->Release();
+            if (FAILED(hr) || !s_bbRtv) { logFail("CreateRenderTargetView (frame graph)", hr); frameGraph() = false; return; }
+        }
+        const int u = std::max(1, (int)(s_bbH / 720u));   // one graph pixel
+        const int barW = u, H = 90 * u, x0 = 12 * u, y0 = 12 * u, W = kBars * barW;
+        const float pxPerMs = (float)H / 50.f;            // full height = 50 ms; a taller bar is cut there
+        const int textH = 5 * 2 * u, base = y0 + H;
+        static std::vector<D3D11_RECT> r[6];              // back, World, KeepAlive, Other, slow, lines + text
+        for (auto& v : r) { v.clear(); }
+        auto add = [&](int k, int x, int y, int w, int h) { r[k].push_back(D3D11_RECT{ x, y, x + w, y + h }); };
+
+        float sorted[kBars], worst = 0.f, sum = 0.f;
+        for (int i = 0; i < s_barN; ++i) { sorted[i] = s_bars[i].ms; worst = std::max(worst, s_bars[i].ms); }
+        std::nth_element(sorted, sorted + s_barN / 2, sorted + s_barN);
+        const float median = sorted[s_barN / 2];
+        int avgN = 0;                                     // fps over the last half second
+        for (int i = 1; i <= s_barN && sum < 500.f; ++i, ++avgN) { sum += s_bars[(s_barAt - i + kBars) % kBars].ms; }
+
+        add(0, x0 - 4 * u, y0 - 4 * u, W + 8 * u, H + textH + 12 * u);
+        for (int i = 1; i <= s_barN; ++i) {
+            const Bar& b = s_bars[(s_barAt - i + kBars) % kBars];
+            const int h = std::max(1, std::min(H, (int)(b.ms * pxPerMs + 0.5f)));
+            add(b.ms > 1.5f * median ? 4 : 1 + (int)b.kind, x0 + W - i * barW, base - h, barW, h);
+            // A slow keep-alive / loading picture keeps its own colour as a foot, so both facts show.
+            if (b.ms > 1.5f * median && b.kind != Kind::World) { add(1 + (int)b.kind, x0 + W - i * barW, base, barW, 3 * u); }
+        }
+        for (const float ms : { 16.67f, 33.33f }) { add(5, x0, base - (int)(ms * pxPerMs), W, std::max(1, u / 2)); }
+
+        // 3x5 pixel glyphs, rows top to bottom, bit 2 = left.
+        auto glyph = [](char c) -> unsigned {
+            static const unsigned d[10] = { 075557, 026227, 071747, 071717, 055711, 074717, 074757, 071122, 075757, 075717 };
+            if (c >= '0' && c <= '9') { return d[c - '0']; }
+            switch (c) {
+                case '.': return 000002; case 'F': return 074744; case 'P': return 075744; case 'S': return 074717;
+                case 'M': return 057755; case 'A': return 075755; case 'X': return 055255; default: return 0;
+            }
+        };
+        char text[64];
+        std::snprintf(text, sizeof(text), "%.0f FPS  %.1f MS  MAX %.1f MS", sum > 0.f ? 1000.f * avgN / sum : 0.f, median, worst);
+        int tx = x0;
+        const int px = 2 * u, ty = base + 5 * u;
+        for (const char* c = text; *c; ++c, tx += 4 * px) {
+            const unsigned g = glyph(*c);
+            for (int row = 0; row < 5; ++row) {
+                for (int col = 0; col < 3; ++col) {
+                    if (g >> ((4 - row) * 3 + (2 - col)) & 1u) { add(5, tx + col * px, ty + row * px, px, px); }
+                }
+            }
+        }
+        static const float kCol[6][4] = { { 0.03f, 0.03f, 0.03f, 1.f }, { 0.55f, 0.60f, 0.55f, 1.f }, { 0.25f, 0.60f, 1.f, 1.f },
+                                          { 0.95f, 0.80f, 0.25f, 1.f }, { 1.f, 0.20f, 0.15f, 1.f }, { 0.90f, 0.90f, 0.90f, 1.f } };
+        for (int k = 0; k < 6; ++k) {
+            if (!r[k].empty()) { s_ctx->ClearView(s_bbRtv, kCol[k], r[k].data(), (UINT)r[k].size()); }
+        }
+    }
+
     void present() {
+        noteBar();
+        drawFrameGraph();
         const HRESULT hr = s_swap->Present(0, s_presentFlags);
         static std::uint32_t s_bad = 0;
         if (FAILED(hr) && s_bad++ < 8) { LOG::logline("!! [d3d11present] Present 0x%08X", (unsigned)hr); }
@@ -265,6 +353,19 @@ namespace {
         WaitForSingleObject(s_copyEvent, 1000);
     }
 }
+
+bool& frameGraph() {
+    static bool s_on = [] {
+        char v[256] = {};
+        GetEnvironmentVariableA("DXVK_HUD", v, sizeof(v));
+        const bool on = std::strstr(v, "frametimes") || std::strstr(v, "full") || std::strcmp(v, "1") == 0;
+        if (on) { LOG::logline(">> [d3d11present] frame graph ON (DXVK_HUD=%s)", v); }
+        return on;
+    }();
+    return s_on;
+}
+
+void nextKind(Kind k) { s_nextKind = k; }
 
 bool enabled() {
     if (s_enabled < 0) {

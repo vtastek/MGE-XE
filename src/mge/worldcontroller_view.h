@@ -37,6 +37,7 @@ namespace MGE::WorldControllerView {
 
     // WorldController fields.
     constexpr size_t OFF_weatherController          = 0x58;
+    constexpr size_t OFF_mapRenderTargetRoot        = 0x22C + 0x8;   // mapRenderTarget.root, the local-map camera's scene
     constexpr size_t OFF_worldCameraData            = 0x124 + 0x10;  // CameraData::camera
     constexpr size_t OFF_flagMenuMode               = 0xD6;
     constexpr size_t OFF_gvarGameHour               = 0xA8;          // TES3::GlobalVariable* GameHour

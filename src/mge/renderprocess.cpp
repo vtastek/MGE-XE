@@ -49,6 +49,9 @@ bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput k
 extern unsigned g_testHostBurn;   // TEST ONLY: MGE_STALL_TEST's host GPU burn (mged3d8device.cpp)
 
 namespace RenderProcess {
+    void kaReclaim();       // KEEP-ALIVE FRAMES: take the frame pipeline back, at every point that settles a frame
+    bool kaPresenting();    // ...the caller is the keep-alive thread, showing a frame of its own
+    void kaNotePresent();   // ...and a world frame reached the window (both defined after drainPendingCopy)
     void dropPendingCopy();   // 1.5-ahead parked copy (defined with g_pendingCopy); used by lazyInit
 }
 
@@ -479,6 +482,7 @@ namespace {
         // Parameters later would hand it whatever the next frame has since written.
         std::uint64_t earlyFenceValue;
         std::uint32_t earlyRtSlot;   // P3: ...and which of the host's two RTs it rendered into
+        bool keepAlive;   // kicked by the keep-alive thread (its fire -> present time is not main's)
         double tEarlyFinish;
         unsigned frame;
         std::uint32_t drawCount, skinnedCount, multiMapCount, lightCount, skyCount, alphaCount;
@@ -3174,7 +3178,10 @@ namespace {
             // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
             if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
-            return D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
+            if (RenderProcess::kaPresenting()) { D3D11Present::nextKind(D3D11Present::Kind::KeepAlive); }
+            const bool shown = D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
+            if (shown) { RenderProcess::kaNotePresent(); }
+            return shown;
         }
         if (g_copyThreaded) {
             return postCopyJob(hostFenceValue, rtSlot);   // the copy thread does the lock + submit
@@ -5546,6 +5553,7 @@ namespace {
         // Load-burst escape hatch out of the client-private half: this drains to shared memory
         // mid-build, so it needs the same release as the flush below (see gateOnPrevFinish).
         gateOnPrevFinish("drain");
+        RenderProcess::kaReclaim();
         if (g_kick.rpcPending) {
             g_kick.rpcPending       = false;
             g_kick.rpcEarlyFinished = true;
@@ -8881,6 +8889,13 @@ namespace RenderProcess {
         std::uint32_t rtSlot;
     };
     bool drainPendingCopy();   // fwd (defined after accumFrameStats)
+    void noteKeptFrame(const IPC::HostFrameTimings& t, std::uint64_t fence, std::uint32_t slot) {
+        if (t.frameKept <= 0.5f) { return; }
+        KeptFrame& k = t.frameKept > 1.5f ? g_lastKeptUi : g_lastKept;
+        k.valid = true; k.fence = fence; k.rtSlot = slot; k.frame = g_frame;
+        // D3D11 present: a clean keep is in the kept-frame texture ("slot 2"), the frame's own slot has the UI.
+        if (t.frameKept < 1.5f && D3D11Present::enabled() && g_keptHandle) { k.rtSlot = 2u; }
+    }
     // ks = the kickoff state being finished: g_kick for a same-frame (fused/async) finish,
     // g_pendingFinish for a frame-ahead deferred finish — by then the worker owns g_kick.
     // deferCopy (1.5-ahead): stop after the finish RPC and hand back {frameFence, rtSlot} for the
@@ -8921,12 +8936,7 @@ namespace RenderProcess {
             markMainPhase(MP_FINISH_COPY);   // main is now blocked on the host IPC finish
             r.ok = g_client->renderSceneFinish(&r.hostMs, &hostT, &frameFence, &rtSlot);
         }
-        if (r.ok && hostT.frameKept > 0.5f) {
-            KeptFrame& k = hostT.frameKept > 1.5f ? g_lastKeptUi : g_lastKept;
-            k.valid = true; k.fence = frameFence; k.rtSlot = rtSlot; k.frame = g_frame;
-            // D3D11 present: a clean keep is in the kept-frame texture ("slot 2"), the frame's own slot has the UI.
-            if (hostT.frameKept < 1.5f && D3D11Present::enabled() && g_keptHandle) { k.rtSlot = 2u; }
-        }
+        if (r.ok) { noteKeptFrame(hostT, frameFence, rtSlot); }
         if (r.ok) {
             g_lastFinishedFence.store(frameFence);   // F-1 for the next kickoff's slot guard
         }
@@ -9589,6 +9599,64 @@ namespace RenderProcess {
         }
     }
 
+    // ═══ KEEP-ALIVE FRAMES (tasks/forge-mw-loader.md step 1; MGE_KEEPALIVE=1, off by default) ═══════════════
+    // Morrowind loads on its main thread, between a Present and the next BeginScene(0): a cell crossing (37-54 ms), a
+    // door (50-180 ms and more). That whole span touches no IPC and presents nothing, and the frame kicked just before
+    // it (F) sits finished in the host. So while MW is stopped a small thread takes the pipeline over: it finishes F,
+    // presents it, and has the host draw the same lists again with the clock and the camera carried on, one frame per
+    // normal frame time, until MW is back. MW then finds an ordinary frame in flight and collects it as always.
+    //
+    // OWNERSHIP. g_ka.mx covers everything a hand-over touches: g_kick, the RenderFrame channel, the D3D11 context, the
+    // shared lists. The thread works only while `armed`, inside the lock. Main arms at Present's return and takes it all
+    // back with kaReclaim() at every place that settles a frame (BeginScene(0)'s collect, the next Present, the loading
+    // screen, reset, shutdown); the longest it waits there is the finish it would have waited for itself. The produce
+    // worker runs on: it writes client-private lists only.
+    //
+    // TIME. A frame normally shows the world `lag` ms before its present (fire -> blit). Keep-alive frames keep that same
+    // lag, so the picture moves at the normal rate into the hand-over and out of it, and MW's next frame lands ahead of
+    // the last one shown, never behind it.
+    struct EyeAt { double eye[3]; double sim; unsigned epoch; };
+    struct KeepAliveState {
+        std::mutex              mx;
+        std::condition_variable cv;
+        std::atomic<bool>       armed{ false };
+        bool started = false, inStep = false;
+        int  on = -1;                     // MGE_KEEPALIVE, -1 = not read yet
+        // presents (whoever presents, under mx or on main while nothing is armed)
+        double lastPresentMs = 0.0;
+        double lastStepMs    = 0.0;       // the thread's own pace, also when a hold keeps its frame off the screen
+        double intervalMs    = 0.0;       // normal present-to-present time (main's frames only)
+        double lastCadenceMs = 0.0;
+        double armMs         = 0.0;       // when MW last left our code
+        unsigned lastFrames  = 0;         // keep-alive frames of the stop before this Present
+        double lagMs         = 0.0;       // normal fire -> present time
+        // the last frame main fired
+        bool   baseValid = false;
+        double baseKickMs = 0.0;
+        float  baseVP[16] = {}, baseEye[3] = {}, baseSky[3] = {};
+        float  velocity[3] = {};          // world units per second of MW's clock
+        std::vector<PlayerPatch>   playerPatch;
+        std::vector<std::uint32_t> lightPatch;
+        std::uint32_t skyCount = 0;
+        double baseEyeAbs[3] = {};
+        std::vector<EyeAt> eyes;          // the last fires, newest last
+        // the clock shipped to the host (lighting[32]): MW's, or ours while it is ahead
+        double mwSim = 0.0, baseSim = 0.0;
+        double clockOfs = 0.0;            // ours less MW's: the stops MW left out of its clock
+        // the camera of main's fires
+        double eyeNow[3] = {};
+        double easeFrom[3] = {}, easeNow[3] = {}, easeT = 1.0e9;
+        unsigned baseEpoch = 0;
+        // this stop
+        double shownS = 0.0;              // seconds past the base frame the newest kick shows
+        float  moved[3] = {};
+        unsigned frames = 0;
+        double firstMs = 0.0;
+        unsigned stops = 0;
+        bool   resume = false;            // main's next fire continues from the keep-alive frames
+    };
+    KeepAliveState& g_ka = *new KeepAliveState;   // never destroyed: the detached thread waits on it at exit
+
     // 1.5-ahead: a finished host frame whose RT copy waits for the blit point (see g_copyAtBlit).
     // At most one, and always the newest finished frame: set only by the park collect, drained
     // before any later finish consumes a newer frame (finishAndCopy). Its host RT slot is safe until
@@ -9636,6 +9704,10 @@ namespace RenderProcess {
             return false;
         }
         g_mainTexValid = true;
+        if (!g_pendingCopy.ks.keepAlive) {
+            const double lag = std::min(nowMs() - g_pendingCopy.ks.tKick, 150.0);
+            g_ka.lagMs = g_ka.lagMs > 0.0 ? g_ka.lagMs + 0.1 * (lag - g_ka.lagMs) : lag;
+        }
         // The [hb] copy bucket is tCopy - tRender: restamp it to the copy's own wall time, so feed and
         // copy mean what they mean in 1-ahead (the MW work between finish and copy is not the copy).
         FinishResult fr = g_pendingCopy.fr;
@@ -9644,6 +9716,301 @@ namespace RenderProcess {
         accumFrameStats(g_pendingCopy.ks, fr, fr.tCopy, true, g_lastBlitMs);
         g_lastBlitMs = 0.0;
         return true;
+    }
+
+    bool kaOn() {
+        if (g_ka.on < 0) {
+            const char* e = std::getenv("MGE_KEEPALIVE");
+            g_ka.on = (e && e[0] == '1') ? 1 : 0;
+            if (g_ka.on) { LOG::logline(">> [keepalive] ON: the host keeps the picture alive while Morrowind loads"); }
+        }
+        return g_ka.on == 1;
+    }
+
+    bool kaPresenting() { return g_ka.inStep; }
+
+    // Every world frame that reaches the window (copyHostRtToDst). Logs a gap between pictures above two normal frames:
+    // the measure of the whole step, with the knob on or off.
+    void kaNotePresent() {
+        const double now = nowMs();
+        const double gap = g_ka.lastPresentMs > 0.0 ? now - g_ka.lastPresentMs : 0.0;
+        g_ka.lastPresentMs = now;
+        if (gap <= 0.0) { return; }
+        if (g_ka.intervalMs > 0.0 && gap > 2.0 * g_ka.intervalMs) {
+            LOG::logline(">> [present-gap] %.1f ms between pictures (normal %.1f) | shown by %s", gap, g_ka.intervalMs,
+                         g_ka.inStep ? "keep-alive" : "main");
+        }
+    }
+
+    // The normal frame time, from MW's own Present cadence (not from the pictures: a keep-alive frame just before main's
+    // would halve that, and the shorter time would call the next ordinary frame a stop). Frames after a stop are left out.
+    void kaNoteCadence(bool loading) {
+        const double now = nowMs();
+        const double dt = g_ka.lastCadenceMs > 0.0 ? now - g_ka.lastCadenceMs : 0.0;
+        g_ka.lastCadenceMs = (loading || g_ka.lastFrames > 1) ? 0.0 : now;
+        g_ka.lastFrames = 0;
+        if (dt <= 0.0 || loading) { return; }
+        const double s = std::min(dt, g_ka.intervalMs > 0.0 ? 1.5 * g_ka.intervalMs : 50.0);
+        g_ka.intervalMs = g_ka.intervalMs > 0.0 ? g_ka.intervalMs + 0.1 * (s - g_ka.intervalMs) : s;
+    }
+
+    // MW draws its loading bar every ~50 ms of a slow door load. The old picture stays alive instead, and the bar comes up
+    // only when the load passes kBarAfterMs: until then its Presents leave the pipeline with the keep-alive thread.
+    constexpr double kBarAfterMs = 1500.0;
+    bool kaKeepsBarBack() {
+        if (g_ka.on != 1 || !g_ka.armed.load() || nowMs() - g_ka.armMs > kBarAfterMs) { return false; }
+        auto* mwb = MWBridge::get();
+        return mwb && mwb->IsLoaded() && (mwb->isLoadingBar() || mwb->IsLoadScreen());
+    }
+
+    // MW DROPS THE TIME IT WAS STOPPED (measured 12-22: a crossing's next frame moves its clock ~20 ms over ~75 ms real), so
+    // nothing in the game moved while the picture did. Main's first fire after a stop therefore continues where the
+    // keep-alive frames left off: the clock keeps the difference for good (only its rate matters to the host), the camera
+    // eases back to MW's over kEaseS. Everything carried is given back, so it stays short: about 30 ms' worth, slowing from
+    // the start. (12-22: 160 ms' worth sent the user level through the air off a staircase, 35-70 units ahead.) Called once per fire, before anything reads kaEye() or kaShipClock().
+    constexpr double kEaseS = 0.4;
+    constexpr double kCarryS = 0.03;
+    double kaTravel(double s) { return kCarryS * (1.0 - std::exp(-s / kCarryS)); }
+    void kaBeginFire() {
+        const double* eye = MGE::ExactPos::eye();
+        for (int i = 0; i < 3; ++i) { g_ka.eyeNow[i] = eye[i]; }
+        if (!kaOn()) {   // (switched off in the panel: nothing of an earlier stop may come back later)
+            g_ka.resume = g_ka.baseValid = false;
+            g_ka.easeT = 1.0e9;
+            g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0;
+            g_ka.eyes.clear();
+            return;
+        }
+        const float mw = MWBridge::get()->simulationTime();
+        const double dMw = (double)mw - g_ka.mwSim;
+        g_ka.mwSim = mw;
+        if (g_ka.resume) {
+            g_ka.resume = false;
+            // Real time since the last frame MW fired, and at least a normal frame past the newest keep-alive one: MW often
+            // comes back just after that was kicked, and the two would show almost the same instant.
+            const double wall = std::max((nowMs() - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
+            if (dMw > 0.0) { g_ka.clockOfs = std::max(0.0, g_ka.baseSim + wall - mw); }   // paused: MW's clock stands, so do we
+            else { g_ka.clockOfs = g_ka.baseSim + g_ka.shownS - mw; }
+            double o2 = 0.0;
+            const bool same = g_ka.baseEpoch == g_cellEpoch;   // not through a door
+            for (int i = 0; i < 3; ++i) {
+                // Only what we carried past MW's own step (plus what an earlier stop still had to give back).
+                g_ka.easeFrom[i] = same ? g_ka.easeNow[i] + g_ka.velocity[i] * std::max(0.0, kaTravel(wall) - dMw) : 0.0;
+                o2 += g_ka.easeFrom[i] * g_ka.easeFrom[i];
+            }
+            g_ka.easeT = 0.0;
+            LOG::logline(">> [keepalive] MW is back: its clock moved %.1f ms over %.1f ms | camera eased back from %.1f units ahead%s",
+                         1000.0 * dMw, 1000.0 * wall, std::sqrt(o2), same ? "" : " (another cell: none)");
+        } else {
+            g_ka.easeT += std::min(std::max(dMw, 0.0), 0.1);
+        }
+        if (g_ka.easeT < kEaseS) {
+            const double x = g_ka.easeT / kEaseS, w = 1.0 - x * x * (3.0 - 2.0 * x);
+            for (int i = 0; i < 3; ++i) { g_ka.easeNow[i] = g_ka.easeFrom[i] * w; g_ka.eyeNow[i] += g_ka.easeNow[i]; }
+        } else {
+            g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0;
+        }
+    }
+    const double* kaEye() { return g_ka.eyeNow; }   // the camera this fire shows: MW's, plus the easing above
+    float kaShipClock() { return (float)(MWBridge::get()->simulationTime() + g_ka.clockOfs); }
+
+    // Main has just fired a parked frame: what a keep-alive frame needs to carry on from it.
+    void kaNoteFire(const float* viewProj, const float* shadeEye, std::uint32_t skyCount) {
+        if (!kaOn()) { return; }
+        const double* eye = kaEye();   // the shown path: a second stop during the easing carries on from it
+        g_ka.eyes.push_back(EyeAt{ { eye[0], eye[1], eye[2] }, g_ka.mwSim + g_ka.clockOfs, g_cellEpoch });
+        if (g_ka.eyes.size() > 10) { g_ka.eyes.erase(g_ka.eyes.begin()); }
+        // Speed over the last three frames; none across a teleport, and none when the newest step disagrees with it by more
+        // than half (starting, stopping, a sharp turn, a step up): better a still camera than a wrong one.
+        // The height goes by the last ~0.25 s instead: on stairs the camera moves in steps, and three frames on a tread are
+        // level (the picture then left the staircase).
+        const EyeAt& a = g_ka.eyes[g_ka.eyes.size() > 4 ? g_ka.eyes.size() - 4 : 0];
+        const EyeAt& b = g_ka.eyes.back();
+        float v[3] = {};
+        const double ds = b.sim - a.sim;
+        if (g_ka.eyes.size() >= 3 && a.epoch == b.epoch && ds > 0.001) {
+            const EyeAt* z = &a;
+            for (const EyeAt& e : g_ka.eyes) { if (e.epoch == b.epoch && b.sim - e.sim <= 0.25) { z = &e; break; } }
+            const EyeAt& p = g_ka.eyes[g_ka.eyes.size() - 2];
+            const double lastDs = std::max(0.001, b.sim - p.sim);
+            double off2 = 0.0, all2 = 0.0;
+            for (int i = 0; i < 2; ++i) {
+                v[i] = (float)((b.eye[i] - a.eye[i]) / ds);
+                const double o = (b.eye[i] - p.eye[i]) / lastDs - v[i];
+                off2 += o * o;
+                all2 += (double)v[i] * v[i];
+            }
+            v[2] = (float)((b.eye[2] - z->eye[2]) / std::max(0.001, b.sim - z->sim));
+            if (off2 > 0.25 * all2 || all2 > 3000.0 * 3000.0) { v[0] = v[1] = v[2] = 0.0f; }
+        }
+        std::memcpy(g_ka.velocity, v, sizeof(v));
+        std::memcpy(g_ka.baseVP, viewProj, sizeof(g_ka.baseVP));
+        std::memcpy(g_ka.baseEye, shadeEye, sizeof(g_ka.baseEye));
+        std::memcpy(g_ka.baseSky, shadeEye, sizeof(g_ka.baseSky));   // setSkyParkEyeDelta ships this same delta
+        for (int i = 0; i < 3; ++i) { g_ka.baseEyeAbs[i] = eye[i]; g_ka.moved[i] = 0.0f; }
+        g_ka.playerPatch = g_playerPatch;
+        g_ka.lightPatch  = g_playerLightPatch;
+        g_ka.skyCount    = skyCount;
+        g_ka.baseSim     = g_ka.mwSim + g_ka.clockOfs;
+        g_ka.baseEpoch   = g_cellEpoch;
+        g_ka.baseKickMs  = nowMs();
+        g_ka.shownS      = 0.0;
+        g_ka.baseValid   = true;
+    }
+
+    // The camera-attached things in the shared lists follow the carried camera: the sky, the 3rd-person body, its torch.
+    void kaMoveAttached(const float d[3]) {
+        auto add = [&](void* base, std::uint32_t bytes, std::size_t at) {
+            if (!base || at + 3 * sizeof(float) > bytes) { return; }
+            float* t = reinterpret_cast<float*>(static_cast<std::uint8_t*>(base) + at);
+            t[0] += d[0]; t[1] += d[1]; t[2] += d[2];
+        };
+        std::uint32_t n[4] = {}, ln = 0, sn = 0;
+        void* p[4] = { g_drawVec ? g_drawVec->assigned_bytes(n[0]) : nullptr, g_skinnedVec ? g_skinnedVec->assigned_bytes(n[1]) : nullptr,
+                       g_multiMapVec ? g_multiMapVec->assigned_bytes(n[2]) : nullptr, g_alphaVec ? g_alphaVec->assigned_bytes(n[3]) : nullptr };
+        for (const PlayerPatch& q : g_ka.playerPatch) {
+            const unsigned k = q.scratch < 3 ? q.scratch : 3u;
+            for (std::uint32_t i = 0; i < q.count; ++i) { add(p[k], n[k], (std::size_t)q.at + (std::size_t)i * 64u); }
+        }
+        void* lp = g_lightVec ? g_lightVec->assigned_bytes(ln) : nullptr;
+        for (std::uint32_t at : g_ka.lightPatch) { add(lp, ln, at); }
+        void* sp = (g_skyVec && g_ka.skyCount) ? g_skyVec->assigned_bytes(sn) : nullptr;
+        for (std::uint32_t i = 0; i < g_ka.skyCount; ++i) {
+            add(sp, sn, (std::size_t)i * sizeof(IPC::SkyDrawWire) + offsetof(IPC::SkyDrawWire, world) + 12u * sizeof(float));
+        }
+    }
+
+    // One keep-alive frame (thread, mx held): finish the frame in flight, show it, kick the next.
+    void kaStep() {
+        MGE_ZoneScopedN("Keep-alive frame");
+        double hostMs = 0.0;
+        IPC::HostFrameTimings t{};
+        std::uint64_t fence = 0;
+        std::uint32_t slot = 0;
+        const bool ok = g_client->renderSceneFinish(&hostMs, &t, &fence, &slot, /*keepWindow=*/true);
+        if (g_hostZoneOpen) { MGE_TracyHostFrameEnd(g_hostZoneCtx); g_hostZoneOpen = false; }
+        if (!ok || !g_ka.armed.load()) {
+            // MW came back while we waited (or the host failed): main collects this one as an early finish.
+            g_kick.rpcPending = false;
+            g_kick.rpcEarlyFinished = true;
+            g_kick.earlyOk = ok;
+            g_kick.earlyHostMs = hostMs;
+            g_kick.earlyHostTimings = t;
+            g_kick.earlyFenceValue = fence;
+            g_kick.earlyRtSlot = slot;
+            g_kick.tEarlyFinish = nowMs();
+            g_client->closeFrameWindow();
+            g_ka.armed.store(false);
+            return;
+        }
+        noteKeptFrame(t, fence, slot);
+        g_lastFinishedFence.store(fence);
+        g_ka.inStep = true;
+        copyHostRtToDst(fence, slot);
+        g_ka.inStep = false;
+        const double now = nowMs();
+        g_ka.lastStepMs = now;
+        if (g_ka.frames++ == 0) { g_ka.firstMs = now; }
+
+        // What the next frame shows: its present time less the normal lag, never less than a quarter frame on.
+        const double shown = std::max((now + g_ka.intervalMs - g_ka.lagMs - g_ka.baseKickMs) * 0.001,
+                                      g_ka.shownS + 0.00025 * g_ka.intervalMs);
+        g_ka.shownS = shown;
+        const double travel = kaTravel(shown);
+        float d[3], step[3];
+        for (int i = 0; i < 3; ++i) {
+            d[i] = (float)(g_ka.velocity[i] * travel);
+            step[i] = d[i] - g_ka.moved[i];
+            g_ka.moved[i] = d[i];
+        }
+        if (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f) { kaMoveAttached(step); }
+
+        IPC::Client::AgainPatch a = {};
+        std::memcpy(a.viewProj, g_ka.baseVP, sizeof(a.viewProj));
+        for (int c = 0; c < 4; ++c) {   // translate(-d) * viewProj (row vectors)
+            a.viewProj[12 + c] -= d[0] * a.viewProj[0 + c] + d[1] * a.viewProj[4 + c] + d[2] * a.viewProj[8 + c];
+        }
+        for (int i = 0; i < 3; ++i) { a.shadeEye[i] = g_ka.baseEye[i] + d[i]; a.skyParkEyeDelta[i] = g_ka.baseSky[i] + d[i]; }
+        a.simTime = (float)(g_ka.baseSim + shown);
+        a.playerStep[0] = step[0]; a.playerStep[1] = step[1];
+        waitCopyForSlotReuse();
+        g_kick.rpcPending = g_client->renderSceneAgain(a);
+        g_kick.keepAlive = true;
+        g_kick.tKick = nowMs();
+        if (!g_kick.rpcPending) {
+            LOG::logline("!! [keepalive] the last frame could not be kicked again");
+            g_client->closeFrameWindow();
+            g_ka.armed.store(false);
+            return;
+        }
+        MGE_TracyHostFrameBegin(g_hostZoneCtx);
+        g_hostZoneOpen = true;
+    }
+
+    void kaThread() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+        if (!timer) { timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS); }
+        for (;;) {
+            double wait = 0.0;
+            {
+                std::unique_lock<std::mutex> l(g_ka.mx);
+                g_ka.cv.wait(l, [] { return g_ka.armed.load(); });
+                // Half a frame of grace before the first one: MW's ordinary unevenness is not a stop.
+                const double due = (g_ka.frames ? g_ka.lastStepMs + g_ka.intervalMs
+                                                : g_ka.lastPresentMs + 1.5 * g_ka.intervalMs);
+                wait = due - nowMs();
+                if (wait <= 0.2) {
+                    // A modal dialog or a debugger is not a load: leave the picture after 20 s.
+                    if (g_ka.frames && nowMs() - g_ka.firstMs > 20000.0) { g_ka.armed.store(false); continue; }
+                    kaStep();
+                    continue;
+                }
+            }
+            LARGE_INTEGER rel;
+            rel.QuadPart = -(LONGLONG)(std::min(wait, 50.0) * 10000.0);
+            if (timer && SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, 100); }
+            else { Sleep(1); }
+        }
+    }
+
+    // Any thread but the keep-alive one: everything a frame's finish touches is the caller's again on return.
+    void kaReclaim() {
+        if (!g_ka.started) { return; }
+        const double t0 = nowMs();
+        g_ka.armed.store(false);
+        std::lock_guard<std::mutex> l(g_ka.mx);
+        if (g_ka.frames) {
+            const double now = nowMs();
+            const float* m = g_ka.moved;
+            ++g_ka.stops;
+            LOG::logline(">> [keepalive] stop #%u: %u frames over %.1f ms (normal frame %.1f, lag %.1f) | camera carried %.1f units | "
+                         "hand-back %.2f ms", g_ka.stops, g_ka.frames, now - g_ka.firstMs, g_ka.intervalMs, g_ka.lagMs,
+                         std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), now - t0);
+            g_ka.lastFrames = g_ka.frames;
+            g_ka.frames = 0;
+            g_ka.resume = true;
+        }
+    }
+
+    // Main, at Present's return: MW may stop from here to its next BeginScene(0).
+    void kaArm() {
+        if (g_ka.armed.load()) { return; }   // still running behind MW's loading bar (kaKeepsBarBack)
+        auto* mwb = MWBridge::get();
+        kaNoteCadence(!mwb || !mwb->IsLoaded() || mwb->isLoadingBar() || mwb->IsLoadScreen());
+        if (!kaOn()) { return; }
+        if (g_produceMode != 3 || !D3D11Present::enabled() || !(g_seamProbe & 4u) || !g_initOk || !g_enabled || !g_client
+            || !g_ka.baseValid || g_ka.intervalMs <= 0.0 || g_ka.lagMs <= 0.0
+            || !g_kick.rpcPending || !g_kick.parkFired || g_pendingCopy.valid || g_keepUiWant || g_readbackCopy
+            || g_client->giHold() || g_loadHoldT0   // the picture is being held back on purpose
+            || !mwb || !mwb->IsLoaded() || mwb->IsMenu() || mwb->isLoadingBar() || mwb->IsLoadScreen()) {
+            return;
+        }
+        std::lock_guard<std::mutex> l(g_ka.mx);
+        if (!g_ka.started) { g_ka.started = true; std::thread(kaThread).detach(); }
+        g_ka.armMs = nowMs();
+        g_ka.armed.store(true);
+        g_ka.cv.notify_one();
     }
 
     // Cell-change shadow eviction (see g_cellEpoch): bump the epoch on any load-door
@@ -9903,6 +10270,7 @@ namespace RenderProcess {
         // signalling completion, so at renderSceneFinish the draw is GPU-complete and the
         // resource quiescent before our copy.
         bool ok = false;
+        kaBeginFire();   // the camera of this fire: MW's, easing back from a keep-alive stretch
 
         // Ship this frame's captured geometry AFTER the build (Cut 2B): on fold frames
         // first-sight parts are captured DURING buildGeometryDrawLists (ensureLive lazy
@@ -9983,6 +10351,7 @@ namespace RenderProcess {
             double now[3];
             float  mn[9];
             if (MGE::GeometryCache::playerRootXform(now, mn)) {
+                for (int i = 0; i < 3; ++i) { now[i] += kaEye()[i] - MGE::ExactPos::eye()[i]; }   // the body stays with the camera
                 const float dx = static_cast<float>(now[0] - g_playerBake[0]);
                 const float dy = static_cast<float>(now[1] - g_playerBake[1]);
                 const float dz = static_cast<float>(now[2] - g_playerBake[2]);
@@ -10106,7 +10475,7 @@ namespace RenderProcess {
         //
         // On the serial paths bakeEye == eyePos, so the delta is 0 and this is a no-op.
         {
-            const double* eyeNow = MGE::ExactPos::eye();
+            const double* eyeNow = kaEye();
             const float ex = static_cast<float>(eyeNow[0] - bakeEye[0]);
             const float ey = static_cast<float>(eyeNow[1] - bakeEye[1]);
             const float ez = static_cast<float>(eyeNow[2] - bakeEye[2]);
@@ -10121,7 +10490,7 @@ namespace RenderProcess {
             if (g_client) { g_client->setSkyParkEyeDelta(ex, ey, ez); }
         }
         if (skyCount > 0 && !g_skyScratch.empty()) {
-            const double* eyeNow = MGE::ExactPos::eye();
+            const double* eyeNow = kaEye();
             const float ex = static_cast<float>(eyeNow[0] - bakeEye[0]);
             const float ey = static_cast<float>(eyeNow[1] - bakeEye[1]);
             const float ez = static_cast<float>(eyeNow[2] - bakeEye[2]);
@@ -10278,7 +10647,7 @@ namespace RenderProcess {
         // near the origin (no float32 large-world stretching) in every mode.
         D3DXMATRIX viewRel = DistantLand::mwView;
         {
-            const double* eyeNow = MGE::ExactPos::eye();
+            const double* eyeNow = kaEye();
             const float dx = static_cast<float>(bakeEye[0] - eyeNow[0]);
             const float dy = static_cast<float>(bakeEye[1] - eyeNow[1]);
             const float dz = static_cast<float>(bakeEye[2] - eyeNow[2]);
@@ -10824,7 +11193,7 @@ namespace RenderProcess {
         // after stopping, FENCED cured it). 0 on the serial paths, where bakeEye == eyeNow.
         float shadeEye[3];
         {
-            const double* eyeNow = MGE::ExactPos::eye();
+            const double* eyeNow = kaEye();
             for (int i = 0; i < 3; ++i) { shadeEye[i] = static_cast<float>(eyeNow[i] - bakeEye[i]); }
         }
         const float lighting[40] = {
@@ -10871,7 +11240,7 @@ namespace RenderProcess {
             // surfaced on the host perf panel. Filled from g_upFrame just below (the array is const,
             // so a non-const alias writes the two slots after the aggregate is computed).
             // [35] GitD night signal -> FrameData.timeParams.z (statics.vert day/night window clip).
-            mwb->simulationTime(),     0.0f,                      0.0f,               glowMargin,
+            kaShipClock(),             0.0f,                      0.0f,               glowMargin,
             // [36..37] G1: MW's WIND VECTOR, EWMA-smoothed above. Drives the host grass lane's four
             // wind harmonics (gShadowParams.grassParams.xy) AND — via the magnitude the host derives
             // from it — the flame-flicker rate that [18] used to carry. One wind, one wire.
@@ -11256,6 +11625,8 @@ namespace RenderProcess {
         if (!ok) {
             return;     // rpcPending stays false → Finish no-ops
         }
+
+        if (parkFired) { kaNoteFire((const float*)&viewProj, shadeEye, skyId != IPC::InvalidVector ? skyCount : 0); }
 
         // Hand everything the finish half needs across the overlap window.
         // Host-inflight lane start (paired 0.0 in finishAndCopy): from here until the
@@ -11791,6 +12162,8 @@ namespace RenderProcess {
 
     void onFramePresented() {
         ++g_frameSerial;
+        if (kaKeepsBarBack()) { return; }   // nothing of main's is pending: the last fire is the keep-alive thread's
+        kaReclaim();
         // Present backstop for a copy the collect parked when no UI scene came to blit it (the
         // race menu's extra scene, a frame with no main view). Never leave it across the boundary.
         drainPendingCopy();
@@ -11876,6 +12249,7 @@ namespace RenderProcess {
         // until the next BeginScene(0). A stall breadcrumbed here == wedged in MW itself (or MW
         // paused on focus loss), NOT in our pipeline — the key alt-tab discriminator.
         markMainPhase(MP_MW_FRAME);
+        kaArm();
     }
 
     void notePresentTiming(double paceMs, double presentMs) {
@@ -11896,6 +12270,7 @@ namespace RenderProcess {
         //
         // A0 Cut-4 probe: close the Present→BeginScene(0) span (MW's un-zoned frame
         // start — input/sim/AI/animation) before anything else this frame runs.
+        kaReclaim();                // the keep-alive thread stops here: every frame below is main's
         startWedgeWatchdog();       // idempotent; arms the main-thread freeze watchdog once
         probeFocusTransition();     // log alt-tab focus changes for freeze correlation
         markMainPhase(MP_FRAME_COLLECT);
@@ -12037,6 +12412,7 @@ namespace RenderProcess {
         // load/reset backstop (initOnLoad) reaches this without passing onFrameAheadCollect. Drain
         // it first, then stash: these paths never went through the kick-first dispatcher, so a
         // deferred finish may still be sitting in g_kick rather than the holder.
+        kaReclaim();
         waitProduce();
         stashDeferredFinish();
         doDeferredFinish();
@@ -12824,6 +13200,8 @@ namespace RenderProcess {
             g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
         }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
+        static bool s_prevKicked = false;
+        if (kaKeepsBarBack()) { s_prevKicked = false; g_mwBackClear = 0; return; }   // MW's loading bar, not shown yet
         const std::uint32_t mwClear = g_mwBackClear;   // this Present's frame; the next one starts uncleared
         g_mwBackClear = 0;
         {   // HUD COST report (UiCost): world frames only, HUD (no menu) and menu frames apart.
@@ -12858,7 +13236,6 @@ namespace RenderProcess {
         // showed the last KEPT frame, which can be many frames old (after a load: the first world frame, before MW
         // had classified the near buildings). Present nothing instead, so the screen holds the newest world frame.
         // A real loading screen only loses its first frame to this; the ones after it are UI-only as before.
-        static bool s_prevKicked = false;
         const bool strayAfterWorld = !kicked && s_prevKicked;
         s_prevKicked = kicked;
         if (kicked || strayAfterWorld || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
@@ -12882,6 +13259,7 @@ namespace RenderProcess {
         const bool ok = g_client->renderUiOnlyBlocking(mwClear);
         if (ok && d3d11) {
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+            D3D11Present::nextKind(D3D11Present::Kind::Other);
             D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, 0, 0);
         }
         static std::uint32_t s_n = 0;
@@ -13966,6 +14344,8 @@ namespace RenderProcess {
     }
 
     void shutdown() {
+        kaReclaim();
+        g_ka.baseValid = false;
         // Tier 1b: stop the produce worker BEFORE draining/releasing anything it may touch —
         // no-op if it was never started (produce-off-main stayed OFF the whole session).
         g_produceWorker.stop();
@@ -14089,6 +14469,26 @@ void DrawForgeDevPanel() {
             "'capture child processes', or set MGE_RDOC=1. Writes forge_frame_frameNNN.rdc\n"
             "next to mgeHost64.exe; mgeHost64.log says ARMED / STARTED / WRITTEN.\n"
             "Equivalent to numpad 0.");
+
+    ImGui::Separator();
+    logCheck("Frame graph", D3D11Present::frameGraph(), "frame graph");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "Time between pictures, one bar each, measured at the present (DXVK_HUD=frametimes turns it on at launch).\n"
+            "Grey = Morrowind's frame, blue = keep-alive frame, yellow = loading screen, red = over 1.5x the median.\n"
+            "Lines at 16.7 and 33.3 ms; the text is fps, median and worst of the bars shown.");
+    {
+        bool on = RenderProcess::kaOn();
+        if (ImGui::Checkbox("Keep the picture alive while Morrowind loads", &on)) {
+            RenderProcess::g_ka.on = on ? 1 : 0;
+            LOG::logline(">> [seam] keep-alive frames %s", on ? "ON" : "OFF");
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(
+                "Cell crossings and doors: while Morrowind's own thread is stopped, the host draws the last\n"
+                "frame's world again with the clock and the camera carried on (MGE_KEEPALIVE=1 at launch).\n"
+                "Off = the picture stands still until Morrowind is back.");
+    }
 
     ImGui::Separator();
     ImGui::Text("Phase 1 - MW-only pipeline");

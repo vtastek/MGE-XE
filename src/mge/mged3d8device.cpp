@@ -1,5 +1,6 @@
 
 #include "mged3d8device.h"
+#include "mwstall.h"
 #include "proxydx/d3d8texture.h"
 #include "proxydx/d3d8surface.h"
 #include "proxydx/devicelock.h"
@@ -256,7 +257,39 @@ bool g_testFakeMenu = false;
 // TEST ONLY: host GPU burn copies for the next kick (bridge.h devGpuBurn); MGE_STALL_TEST's 6th field, throttle phase only.
 unsigned g_testHostBurn = 0;
 
+// [mwstall] MW's own stops (cell crossings, doors): one line per Present-to-Present gap >= 25 ms outside a load screen's
+// first frame, split into MW's off-screen drawing (the local-map tiles, fog of war), its CopyRects readbacks, and the
+// span from Present's return to the next main scene (all of MW's work outside the frame). tasks/forge-mw-loader.md.
+namespace MwStall {
+    static LARGE_INTEGER s_freq = {}, s_last = {}, s_ret = {}, s_off = {};
+    static double s_offMs = 0.0, s_copyMs = 0.0, s_startMs = -1.0;
+    static unsigned s_offN = 0, s_copyN = 0;
+    static LARGE_INTEGER now() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t; }
+    static double ms(LARGE_INTEGER a, LARGE_INTEGER b) {
+        if (s_freq.QuadPart == 0) { QueryPerformanceFrequency(&s_freq); }
+        return 1000.0 * double(b.QuadPart - a.QuadPart) / double(s_freq.QuadPart);
+    }
+    static void target(bool backBuffer) {
+        if (!backBuffer && s_off.QuadPart == 0) { s_off = now(); ++s_offN; }
+        else if (backBuffer && s_off.QuadPart != 0) { s_offMs += ms(s_off, now()); s_off.QuadPart = 0; }
+    }
+    static void copy(double t) { s_copyMs += t; ++s_copyN; }
+    static void mainScene() { if (s_startMs < 0.0 && s_ret.QuadPart) { s_startMs = ms(s_ret, now()); } }
+    static void presentReturn() { s_ret = now(); s_startMs = -1.0; }
+    static void present(bool loading, bool menu) {
+        const LARGE_INTEGER t = now();
+        const double gap = s_last.QuadPart ? ms(s_last, t) : 0.0;
+        s_last = t;
+        if (gap >= 25.0) {
+            LOG::logline(">> [mwstall] gap %.1f ms | before the frame %.1f | off-screen %.1f ms in %u targets, readback %.1f ms in %u | %s",
+                         gap, s_startMs, s_offMs, s_offN, s_copyMs, s_copyN, loading ? "load" : menu ? "menu" : "play");
+        }
+        s_offMs = s_copyMs = 0.0; s_offN = s_copyN = 0;
+    }
+}
+
 static void notePresentCadence(bool loading, bool menu) {
+    MwStall::present(loading, menu);
     static LARGE_INTEGER freq = {}, last = {};
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER now;
@@ -988,6 +1021,9 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     // A0 Cut-4 probe: stamp the engine-Present return; the span to the next
     // BeginScene(0) (MW input/sim/AI/animation — never zoned) lands in [hb] mwstart=.
     RenderProcess::noteEnginePresentReturn();
+    MwStall::presentReturn();
+    MwLine::hookSteps();
+    MwLine::begin();
 
 #ifdef TRACY_ENABLE
     if (g_tracyActive) g_gpuTimer.beginFrame();  // open frame F+1's GPU span
@@ -996,6 +1032,8 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     MGE_FrameMark;
     return hr;
 }
+
+static bool s_mapTileBound = false;   // MGE_MAPSKIP: a local-map tile is bound and stays undrawn
 
 // SetRenderTarget
 // Remember if MW is rendering to back buffer
@@ -1006,6 +1044,14 @@ HRESULT _stdcall MGEProxyDevice::SetRenderTarget(IDirect3DSurface8* a, IDirect3D
         rendertargetNormal = (static_cast<ProxySurface*>(a)->realSurface == back);
         back->Release();
         DrawStats::g_offscreen = !rendertargetNormal;
+        MwStall::target(rendertargetNormal);
+        MwLine::target(static_cast<ProxySurface*>(a)->realSurface, rendertargetNormal);
+        if (MwLine::skipMap()) {
+            D3DSURFACE_DESC sd = {};
+            const bool tile = !rendertargetNormal && SUCCEEDED(static_cast<ProxySurface*>(a)->realSurface->GetDesc(&sd))
+                              && sd.Width == 256 && sd.Height == 256;
+            if (tile != s_mapTileBound) { MGE::GeometryCache::cullMapRoot(tile); s_mapTileBound = tile; }
+        }
         if (!rendertargetNormal) {
             DrawStats::op(DrawStats::OpRtOff);
             // MW is about to draw into a texture (fog of war, doll, local-map tile): a new write, so the host-drawn
@@ -1084,6 +1130,8 @@ HRESULT _stdcall MGEProxyDevice::BeginScene() {
 
             // Set any custom FOV and check distant water state
             if (sceneCount == 0) {
+                MwStall::mainScene();
+                MwLine::end(MwStall::s_startMs);
                 // Frame-ahead collect: consume LAST frame's deferred
                 // host render NOW — dev-key poll + renderSceneFinish + RT copy — BEFORE
                 // frameSetupEarly opens this frame's IPC traffic (setWorldSpace, culls,
@@ -1721,7 +1769,11 @@ HRESULT _stdcall MGEProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, 
             }
         }
     }
-    return ProxyDevice::CopyRects(a, b, c, d, e);
+    if (s_mapTileBound) { return D3D_OK; }   // nothing was drawn: no copy, so the lock that follows waits for no GPU
+    const LARGE_INTEGER t0 = MwStall::now();
+    const HRESULT hr = ProxyDevice::CopyRects(a, b, c, d, e);
+    MwStall::copy(MwStall::ms(t0, MwStall::now()));
+    return hr;
 }
 
 // The viewport, for the host-drawn UI (P3.5): MW draws the race menu's 3D head into a small viewport on the back buffer.

@@ -140,6 +140,13 @@ namespace IPC {
 		// Sets size() == bytes. Returns false if it would span windows.
 		bool assign_bytes(const void* src, std::uint32_t bytes);
 
+		// The bytes the last assign_bytes wrote, in place (window 0 is mapped from then on); null before the first.
+		// `outBytes` = how many (whole elements). For patching a list the reader is not using right now.
+		void* assigned_bytes(std::uint32_t& outBytes) {
+			outBytes = (m_buffer && m_shared) ? m_shared->size * static_cast<std::uint32_t>(sizeof(T)) : 0u;
+			return outBytes ? static_cast<void*>(m_buffer) : nullptr;
+		}
+
 		// Same, but gathering `count` separate pieces into window 0 back to back.
 		// For callers whose payload is a LIST of blobs (the texture upload queue:
 		// one [TexUploadWire][dds] entry per element) rather than one contiguous

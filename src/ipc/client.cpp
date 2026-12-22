@@ -367,6 +367,7 @@ namespace IPC {
 		// clear any unprocessed completion events
 		ResetEvent(m_rpcCompleteEvent);
 
+		m_frameParamsLive = false;   // the parameter block is a union: renderSceneKickoff/Again set it again
 		m_ipcParameters->command = command;
 		if (!SetEvent(m_rpcStartEvent)) {
 			LOG::winerror("Failed to set RPC start event");
@@ -802,14 +803,46 @@ namespace IPC {
 		// The window guard stays up until renderSceneFinish drains the completion —
 		// see WAIT_FOR_PREVIOUS_COMMAND.
 		m_frameWindowOpen = true;
+		m_frameParamsLive = true;
+		return true;
+	}
+
+	bool Client::renderSceneAgain(const AgainPatch& patch) {
+		if (m_isRpcPending || !m_frameParamsLive) {
+			return false;
+		}
+		auto& params = m_ipcParameters->params.renderFrameParams;
+		std::memcpy(params.viewProj, patch.viewProj, sizeof(params.viewProj));
+		for (int i = 0; i < 3; ++i) { params.lighting[20 + i] = patch.shadeEye[i]; }
+		params.lighting[32] = patch.simTime;
+		params.lighting[33] = params.lighting[34] = 0.0f;   // nothing uploaded for this frame
+		for (int i = 0; i < 3; ++i) { params.skyParkEyeDelta[i] = patch.skyParkEyeDelta[i]; }
+		params.playerCrush[0] += patch.playerStep[0];
+		params.playerCrush[1] += patch.playerStep[1];
+		// One-shot inputs belong to the frame that carried them.
+		for (std::uint32_t i = 0; i < params.actorRippleCount; ++i) { params.actorRipples[i * 4 + 3] = 0.0f; }   // births
+		params.devMouseWheel = 0;
+		params.devReloadShaders = params.devDistLightsToggle = params.devGpuCapture = params.devDumpHdr = 0;
+		params.devTextLen = 0;
+		params.devKeys = 0;
+		params.keepFrame = 0;
+		params.bytesWritten = 0;
+		params.renderMs = 0.0;
+		params.frameFenceValue = 0;
+		if (!beginRpc(Command::RenderFrame)) {
+			return false;
+		}
+		m_frameWindowOpen = true;
+		m_frameParamsLive = true;
 		return true;
 	}
 
 	bool Client::renderSceneFinish(double* outRenderMs, HostFrameTimings* outTimings,
-		std::uint64_t* outFrameFenceValue, std::uint32_t* outRtSlot) {
+		std::uint64_t* outFrameFenceValue, std::uint32_t* outRtSlot, bool keepWindow) {
 		// ALWAYS drop the window guard, even on failure — a stale guard would refuse
 		// every subsequent RPC forever (fail-loud, not fail-dead).
-		m_frameWindowOpen = false;
+		// keepWindow: the keep-alive thread, which kicks again or closes the window itself.
+		if (!keepWindow) { m_frameWindowOpen = false; }
 
 		if (outFrameFenceValue) {
 			// Tier 1: default to 0 = "no sync object". A failed completion must not leave the

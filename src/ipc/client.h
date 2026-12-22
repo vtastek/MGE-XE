@@ -59,6 +59,7 @@ namespace IPC {
 		// either steal the RenderFrame completion (main) or serialize behind the whole
 		// host frame on the single host service thread (geom). See client.cpp.
 		bool m_frameWindowOpen;
+		bool m_frameParamsLive = false;   // the parameter block still holds the last kicked world frame (renderSceneAgain)
 		// THE WARM HOLD (bridge.h giHold): the last completed RenderFrame's flag — the host is still building a new
 		// interior's probe GI, so the frame is not shown.
 		std::atomic<bool> m_giHold{ false };
@@ -449,7 +450,22 @@ namespace IPC {
 		// timeline semaphore before reading the shared RT. 0 ⇒ no sync object available.
 		// outRtSlot (P3): which of the host's two shared RTs (and frame events) this frame used.
 		bool renderSceneFinish(double* outRenderMs = nullptr, HostFrameTimings* outTimings = nullptr,
-			std::uint64_t* outFrameFenceValue = nullptr, std::uint32_t* outRtSlot = nullptr);
+			std::uint64_t* outFrameFenceValue = nullptr, std::uint32_t* outRtSlot = nullptr,
+			bool keepWindow = false);
+
+		// KEEP-ALIVE FRAMES (tasks/forge-mw-loader.md): the last kicked frame once more, from the parameters and lists still
+		// in shared memory, with a new clock and camera. Only between a renderSceneFinish(keepWindow = true) and
+		// closeFrameWindow(): the IPC-free window stays up throughout, so an RPC from another thread is refused, as it is
+		// under any frame in flight. False = no such frame any more (another RPC used the parameter block).
+		struct AgainPatch {
+			float viewProj[16];
+			float shadeEye[3];         // lighting[20..22]
+			float simTime;             // lighting[32]
+			float skyParkEyeDelta[3];
+			float playerStep[2];       // added to the grass-crush disc
+		};
+		bool renderSceneAgain(const AgainPatch& patch);
+		void closeFrameWindow() { m_frameWindowOpen = false; }
 
 		// The warm hold (bridge.h giHold) of the last RenderFrame that completed.
 		bool giHold() const { return m_giHold.load(std::memory_order_relaxed); }

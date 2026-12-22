@@ -7645,6 +7645,13 @@ namespace MGE::GeometryCache {
         applyWorldSuppression(0);
     }
 
+    void cullMapRoot(bool cull) {
+        if (void* wc = MGE::WorldControllerView::worldController()) {
+            auto* root = *reinterpret_cast<NI::AVObject**>(static_cast<char*>(wc) + MGE::WorldControllerView::OFF_mapRenderTargetRoot);
+            if (root) { root->setAppCulled(cull); }
+        }
+    }
+
     int worldSuppressionApplied() {
         return g_worldSuppressApplied;
     }

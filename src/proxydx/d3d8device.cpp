@@ -6,6 +6,7 @@
 #include "devicelock.h"
 #include "drawstats.h"
 #include "mge/mgedirect3d8.h"
+#include "mge/mwstall.h"
 #include "mge/renderprocess.h"
 #include "mge/ffeshader.h"
 #include "support/log.h"
@@ -214,6 +215,7 @@ void _stdcall ProxyDevice::GetGammaRamp(D3DGAMMARAMP* a) {
 }
 
 HRESULT _stdcall ProxyDevice::CreateTexture(UINT a, UINT b, UINT c, DWORD d, D3DFORMAT e, D3DPOOL f, IDirect3DTexture8** g) {
+    const MwLine::Timed line(MwLine::CreateTex);
     // The map cap (d3d8texture.h): only what Morrowind LOADS -- a GPU-pool texture with no usage
     // flags and a mip chain -- never a target, a dynamic texture, or anything single-level.
     // Morrowind loads through a PAIR (census, 2026-09-19): a SYSTEMMEM texture it fills, and a DEFAULT
@@ -265,6 +267,7 @@ HRESULT _stdcall ProxyDevice::CreateTexture(UINT a, UINT b, UINT c, DWORD d, D3D
 }
 
 HRESULT _stdcall ProxyDevice::CreateVertexBuffer(UINT a, DWORD b, DWORD c, D3DPOOL d, IDirect3DVertexBuffer8** e) {
+    const MwLine::Timed line(MwLine::CreateBuf);
     // Spike (D3D9Ex): MANAGED -> DEFAULT. Default-pool vertex buffers are lockable, so
     // no usage change is needed for the engine's buffer fills.
     if (g_spikeForceDefaultPool && d == D3DPOOL_MANAGED) {
@@ -274,6 +277,7 @@ HRESULT _stdcall ProxyDevice::CreateVertexBuffer(UINT a, DWORD b, DWORD c, D3DPO
 }
 
 HRESULT _stdcall ProxyDevice::CreateIndexBuffer(UINT a, DWORD b, D3DFORMAT c, D3DPOOL d, IDirect3DIndexBuffer8** e) {
+    const MwLine::Timed line(MwLine::CreateBuf);
     if (g_spikeForceDefaultPool && d == D3DPOOL_MANAGED) {
         d = D3DPOOL_DEFAULT;
     }
@@ -316,6 +320,7 @@ HRESULT _stdcall ProxyDevice::CreateImageSurface(UINT a, UINT b, D3DFORMAT c, ID
 }
 
 HRESULT _stdcall ProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, UINT c, IDirect3DSurface8* d, const POINT* e) {
+    const MwLine::Timed line(MwLine::Copy);
     IDirect3DSurface9* a_real = static_cast<ProxySurface*>(a)->realSurface;
     IDirect3DSurface9* d_real = static_cast<ProxySurface*>(d)->realSurface;
     DrawStats::op(DrawStats::OpCopyRects);
@@ -348,6 +353,7 @@ HRESULT _stdcall ProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, UIN
 }
 
 HRESULT _stdcall ProxyDevice::UpdateTexture(IDirect3DBaseTexture8* a, IDirect3DBaseTexture8* b) {
+    const MwLine::Timed line(MwLine::UpdateTex);
     ProxyTexture* src = static_cast<ProxyTexture*>(a);
     ProxyTexture* dst = static_cast<ProxyTexture*>(b);
     DrawStats::op(DrawStats::OpUpdateTexture);
@@ -442,6 +448,7 @@ HRESULT _stdcall ProxyDevice::EndScene() {
 }
 
 HRESULT _stdcall ProxyDevice::Clear(DWORD a, const D3DRECT* b, DWORD c, D3DCOLOR d, float e, DWORD f) {
+    const MwLine::Timed line(MwLine::Clear);
     MGE_DEVLOCK();
     DrawStats::op(DrawStats::g_offscreen ? DrawStats::OpClearOff : DrawStats::OpClear);
     return realDevice->Clear(a, b, c, d, e, f);
@@ -624,12 +631,14 @@ HRESULT _stdcall ProxyDevice::GetCurrentTexturePalette(UINT* a) {
 //-----------------------------------------------------------------------------
 
 HRESULT _stdcall ProxyDevice::DrawPrimitive(D3DPRIMITIVETYPE a, UINT b, UINT c) {
+    const MwLine::Timed line(MwLine::Draw);
     MGE_DEVLOCK();
     DrawStats::count(c);
     return realDevice->DrawPrimitive(a, b, c);
 }
 
 HRESULT _stdcall ProxyDevice::DrawIndexedPrimitive(D3DPRIMITIVETYPE a, UINT b, UINT c, UINT d, UINT e) {
+    const MwLine::Timed line(MwLine::Draw);
     MGE_DEVLOCK();
     DrawStats::count(e);
     return realDevice->DrawIndexedPrimitive(a, (INT)baseVertexIndex, b, c, d, e);
