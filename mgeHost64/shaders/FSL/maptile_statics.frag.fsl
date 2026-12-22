@@ -1,0 +1,38 @@
+// mgeHost64 — a local-map tile's STATICS (maptile.h.fsl): the distant set, from above, depth-tested.
+//
+// VSOutput MUST stay byte-identical to statics.vert's output, CENTROID modifiers and unused fields included (a frag
+// whose input does not match its vertex shader's output hangs the GPU).
+
+#include "opaque.srt.h"
+#include "linearize.h.fsl"
+#include "maptile.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,           Position,    SV_Position);
+    DATA(float2,           Uv,          TEXCOORD0);
+    DATA(CENTROID(float4), Color,       COLOR);
+    DATA(CENTROID(float),  Fog,         TEXCOORD1);
+    DATA(FLAT(uint),       TexIndex,    TEXCOORD2);
+    DATA(FLAT(uint),       Flags,       TEXCOORD3);
+    DATA(float3,           WorldPos,    TEXCOORD4);
+    DATA(float3,           WorldNormal, TEXCOORD5);
+    DATA(CENTROID(float3), SunLight,    TEXCOORD6);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In )
+{
+    INIT_MAIN;
+    const uint bucket = In.TexIndex >> 16u;
+    const uint layer  = In.TexIndex & 0xFFFFu;
+    const float4 tex = SampleTex2DArray(gStaticsArrays[bucket], gSamplerAnisotropic, float3(In.Uv, (float)layer));
+    if ((In.Flags & 0x2u) != 0u && tex.a < (133.0f / 255.0f)) { discard; }
+
+    // The pass's FrameData copy holds sun colour 1 straight down, so SunLight is the bake's vertex colour, decoded.
+    const float3 vcol = mapTileEncode(In.SunLight);
+    // Two-sided: the far side of a leaf card is lit like the near one.
+    float3 n = normalize(In.WorldNormal);
+    n.z = abs(n.z);
+    RETURN(float4(mapTileColor(mapTileEncode(tex.rgb) * vcol, n, In.WorldPos.z + gFrameData.lodEye.z), 1.0f));
+}

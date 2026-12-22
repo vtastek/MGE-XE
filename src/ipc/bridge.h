@@ -4,6 +4,7 @@
 #include "mge/dlmath.h"
 #include "ipc/hostframetimings.h"   // IPC::HostFrameTimings (RenderFrameParameters OUT block)
 #include "ipc/weatherwire.h"       // IPC::WeatherWire (RenderFrameParameters IN block)
+#include "ipc/maptilewire.h"       // IPC::kMapTileSide
 #include "ipc/fogmapwire.h"        // IPC::FogMapWire (RenderFrameParameters IN block)
 
 #include <cstddef>
@@ -794,6 +795,16 @@ namespace IPC {
         // Appended at the very end (shared by LAYOUT across x86/x64: rebuild and deploy both binaries together).
         OUT std::uint32_t mipFeedbackSerial;
         OUT std::uint16_t mipFeedbackW[kMipFeedbackSlots];
+
+        // LOCAL-MAP TILES (tasks/forge-mw-loader.md step 4): the client asks for one exterior cell from above; the host
+        // draws it from its resident land + distant statics and answers a few frames later. A new mapTileReq = a new
+        // request (0 = none); mapTileRep = the request mapTilePixels answers. mapTileReady: the host could draw one now.
+        // Appended at the very end, the pixels LAST: recordings stop before them (ipcrecord.cpp).
+        IN std::uint32_t mapTileReq;
+        IN std::int32_t  mapTileX, mapTileY;
+        OUT std::uint32_t mapTileReady;
+        OUT std::uint32_t mapTileRep;
+        OUT std::uint8_t mapTilePixels[kMapTileSide * kMapTileSide * 4];
     };
 
     // M1b geometry upload. blob = a byte VecId holding partCount packed parts

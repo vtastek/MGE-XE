@@ -1,0 +1,109 @@
+// mgeHost64 — a local-map tile's LAND and SEA (maptile.h.fsl): a full-target triangle (shadowclear.vert) that looks the
+// ground up per pixel in the resident whole-world LAND data and exports its depth, so the statics sort against it.
+
+#include "opaque.srt.h"
+#include "linearize.h.fsl"
+#include "maptile.h.fsl"
+
+#define TERRAIN_VERTS   65
+#define TERRAIN_QUADS   64
+#define TERRAIN_HSTRIDE 2113u
+#define TERRAIN_CSTRIDE 4225u
+#define TERRAIN_TSTRIDE 256u
+#define TERRAIN_HSCALE  8.0f
+#define TERRAIN_CELL    8192.0f
+
+STRUCT(VSOut)
+{
+    DATA(float4, Position, SV_Position);
+};
+
+STRUCT(PSOut)
+{
+    DATA(float4, Color, SV_Target0);
+    DATA(float,  Depth, SV_Depth);
+};
+
+uint cellSlotP1(int gx, int gy)   // slot + 1, 0 = no LAND record
+{
+    const int lx = gx - (int)gShadowParams.terrainDisp3.x;
+    const int ly = gy - (int)gShadowParams.terrainDisp3.y;
+    const int sx = (int)gShadowParams.terrainDisp3.z;
+    const int sy = (int)gShadowParams.terrainDisp3.w;
+    if (lx < 0 || ly < 0 || lx >= sx || ly >= sy) { return 0u; }
+    return gTerrainCellGrid[(uint)(ly * sx + lx)];
+}
+
+float landHeight(uint slot, int x, int y)
+{
+    const uint v    = (uint)(y * TERRAIN_VERTS + x);
+    const uint word = gTerrainHeights[slot * TERRAIN_HSTRIDE + (v >> 1u)];
+    int h = (int)(((v & 1u) != 0u) ? (word >> 16u) : (word & 0xFFFFu));
+    if (h > 32767) { h -= 65536; }
+    return (float)h * TERRAIN_HSCALE;
+}
+
+float3 landColor(uint slot, int x, int y)
+{
+    const uint c = gTerrainColor[slot * TERRAIN_CSTRIDE + (uint)(y * TERRAIN_VERTS + x)];
+    return float3(float(c & 0xFFu), float((c >> 8u) & 0xFFu), float((c >> 16u) & 0xFFu)) * (1.0f / 255.0f);
+}
+
+// Texture square (tx, ty) of cell (gx, gy); -1 and 16 are the neighbours' (terrain.frag landSquareIndex).
+float3 landTexel(int gx, int gy, int tx, int ty, float2 uv, float2 dx, float2 dy)
+{
+    if (tx < 0) { --gx; tx += 16; } else if (tx > 15) { ++gx; tx -= 16; }
+    if (ty < 0) { --gy; ty += 16; } else if (ty > 15) { ++gy; ty -= 16; }
+    const uint s = cellSlotP1(gx, gy);
+    const uint id = (s == 0u) ? 0u : gTerrainTex[(s - 1u) * TERRAIN_TSTRIDE + (uint)(ty * 16 + tx)];
+    return gTerrainArrays[NonUniformResourceIndex(id >> 16u)].SampleGrad(gSamplerAnisotropic, float3(uv, float(id & 0xFFFFu)), dx, dy).rgb;
+}
+
+ROOT_SIGNATURE(DefaultRootSignature)
+PSOut PS_MAIN( VSOut In )
+{
+    INIT_MAIN;
+    PSOut Out;
+    // The pass's ortho, inverted: it only scales and offsets x and y. debugParams.yz = 1 / target size (host copy).
+    const float2 ndc = float2(In.Position.x * gFrameData.debugParams.y * 2.0f - 1.0f, 1.0f - In.Position.y * gFrameData.debugParams.z * 2.0f);
+    const float4 o  = mul(gFrameData.viewProj, float4(0.0f, 0.0f, 0.0f, 1.0f));
+    const float  kx = mul(gFrameData.viewProj, float4(1.0f, 0.0f, 0.0f, 0.0f)).x;
+    const float  ky = mul(gFrameData.viewProj, float4(0.0f, 1.0f, 0.0f, 0.0f)).y;
+    const float2 wp = float2((ndc.x - o.x) / kx, (ndc.y - o.y) / ky) + gFrameData.lodEye.xy;
+
+    const int   gx = (int)floor(wp.x / TERRAIN_CELL);
+    const int   gy = (int)floor(wp.y / TERRAIN_CELL);
+    const uint  s  = cellSlotP1(gx, gy);
+    float  z = -2048.0f;                      // no LAND record: open sea
+    float3 a = float3(0.0f, 0.0f, 0.0f);
+    float3 n = float3(0.0f, 0.0f, 1.0f);
+    if (s != 0u)
+    {
+        const uint   slot = s - 1u;
+        const float2 lat  = (wp - float2((float)gx, (float)gy) * TERRAIN_CELL) * (1.0f / 128.0f);
+        const int    x    = clamp((int)floor(lat.x), 0, TERRAIN_QUADS - 1);
+        const int    y    = clamp((int)floor(lat.y), 0, TERRAIN_QUADS - 1);
+        const float2 f    = saturate(lat - float2((float)x, (float)y));
+        const float h00 = landHeight(slot, x, y),     h10 = landHeight(slot, x + 1, y);
+        const float h01 = landHeight(slot, x, y + 1), h11 = landHeight(slot, x + 1, y + 1);
+        z = lerp(lerp(h00, h10, f.x), lerp(h01, h11, f.x), f.y);
+        n = normalize(float3(-lerp(h10 - h00, h11 - h01, f.y), -lerp(h01 - h00, h11 - h10, f.x), 128.0f));
+
+        // The land textures: MW's one per 512-unit square, a 128-unit ramp between neighbours (terrain.frag).
+        const float2 sqc = (lat - float2(3.5f, 0.5f)) * 0.25f;
+        const float2 sqf = floor(sqc);
+        const float2 sf  = saturate((sqc - sqf - 0.5f) * 4.0f + 0.5f);
+        const int2   q   = int2((int)sqf.x, (int)sqf.y);
+        const float2 uv  = lat * 0.25f;
+        const float2 dx  = float2(2.0f * gFrameData.debugParams.y / kx * (1.0f / 512.0f), 0.0f);
+        const float2 dy  = float2(0.0f, 2.0f * gFrameData.debugParams.z / ky * (1.0f / 512.0f));
+        const float3 t0 = lerp(landTexel(gx, gy, q.x, q.y, uv, dx, dy),     landTexel(gx, gy, q.x + 1, q.y, uv, dx, dy),     sf.x);
+        const float3 t1 = lerp(landTexel(gx, gy, q.x, q.y + 1, uv, dx, dy), landTexel(gx, gy, q.x + 1, q.y + 1, uv, dx, dy), sf.x);
+        a = mapTileEncode(lerp(t0, t1, sf.y))
+          * lerp(lerp(landColor(slot, x, y),     landColor(slot, x + 1, y),     f.x),
+                 lerp(landColor(slot, x, y + 1), landColor(slot, x + 1, y + 1), f.x), f.y);
+    }
+    Out.Color = float4(mapTileColor(a, n, z), 1.0f);
+    Out.Depth = mul(gFrameData.viewProj, float4(0.0f, 0.0f, z - gFrameData.lodEye.z, 1.0f)).z;
+    RETURN(Out);
+}

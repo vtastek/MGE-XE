@@ -1,0 +1,24 @@
+// MW's LOCAL-MAP TILE, drawn by the host (forgerender.cpp renderMapTile, tasks/forge-mw-loader.md step 4): one exterior
+// cell from straight above, 256x256, in display-space colour like the engine's own tile (texture x vertex colour x a
+// fixed light, no fog, no exposure).
+//
+// The light and the water are FITTED to MW's tiles of the same twelve cells (Balmora north, 2026-12-22): land and statics
+// gave the same light separately, white, from the west at 45 degrees.
+#ifndef MAPTILE_H
+#define MAPTILE_H
+
+#define MAPTILE_AMB     0.305f
+#define MAPTILE_SUN     0.69f
+#define MAPTILE_SUNDIR  float3(-0.7071f, 0.0f, 0.7071f)
+#define MAPTILE_WATER   float3(0.24f, 0.27f, 0.27f)
+#define MAPTILE_WATER_A 0.35f
+
+// The texture views and the bake's vertex colours arrive decoded when the scene is linear; the tile is display-space.
+float3 mapTileEncode(float3 c) { return (gShadowParams.toneParams.y > 0.5f) ? linearToSrgb(c) : c; }
+
+float3 mapTileColor(float3 albedo, float3 n, float worldZ)
+{
+    const float3 c = albedo * (MAPTILE_AMB + MAPTILE_SUN * saturate(dot(n, MAPTILE_SUNDIR)));
+    return (worldZ < 0.0f) ? lerp(c, MAPTILE_WATER, MAPTILE_WATER_A) : c;   // sea level is 0 in every exterior cell
+}
+#endif

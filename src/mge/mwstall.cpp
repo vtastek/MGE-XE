@@ -1,4 +1,5 @@
 #include "mwstall.h"
+#include "maptiles.h"
 #include "support/log.h"
 #include <cstdio>
 #include <cstdlib>
@@ -56,15 +57,17 @@ namespace {
         return v[0] != '0';
     }();
     int __fastcall hkLoader(void* t, void* d, void* p) {
+        { MarkScope m("mapTile"); MapTiles::frame(); }
         if (s_mapUiIn > 0 && --s_mapUiIn == 0) { MarkScope m("mapUi(later)"); s_mapUi(); }
         MarkScope m("CROSSING");
         s_inLoader = true;
         const int r = s_loader(t, d, p);
         s_inLoader = false;
+        MapTiles::afterLoader();
         return r;
     }
     void __cdecl hkMapUi() {
-        if (s_inLoader && s_mapLater) { s_mapUiIn = 4; return; }
+        if (s_inLoader && s_mapLater) { s_mapUiIn = 1; return; }
         MarkScope m("mapUi"); s_mapUi();
     }
 
@@ -94,7 +97,7 @@ void hookSteps() {
     on();
     s_loader  = (Loader)retarget(0x41B771, (void*)&hkLoader);
     s_mapUi   = (C0)retarget(0x420415, (void*)&hkMapUi);
-    LOG::logline(">> [mwline] map rebuild after a crossing: %s", s_mapLater ? "a few frames later" : "at once");
+    LOG::logline(">> [mwline] map rebuild after a crossing: %s", s_mapLater ? "in the next frame" : "at once");
     if (!on()) { return; }
     s_relight = (This0)retarget(0x486FBE, (void*)&hkRelight);
     s_props   = (This0)retarget(0x420089, (void*)&hkProps);
@@ -103,14 +106,7 @@ void hookSteps() {
     LOG::logline(">> [mwline] step timers on MWSE's call sites");
 }
 
-bool skipMap() {
-    static const bool s_on = [] {
-        char v[8] = {};
-        GetEnvironmentVariableA("MGE_MAPSKIP", v, sizeof v);
-        return v[0] == '1';
-    }();
-    return s_on;
-}
+bool inCrossing() { return s_inLoader; }
 
 void begin() {
     if (!on()) { return; }

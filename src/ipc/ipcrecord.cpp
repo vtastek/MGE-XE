@@ -50,7 +50,7 @@ namespace IPC {
 			// on the RPC thread the client is blocked on.
 			std::setvbuf(g_file, nullptr, _IOFBF, 16u << 20);
 			put(kHeader, sizeof(kHeader));
-			const std::uint32_t frameBytes = sizeof(RenderFrameParameters);
+			const std::uint32_t frameBytes = offsetof(RenderFrameParameters, mapTilePixels);
 			put(&frameBytes, sizeof(frameBytes));
 			LOG::logline(">> [rec] recording host RPCs to %s for %u RenderFrames", path, g_maxFrames);
 		}

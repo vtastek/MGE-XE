@@ -66,6 +66,13 @@ namespace IPC {
 		std::mutex                 m_mipMx;
 		std::atomic<std::uint32_t> m_mipSerial{ 0 };
 		std::uint16_t              m_mipW[kMipFeedbackSlots] = {};   // written by the finish (a worker under off-main produce), read at Present
+		// Local-map tiles (bridge.h mapTile*): the request rides every kick until it changes; the answer is copied out by
+		// the finish, like the mip feedback.
+		std::uint32_t              m_mapReq = 0;
+		std::int32_t               m_mapX = 0, m_mapY = 0;
+		std::atomic<bool>          m_mapReady{ false };
+		std::atomic<std::uint32_t> m_mapRep{ 0 };
+		std::vector<std::uint8_t>  m_mapPixels;
 		// Cumulative count of RPCs refused because the window was open (either channel).
 		// Must stay 0 — nonzero means an unaudited call site fired mid-window (surfaced
 		// as refuse= in the client's [hb] heartbeat, critical under frame-ahead where
@@ -469,6 +476,12 @@ namespace IPC {
 
 		// The warm hold (bridge.h giHold) of the last RenderFrame that completed.
 		bool giHold() const { return m_giHold.load(std::memory_order_relaxed); }
+		// Local-map tiles (bridge.h mapTile*), main thread. One request at a time: ask again once mapTileDone() has answered.
+		bool mapTileReady() const { return m_mapReady.load(std::memory_order_relaxed); }
+		void requestMapTile(std::uint32_t serial, std::int32_t x, std::int32_t y) { m_mapReq = serial; m_mapX = x; m_mapY = y; }
+		const std::uint8_t* mapTileDone(std::uint32_t serial) const {   // null until the host's answer to this request is here
+			return (serial != 0u && m_mapRep.load(std::memory_order_acquire) == serial) ? m_mapPixels.data() : nullptr;
+		}
 		// Mip feedback (bridge.h mipFeedbackW): the last window's sampled widths. Returns the window serial (0 = none);
 		// copies into out (kMipFeedbackSlots entries) only when it differs from haveSerial.
 		std::uint32_t mipFeedback(std::uint32_t haveSerial, std::uint16_t* out) {

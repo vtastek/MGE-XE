@@ -671,7 +671,7 @@ namespace IPC {
 			for (unsigned i = 0; i < kFrameListCount; ++i) {
 				blobs[i] = { L.ptr[i], L.bytes[i] };
 			}
-			Rec::write(Command::RenderFrame, &params, sizeof(params), blobs, kFrameListCount);
+			Rec::write(Command::RenderFrame, &params, offsetof(RenderFrameParameters, mapTilePixels), blobs, kFrameListCount);
 		}
 		renderFrameCore(params, L);
 		Rec::frameDone();
@@ -795,6 +795,7 @@ namespace IPC {
 			// Mode-3 park: the delta the sky payload was pre-cancelled by, so the reflect pass can
 			// put its sky mirror plane at the FIRE-time camera height (see bridge.h).
 			ForgeRender::setSkyParkEyeDelta(params.skyParkEyeDelta);
+			ForgeRender::setMapTileRequest(params.mapTileReq, params.mapTileX, params.mapTileY);
 			// G7: the player's grass-crush disc. The host harvests every other crusher from the
 			// skinned bone walk; the player rides the wire because in FIRST PERSON there is no
 			// skinned draw to harvest (bridge.h playerCrush).
@@ -854,6 +855,8 @@ namespace IPC {
 		// The warm hold (pgiWarm): this frame was rendered while a new interior's probe GI was still building.
 		params.giHold = ForgeRender::giHold() ? 1u : 0u;
 		params.mipFeedbackSerial = ForgeRender::mipFeedback(params.mipFeedbackW);
+		params.mapTileReady = ForgeRender::mapTileReady() ? 1u : 0u;
+		ForgeRender::mapTileReply(&params.mapTileRep, params.mapTilePixels);
 		s_lastExit = t1;
 	}
 

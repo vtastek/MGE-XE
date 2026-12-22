@@ -257,10 +257,10 @@ namespace {
 
     // ─── The frame graph (d3d11present.h) ───
     constexpr int kBars = 400;      // presents kept
-    struct Bar { float ms = 0.f; Kind kind = Kind::World; };
+    struct Bar { float ms = 0.f; Kind kind = Kind::World; float mw = 0.f; };   // mw: since MW's previous own frame (0 = not MW's)
     Bar           s_bars[kBars];
     int           s_barAt = 0, s_barN = 0;
-    LARGE_INTEGER s_lastPresentQpc = {};
+    LARGE_INTEGER s_lastPresentQpc = {}, s_lastMwQpc = {};
     Kind          s_nextKind = Kind::World;
 
     void noteBar() {
@@ -268,7 +268,20 @@ namespace {
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         if (s_lastPresentQpc.QuadPart) {
-            s_bars[s_barAt] = { (float)(1000.0 * (double)(now.QuadPart - s_lastPresentQpc.QuadPart) / (double)freq.QuadPart), s_nextKind };
+            auto since = [&](const LARGE_INTEGER& t) { return t.QuadPart ? (float)(1000.0 * (double)(now.QuadPart - t.QuadPart) / (double)freq.QuadPart) : 0.f; };
+            const bool mw = s_nextKind != Kind::KeepAlive;
+            s_bars[s_barAt] = { since(s_lastPresentQpc), s_nextKind, mw ? since(s_lastMwQpc) : 0.f };
+            if (mw) { s_lastMwQpc = now; }
+            // The pictures' evenness over 300 of them, for the log.
+            static float s_ms[300]; static int s_n = 0; static float s_mwMax = 0.f;
+            s_ms[s_n++] = s_bars[s_barAt].ms;
+            s_mwMax = std::max(s_mwMax, s_bars[s_barAt].mw);
+            if (s_n == 300) {
+                std::sort(s_ms, s_ms + 300);
+                LOG::logline(">> [pictures] 300: p1 %.1f p10 %.1f p50 %.1f p90 %.1f p99 %.1f | MAX MW %.1f FORGE %.1f ms",
+                             s_ms[3], s_ms[30], s_ms[150], s_ms[270], s_ms[297], s_mwMax, s_ms[299]);
+                s_n = 0; s_mwMax = 0.f;
+            }
             s_barAt = (s_barAt + 1) % kBars;
             s_barN = std::min(s_barN + 1, kBars);
         }
@@ -294,8 +307,8 @@ namespace {
         for (auto& v : r) { v.clear(); }
         auto add = [&](int k, int x, int y, int w, int h) { r[k].push_back(D3D11_RECT{ x, y, x + w, y + h }); };
 
-        float sorted[kBars], worst = 0.f, sum = 0.f;
-        for (int i = 0; i < s_barN; ++i) { sorted[i] = s_bars[i].ms; worst = std::max(worst, s_bars[i].ms); }
+        float sorted[kBars], worst = 0.f, worstMw = 0.f, sum = 0.f;
+        for (int i = 0; i < s_barN; ++i) { sorted[i] = s_bars[i].ms; worst = std::max(worst, s_bars[i].ms); worstMw = std::max(worstMw, s_bars[i].mw); }
         std::nth_element(sorted, sorted + s_barN / 2, sorted + s_barN);
         const float median = sorted[s_barN / 2];
         int avgN = 0;                                     // fps over the last half second
@@ -317,11 +330,12 @@ namespace {
             if (c >= '0' && c <= '9') { return d[c - '0']; }
             switch (c) {
                 case '.': return 000002; case 'F': return 074744; case 'P': return 075744; case 'S': return 074717;
-                case 'M': return 057755; case 'A': return 075755; case 'X': return 055255; default: return 0;
+                case 'M': return 057755; case 'A': return 075755; case 'X': return 055255; case 'W': return 055775;
+                case 'O': return 075557; case 'R': return 075765; case 'G': return 074557; case 'E': return 074647; default: return 0;
             }
         };
         char text[64];
-        std::snprintf(text, sizeof(text), "%.0f FPS  %.1f MS  MAX %.1f MS", sum > 0.f ? 1000.f * avgN / sum : 0.f, median, worst);
+        std::snprintf(text, sizeof(text), "%.0f FPS  %.1f MS  MAX MW %.1f  FORGE %.1f", sum > 0.f ? 1000.f * avgN / sum : 0.f, median, worstMw, worst);
         int tx = x0;
         const int px = 2 * u, ty = base + 5 * u;
         for (const char* c = text; *c; ++c, tx += 4 * px) {

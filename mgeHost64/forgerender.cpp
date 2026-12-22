@@ -23,6 +23,7 @@
 #include "forgerender.h"
 #include "ipc/geomwire.h"
 #include "ipc/hostframetimings.h"   // IPC::HostFrameTimings (fillFrameTimings)
+#include "ipc/maptilewire.h"
 #include "ipc/fogmapwire.h"          // IPC::FogMapWire (NIF fog-map overlays, setFogMaps)
 #include "ipc/frametrace.h"          // MGE_FRAME_TRACE=1 timeline spans (frametrace-html.py)
 #include "mge/configuration.h"   // Configuration.DL.* for the host-owned live distant-land cull
@@ -3532,8 +3533,8 @@ namespace {
         // pPerFrameSetSkyHeight / pSkyCullSet; instance 0 stays the height map's). Both are
         // CPU-written and read at execution, so directions sharing one would all draw with the last
         // one's matrix — per-direction copies are what let the loading frame draw all of them.
-        Buffer*        pSvmFrameCbv[32] = {};
-        Buffer*        pSvmCullCbv[32]  = {};
+        Buffer*        pSvmFrameCbv[33] = {};      // [32] = the local-map tile (kMapTileInst)
+        Buffer*        pSvmCullCbv[33]  = {};
         bool           skyCullReady   = false;
         bool           skyArgsInDrawState = false;
 
@@ -8480,7 +8481,8 @@ namespace {
     // cascade resolution. S1 (now): built, and dumped beside the oracle for scoring in
     // tools/skyao_fit.py. Nothing samples them yet.
     constexpr uint32_t kSvmMaxDirs = 32;
-    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+32 set instances are sized 32");
+    constexpr uint32_t kMapTileInst = 32;   // the lane after the last direction: the local-map tile's own CBVs and set instance
+    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+33 set instances are sized 32 (+1)");
     // DEFAULT ON (2026-09-27, the user's call after the oracle and the look). Allocation happens at
     // startup only when this is true, so svm=0 in MGE_HOST_KNOBS is the no-VRAM arm; the panel
     // checkbox is a live A/B against the march on top of the allocated maps.
@@ -13073,7 +13075,7 @@ namespace {
                 shf.pData = nullptr;
                 shf.ppBuffer = &g_live.pSkyHeightFrameCbv;
                 addFrameBuf(&shf);
-                for (uint32_t d = 0; d < 32; ++d) {
+                for (uint32_t d = 0; d < 33; ++d) {
                     shf.mDesc.pName = "svmFrameCbv";
                     shf.ppBuffer = &g_live.pSvmFrameCbv[d];
                     addFrameBuf(&shf);
@@ -17984,7 +17986,7 @@ namespace {
             // (skyheight_statics.frag ignores Out.Color entirely), so a type-valid stand-in is
             // exactly right; what matters is that the descriptor is not the target we are drawing to.
             if (g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 32, 0);   // 0 = height map, 1+k = map k
+                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 33, 0);   // 0 = height map, 1+k = map k, 33 = map tile
                 addDescriptorSet(R, &khDesc, &g_live.pPerFrameSetSkyHeight);
                 if (g_live.pPerFrameSetSkyHeight) {
                     Texture* khVol = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
@@ -18099,7 +18101,7 @@ namespace {
                     }
                     // Every instance binds the same set; only gFrameData differs (a direction whose
                     // CBV failed to allocate shares the height map's, and renderSkyVisMaps skips it).
-                    for (uint32_t si = 0; si <= 32; ++si) {
+                    for (uint32_t si = 0; si <= 33; ++si) {
                         Buffer* fb = (si > 0 && g_live.pSvmFrameCbv[si - 1]) ? g_live.pSvmFrameCbv[si - 1]
                                                                                    : g_live.pSkyHeightFrameCbv;
                         p[0].ppBuffers = &fb;
@@ -43838,6 +43840,7 @@ void destroyHostWindow(Renderer* R);
     bool skyVisArmed();          // all K maps drawn, screen pass ready, exterior
     bool pgiSideResWanted();     // the per-side selection pass (reads pLinearDepth + pSceneNormal1x before colour)
     void dispatchSkyVisScreen(const float* rzViewProj);   // the maps averaged per half-res pixel
+    void renderMapTile();        // one of MW's local-map tiles, when the client asked for one
     void renderSkyVisMaps();     // Twister-style sky visibility: one direction's depth map per frame
     void rebuildSkyHeightMap();  // SH2: clear + statics raster + terrain compute, when the eye leaves its snap cell
     void rebuildSunOccMap(bool force);   // ...and the sun-BLOCKED height derived from it (sun motion / forced)
@@ -54800,6 +54803,7 @@ void destroyHostWindow(Renderer* R);
         gpuPhaseBegin(kGpuPhaseSkyVis);
         renderSkyVisMaps();
         gpuPhaseEnd(kGpuPhaseSkyVis);
+        renderMapTile();
         publishSkyVis();   // every frame: armed or not (the screen pass itself runs after the prepass)
 
         // ─── S2: THE ATMOSPHERE's LUT CHAIN, REBUILT EVERY FRAME ─────────────────────────────────
@@ -65065,6 +65069,10 @@ void destroyHostWindow(Renderer* R);
     Pipeline* g_pSunShadowStaticsPipeline = nullptr;
     Shader*   g_pSkyHeightStaticsShader   = nullptr;   // SH2 stage B: statics.vert + skyheight_statics.frag
     Pipeline* g_pSkyHeightStaticsPipeline = nullptr;
+    Shader*   g_pMapTileLandShader      = nullptr;     // the local-map tile (renderMapTile): land + sea, then statics
+    Shader*   g_pMapTileStaticsShader   = nullptr;
+    Pipeline* g_pMapTileLandPipeline    = nullptr;
+    Pipeline* g_pMapTileStaticsPipeline = nullptr;
     // G1 GRASS: grass.vert + grass.frag, the SAME vertex layout and depth rules as the statics
     // pipeline above, but CULL_MODE_NONE — grass LODs are crossed quads and grass.vert lights both
     // faces, so back-culling would delete half of every blade.
@@ -66863,6 +66871,9 @@ void destroyHostWindow(Renderer* R);
                     updateDescriptorSet(R, c, g_live.pPerFrameSetSun, 1, &sd);
                 }
             }
+            if (g_live.pPerFrameSetSkyHeight) {   // the local-map tile's land
+                updateDescriptorSet(R, 1u + kMapTileInst, g_live.pPerFrameSetSkyHeight, 1, &sd);
+            }
         }
 
         // Pass 3: upload each texture's capped mip range into its slice.
@@ -67571,7 +67582,7 @@ void destroyHostWindow(Renderer* R);
             // far bright, and camera-dependent, the signature that found it (terrain mode 30 +
             // svmDebugMap showed the stored surface flat at ~0 over a basin).
             if (g_live.pPerFrameSetSkyHeight) {
-                for (uint32_t si = 0; si <= 32; ++si) {
+                for (uint32_t si = 0; si <= 33; ++si) {
                     updateDescriptorSet(R, si, g_live.pPerFrameSetSkyHeight, nTp, tp);
                 }
             }
@@ -69195,6 +69206,36 @@ void destroyHostWindow(Renderer* R);
             } else {
                 std::printf("[forge][skyao] addShader(skyheight statics) FAILED — map stays terrain-only\n");
             }
+        }
+
+        // The local-map tile (renderMapTile): the land as one triangle with exported depth, the statics over it. No back-face
+        // cull: the highest surface wins the depth test either way. Non-fatal: without it MW draws its own map.
+        {
+            ShaderLoadDesc ld = {}, sd2 = {};
+            ld.mVert.pFileName = "shadowclear.vert";  ld.mFrag.pFileName = "maptile_land.frag";
+            sd2.mVert.pFileName = "statics.vert";     sd2.mFrag.pFileName = "maptile_statics.frag";
+            addShader(R, &ld, &g_pMapTileLandShader);
+            addShader(R, &sd2, &g_pMapTileStaticsShader);
+            if (g_pMapTileLandShader && g_pMapTileStaticsShader) {
+                TinyImageFormat fmt = TinyImageFormat_R8G8B8A8_UNORM;
+                RasterizerStateDesc r2 = rs; r2.mCullMode = CULL_MODE_NONE;
+                PipelineDesc p = {};
+                p.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& pg = p.mGraphicsDesc;
+                pg.mPrimitiveTopo      = PRIMITIVE_TOPO_TRI_LIST;
+                pg.mRenderTargetCount  = 1;
+                pg.pColorFormats       = &fmt;
+                pg.mSampleCount        = SAMPLE_COUNT_1;
+                pg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                pg.pDepthState         = &ds;
+                pg.pRasterizerState    = &r2;
+                pg.pShaderProgram      = g_pMapTileLandShader;
+                addPipeline(R, &p, &g_pMapTileLandPipeline);
+                pg.pVertexLayout       = &vl;
+                pg.pShaderProgram      = g_pMapTileStaticsShader;
+                addPipeline(R, &p, &g_pMapTileStaticsPipeline);
+            }
+            if (!g_pMapTileLandPipeline || !g_pMapTileStaticsPipeline) { LOG::logline("!! [maptile] pipelines FAILED: MW keeps drawing its map"); }
         }
 
         // CW variant for the standalone viewer's synthetic LH camera (inverts the live facing).
@@ -74541,7 +74582,7 @@ void destroyHostWindow(Renderer* R);
             kpc.mDesc.pName        = "skyCullParamsCbv";
             kpc.ppBuffer           = &g_live.pSkyCullParamsCbv;
             addFrameBuf(&kpc);
-            for (uint32_t d = 0; d < 32; ++d) {
+            for (uint32_t d = 0; d < 33; ++d) {
                 kpc.mDesc.pName = "svmCullParamsCbv";
                 kpc.ppBuffer    = &g_live.pSvmCullCbv[d];
                 addFrameBuf(&kpc);
@@ -74598,7 +74639,7 @@ void destroyHostWindow(Renderer* R);
             if (g_live.pSkyCullParamsCbv && g_live.pSkyCullCount && g_live.pSkySubsetCount
                 && g_live.pSkySubsetOffset && g_live.pSkySubsetCursor && g_live.pSkyArgs
                 && g_live.pSkyInstOut && g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 32, 0);   // 0 = height map, 1+k = map k
+                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 33, 0);   // 0 = height map, 1+k = map k, 33 = map tile
                 addDescriptorSet(R, &kset, &g_live.pSkyCullSet);
                 if (g_live.pSkyCullSet) {
                     DescriptorData kd[14] = {};
@@ -74636,7 +74677,7 @@ void destroyHostWindow(Renderer* R);
                                                                    : &g_live.pSkyHeight->pTexture; ++kn;
                     kd[kn].mIndex = SRT_RES_IDX(CullSrtData, PerBatch, gSurvivors);
                     kd[kn].mCount = 1; kd[kn].ppBuffers = &g_live.pSurvivors[kSurvSky]; ++kn;
-                    for (uint32_t si = 0; si <= 32; ++si) {   // only gCullParams (kd[0]) differs
+                    for (uint32_t si = 0; si <= 33; ++si) {   // only gCullParams (kd[0]) differs
                         Buffer* cb = (si > 0 && g_live.pSvmCullCbv[si - 1]) ? g_live.pSvmCullCbv[si - 1]
                                                                                  : g_live.pSkyCullParamsCbv;
                         kd[0].ppBuffers = &cb;
@@ -77395,7 +77436,7 @@ namespace ForgeRender {
     // CPU-written and read at execution, so each user owns its own; the GPU outputs are reused in
     // command order, which the barriers below serialise. The caller checks the lane is ready.
     void skyLaneCull(const float box[24], float minRadius, uint32_t dir = ~0u) {
-        const bool     perDir = dir < 32u && g_live.pSvmCullCbv[dir];
+        const bool     perDir = dir < 33u && g_live.pSvmCullCbv[dir];
         Buffer* const  kcbv   = perDir ? g_live.pSvmCullCbv[dir] : g_live.pSkyCullParamsCbv;
         const uint32_t kset   = perDir ? 1u + dir : 0u;
         ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
@@ -77858,6 +77899,142 @@ namespace ForgeRender {
                          g_lastGpuPhaseMs[kGpuPhaseSkyVis], g_lastGpuPhaseMs[kGpuPhaseSkyVisScreen],
                          (int)g_svmWaterArmed, g_svmWaterRelZ, g_svmInWindow, K);
         }
+    }
+
+    // ─── MW'S LOCAL-MAP TILES (bridge.h mapTile*, tasks/forge-mw-loader.md step 4) ──────────────────────────────
+    // MW draws a 256x256 picture of every cell it loads, from above, with the scene stopped. The host has the same land and
+    // (as distant land) nearly the same statics resident, so it draws the picture instead, one per few frames, and the
+    // client writes it into MW's own tile. One request in flight; the readback is taken once its frame slot has settled.
+    struct MapTileState {
+        RenderTarget* rt = nullptr;
+        RenderTarget* depth = nullptr;
+        Buffer*       rb = nullptr;
+        bool          failed = false;
+        uint32_t      req = 0, drawn = 0, replied = 0;
+        int32_t       x = 0, y = 0;
+        uint64_t      drawnFrame = 0;
+    } g_mapTile;
+
+    bool mapTileCan() {
+        return g_dlExterior && !g_mapTile.failed && g_pMapTileLandPipeline && g_pMapTileStaticsPipeline && g_terrainReady
+            && g_live.skyCullReady && g_live.pPerFrameSetSkyHeight && g_live.pCullPipeline && g_live.cullInstCount
+            && g_dlLiveInit && g_staticsLiveOk && g_live.pCullParamsCbv && fbr(g_live.pCullParamsCbv)
+            && g_live.pFrameCbv && fbr(g_live.pFrameCbv) && g_live.pSvmFrameCbv[kMapTileInst] && g_live.pSvmCullCbv[kMapTileInst];
+    }
+
+    void renderMapTile() {
+        MapTileState& T = g_mapTile;
+        if (T.req == T.drawn || T.drawn != T.replied || !mapTileCan()) { return; }
+        const uint32_t N = IPC::kMapTileSide;
+        if (!T.rt) {
+            Renderer* R = g_live.pRenderer;
+            RenderTargetDesc d = {};
+            d.mWidth = d.mHeight = N; d.mDepth = d.mArraySize = d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1;
+            d.mFormat = TinyImageFormat_R8G8B8A8_UNORM;
+            d.mStartState = RESOURCE_STATE_RENDER_TARGET;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "mapTile";
+            addRenderTarget(R, &d, &T.rt);
+            d.mFormat = TinyImageFormat_D32_SFLOAT;
+            d.mStartState = RESOURCE_STATE_DEPTH_WRITE;
+            d.pName = "mapTileDepth";   // clear value 0 = the reverse-Z far plane
+            addRenderTarget(R, &d, &T.depth);
+            BufferLoadDesc b = {};
+            b.mDesc.mSize = (uint64_t)N * N * 4u;
+            b.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+            b.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            b.mDesc.mStartState = RESOURCE_STATE_COPY_DEST;
+            b.mDesc.pName = "mapTileReadback";
+            b.ppBuffer = &T.rb;
+            addResource(&b, nullptr);
+            waitForAllResourceLoads();
+            if (!T.rt || !T.depth || !T.rb || !T.rb->pCpuMappedAddress) {
+                T.failed = true;
+                LOG::logline("!! [maptile] target creation failed: MW keeps drawing its map");
+                return;
+            }
+        }
+        const float* mfd = (const float*)fbr(g_live.pFrameCbv);
+        const float eyeX = mfd[56], eyeY = mfd[57];                      // lodEye
+        const float half = 4096.0f;
+        const float ox = ((float)T.x + 0.5f) * 8192.0f - eyeX, oy = ((float)T.y + 0.5f) * 8192.0f - eyeY;
+        const float box[24] = { -1, 0, 0, half + ox,   1, 0, 0, half - ox,
+                                 0,-1, 0, half + oy,   0, 1, 0, half - oy,
+                                 0, 0,-1, 1.0e6f,      0, 0, 1, 1.0e6f };
+        cmdBeginDebugMarker(g_live.pCmd, 0.6f, 0.6f, 0.3f, "LOCAL MAP TILE");
+        skyLaneCull(box, 0.0f, kMapTileInst);
+
+        // +Y up the picture (row 0 = north), the highest surface nearest under reverse-Z.
+        const float xa[3] = { 1.0f, 0.0f, 0.0f }, ya[3] = { 0.0f, 1.0f, 0.0f }, za[3] = { 0.0f, 0.0f, -1.0f };
+        alignas(16) float fd[kFrameDataBytes / 4];
+        std::memcpy(fd, mfd, kFrameDataBytes);
+        buildSunOrthoVP(xa, ya, za, half, kSkyHeightDepthHalf, -ox, -oy, fd);
+        fd[16] = 0.0f; fd[17] = 0.0f; fd[18] = -1.0f;                    // sunDir, straight down
+        fd[20] = fd[21] = fd[22] = 1.0f;                                 // sunCol: SunLight is the vertex colour alone
+        fd[40] = 0.0f; fd[41] = fd[42] = 1.0f / (float)N; fd[43] = 0.0f; // debugParams: no views, 1 / size, no toggles
+        Buffer* const fcbv = g_live.pSvmFrameCbv[kMapTileInst];
+        std::memcpy(fbw(fcbv), fd, kFrameDataBytes);
+
+        BindRenderTargetsDesc b = {};
+        b.mRenderTargetCount = 1;
+        b.mRenderTargets[0] = { T.rt, LOAD_ACTION_CLEAR };
+        b.mDepthStencil = { T.depth, LOAD_ACTION_CLEAR };
+        cmdBindRenderTargets(g_live.pCmd, &b);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)N, (float)N, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, N, N);
+        const uint32_t set = 1u + kMapTileInst;
+        auto bindSets = [&] {
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSetDist ? g_live.pPerLightsSetDist : g_live.pPerLightsSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+            cmdBindDescriptorSet(g_live.pCmd, set, g_live.pPerFrameSetSkyHeight);
+        };
+        cmdBindPipeline(g_live.pCmd, g_pMapTileLandPipeline);
+        bindSets();
+        cmdDraw(g_live.pCmd, 3, 0);
+        cmdBindPipeline(g_live.pCmd, g_pMapTileStaticsPipeline);
+        bindSets();
+        Buffer*  vbs[2]     = { g_pStaticsVB, g_live.pSkyInstOut };
+        uint32_t strides[2] = { 20, kStaticsInstStride };
+        cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+        cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
+        cullLaneExecute(g_live.pSkyArgs);
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+
+        RenderTargetBarrier rb = {};
+        rb.pRenderTarget = T.rt; rb.mCurrentState = RESOURCE_STATE_RENDER_TARGET; rb.mNewState = RESOURCE_STATE_COPY_SOURCE;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+        D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+        src.pResource = T.rt->pTexture->mDx.pResource;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.pResource = T.rb->mDx.pResource;
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, N, N, 1, N * 4u };
+        static_assert(IPC::kMapTileSide * 4u % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0, "the tile's rows must be copyable unpadded");
+        g_live.pCmd->mDx.pCmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        std::swap(rb.mCurrentState, rb.mNewState);
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+        cmdEndDebugMarker(g_live.pCmd);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        T.drawn = T.req;
+        T.drawnFrame = g_renderFrame;
+        LOG::logline(">> [maptile] cell (%d, %d) drawn, request %u", T.x, T.y, T.req);
+    }
+
+    void setMapTileRequest(unsigned serial, int cellX, int cellY) {
+        if (serial == g_mapTile.req) { return; }
+        g_mapTile.req = serial; g_mapTile.x = cellX; g_mapTile.y = cellY;
+    }
+    bool mapTileReady() { return mapTileCan(); }
+    void mapTileReply(unsigned* rep, unsigned char* pixels) {
+        MapTileState& T = g_mapTile;
+        // Its slot was waited for when the frame kFrameSlots later began to record.
+        if (T.drawn == T.replied || g_renderFrame < T.drawnFrame + kFrameSlots) { return; }
+        std::memcpy(pixels, T.rb->pCpuMappedAddress, (size_t)IPC::kMapTileSide * IPC::kMapTileSide * 4u);
+        T.replied = T.drawn;
+        *rep = T.replied;
     }
 
     void rebuildSkyHeightMap() {
@@ -88863,6 +89040,8 @@ namespace ForgeRender {
         if (g_pStaticsPipelineCW)   { removePipeline(R, g_pStaticsPipelineCW);   g_pStaticsPipelineCW = nullptr; }
         if (g_pStaticsPipeline) { removePipeline(R, g_pStaticsPipeline); g_pStaticsPipeline = nullptr; }
         if (g_pSunShadowStaticsPipeline) { removePipeline(R, g_pSunShadowStaticsPipeline); g_pSunShadowStaticsPipeline = nullptr; }
+        for (Pipeline** pp : { &g_pMapTileLandPipeline, &g_pMapTileStaticsPipeline }) { if (*pp) { removePipeline(R, *pp); *pp = nullptr; } }
+        for (Shader** sp : { &g_pMapTileLandShader, &g_pMapTileStaticsShader }) { if (*sp) { removeShader(R, *sp); *sp = nullptr; } }
         if (g_pSvmStaticsPipeline) { removePipeline(R, g_pSvmStaticsPipeline); g_pSvmStaticsPipeline = nullptr; }
         if (g_pSunShadowStaticsShader)   { removeShader(R, g_pSunShadowStaticsShader); g_pSunShadowStaticsShader = nullptr; }
         for (Pipeline*& gp : g_gobo.pBakePso) { if (gp) { removePipeline(R, gp); gp = nullptr; } }
@@ -89174,6 +89353,10 @@ namespace ForgeRender {
         if (g_pWaterBodyTex)             { removeResource(g_pWaterBodyTex); g_pWaterBodyTex = nullptr; }
         if (g_pWaterFlowTex)             { removeResource(g_pWaterFlowTex); g_pWaterFlowTex = nullptr; }
         if (g_live.pSunMomentsDepth)     { removeRenderTarget(R, g_live.pSunMomentsDepth); g_live.pSunMomentsDepth = nullptr; }
+        if (g_mapTile.rt)                { removeRenderTarget(R, g_mapTile.rt); }
+        if (g_mapTile.depth)             { removeRenderTarget(R, g_mapTile.depth); }
+        if (g_mapTile.rb)                { removeResource(g_mapTile.rb); }
+        g_mapTile = {};
         if (g_live.pSvmDepth)            { removeRenderTarget(R, g_live.pSvmDepth); g_live.pSvmDepth = nullptr; }
         if (g_live.pSkyVisSet)           { removeDescriptorSet(R, g_live.pSkyVisSet); g_live.pSkyVisSet = nullptr; }
         if (g_live.pSkyVisPipeline)      { removePipeline(R, g_live.pSkyVisPipeline); g_live.pSkyVisPipeline = nullptr; }
@@ -89182,7 +89365,7 @@ namespace ForgeRender {
         if (g_live.pSvmScreen)           { removeResource(g_live.pSvmScreen); g_live.pSvmScreen = nullptr; }
         if (g_live.pSvmEye)              { removeResource(g_live.pSvmEye); g_live.pSvmEye = nullptr; }
         g_live.svmEyeBoundFP = nullptr;
-        for (uint32_t d = 0; d < 32; ++d) {
+        for (uint32_t d = 0; d < 33; ++d) {
             if (g_live.pSvmFrameCbv[d]) { removeFrameBuf(g_live.pSvmFrameCbv[d]); g_live.pSvmFrameCbv[d] = nullptr; }
             if (g_live.pSvmCullCbv[d])  { removeFrameBuf(g_live.pSvmCullCbv[d]);  g_live.pSvmCullCbv[d]  = nullptr; }
         }

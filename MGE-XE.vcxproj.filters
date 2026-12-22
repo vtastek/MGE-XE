@@ -126,6 +126,9 @@
     <ClCompile Include="src\mge\mwstall.cpp">
       <Filter>Source Files\mge</Filter>
     </ClCompile>
+    <ClCompile Include="src\mge\maptiles.cpp">
+      <Filter>Source Files\mge</Filter>
+    </ClCompile>
     <ClCompile Include="src\mge\mgedirect3d8.cpp">
       <Filter>Source Files\mge</Filter>
     </ClCompile>
@@ -288,6 +291,9 @@
       <Filter>Header Files\mge</Filter>
     </ClInclude>
     <ClInclude Include="src\mge\mwstall.h">
+      <Filter>Header Files\mge</Filter>
+    </ClInclude>
+    <ClInclude Include="src\mge\maptiles.h">
       <Filter>Header Files\mge</Filter>
     </ClInclude>
     <ClInclude Include="src\mge\mgedinput.h">

@@ -986,6 +986,14 @@
 #include "skyheight_statics.frag.fsl"
 #end
 
+// MW's local-map tile drawn by the host (renderMapTile): one cell from above, land + sea, then the statics.
+#frag maptile_land.frag
+#include "maptile_land.frag.fsl"
+#end
+#frag maptile_statics.frag
+#include "maptile_statics.frag.fsl"
+#end
+
 // SUN-OCCLUSION map, derived from the SAME height map: the sun-blocked world Z per texel, i.e. the
 // LONG-range sun shadow the 8192-unit cascades cannot reach. One tap answers "is this point lit",
 // at any altitude, which is what the volumetric march needs and what a horizon ANGLE could not give

@@ -1,5 +1,7 @@
 
 #include "mged3d8device.h"
+#include "framepace.h"
+#include "maptiles.h"
 #include "mwstall.h"
 #include "proxydx/d3d8texture.h"
 #include "proxydx/d3d8surface.h"
@@ -204,7 +206,16 @@ void DrawStats::logFrame() {
 // accuracy without burning a core. Target comes from Configuration.FPSLimit
 // (MGE.ini "FPS Limit"); 0 = off. The engine's own limiter is neutralized by
 // MGEgui forcing Morrowind.ini "Max FPS" high so it never triggers.
-static void framePaceLimit() {
+//
+// The host's picture reaches the window in the middle of the NEXT frame, after MW's own work (11-20 ms, uneven): paced
+// only in Present, the pictures inherited that unevenness (12-22: 29-38 ms at a 30 fps limit, standing still). So the
+// deadline belongs to the picture (framePacePicture), and Present only holds MW back until `lead` before it, the span
+// MW has recently needed: MW's input is read as late as that allows. A frame that showed no picture (menu, load, hold)
+// waits in Present for the whole period, as before.
+static double s_paceLead = 0.0, s_paceWake = 0.0;   // QPC ticks
+static bool s_picturePaced = false;
+
+static void framePaceWait(bool picture) {
     const int target = Configuration.FPSLimit;
 
     static LARGE_INTEGER freq = {};
@@ -225,9 +236,18 @@ static void framePaceLimit() {
         return;
     }
 
+    double until = nextTick;
+    const bool early = !picture && s_picturePaced;    // this frame's picture had its deadline: nextTick is the next one's
+    if (early) { until -= s_paceLead; s_picturePaced = false; }
+    if (picture && s_paceWake > 0.0) {
+        const double span = double(now.QuadPart) - s_paceWake + double(freq.QuadPart) / 1000.0;   // + 1 ms
+        s_paceLead = std::min(std::max(span, s_paceLead * 0.997), 0.75 * period);
+        s_paceWake = 0.0;
+    }
+
     for (;;) {
         QueryPerformanceCounter(&now);
-        const double remain = nextTick - double(now.QuadPart);
+        const double remain = until - double(now.QuadPart);
         if (remain <= 0.0) break;
         const double remMs = remain * 1000.0 / double(freq.QuadPart);
         if (remMs > 2.0) {
@@ -237,6 +257,9 @@ static void framePaceLimit() {
         }
     }
 
+    s_paceWake = picture ? 0.0 : double(now.QuadPart);
+    if (early) { return; }
+    s_picturePaced = picture;
     nextTick += period;                    // accumulator anchor (kills the beat)
 
     // Catch-up clamp: after a hitch/load-screen/alt-tab we may be many periods
@@ -245,6 +268,16 @@ static void framePaceLimit() {
     if (double(now.QuadPart) - nextTick > period) {
         nextTick = double(now.QuadPart) + period;
     }
+}
+
+static void framePaceLimit() { framePaceWait(false); }
+
+void framePacePicture() {
+    static const bool s_on = [] {
+        char v[4] = {};
+        return !(GetEnvironmentVariableA("MGE_PACEPICTURE", v, sizeof v) > 0 && v[0] == '0');   // 0 = as before, for A/B
+    }();
+    if (s_on) { framePaceWait(true); }
 }
 
 // Present-cadence probe (2026-12-07). "Stuck at 24 fps" = G-Sync's low-framerate mode held at 2x
@@ -1033,7 +1066,7 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     return hr;
 }
 
-static bool s_mapTileBound = false;   // MGE_MAPSKIP: a local-map tile is bound and stays undrawn
+static bool s_mapTileBound = false;   // a local-map tile the host draws instead is bound: MW leaves it undrawn
 
 // SetRenderTarget
 // Remember if MW is rendering to back buffer
@@ -1046,11 +1079,12 @@ HRESULT _stdcall MGEProxyDevice::SetRenderTarget(IDirect3DSurface8* a, IDirect3D
         DrawStats::g_offscreen = !rendertargetNormal;
         MwStall::target(rendertargetNormal);
         MwLine::target(static_cast<ProxySurface*>(a)->realSurface, rendertargetNormal);
-        if (MwLine::skipMap()) {
+        {
             D3DSURFACE_DESC sd = {};
             const bool tile = !rendertargetNormal && SUCCEEDED(static_cast<ProxySurface*>(a)->realSurface->GetDesc(&sd))
                               && sd.Width == 256 && sd.Height == 256;
-            if (tile != s_mapTileBound) { MGE::GeometryCache::cullMapRoot(tile); s_mapTileBound = tile; }
+            const bool skip = tile && MapTiles::tileBound();
+            if (skip != s_mapTileBound) { MGE::GeometryCache::cullMapRoot(skip); s_mapTileBound = skip; }
         }
         if (!rendertargetNormal) {
             DrawStats::op(DrawStats::OpRtOff);
@@ -1769,7 +1803,10 @@ HRESULT _stdcall MGEProxyDevice::CopyRects(IDirect3DSurface8* a, const RECT* b, 
             }
         }
     }
-    if (s_mapTileBound) { return D3D_OK; }   // nothing was drawn: no copy, so the lock that follows waits for no GPU
+    if (s_mapTileBound) {   // nothing was drawn: no copy, so the lock that follows waits for no GPU
+        MapTiles::fillCopy(d ? static_cast<ProxySurface*>(d)->realSurface : nullptr);
+        return D3D_OK;
+    }
     const LARGE_INTEGER t0 = MwStall::now();
     const HRESULT hr = ProxyDevice::CopyRects(a, b, c, d, e);
     MwStall::copy(MwStall::ms(t0, MwStall::now()));

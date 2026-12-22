@@ -122,6 +122,11 @@ namespace ForgeRender {
     // Mip feedback (bridge.h mipFeedbackW): the last completed window's serial (0 = none); fills w (kMipFeedbackSlots
     // entries) when the serial differs from the one the reply already carries.
     unsigned mipFeedback(unsigned short* w);
+    // MW's local-map tiles (bridge.h mapTile*): the request before renderScene; the state and a finished tile after it
+    // (rep + pixels are written only when a new one is done).
+    void setMapTileRequest(unsigned serial, int cellX, int cellY);
+    bool mapTileReady();
+    void mapTileReply(unsigned* rep, unsigned char* pixels);
 
     // Tier 1: the value signalled on that shared fence for the frame renderScene just submitted.
     // Monotonic, one increment per submitted frame. The server puts it in the RenderFrame reply so

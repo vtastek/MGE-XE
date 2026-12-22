@@ -1,4 +1,5 @@
 #include "renderprocess.h"
+#include "framepace.h"
 #include "d3d11present.h"
 #include "configuration.h"
 #include "ipc/client.h"
@@ -3179,6 +3180,7 @@ namespace {
             if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             if (RenderProcess::kaPresenting()) { D3D11Present::nextKind(D3D11Present::Kind::KeepAlive); }
+            else { framePacePicture(); }
             const bool shown = D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
             if (shown) { RenderProcess::kaNotePresent(); }
             return shown;
@@ -8556,6 +8558,10 @@ namespace RenderProcess {
         }
         return true;
     }
+
+    bool mapTileReady() { return g_client && g_initOk && g_enabled && g_client->mapTileReady(); }
+    void requestMapTile(std::uint32_t serial, int cellX, int cellY) { if (g_client) { g_client->requestMapTile(serial, cellX, cellY); } }
+    const std::uint8_t* mapTileDone(std::uint32_t serial) { return g_client ? g_client->mapTileDone(serial) : nullptr; }
 
     bool loadHold() {
         if (!g_loadHoldT0) { return false; }

@@ -1,0 +1,2210 @@
+//--------------------------------------
+// Generated from Forge Shading Language
+//--------------------------------------
+
+#define DIRECT3D12
+#define DIRECT3D12
+#define STAGE_FRAG
+/*
+* Copyright (c) 2017-2025 The Forge Interactive Inc.
+*
+* This file is part of The-Forge
+* (see https://github.com/ConfettiFX/The-Forge).
+*
+* Licensed to the Apache Software Foundation (ASF) under one
+* or more contributor license agreements.  See the NOTICE file
+* distributed with this work for additional information
+* regarding copyright ownership.  The ASF licenses this file
+* to you under the Apache License, Version 2.0 (the
+* "License"); you may not use this file except in compliance
+* with the License.  You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing,
+* software distributed under the License is distributed on an
+* "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+* KIND, either express or implied.  See the License for the
+* specific language governing permissions and limitations
+* under the License.
+*/
+
+#ifndef _D3D_H
+#define _D3D_H
+
+#define UINT_MAX 4294967295
+#define FLT_MAX  3.402823466e+38F
+
+inline float2 f2(float x) { return float2(x, x); }
+#if !defined(DIRECT3D12)
+inline float2 f2(bool x) { return float2(x, x); }
+inline float2 f2(int x) { return float2(x, x); }
+inline float2 f2(uint x) { return float2(x, x); }
+#endif
+
+#define packed_float3 float3
+
+#define f4(X) float4(X,X,X,X)
+#define f3(X) float3(X,X,X)
+// #define f2(X) float2(X,X)
+#define u4(X)  uint4(X,X,X,X)
+#define u3(X)  uint3(X,X,X)
+#define u2(X)  uint2(X,X)
+#define i4(X)   int4(X,X,X,X)
+#define i3(X)   int3(X,X,X)
+#define i2(X)   int2(X,X)
+
+#define h4(X)  half4(X,X,X,X)
+
+#define short4 int4
+#define short3 int3
+#define short2 int2
+#define short  int
+
+#define ushort4 uint4
+#define ushort3 uint3
+#define ushort2 uint2
+#define ushort  uint
+
+#if !defined(DIRECT3D12) 
+#define min16float half
+#define min16float2 half2
+#define min16float3 half3
+#define min16float4 half4
+#endif
+
+
+/* Matrix */
+
+// float3x3 f3x3(float4x4 X) { return (float3x3)X; }
+
+#define to_f3x3(M) ((float3x3)M)
+
+// #define f2x3 float3x2
+// #define f3x2 float2x3
+
+#define f2x2 float2x2
+#define f2x3 float3x2
+#define f2x4 float4x2
+#define f3x2 float2x3
+#define f3x3 float3x3
+#define f3x4 float4x3
+#define f4x2 float2x4
+#define f4x3 float3x4
+#define f4x4 float4x4
+
+#define make_f2x2_cols(C0, C1) transpose(f2x2(C0, C1))
+#define make_f2x2_rows(R0, R1) f2x2(R0, R1)
+#define make_f2x2_col_elems(E00, E01, E10, E11) f2x2(E00, E10, E01, E11)
+#define make_f2x3_cols(C0, C1) transpose(f3x2(C0, C1))
+#define make_f2x3_rows(R0, R1, R2) f2x3(R0, R1, R2)
+#define make_f2x3_col_elems(E00, E01, E10, E11, E20, E21) f2x3(E00, E10, E20, E01, E11, E21)
+
+#define make_f3x3_row_elems  f3x3
+
+inline f3x2 make_f3x2_cols(float2 c0, float2 c1, float2 c2)
+{ return transpose(f2x3(c0, c1, c2)); }
+// TODO: add all the others
+
+#define make_f3x3_cols(C0, C1, C2) transpose(float3x3(C0, C1, C2))
+inline f3x3 make_f3x3_rows(float3 r0, float3 r1, float3 r2)
+{ return f3x3(r0, r1, r2); }
+
+#define make_f4x4_col_elems(E00, E01, E02, E03, E10, E11, E12, E13, E20, E21, E22, E23, E30, E31, E32, E33) \
+    f4x4(E00, E10, E20, E30, E01, E11, E21, E31, E02, E12, E22, E32, E03, E13, E23, E33)
+#define make_f4x4_row_elems f4x4
+#define make_f4x4_cols(C0, C1, C2, C3) transpose(f4x4(C0, C1, C2, C3))
+
+inline f4x4 Identity()
+{
+    return make_f4x4_row_elems(
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    );
+}
+
+inline void setElem(inout f4x4 M, int i, int j, float val) { M[j][i] = val; }
+inline float getElem(f4x4 M, int i, int j) { return M[j][i]; }
+
+inline float4 getCol(in f4x4 M, const uint i) { return float4(M[0][i], M[1][i], M[2][i], M[3][i]); }
+inline float3 getCol(in f4x3 M, const uint i) { return float3(M[0][i], M[1][i], M[2][i]); }
+inline float2 getCol(in f4x2 M, const uint i) { return float2(M[0][i], M[1][i]); }
+
+inline float4 getCol(in f3x4 M, const uint i) { return float4(M[0][i], M[1][i], M[2][i], M[3][i]); }
+inline float3 getCol(in f3x3 M, const uint i) { return float3(M[0][i], M[1][i], M[2][i]); }
+inline float2 getCol(in f3x2 M, const uint i) { return float2(M[0][i], M[1][i]); }
+
+inline float4 getCol(in f2x4 M, const uint i) { return float4(M[0][i], M[1][i], M[2][i], M[3][i]); }
+inline float3 getCol(in f2x3 M, const uint i) { return float3(M[0][i], M[1][i], M[2][i]); }
+inline float2 getCol(in f2x2 M, const uint i) { return float2(M[0][i], M[1][i]); }
+
+#define getCol0(M) getCol(M, 0)
+#define getCol1(M) getCol(M, 1)
+#define getCol2(M) getCol(M, 2)
+#define getCol3(M) getCol(M, 3)
+
+#define getRow(M, I) (M)[I]
+#define getRow0(M) getRow(M, 0)
+#define getRow1(M) getRow(M, 1)
+#define getRow2(M) getRow(M, 2)
+#define getRow3(M) getRow(M, 3)
+
+
+inline f4x4 setCol(inout f4x4 M, in float4 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2]; M[3][i] = col[3]; return M; }
+inline f4x3 setCol(inout f4x3 M, in float3 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2];; return M; }
+inline f4x2 setCol(inout f4x2 M, in float2 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; return M; }
+
+inline f3x4 setCol(inout f3x4 M, in float4 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2]; M[3][i] = col[3]; return M; }
+inline f3x3 setCol(inout f3x3 M, in float3 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2];; return M; }
+inline f3x2 setCol(inout f3x2 M, in float2 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; return M; }
+
+inline f2x4 setCol(inout f2x4 M, in float4 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2]; M[3][i] = col[3]; return M; }
+inline f2x3 setCol(inout f2x3 M, in float3 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; M[2][i] = col[2];; return M; }
+inline f2x2 setCol(inout f2x2 M, in float2 col, const uint i) { M[0][i] = col[0]; M[1][i] = col[1]; return M; }
+
+#define setCol0(M, C) setCol(M, C, 0)
+#define setCol1(M, C) setCol(M, C, 1)
+#define setCol2(M, C) setCol(M, C, 2)
+#define setCol3(M, C) setCol(M, C, 3)
+
+f4x4 setRow(inout f4x4 M, in float4 row, const uint i) { M[i] = row; return M; }
+f4x3 setRow(inout f4x3 M, in float4 row, const uint i) { M[i] = row; return M; }
+f4x2 setRow(inout f4x2 M, in float4 row, const uint i) { M[i] = row; return M; }
+
+f3x4 setRow(inout f3x4 M, in float3 row, const uint i) { M[i] = row; return M; }
+f3x3 setRow(inout f3x3 M, in float3 row, const uint i) { M[i] = row; return M; }
+f3x2 setRow(inout f3x2 M, in float3 row, const uint i) { M[i] = row; return M; }
+
+f2x4 setRow(inout f2x4 M, in float2 row, const uint i) { M[i] = row; return M; }
+f2x3 setRow(inout f2x3 M, in float2 row, const uint i) { M[i] = row; return M; }
+f2x2 setRow(inout f2x2 M, in float2 row, const uint i) { M[i] = row; return M; }
+
+#define setRow0(M, R) setRow(M, R, 0)
+#define setRow1(M, R) setRow(M, R, 1)
+#define setRow2(M, R) setRow(M, R, 2)
+#define setRow3(M, R) setRow(M, R, 3)
+
+
+// mapping of glsl format qualifiers
+#define rgba8 float4
+
+#define VS_MAIN main
+#define PS_MAIN main
+#define CS_MAIN main
+#define TC_MAIN main
+#define TE_MAIN main
+
+#ifdef DIRECT3D12
+#define FSL_REG(REG_0, REG_1) REG_1
+#else
+#define FSL_REG(REG_0, REG_1) REG_0
+#endif
+
+#ifdef RETURN_TYPE
+    #define INIT_MAIN RETURN_TYPE Out
+    #define RETURN return Out
+#else
+    #define INIT_MAIN
+    #define RETURN return
+#endif
+
+// #if defined(DIRECT3D12) 
+//     #define FSL_VertexID(NAME)         uint  NAME : SV_VertexID
+//     #define SV_InstanceID(NAME)        uint  NAME : SV_InstanceID
+//     #define FSL_GroupID(NAME)          uint3 NAME : SV_GroupID
+//     #define FSL_DispatchThreadID(NAME) uint3 NAME : SV_DispatchThreadID
+//     #define FSL_GroupThreadID(NAME)    uint3 NAME : SV_GroupThreadID
+//     #define FSL_GroupIndex(NAME)       uint  NAME : SV_GroupIndex
+//     #define FSL_SampleIndex(NAME)      uint  NAME : SV_SampleIndex
+//     #define FSL_PrimitiveID(NAME)      uint  NAME : SV_PrimitiveID
+// #endif
+
+#define SV_PointSize NONE
+
+#define packed_float3 float3
+
+#define out_coverage uint
+
+// #define DDX ddx
+// #define DDY ddy
+
+// bool greaterThanEqual(float2 a, float b)
+// {
+//     return all(a >= float2(b, b));
+// }
+// bool greaterThan(float2 a, float b)
+// {
+//     return all(a > float2(b, b));
+// }
+
+#if defined( ORBIS )
+bool2 And(const bool2 a, const bool2 b)
+{ return a && b; }
+#else
+bool2 And(const bool2 a, const bool2 b)
+{ return and(a, b); }
+#endif
+
+#define _GREATER_THAN(TYPE) \
+// bool2 GreaterThan(const TYPE##2 a, const TYPE b) { return a > b; } \
+// bool3 GreaterThan(const TYPE##3 a, const TYPE b) { return a > b; } \
+// bool4 GreaterThan(const TYPE##4 a, const TYPE b) { return a > b; } \
+// bool2 GreaterThan(const TYPE a, const TYPE##2 b) { return a > b; } \
+// bool3 GreaterThan(const TYPE a, const TYPE##3 b) { return a > b; } \
+// bool4 GreaterThan(const TYPE a, const TYPE##4 b) { return a > b; } 
+// _GREATER_THAN(float)
+// _GREATER_THAN(int)
+// bool4 GreaterThan(const float4 a, const float4 b) { return a > b; }
+
+#define GreaterThan(A, B)      ((A) > (B))
+#define GreaterThanEqual(A, B) ((A) >= (B))
+#define LessThan(A, B)         ((A) < (B))
+#define LessThanEqual(A, B)    ((A) <= (B))
+
+#define AllGreaterThan(X, Y)      all(GreaterThan(X, Y))
+#define AllGreaterThanEqual(X, Y) all(GreaterThanEqual(X, Y))
+#define AllLessThan(X, Y)         all(LessThan(X, Y))
+#define AllLessThanEqual(X, Y)    all(LessThanEqual((X), (Y)))
+
+#define AnyGreaterThan(X, Y)      any(GreaterThan(X, Y))
+#define AnyGreaterThanEqual(X, Y) any(GreaterThanEqual(X, Y))
+#define AnyLessThan(X, Y)         any(LessThan(X, Y))
+#define AnyLessThanEqual(X, Y)    any(LessThanEqual((X), (Y)))
+
+#define select lerp
+
+#define fast_min min
+#define fast_max max
+#define isordered(X, Y) ( ((X)==(X)) && ((Y)==(Y)) )
+#define isunordered(X, Y) (isnan(X) || isnan(Y))
+
+uint extract_bits(uint src, uint off, uint bits) { uint mask = (1u << bits) - 1; return (src >> off) & mask; } // ABfe
+// https://docs.microsoft.com/en-us/windows/win32/direct3dhlsl/bfi---sm5---asm-
+uint insert_bits(uint src, uint ins, uint off, uint bits)
+{ 
+    uint bitmask = (((1u << bits)-1) << off) & 0xffffffff;
+    return ((ins << off) & bitmask) | (src & ~bitmask);
+} // ABfiM
+
+#define Equal(X, Y) ((X) == (Y))
+
+#define row_major(X) X
+
+#if defined(ORBIS)
+#define NonUniformResourceIndex(X) (X)
+#endif
+
+// #if defined(DIRECT3D12)
+//     #define GroupMemoryBarrier GroupMemoryBarrierWithGroupSync
+//     #define AllMemoryBarrier AllMemoryBarrierWithGroupSync
+// #else
+#undef GroupMemoryBarrier
+#define GroupMemoryBarrier GroupMemoryBarrierWithGroupSync
+#undef AllMemoryBarrier
+#define AllMemoryBarrier AllMemoryBarrierWithGroupSync
+#undef MemoryBarrier
+#define MemoryBarrier DeviceMemoryBarrier
+// #endif
+
+
+#define _DECL_FLOAT_TYPES(EXPR) \
+EXPR(half) \
+EXPR(half2) \
+EXPR(half3) \
+EXPR(half4) \
+EXPR(float) \
+EXPR(float2) \
+EXPR(float3) \
+EXPR(float4)
+
+#ifndef _DECL_TYPES
+#define _DECL_TYPES(EXPR) \
+EXPR(int) \
+EXPR(int2) \
+EXPR(int3) \
+EXPR(int4) \
+EXPR(uint) \
+EXPR(uint2) \
+EXPR(uint3) \
+EXPR(uint4) \
+EXPR(half) \
+EXPR(half2) \
+EXPR(half3) \
+EXPR(half4) \
+EXPR(float) \
+EXPR(float2) \
+EXPR(float3) \
+EXPR(float4)
+#endif
+
+#define _DECL_SCALAR_TYPES(EXPR) \
+EXPR(int) \
+EXPR(uint) \
+EXPR(half) \
+EXPR(float)
+
+#if defined(DIRECT3D12) 
+// #define _DECL_AtomicAdd(TYPE) \
+// inline void AtomicAdd(inout TYPE dst, TYPE value, out TYPE original_val) \
+// { InterlockedAdd(dst, value, original_val); }
+// _DECL_AtomicAdd(int)
+// _DECL_AtomicAdd(uint)
+#define AtomicAdd(DEST, VALUE, ORIGINAL_VALUE) \
+    InterlockedAdd(DEST, VALUE, ORIGINAL_VALUE)
+	
+#define AtomicOr(DEST, VALUE, ORIGINAL_VALUE) \
+    InterlockedOr(DEST, VALUE, ORIGINAL_VALUE)
+
+#define AtomicAnd(DEST, VALUE, ORIGINAL_VALUE) \
+    InterlockedAnd(DEST, VALUE, ORIGINAL_VALUE)
+
+#define AtomicXor(DEST, VALUE, ORIGINAL_VALUE) \
+    InterlockedXor(DEST, VALUE, ORIGINAL_VALUE)
+#endif
+
+
+// #define AtomicStore(DEST, VALUE) \
+//     (DEST) = (VALUE)
+
+#define _DECL_AtomicStore(TYPE) \
+inline void AtomicStore(inout TYPE dst, TYPE value) \
+{ dst = value; }
+_DECL_TYPES(_DECL_AtomicStore)
+
+#define AtomicLoad(SRC) \
+    SRC
+
+#define AtomicExchange(DEST, VALUE, ORIGINAL_VALUE) \
+    InterlockedExchange((DEST), (VALUE), (ORIGINAL_VALUE))
+	
+#define AtomicCompareExchange(DEST, COMPARE_VALUE, VALUE, ORIGINAL_VALUE) \
+    InterlockedCompareExchange((DEST), (COMPARE_VALUE), (VALUE), (ORIGINAL_VALUE))
+
+#if defined(DIRECT3D12) || defined(ORBIS) || defined(PROSPERO)
+    #define inout(T) inout T
+    #define out(T) out T
+    #define in(T) in T
+    #define inout_array(T, X) inout T X
+    #define out_array(T, X)   out T X
+    #define in_array(T, X)    in T X
+    #undef groupshared
+    #define groupshared(T) inout T
+#else
+    // fxc macro expansion workaround
+    #define inout_float  inout float
+    #define inout_float2 inout float2
+    #define inout_float3 inout float3
+    #define inout_float4 inout float4
+    #define inout_uint   inout uint
+    #define inout_uint2  inout uint2
+    #define inout_uint3  inout uint3
+    #define inout_uint4  inout uint4
+    #define inout_int    inout int
+    #define inout_int2   inout int2
+    #define inout_int3   inout int3
+    #define inout_int4   inout int4
+    #define inout(T)     inout_ ## T
+
+    #define out_float  out float
+    #define out_float2 out float2
+    #define out_float3 out float3
+    #define out_float4 out float4
+    #define out_uint   out uint
+    #define out_uint2  out uint2
+    #define out_uint3  out uint3
+    #define out_uint4  out uint4
+    #define out_int    out int
+    #define out_int2   out int2
+    #define out_int3   out int3
+    #define out_int4   out int4
+    #define out(T)     out_ ## T
+
+    #define in_float  in float
+    #define in_float2 in float2
+    #define in_float3 in float3
+    #define in_float4 in float4
+    #define in_uint   in uint
+    #define in_uint2  in uint2
+    #define in_uint3  in uint3
+    #define in_uint4  in uint4
+    #define in_int    in int
+    #define in_int2   in int2
+    #define in_int3   in int3
+    #define in_int4   in int4
+    #define in(T)     in_ ## T
+    
+    #define groupshared(T)     inout_ ## T
+
+#endif
+
+#define NUM_THREADS(X, Y, Z) [numthreads(X, Y, Z)]
+
+#define FLAT(X) nointerpolation X
+#define CENTROID(X) centroid X
+
+#define STRUCT(NAME) struct NAME
+
+#define DATA(TYPE, NAME, SEM) TYPE NAME : SEM
+
+#define ByteBuffer ByteAddressBuffer
+#define RWByteBuffer RWByteAddressBuffer
+#define WByteBuffer RWByteAddressBuffer
+
+inline uint LoadByte(ByteBuffer buff, uint address)   { return buff.Load(address);  }
+inline uint2 LoadByte2(ByteBuffer buff, uint address) { return buff.Load2(address); }
+inline uint3 LoadByte3(ByteBuffer buff, uint address) { return buff.Load3(address); }
+inline uint4 LoadByte4(ByteBuffer buff, uint address) { return buff.Load4(address); }
+
+inline uint LoadByte(RWByteBuffer buff, uint address)   { return buff.Load(address);  }
+inline uint2 LoadByte2(RWByteBuffer buff, uint address) { return buff.Load2(address); }
+inline uint3 LoadByte3(RWByteBuffer buff, uint address) { return buff.Load3(address); }
+inline uint4 LoadByte4(RWByteBuffer buff, uint address) { return buff.Load4(address); }
+
+inline void StoreByte(RWByteBuffer buff, uint address, uint val)   { buff.Store(address, val);  }
+inline void StoreByte2(RWByteBuffer buff, uint address, uint2 val) { buff.Store2(address, val); }
+inline void StoreByte3(RWByteBuffer buff, uint address, uint3 val) { buff.Store3(address, val); }
+inline void StoreByte4(RWByteBuffer buff, uint address, uint4 val) { buff.Store4(address, val); }
+
+#define _DECL_SampleLvlTexCube(TYPE) \
+inline TYPE SampleLvlTexCube(TextureCube<TYPE> tex, SamplerState smp, float3 p, float l) \
+{ return tex.SampleLevel(smp, p, l); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlTexCube)
+
+#define _DECL_SampleLvlTexCubeArray(TYPE) \
+inline TYPE SampleLvlTexCubeArray(TextureCubeArray<TYPE> tex, SamplerState smp, float3 p, float l) \
+{ return tex.SampleLevel(smp, float4(p, l), 0); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlTexCubeArray)
+// _DECL_SampleLvlTexCube(float)
+// _DECL_SampleLvlTexCube(float2)
+// _DECL_SampleLvlTexCube(float3)
+// _DECL_SampleLvlTexCube(float4)
+
+// #define SampleLvlTexCube(NAME, SAMPLER, COORD, LEVEL) NAME.SampleLevel(SAMPLER, COORD, LEVEL)
+// #define SampleLvlTex2D(NAME, SAMPLER, COORD, LEVEL) NAME.SampleLevel(SAMPLER, COORD, LEVEL)
+#define _DECL_SampleLvlTex2D(TYPE) \
+inline TYPE SampleLvlTex2D(Texture2D<TYPE> tex, SamplerState smp, float2 p, float l) \
+{ return tex.SampleLevel(smp, p, l); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlTex2D)
+
+// #define SampleLvlTex3D(NAME, SAMPLER, COORD, LEVEL) NAME.SampleLevel(SAMPLER, COORD, LEVEL)
+#define _DECL_SampleLvlTex3D(TYPE) \
+inline TYPE SampleLvlTex3D(Texture3D<TYPE> tex, SamplerState smp, float3 p, float l) \
+{ return tex.SampleLevel(smp, p, l); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlTex3D)
+
+#define _DECL_SampleLvlTex2DArray(TYPE) \
+inline TYPE SampleLvlTex2DArray(Texture3D<TYPE> tex, SamplerState smp, float3 p, float l) \
+{ return tex.SampleLevel(smp, p, l); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlTex2DArray)
+
+// #define SampleLvlOffsetTex2D(NAME, SAMPLER, COORD, LEVEL, OFFSET) NAME.SampleLevel(SAMPLER, COORD, LEVEL, OFFSET)
+#define SampleLvlOffsetTex3D(NAME, SAMPLER, COORD, LEVEL, OFFSET) NAME.SampleLevel(SAMPLER, COORD, LEVEL, OFFSET)
+
+#define _DECL_SampleLvlOffsetTex2D(TYPE) \
+inline TYPE SampleLvlOffsetTex2D(Texture2D<TYPE> tex, SamplerState smp, float2 p, float l, int2 o) \
+{ return tex.SampleLevel(smp, p, l, o); }
+_DECL_FLOAT_TYPES(_DECL_SampleLvlOffsetTex2D)
+// _DECL_SampleLvlOffsetTex2D(float)
+// _DECL_SampleLvlOffsetTex2D(float2)
+// _DECL_SampleLvlOffsetTex2D(float3)
+// _DECL_SampleLvlOffsetTex2D(float4)
+
+float4  _to4(in float4  x)  { return x; }
+float4  _to4(in float3  x)  { return float4(x, 0); }
+float4  _to4(in float2  x)  { return float4(x, 0, 0); }
+float4  _to4(in float x)    { return float4(x, 0, 0, 0); }
+
+// #ifdef ORBIS
+// #define LoadTex2D(TEX, SMP, P) ((TEX)[P])
+// #else
+// inline TYPE LoadTex2D(RWTexture2D<TYPE> tex, SamplerState smp, int2 p) { return tex.Load(p); }
+// #if 0 && (defined(DIRECT3D12) 
+// #define _DECL_LoadTex2D(TYPE) \
+// inline TYPE LoadTex2D(Texture2D<TYPE>   tex, SamplerState smp, int2 p) { return tex.Load(int3(p, 0)); } \
+// inline TYPE LoadTex2D(RWTexture2D<TYPE> tex, SamplerState smp, int2 p) { return tex[p]; } \
+// inline TYPE LoadTex2D(Texture2D<TYPE>   tex, int _, int2 p) { return tex.Load(int3(p, 0)); } \
+// inline TYPE LoadTex2D(RWTexture2D<TYPE> tex, int _, int2 p) { return tex[p]; }
+// #else
+// #define _DECL_LoadTex2D(TYPE) \
+// inline TYPE LoadTex2D(Texture2D<TYPE>   tex, SamplerState smp, int2 p) { return tex[p]; } \
+// inline TYPE LoadTex2D(RWTexture2D<TYPE> tex, SamplerState smp, int2 p) { return tex[p]; } \
+// inline TYPE LoadTex2D(Texture2D<TYPE>   tex, int _, int2 p) { return tex[p]; } \
+// inline TYPE LoadTex2D(RWTexture2D<TYPE> tex, int _, int2 p) { return tex[p]; }
+// #endif
+
+#define _DECL_LoadTex1D(TYPE) \
+inline TYPE LoadTex1D(Texture1D<TYPE>   tex, SamplerState smp, int p, int lod) { return tex.Load(int2(p, lod)); } \
+inline TYPE LoadTex1D(Texture1D<TYPE>   tex, int _, int p, int lod) { return tex.Load(int2(p, lod)); } \
+inline TYPE LoadRWTex1D(RWTexture1D<TYPE> tex, int p) { return tex[p]; }
+_DECL_TYPES(_DECL_LoadTex1D)
+
+#define _DECL_LoadTex2D(TYPE) \
+inline TYPE LoadTex2D(Texture2D<TYPE>   tex, SamplerState smp, int2 p, int lod) { return tex.Load(int3(p, lod)); } \
+inline TYPE LoadTex2D(Texture2D<TYPE>   tex, int _, int2 p, int lod) { return tex.Load(int3(p, lod)); } \
+inline TYPE LoadRWTex2D(RWTexture2D<TYPE> tex, int2 p) { return tex[p]; }
+_DECL_TYPES(_DECL_LoadTex2D)
+
+#if defined(DIRECT3D12)
+#define _DECL_LoadRasterizerOrderedTexture2D(TYPE) \
+inline TYPE LoadRWTex2D(RasterizerOrderedTexture2D<TYPE> tex, int2 p) \
+{ return tex[p]; }
+_DECL_TYPES(_DECL_LoadRasterizerOrderedTexture2D)
+#endif
+
+#define _DECL_LoadTex3D(TYPE) \
+inline TYPE LoadTex3D(Texture2DArray<TYPE> tex,     SamplerState smp, int3 p, int lod) { return tex.Load(int4(p, lod)); } \
+inline TYPE LoadTex3D(Texture3D<TYPE> tex,          SamplerState smp, int3 p, int lod) { return tex.Load(int4(p, lod)); } \
+inline TYPE LoadTex3D(Texture2DArray<TYPE> tex,     int _, int3 p, int lod) { return tex.Load(int4(p, lod)); } \
+inline TYPE LoadTex3D(Texture3D<TYPE> tex,          int _, int3 p, int lod) { return tex.Load(int4(p, lod)); } \
+inline TYPE LoadRWTex3D(RWTexture3D<TYPE> tex,      int3 p) { return tex[p]; } \
+inline TYPE LoadRWTex3D(RWTexture2DArray<TYPE> tex, int3 p) { return tex[p]; }
+_DECL_TYPES(_DECL_LoadTex3D)
+
+#define LoadTex2DMS(NAME, SAMPLER, COORD, SMP) NAME.Load(COORD, SMP)
+#define LoadTex2DArrayMS(NAME, SAMPLER, COORD, SMP) NAME.Load(COORD, SMP)
+
+
+#define LoadLvlOffsetTex2D(TEX, SMP, P, L, O) (TEX).Load( int3((P).xy, L), O )
+
+// #define SampleGradTex2D(NAME, SAMPLER, COORD, DX, DY) (NAME).SampleGrad( (SAMPLER), (COORD), (DX), (DY) )
+#define _DECL_SampleGradTex2D(TYPE) \
+inline TYPE SampleGradTex2D(Texture2D<TYPE> tex, SamplerState smp, float2 p, float2 dx, float2 dy) \
+{ return tex.SampleGrad(smp, p, dx, dy); }
+_DECL_FLOAT_TYPES(_DECL_SampleGradTex2D)
+
+#define GatherRedTex2D(NAME, SAMPLER, COORD) (NAME).GatherRed( (SAMPLER), (COORD) )
+#define GatherRedOffsetTex2D(NAME, SAMPLER, COORD, OFFSET) (NAME).GatherRed( (SAMPLER), (COORD), (OFFSET) )
+
+// #define SampleTexCube(NAME, SAMPLER, COORD) (NAME).Sample( (SAMPLER), (COORD) )
+
+#define _DECL_SampleTexCube(TYPE) \
+inline TYPE SampleTexCube(TextureCube<TYPE> tex, SamplerState smp, float3 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleTexCube)
+
+#define _DECL_SampleTexCubeArray(TYPE) \
+inline TYPE SampleTexCubeArray(TextureCubeArray<TYPE> tex, SamplerState smp, float4 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleTexCubeArray)
+
+#define _DECL_SampleUTexCube(TYPE) \
+inline TYPE SampleUTexCube(TextureCube<TYPE> tex, SamplerState smp, float3 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleUTexCube)
+
+#define _DECL_SampleITexCube(TYPE) \
+inline TYPE SampleITexCube(TextureCube<TYPE> tex, SamplerState smp, float3 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleITexCube)
+
+#define _DECL_SampleTex2D(TYPE) \
+inline TYPE SampleTex2D(Texture2D<TYPE> tex, SamplerState smp, float2 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleTex2D)
+
+#define _DECL_SampleTex1D(TYPE) \
+inline TYPE SampleTex1D(Texture1D<TYPE> tex, SamplerState smp, float p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleTex1D)
+
+#define _DECL_SampleTex2DProj(TYPE) \
+inline TYPE SampleTex2DProj(Texture2D<TYPE> tex, SamplerState smp, float4 p) \
+{ return tex.Sample(smp, p.xy/p.w); }
+_DECL_FLOAT_TYPES(_DECL_SampleTex2DProj)
+
+#define _DECL_SampleTex2DArray(TYPE) \
+inline TYPE SampleTex2DArray(Texture2DArray<TYPE> tex, SamplerState smp, float3 p) \
+{ return tex.Sample(smp, p); }
+_DECL_FLOAT_TYPES(_DECL_SampleTex2DArray)
+
+
+// inline float4 SampleTex2D(Texture2D<float4> tex, SamplerState smp, float2 p)
+// { return tex.Sample(smp, p); }
+
+// #define SampleTex1D(NAME, SAMPLER, COORD) NAME.Sample(SAMPLER, COORD)
+// #define SampleTex2D SampleTex1D
+// #define SampleTex3D SampleTex1D
+// #define SampleTex2DArray SampleTex1D
+
+// #define CmpLvl0Tex2D(TEX, SMP, PC) (TEX).SampleCmpLevelZero(SMP, PC.xy, PC.z)
+
+#define _DECL_CompareTex2D(TYPE) \
+inline TYPE CompareTex2D(Texture2D<TYPE> tex, SamplerComparisonState smp, float3 p) \
+{ return tex.SampleCmpLevelZero(smp, p.xy, p.z); }
+_DECL_CompareTex2D(float)
+
+#define _DECL_CompareTex2DProj(TYPE) \
+inline float CompareTex2DProj(Texture2D<TYPE> tex, SamplerComparisonState smp, float4 p) \
+{ return tex.SampleCmpLevelZero(smp, p.xy/p.w, p.z/p.w); }
+_DECL_FLOAT_TYPES(_DECL_CompareTex2DProj)
+
+// inline void Write2D(RWTexture2D<float4> tex, int2 p, float4 val)
+// { tex[p] = val; }
+
+#define _DECL_Write2D(TYPE) \
+inline void Write2D(RWTexture2D<TYPE> tex, int2 p, TYPE val) \
+{ tex[p] = val; }
+_DECL_TYPES(_DECL_Write2D)
+
+#if defined(DIRECT3D12)
+#define _DECL_WriteRasterizerOrderedTexture2D(TYPE) \
+inline void Write2D(RasterizerOrderedTexture2D<TYPE> tex, int2 p, TYPE val) \
+{ tex[p] = val; }
+_DECL_TYPES(_DECL_WriteRasterizerOrderedTexture2D)
+#endif
+
+#define _DECL_Write3D(TYPE) \
+inline void Write3D(RWTexture3D<TYPE> tex, int3 p, TYPE val)      { tex[p] = val; } \
+inline void Write3D(RWTexture2DArray<TYPE> tex, int3 p, TYPE val) { tex[p] = val; }
+_DECL_TYPES(_DECL_Write3D)
+
+
+#define Load2D(TEX, P) (TEX[(P)])
+#define Load3D(TEX, P) (TEX[(P)])
+
+
+// #define _DECL_Load2D(TYPE) \
+// inline TYPE Load2D(Texture2D<TYPE> tex,   SamplerState smp, int2 p) { return tex[p]; }
+// _DECL_TYPES(_DECL_Load2D)
+
+// void Write2D(RWTexture2D<float>  dst, int2 coord, float4 val) { dst[coord] = val.x;    }
+// void Write2D(RWTexture2D<float2> dst, int2 coord, float4 val) { dst[coord] = val.xy;   }
+// void Write2D(RWTexture2D<float3> dst, int2 coord, float4 val) { dst[coord] = val.xyz;  }
+// void Write2D(RWTexture2D<float4> dst, int2 coord, float4 val) { dst[coord] = val.xyzw; }
+
+// void Write3D(RWTexture3D<float>  dst, int3 coord, float4 val) { dst[coord] = val.x;    }
+// void Write3D(RWTexture3D<float2> dst, int3 coord, float4 val) { dst[coord] = val.xy;   }
+// void Write3D(RWTexture3D<float3> dst, int3 coord, float4 val) { dst[coord] = val.xyz;  }
+// void Write3D(RWTexture3D<float4> dst, int3 coord, float4 val) { dst[coord] = val.xyzw; }
+
+// void Write3D(RWTexture2DArray<float>  dst, int3 coord, float4 val) { dst[coord] = val.x;    }
+// void Write3D(RWTexture2DArray<float2> dst, int3 coord, float4 val) { dst[coord] = val.xy;   }
+// void Write3D(RWTexture2DArray<float3> dst, int3 coord, float4 val) { dst[coord] = val.xyz;  }
+// void Write3D(RWTexture2DArray<float4> dst, int3 coord, float4 val) { dst[coord] = val.xyzw; }
+// void Write3D(RWTexture2DArray<uint>   dst, int3 coord, uint4  val) { dst[coord] = val.x;    }
+
+// #define AtomicMin3D( DST, COORD, VALUE, ORIGINAL_VALUE ) (InterlockedMin((DST)[uint3((COORD).xyz)], (VALUE), (ORIGINAL_VALUE)))
+#define _DECL_AtomicMin3D(TYPE) \
+inline void AtomicMin3D(RWTexture3D<TYPE> tex, int3 p, TYPE val, out TYPE original_val) \
+{ InterlockedMin(tex[p], val, original_val); } \
+inline void AtomicMin3D(RWTexture2DArray<TYPE> tex, int3 p, TYPE val, out TYPE original_val) \
+{ InterlockedMin(tex[p], val, original_val); }
+_DECL_AtomicMin3D(uint)
+
+// #define AtomicMax3D( DST, COORD, VALUE, ORIGINAL_VALUE ) (InterlockedMax((DST)[uint3((COORD).xyz)], (VALUE), (ORIGINAL_VALUE)))
+#define _DECL_AtomicMax3D(TYPE) \
+inline void AtomicMax3D(RWTexture3D<TYPE> tex, int3 p, TYPE val, out TYPE original_val) \
+{ InterlockedMax(tex[p], val, original_val); } \
+inline void AtomicMax3D(RWTexture2DArray<TYPE> tex, int3 p, TYPE val, out TYPE original_val) \
+{ InterlockedMax(tex[p], val, original_val); }
+_DECL_AtomicMax3D(uint)
+
+#define _DECL_AtomicMin2D(TYPE) \
+inline void AtomicMin2D(RWTexture2D<TYPE> tex, int2 p, TYPE val, out TYPE original_val) \
+{ InterlockedMin(tex[p], val, original_val); }
+_DECL_AtomicMin2D(uint)
+
+#define _DECL_AtomicMax2D(TYPE) \
+inline void AtomicMax2D(RWTexture2D<TYPE> tex, int2 p, TYPE val, out TYPE original_val) \
+{ InterlockedMax(tex[p], val, original_val); }
+_DECL_AtomicMax2D(uint)
+
+#if defined(FT_ATOMICS_64)
+#define AtomicMinU64(DST, VALUE) InterlockedMin(DST, VALUE)
+#define AtomicMaxU64(DST, VALUE) InterlockedMax(DST, VALUE)
+#endif
+
+// #define _DECL_AtomicMin2DArray(TYPE) \
+// inline void AtomicMin2DArray(RWTexture2DArray<TYPE> tex, int2 p, int layer, TYPE val, out TYPE original_val) \
+// { InterlockedMin(tex[int3(p, layer)], val, original_val); }
+// _DECL_AtomicMin2DArray(uint)
+
+#if defined(DIRECT3D12)
+    #define AtomicMin InterlockedMin
+    #define AtomicMax InterlockedMax
+#endif
+
+// #ifndef ORBIS
+// #if !defined(ORBIS) && !defined(PROSPERO)
+// #endif
+
+// #define WRITE2D(NAME, COORD, VAL) NAME[int2(COORD.xy)] = VAL
+#define WRITE2D(NAME, COORD, VAL) write2D(NAME, COORD.xy, VAL)
+#define WRITE3D(NAME, COORD, VAL) write3D(NAME, COORD.xyz, VAL)
+
+#define UNROLL_N(X) [unroll(X)]
+#define UNROLL [unroll]
+#define LOOP [loop]
+#define FLATTEN [flatten]
+
+
+
+#if defined(ORBIS) || defined(PROSPERO)
+    #undef Buffer
+    #undef RWBuffer
+#endif
+
+#define Buffer(TYPE) StructuredBuffer<TYPE>
+#define RWBuffer(TYPE) RWStructuredBuffer<TYPE>
+#define WBuffer(TYPE) RWStructuredBuffer<TYPE>
+
+#if defined(DIRECT3D12)
+#define RWCoherentBuffer(TYPE) globallycoherent RWBuffer(TYPE)
+#elif !defined(PROSPERO)
+#define RWCoherentBuffer(TYPE) RWBuffer(TYPE)
+#endif
+
+
+#define NO_SAMPLER 0u
+#if defined(DIRECT3D12)
+inline int2 GetDimensions(RasterizerOrderedTexture2D<uint> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+#endif
+inline int2 GetDimensions(Texture2D t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(Texture2D t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(Texture2D<uint> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(Texture2D<uint> t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(Texture2D<float> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(Texture2D<float> t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(RWTexture2D<uint> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(RWTexture2D<uint> t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(RWTexture2D<float> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(RWTexture2D<float> t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(RWTexture2D<float4> t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(RWTexture2D<float4> t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+inline int2 GetDimensions(TextureCube t, int _) { uint2 d; t.GetDimensions(d.x, d.y); return d; }
+inline int2 GetDimensions(TextureCube t, SamplerState smp) { return GetDimensions(t, NO_SAMPLER); }
+
+#define GetDimensionsMS(tex, dim) int2 dim; { uint3 d; tex.GetDimensions(d.x, d.y, d.z); dim = int2(d.xy); }
+// #define GetDimensions(TEX, SAMPLER) _GetDimensions(TEX)
+
+// int2 GetDimensions(Texture2D t, SamplerState s)
+// { uint2 d; t.GetDimensions(d[0], d[1]); return d; }
+// int2 GetDimensions(TextureCube t, SamplerState s)
+// { uint2 d; t.GetDimensions(d[0], d[1]); return d; }
+
+#define TexCube(ELEM_TYPE) TextureCube<ELEM_TYPE>
+#define TexCubeArray(ELEM_TYPE) TextureCubeArray<ELEM_TYPE>
+
+#define Tex1D(ELEM_TYPE) Texture1D<ELEM_TYPE>
+#define Tex2D(ELEM_TYPE) Texture2D<ELEM_TYPE>
+#define Tex3D(ELEM_TYPE) Texture3D<ELEM_TYPE>
+
+#define Tex2DMS(ELEM_TYPE, SMP_CNT) Texture2DMS<ELEM_TYPE, SMP_CNT>
+
+#define Tex1DArray(ELEM_TYPE) Texture1DArray<ELEM_TYPE>
+#define Tex2DArray(ELEM_TYPE) Texture2DArray<ELEM_TYPE>
+
+#define RWTex1D(ELEM_TYPE) RWTexture1D<ELEM_TYPE>
+#define RWTex2D(ELEM_TYPE) RWTexture2D<ELEM_TYPE>
+#define RWTex3D(ELEM_TYPE) RWTexture3D<ELEM_TYPE>
+
+#define RWTex1DArray(ELEM_TYPE) RWTexture1DArray<ELEM_TYPE>
+#define RWTex2DArray(ELEM_TYPE) RWTexture2DArray<ELEM_TYPE>
+
+#define WTex1D RWTex1D
+#define WTex2D RWTex2D
+#define WTex3D RWTex3D
+#define WTex1DArray RWTex1DArray
+#define WTex2DArray RWTex2DArray
+
+#define RTex1D RWTex1D
+#define RTex2D RWTex2D
+#define RTex3D RWTex3D
+#define RTex1DArray RWTex1DArray
+#define RTex2DArray RWTex2DArray
+
+#ifdef DIRECT3D12
+    #define RasterizerOrderedTex2D(ELEM_TYPE, GROUP_INDEX) RasterizerOrderedTexture2D<ELEM_TYPE>
+    #define RasterizerOrderedTex2DArray(ELEM_TYPE, GROUP_INDEX) RasterizerOrderedTexture2DArray<ELEM_TYPE>
+#elif !defined(PROSPERO)
+    #define RasterizerOrderedTex2D(ELEM_TYPE, GROUP_INDEX) RWTex2D(ELEM_TYPE)
+    #define RasterizerOrderedTex2DArray(ELEM_TYPE, GROUP_INDEX) RWTex2DArray(ELEM_TYPE)
+#endif
+
+#define Depth2D Tex2D
+#define Depth2DMS Tex2DMS
+
+#define SHADER_CONSTANT(INDEX, TYPE, NAME, VALUE) const TYPE NAME = VALUE
+
+#define FSL_CONST(TYPE, NAME) static const TYPE NAME
+#define STATIC static
+#define INLINE inline
+
+#define ToFloat3x3(NAME) ((float3x3) NAME )
+
+#if defined(DIRECT3D12)
+    #define CBUFFER(T) ConstantBuffer<T>
+#elif defined(ORBIS) || defined(PROSPERO)
+    #define CBUFFER(T) T
+#else
+    #define CBUFFER(T) cbuffer
+#endif
+
+
+#define EARLY_FRAGMENT_TESTS [earlydepthstencil]
+
+
+// tesselation
+#define TESS_VS_SHADER(X)
+
+#define PCF_INIT
+#define INPUT_PATCH(T, NC) InputPatch<T, NC>
+#define OUTPUT_PATCH(T, NC) OutputPatch<T, NC>
+#define FSL_OutputControlPointID(N) uint N : SV_OutputControlPointID
+#define PATCH_CONSTANT_FUNC(F) [patchconstantfunc(F)]
+#define OUTPUT_CONTROL_POINTS(P) [outputcontrolpoints(P)]
+#define MAX_TESS_FACTOR(F) [maxtessfactor(F)]
+#define FSL_DomainPartitioning(X, Y) [domain(X)] [partitioning(Y)]
+#define FSL_OutputTopology(T) [outputtopology(T)]
+
+#ifdef STAGE_TESE
+#define TESS_LAYOUT(D, P, T) \
+    [domain(D)]
+#endif
+
+#ifdef STAGE_TESC
+#define TESS_LAYOUT(D, P, T) \
+    [domain(D)] \
+    [partitioning(P)] \
+    [outputtopology(T)]
+#endif
+
+#if defined(DIRECT3D12) 
+#define FSL_DomainLocation(N) float3 N : SV_DomainLocation
+#else
+#define FSL_DomainLocation(N) float2 N : SV_DomainLocation
+#endif
+
+#ifdef ENABLE_WAVEOPS
+
+    #define  WaveGetMaxActiveIndex() WaveActiveMax(WaveGetLaneIndex())
+	#define	 WaveIsHelperLane()		 IsHelperLane()
+
+    #if !defined(ballot_t)
+    #define ballot_t uint4
+    #endif
+
+    #if !defined(CountBallot)
+    #define CountBallot(B) (countbits((B).x) + countbits((B).y) + countbits((B).z) + countbits((B).w))
+    #endif
+
+#endif
+
+
+#define EnablePSInterlock()
+#define BeginPSInterlock()
+#define EndPSInterlock()
+
+
+#ifndef STAGE_VERT
+    #define VR_VIEW_ID(VID) (0)
+#else
+    #define VR_VIEW_ID 0
+#endif
+#define VR_MULTIVIEW_COUNT 1
+
+#if defined(DIRECT3D12)
+#define ADDRESS_MODE_REPEAT TEXTURE_ADDRESS_MODE_WRAP
+#define ADDRESS_MODE_MIRROR TEXTURE_ADDRESS_MODE_MIRROR
+#define ADDRESS_MODE_CLAMP_TO_EDGE TEXTURE_ADDRESS_MODE_CLAMP
+#define ADDRESS_MODE_CLAMP_TO_BORDER TEXTURE_ADDRESS_MODE_BORDER
+
+#define CMP_NEVER COMPARISON_FUNC_NONE
+#define CMP_LESS COMPARISON_FUNC_LESS
+#define CMP_EQUAL COMPARISON_FUNC_EQUAL
+#define CMP_LEQUAL COMPARISON_FUNC_LESS_EQUAL
+#define CMP_GREATER COMPARISON_FUNC_GREATER
+#define CMP_NOTEQUAL COMPARISON_FUNC_NOT_EQUAL
+#define CMP_GEQUAL COMPARISON_FUNC_GREATER_EQUAL
+#define CMP_ALWAYS COMPARISON_FUNC_ALWAYS
+#endif
+
+#endif // _D3D_H
+
+#line 1 "FSL/shaders.list"
+#line 10 "FSL/shaders.list"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+#line 25 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
+#line 40 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/d3d12_srt.h"
+#line 41 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fsl_srt.h"
+#line 26 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+#line 196 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+
+SamplerState gSamplerPointClamp : register( s0 , space100 ) ;
+#line 199 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerPointWrap : register( s1 , space100 ) ;
+#line 201 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerBilinearClamp : register( s2 , space100 ) ;
+#line 203 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerBilinearWrap : register( s3 , space100 ) ;
+#line 205 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerTrilinearClamp : register( s4 , space100 ) ;
+#line 207 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerTrilinearWrap : register( s5 , space100 ) ;
+#line 209 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerPointMirror : register( s6 , space100 ) ;
+#line 211 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerPointBorder : register( s7 , space100 ) ;
+#line 213 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerTrilinearMirror : register( s8 , space100 ) ;
+#line 215 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerTrilinearBorder : register( s9 , space100 ) ;
+#line 217 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerAnisotropic : register( s10 , space100 ) ;
+#line 237 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerAnisoClampClamp : register( s11 , space100 ) ;
+#line 239 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerAnisoClampWrap : register( s12 , space100 ) ;
+#line 241 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSamplerAnisoWrapClamp : register( s13 , space100 ) ;
+#line 249 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSampler2xWrapWrap : register( s14 , space100 ) ;
+#line 251 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSampler2xClampClamp : register( s15 , space100 ) ;
+#line 253 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSampler2xClampWrap : register( s16 , space100 ) ;
+#line 255 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
+#line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
+
+#line 11 "FSL/shaders.list"
+#line 991 "FSL/shaders.list"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_land.frag.fsl"
+#line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_land.frag.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+STRUCT(ShadowMaskParams)
+{
+    float4x4 invViewProj;
+
+
+
+
+
+
+    float4 screenParams;
+    float4 maskParams;
+    float4 slotPosRad[ 32 ];
+    float4 slotTile[ 32 ];
+
+
+
+
+
+    float4 biasParams;
+
+
+
+    uint4 slotBits;
+#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 slotFlick[ 32 ];
+
+
+
+
+
+
+
+
+
+
+    float4x4 sunViewProj[ 2 ];
+#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 sunParams;
+
+
+    float4 sunCascadeTexel;
+#line 105 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 sunPcf0;
+
+
+
+
+
+
+
+    float4 sunPcf1;
+
+
+
+
+
+
+
+    float4 volFog0;
+
+
+
+
+
+
+    float4 volFog1;
+
+
+
+
+    float4 volFog2;
+
+
+
+
+
+
+    float4 volFog3;
+#line 163 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 volFog4;
+
+
+
+
+
+
+
+    float4 screenAlloc;
+#line 183 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 shAr;
+    float4 shAg;
+    float4 shAb;
+#line 198 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 skyParams;
+
+
+
+
+
+
+
+
+
+
+    float4 skyAOMap;
+#line 231 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 sunOcc;
+#line 247 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 skyAO2;
+#line 296 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 toneParams;
+#line 310 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterFogCol;
+#line 329 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterFogPlane;
+#line 346 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterFogLight;
+#line 363 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterFogExt;
+
+
+
+
+
+
+
+
+    float4 waterFogScatter;
+
+    float4 waterFogPhase;
+
+
+
+
+
+
+
+
+
+    float4 waterFogPhase2;
+
+
+
+
+
+    float4 waterFogKd;
+#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 calParams;
+#line 446 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 agxCurve;
+    float4 agxCurveScale;
+    float4 agxLookParams;
+
+
+
+
+
+
+
+
+    float4 waterFogSun;
+#line 473 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterDistort;
+#line 487 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCaustic;
+#line 526 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCaustic2;
+#line 543 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCausticRip;
+    float4 waterCausticWake;
+#line 564 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCausticDyn;
+#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCaustic3;
+#line 598 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCut;
+#line 629 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 waterCausticProj;
+#line 647 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams;
+#line 663 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams2;
+#line 676 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams3;
+#line 691 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams4;
+#line 707 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams5;
+
+
+
+
+
+
+
+
+
+
+    float4 grassParams6;
+
+
+
+
+
+
+
+
+
+
+    float4 grassParams7;
+#line 744 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 grassParams8;
+#line 765 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 maskProf;
+#line 783 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 aoBounce;
+#line 795 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrParams;
+#line 823 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrTerrain;
+#line 835 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrTerrainAO;
+#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrStatics;
+#line 865 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 terrainTex;
+#line 889 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 parallax;
+#line 903 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 parallax2;
+#line 920 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 parallax3;
+#line 937 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 terrainDisp;
+#line 950 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 terrainDisp2;
+
+
+
+
+
+    float4 terrainDisp3;
+#line 979 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 terrainMacro;
+#line 991 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 terrainMacro2;
+
+
+
+
+
+
+
+
+    float4 terrainMacro3;
+#line 1020 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrShade;
+#line 1033 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 pbrShade2;
+#line 1048 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+    float4 sunny16;
+
+
+
+
+
+
+
+
+
+    float4 skyVis;
+
+
+
+
+
+
+
+
+
+
+    float4 skyAOFloor;
+
+
+
+
+
+
+    float4 sunNoise;
+
+
+    float4 weatherState;
+
+
+    float4 waterFlowMap;
+    float4 waterBodyAmp;
+
+    float4 waterFlowParams;
+
+    float4 weatherState2;
+
+
+
+
+
+
+    float4 skyAOGround;
+
+
+
+    float4 pgiParams0;
+    float4 pgiParams1;
+
+
+
+
+
+    float4 pgiParams2;
+    float4 pgiParams3;
+
+
+
+
+    float4 skyHaze0;
+    float4 skyHaze1;
+    float4 skyHaze2;
+
+
+    float4 giDebug;
+
+
+
+
+
+    float4 pgiSpec;
+
+
+
+
+
+
+
+    float4 pgiFine0;
+    float4 pgiFine1;
+    float4 pgiNearP;
+
+
+
+    float4 pgiCapEye;
+
+
+
+
+    float4 apFog0;
+    float4 apFog1;
+
+
+
+    float4 pgiTrace;
+
+
+
+
+
+    float4 pgiNearC[8];
+    float4 pgiNearCF[2];
+
+
+
+    float4 pgiNearLayF[2];
+
+    float4 pgiNearLayP;
+
+
+
+    float4 pgiNearO[8];
+
+
+
+    float4 pgiVis0;
+    float4 pgiVis1;
+
+    float4 pgiVisEye;
+
+
+    float4 pgiGrid0;
+
+
+
+    float4 ddgiR0;
+    float4 ddgiR1;
+
+
+    float4 ddgiR2;
+
+
+    float4 shadowOrg;
+
+
+
+    float4x4 contactVP;
+    float4 contactParams;
+
+
+
+
+
+
+
+
+    float4 apFog2;
+
+
+
+    float4 fogMapRow[8];
+
+
+
+    float4 apFog3;
+
+
+
+
+
+
+
+    float4 maskCull;
+
+
+    uint4 slotDynFaces[2];
+
+
+
+    float4 slotLight[ 32 ];
+
+
+
+
+    float4 budgetParams;
+
+
+
+
+    float4 slotGobo[ 32  / 2];
+
+
+
+    float4 slotDynOff[ 32  / 2];
+
+
+    uint4 atlasState[2];
+
+
+
+
+
+
+    float4 slotPosRadHi[ 32 ];
+    float4 slotTileHi[ 32 ];
+    float4 slotFlickHi[ 32 ];
+    float4 slotLightHi[ 32 ];
+    float4 slotGoboHi[ 32  / 2];
+    float4 slotDynOffHi[ 32  / 2];
+    uint4 slotDynFacesHi[2];
+    uint4 slotBitsHi;
+    uint4 laneReq[2];
+#line 1254
+};
+#line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+#line 35 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+STRUCT(SkyViewData)
+{
+
+
+
+    float4x4 invViewProj;
+#line 56 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+    float4 radiance;
+
+
+
+
+
+
+
+
+
+
+    float4 sunDirW;
+
+
+
+
+
+
+
+    float4 params;
+#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+    float4 sunDisc;
+#line 118 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
+    float4 elemRadiance;
+#line 119
+};
+#line 28 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 35 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
+#line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
+STRUCT(AtmosphereParams)
+{
+    float4 rayleigh;
+    float4 mieSca;
+    float4 mieExt;
+
+    float4 ozone;
+
+    float4 profGeom;
+
+
+    float4 planet;
+    float4 sunDir;
+    float4 solar;
+    float4 moonDir;
+    float4 nightP;
+
+
+
+
+    float4 marchP;
+
+    float4 lutDims;
+    float4 lutDims2;
+#line 58 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
+    float4 cloud;
+#line 75 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
+    float4 deckMsA;
+    float4 deckMsB;
+#line 107 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
+    float4 deckMix;
+
+
+
+    float4 glowClear;
+    float4 glowDeck;
+#line 113
+};
+#line 36 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 83 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+STRUCT(FrameData)
+{
+    float4x4 viewProj;
+
+
+
+    float4 sunDir;
+    float4 sunCol;
+    float4 ambCol;
+    float4 fogColNear;
+    float4 fogParams;
+    float4 eyePos;
+
+
+    float4 debugParams;
+
+
+
+    float4 dbgScales;
+
+
+
+
+
+
+
+
+    float4 lodParams;
+
+    float4 lodSunAmb;
+
+
+
+
+    float4 lodEye;
+
+
+
+
+    float4 skyParams;
+
+
+
+
+
+
+    float4 gReflWaterClip;
+
+
+
+
+
+
+
+
+
+
+    float4 skyZenith;
+
+
+
+    float4 atlasDbg;
+
+
+
+    float4 alphaParams;
+#line 160 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+    float4 timeParams;
+
+
+
+
+
+
+    float4 uvOffsets[8];
+
+
+
+
+
+
+    float4 froxelDims;
+#line 196 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+    float4 froxelZ;
+#line 210 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+    float4 alphaShadowParams;
+#line 211
+};
+
+STRUCT(BatchData)
+{
+    float4x4 worlds[ 1024 ];
+#line 216
+};
+#line 237 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+STRUCT(LightData)
+{
+    float4 lightParams;
+    float4 lights[ 512  * 3];
+
+
+
+
+
+
+
+
+
+    float4 froxelDimsNear;
+    float4 froxelZNear;
+
+
+
+
+    float4 goboNear[ 512  / 2];
+#line 257
+};
+
+        CBUFFER(FrameData) gFrameData :  register(b0,space1);
+
+
+
+
+
+        Tex2D(float4) gAO :  register(t1,space1);
+#line 293 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float4) gWaterNormalVol :  register(t2,space1);
+        Tex2D(float4) gRefractColor :  register(t3,space1);
+        Tex2D(float4) gSceneLinDepth :  register(t4,space1);
+        Tex2D(float4) gReflectColor :  register(t5,space1);
+
+
+
+
+
+
+        Tex2D(uint4) gShadowMask :  register(t6,space1);
+
+
+        Tex2D(uint4) gShadowMask2 :  register(t7,space1);
+
+
+
+
+        Tex2D(float) gShadowAtlas :  register(t8,space1);
+
+
+
+
+        Tex2D(float4) gSunMoments :  register(t9,space1);
+
+
+
+
+
+        Tex2D(float) gSunDepth :  register(t10,space1);
+
+
+
+
+
+        Buffer(uint) gFroxelMask :  register(t11,space1);
+
+
+
+
+
+
+
+        Buffer(uint) gFroxelMaskNear :  register(t12,space1);
+
+
+
+
+
+
+        Buffer(float4) gUVAnim :  register(t13,space1);
+
+
+
+
+
+
+
+
+        CBUFFER(ShadowMaskParams) gShadowParams :  register(b14,space1);
+
+
+
+
+
+
+
+
+        Buffer(uint4) gAlphaStages :  register(t15,space1);
+
+
+
+
+
+
+
+
+
+        Buffer(uint) gTerrainHeights :  register(t16,space1);
+        Buffer(uint) gTerrainColor :  register(t17,space1);
+
+
+
+
+
+
+
+
+
+        Buffer(uint) gTerrainTex :  register(t18,space1);
+        Buffer(uint) gTerrainCellGrid :  register(t19,space1);
+
+
+
+
+
+        Tex2DArray(float4) gTerrainArrays[ 32 ] :  register(t20,space1);
+
+
+
+
+
+
+
+
+
+
+        Tex2D(float) gSkyHeight :  register(t52,space1);
+
+
+
+
+
+
+
+        Tex2D(float) gSunOcc :  register(t53,space1);
+#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gSkyColor :  register(t54,space1);
+#line 440 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gReflectMips :  register(t55,space1);
+#line 463 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gWaterSlopeVar :  register(t56,space1);
+#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float) gReflectDepth :  register(t57,space1);
+
+
+
+
+
+
+
+
+
+        Tex2D(float4) gRippleField :  register(t58,space1);
+
+
+
+
+
+
+        Tex2D(float4) gWakeField :  register(t59,space1);
+#line 520 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gPortalGate :  register(t60,space1);
+#line 541 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2DArray(float) gCausticField :  register(t61,space1);
+#line 555 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gGrassCrush :  register(t62,space1);
+#line 568 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gAtmosSkyView :  register(t63,space1);
+
+
+
+
+
+        Tex2D(float4) gAtmosTransmittance :  register(t64,space1);
+
+
+
+
+
+
+        CBUFFER(AtmosphereParams) gAtmosParams :  register(b65,space1);
+#line 600 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float2) gMotionVectors :  register(t66,space1);
+
+
+
+
+
+        Tex2D(float) gReactiveMask :  register(t67,space1);
+
+
+
+
+
+
+
+
+        Tex2D(float4) gAtmosSkyViewClear :  register(t68,space1);
+#line 642 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gTerrainParamTex :  register(t69,space1);
+        Tex2DArray(float4) gTerrainParamArrays[ 32 ] :  register(t70,space1);
+#line 672 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Buffer(uint) gStaticsParamSlot :  register(t102,space1);
+        Tex2DArray(float4) gStaticsParamArrays[ 48 ] :  register(t103,space1);
+
+
+
+
+
+        Tex2DArray(float) gGoboArray :  register(t151,space1);
+
+
+
+
+
+
+        Tex2D(float4) gSkyVisScreen :  register(t152,space1);
+#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Depth2D(float) gSceneDepthMS :  register(t153,space1);
+
+
+
+
+
+        Tex2D(float4) gGiField :  register(t154,space1);
+
+
+
+        Tex2D(float4) gWaterBodies :  register(t155,space1);
+
+        Tex2D(float4) gWaterFlow :  register(t156,space1);
+
+
+
+
+        Tex2D(float4) gSwField :  register(t157,space1);
+
+
+
+
+        Tex2D(float) gSkyHeightLow :  register(t158,space1);
+
+
+
+
+        Tex2DArray(float4) gPgiSH :  register(t159,space1);
+
+
+
+        Tex2D(uint4) gPgiGBufView :  register(t160,space1);
+
+
+        Tex2D(float4) gPgiPeekView :  register(t161,space1);
+
+
+
+        Tex2DArray(float4) gPgiVol :  register(t162,space1);
+
+        Tex2D(float4) gPgiLitView :  register(t163,space1);
+
+
+
+
+
+        Tex2D(float2) gEnvBRDF :  register(t164,space1);
+
+
+
+
+
+        TexCube(float4) gPgiWorldCube :  register(t165,space1);
+
+
+
+
+        TexCubeArray(float4) gPgiNearCubes :  register(t166,space1);
+
+
+
+        TexCubeArray(float4) gPgiNearLay :  register(t167,space1);
+        TexCubeArray(float) gPgiNearLayD :  register(t168,space1);
+
+
+
+
+        Tex2D(float4) gSkyVisEye :  register(t169,space1);
+
+
+
+
+
+        Tex2D(float4) gAtmosAerial :  register(t170,space1);
+
+
+
+
+
+        Tex2D(float4) gSpecVis :  register(t171,space1);
+
+
+
+        Tex2D(float4) gLocalVis :  register(t172,space1);
+
+
+        Tex2D(float4) gLocalDir :  register(t173,space1);
+
+
+
+        Tex2D(float2) gSpecVisUv :  register(t174,space1);
+        Tex2D(float4) gSpecVisColorPyr :  register(t175,space1);
+
+
+
+
+        Tex2D(float2) gPgiVisAtlas :  register(t176,space1);
+        Tex2DArray(uint4) gPgiVisList :  register(t177,space1);
+        Buffer(float4) gPgiVisProbes :  register(t178,space1);
+
+        Tex2DArray(float) gPgiVisR :  register(t179,space1);
+
+
+        Buffer(uint) gPgiGridMap :  register(t180,space1);
+
+
+
+        Buffer(uint) gPgiSideCell :  register(t181,space1);
+
+
+
+        Buffer(float4) gPgiDdgiProbeV :  register(t182,space1);
+        Tex2D(float4) gPgiDdgiIrrV :  register(t183,space1);
+        Tex2D(float2) gPgiDdgiDistV :  register(t184,space1);
+
+
+
+        Tex2DArray(uint) gPgiWallV :  register(t185,space1);
+
+        Tex2DArray(uint) gPgiWallDistV :  register(t186,space1);
+
+        Tex2DArray(float4) gPgiFlowV :  register(t187,space1);
+
+
+
+        Tex2D(uint4) gPgiSideRes0 :  register(t188,space1);
+        Tex2D(uint4) gPgiSideRes1 :  register(t189,space1);
+        Tex2D(float4) gPgiSideResM :  register(t190,space1);
+        Tex2D(uint4) gPgiSideRes2 :  register(t191,space1);
+        Tex2D(uint4) gPgiSideRes3 :  register(t192,space1);
+
+
+
+
+
+
+
+
+
+
+        Tex2D(float4) gAddGroup :  register(t193,space1);
+
+
+
+
+        Tex2D(float4) gSeaSkyRefl :  register(t194,space1);
+        Tex2D(float4) gSeaSkyCol :  register(t195,space1);
+        Tex2D(float4) gSeaSkyAir :  register(t196,space1);
+
+
+
+
+
+
+
+
+        Tex2DArray(float4) gTCacheA[3] :  register(t197,space1);
+        Tex2DArray(float4) gTCacheB[3] :  register(t200,space1);
+        Tex2DArray(float4) gTCacheC[3] :  register(t203,space1);
+        Buffer(uint) gTCacheGrid :  register(t206,space1);
+
+
+
+
+        Tex2D(float4) gSkyStreak :  register(t207,space1);
+
+
+
+        Tex2D(float4) gAirSkyTab :  register(t208,space1);
+
+
+
+
+        CBUFFER(LightData) gLights :  register(b0,space3);
+
+
+
+
+
+
+
+
+
+
+        CBUFFER(LightData) gLightsNear :  register(b1,space3);
+#line 898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
+
+
+
+        Tex2DArray(float4) gStaticsArrays[ 128 ] :  register(t4064,space0);
+
+
+
+        Tex2DArray(float4) gFlipArrays[ 16 ] :  register(t4192,space0);
+
+
+        Buffer(uint) gReflMaskPrefix :  register(t4208,space0);
+
+
+
+        RWBuffer(uint) gMipFeedback :  register(u4209,space0);
+        CBUFFER(BatchData) gBatch :  register(b0,space2);
+#line 929 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+        CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
+#line 5 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_land.frag.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/linearize.h.fsl"
+#line 39 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/linearize.h.fsl"
+float3 srgbToLinear(float3 c)
+{
+    c = max(c, float3(0.0f, 0.0f, 0.0f));
+    float3 lo = c * (1.0f / 12.92f);
+    float3 hi = pow(c * (1.0f / 1.055f) + (0.055f / 1.055f), 2.4f);
+    return lerp(lo, hi, step(float3(0.04045f, 0.04045f, 0.04045f), c));
+}
+
+float srgbToLinear1(float c)
+{
+    c = max(c, 0.0f);
+    float lo = c * (1.0f / 12.92f);
+    float hi = pow(c * (1.0f / 1.055f) + (0.055f / 1.055f), 2.4f);
+    return (c >= 0.04045f) ? hi : lo;
+}
+
+
+
+float3 linearToSrgb(float3 c)
+{
+    c = max(c, float3(0.0f, 0.0f, 0.0f));
+    float3 lo = c * 12.92f;
+    float3 hi = 1.055f * pow(c, 1.0f / 2.4f) - 0.055f;
+    return lerp(lo, hi, step(float3(0.0031308f, 0.0031308f, 0.0031308f), c));
+}
+#line 82 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/linearize.h.fsl"
+float3 mod2xLinear(float3 tLinear)
+{
+    return srgbToLinear(2.0f * linearToSrgb(tLinear));
+}
+#line 6 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_land.frag.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile.h.fsl"
+#line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile.h.fsl"
+float3 mapTileEncode(float3 c) { return (gShadowParams.toneParams.y > 0.5f) ? linearToSrgb(c) : c; }
+
+float3 mapTileColor(float3 albedo, float3 n, float worldZ)
+{
+    const float3 c = albedo * ( 0.305f  +  0.69f  * saturate(dot(n,  float3(-0.7071f, 0.0f, 0.7071f) )));
+    return (worldZ < 0.0f) ? lerp(c,  float3(0.24f, 0.27f, 0.27f) ,  0.35f ) : c;
+}
+#line 7 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_land.frag.fsl"
+
+
+
+
+
+
+
+
+
+STRUCT(VSOut)
+{
+    DATA(float4, Position, SV_Position);
+#line 19
+};
+
+STRUCT(PSOut)
+{
+    DATA(float4, Color, SV_Target0);
+    DATA(float, Depth, SV_Depth);
+#line 25
+};
+
+uint cellSlotP1(int gx, int gy)
+{
+    const int lx = gx - (int)gShadowParams.terrainDisp3.x;
+    const int ly = gy - (int)gShadowParams.terrainDisp3.y;
+    const int sx = (int)gShadowParams.terrainDisp3.z;
+    const int sy = (int)gShadowParams.terrainDisp3.w;
+    if (lx < 0 || ly < 0 || lx >= sx || ly >= sy) { return 0u; }
+    return gTerrainCellGrid[(uint)(ly * sx + lx)];
+}
+
+float landHeight(uint slot, int x, int y)
+{
+    const uint v = (uint)(y *  65  + x);
+    const uint word = gTerrainHeights[slot *  2113u  + (v >> 1u)];
+    int h = (int)(((v & 1u) != 0u) ? (word >> 16u) : (word & 0xFFFFu));
+    if (h > 32767) { h -= 65536; }
+    return (float)h *  8.0f ;
+}
+
+float3 landColor(uint slot, int x, int y)
+{
+    const uint c = gTerrainColor[slot *  4225u  + (uint)(y *  65  + x)];
+    return float3(float(c & 0xFFu), float((c >> 8u) & 0xFFu), float((c >> 16u) & 0xFFu)) * (1.0f / 255.0f);
+}
+
+
+float3 landTexel(int gx, int gy, int tx, int ty, float2 uv, float2 dx, float2 dy)
+{
+    if (tx < 0) { --gx; tx += 16; } else if (tx > 15) { ++gx; tx -= 16; }
+    if (ty < 0) { --gy; ty += 16; } else if (ty > 15) { ++gy; ty -= 16; }
+    const uint s = cellSlotP1(gx, gy);
+    const uint id = (s == 0u) ? 0u : gTerrainTex[(s - 1u) *  256u  + (uint)(ty * 16 + tx)];
+    return gTerrainArrays[NonUniformResourceIndex(id >> 16u)].SampleGrad(gSamplerAnisotropic, float3(uv, float(id & 0xFFFFu)), dx, dy).rgb;
+}
+
+[RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
+PSOut PS_MAIN( VSOut In )
+{
+    //INIT_MAIN;
+    PSOut Out;
+
+    const float2 ndc = float2(In.Position.x * gFrameData.debugParams.y * 2.0f - 1.0f, 1.0f - In.Position.y * gFrameData.debugParams.z * 2.0f);
+    const float4 o = mul(gFrameData.viewProj, float4(0.0f, 0.0f, 0.0f, 1.0f));
+    const float kx = mul(gFrameData.viewProj, float4(1.0f, 0.0f, 0.0f, 0.0f)).x;
+    const float ky = mul(gFrameData.viewProj, float4(0.0f, 1.0f, 0.0f, 0.0f)).y;
+    const float2 wp = float2((ndc.x - o.x) / kx, (ndc.y - o.y) / ky) + gFrameData.lodEye.xy;
+
+    const int gx = (int)floor(wp.x /  8192.0f );
+    const int gy = (int)floor(wp.y /  8192.0f );
+    const uint s = cellSlotP1(gx, gy);
+    float z = -2048.0f;
+    float3 a = float3(0.0f, 0.0f, 0.0f);
+    float3 n = float3(0.0f, 0.0f, 1.0f);
+    if (s != 0u)
+    {
+        const uint slot = s - 1u;
+        const float2 lat = (wp - float2((float)gx, (float)gy) *  8192.0f ) * (1.0f / 128.0f);
+        const int x = clamp((int)floor(lat.x), 0,  64  - 1);
+        const int y = clamp((int)floor(lat.y), 0,  64  - 1);
+        const float2 f = saturate(lat - float2((float)x, (float)y));
+        const float h00 = landHeight(slot, x, y), h10 = landHeight(slot, x + 1, y);
+        const float h01 = landHeight(slot, x, y + 1), h11 = landHeight(slot, x + 1, y + 1);
+        z = lerp(lerp(h00, h10, f.x), lerp(h01, h11, f.x), f.y);
+        n = normalize(float3(-lerp(h10 - h00, h11 - h01, f.y), -lerp(h01 - h00, h11 - h10, f.x), 128.0f));
+
+
+        const float2 sqc = (lat - float2(3.5f, 0.5f)) * 0.25f;
+        const float2 sqf = floor(sqc);
+        const float2 sf = saturate((sqc - sqf - 0.5f) * 4.0f + 0.5f);
+        const int2 q = int2((int)sqf.x, (int)sqf.y);
+        const float2 uv = lat * 0.25f;
+        const float2 dx = float2(2.0f * gFrameData.debugParams.y / kx * (1.0f / 512.0f), 0.0f);
+        const float2 dy = float2(0.0f, 2.0f * gFrameData.debugParams.z / ky * (1.0f / 512.0f));
+        const float3 t0 = lerp(landTexel(gx, gy, q.x, q.y, uv, dx, dy), landTexel(gx, gy, q.x + 1, q.y, uv, dx, dy), sf.x);
+        const float3 t1 = lerp(landTexel(gx, gy, q.x, q.y + 1, uv, dx, dy), landTexel(gx, gy, q.x + 1, q.y + 1, uv, dx, dy), sf.x);
+        a = mapTileEncode(lerp(t0, t1, sf.y))
+          * lerp(lerp(landColor(slot, x, y), landColor(slot, x + 1, y), f.x),
+                 lerp(landColor(slot, x, y + 1), landColor(slot, x + 1, y + 1), f.x), f.y);
+    }
+    Out.Color = float4(mapTileColor(a, n, z), 1.0f);
+    Out.Depth = mul(gFrameData.viewProj, float4(0.0f, 0.0f, z - gFrameData.lodEye.z, 1.0f)).z;
+    return (Out);
+}
+#line 992 "FSL/shaders.list"

@@ -35,6 +35,10 @@ namespace RenderProcess {
     // MGEProxyDevice::Present keeps MW's last image on screen (its loading screen or fade) instead of showing the frame.
     // The host ends it at pgiWarmMaxMs; this side lets go after 5 s of one unbroken hold whatever the host says.
     bool giHold();
+    // MW's local-map tiles drawn by the host (maptiles.cpp; IPC::Client's calls of the same names).
+    bool mapTileReady();
+    void requestMapTile(std::uint32_t serial, int cellX, int cellY);
+    const std::uint8_t* mapTileDone(std::uint32_t serial);
     bool loadHold();   // the picture waits for a new cell's textures (g_loadHoldT0)
 
     // Drive the host + composite the Forge layer into MW's frame. Called from EndScene at the

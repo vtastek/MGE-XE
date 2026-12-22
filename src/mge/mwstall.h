@@ -7,7 +7,7 @@
 
 namespace MwLine {
     bool on();
-    bool skipMap();                                 // MGE_MAPSKIP=1 (test): MW's local-map tiles stay undrawn
+    bool inCrossing();                              // MW is inside its border-crossing loader
     void begin();                                   // Present returned to MW
     void target(IDirect3DSurface9* rt, bool back);  // SetRenderTarget
     void end(double gapMs);                         // the next main scene: print if the stop was long

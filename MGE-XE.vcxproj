@@ -188,6 +188,7 @@
     <ClCompile Include="src\mge\memorypool.cpp" />
     <ClCompile Include="src\mge\mged3d8device.cpp" />
     <ClCompile Include="src\mge\mwstall.cpp" />
+    <ClCompile Include="src\mge\maptiles.cpp" />
     <ClCompile Include="src\mge\mgedinput.cpp" />
     <ClCompile Include="src\mge\mgedirect3d8.cpp" />
     <ClCompile Include="src\mge\mgedxwrap.cpp" />
@@ -269,6 +270,7 @@
     <ClInclude Include="src\mge\NIRTTIDefines.h" />
     <ClInclude Include="src\mge\mged3d8device.h" />
     <ClInclude Include="src\mge\mwstall.h" />
+    <ClInclude Include="src\mge\maptiles.h" />
     <ClInclude Include="src\mge\mgedinput.h" />
     <ClInclude Include="src\mge\mgedirect3d8.h" />
     <ClInclude Include="src\mge\mgeversion.h" />

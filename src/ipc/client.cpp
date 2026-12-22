@@ -784,6 +784,7 @@ namespace IPC {
 		params.devGpuBurn = m_devGpuBurn;
 		params.uiOnly = 0;   // shared memory persists: a UI-only frame's flag must not ride a world kick
 		params.keepFrame = m_keepFrame;
+		params.mapTileReq = m_mapReq; params.mapTileX = m_mapX; params.mapTileY = m_mapY;
 		// Mode-3 park: the delta the sky payload was pre-cancelled by, for the reflect mirror plane.
 		std::memcpy(params.skyParkEyeDelta, m_skyParkEyeDelta, sizeof(params.skyParkEyeDelta));
 		// G7: the player's grass-crush disc. Needed because the player has NO skinned draws in first
@@ -875,6 +876,11 @@ namespace IPC {
 			std::lock_guard<std::mutex> lk(m_mipMx);
 			std::memcpy(m_mipW, params.mipFeedbackW, sizeof(m_mipW));
 			m_mipSerial.store(params.mipFeedbackSerial, std::memory_order_release);
+		}
+		m_mapReady.store(params.mapTileReady != 0u, std::memory_order_relaxed);
+		if (params.mapTileRep != 0u && params.mapTileRep != m_mapRep.load(std::memory_order_relaxed)) {
+			m_mapPixels.assign(params.mapTilePixels, params.mapTilePixels + sizeof(params.mapTilePixels));
+			m_mapRep.store(params.mapTileRep, std::memory_order_release);
 		}
 		return params.bytesWritten > 0;
 	}
