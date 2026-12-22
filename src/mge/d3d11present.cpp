@@ -7,6 +7,8 @@
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
 
+#include "framepace.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -257,7 +259,7 @@ namespace {
 
     // ─── The frame graph (d3d11present.h) ───
     constexpr int kBars = 400;      // presents kept
-    struct Bar { float ms = 0.f; Kind kind = Kind::World; float mw = 0.f; };   // mw: since MW's previous own frame (0 = not MW's)
+    struct Bar { float ms = 0.f; Kind kind = Kind::World; float mw = 0.f; };   // mw: MW's main-thread work since its previous own frame, without the limiter's wait (0 = not MW's)
     Bar           s_bars[kBars];
     int           s_barAt = 0, s_barN = 0;
     LARGE_INTEGER s_lastPresentQpc = {}, s_lastMwQpc = {};
@@ -270,7 +272,7 @@ namespace {
         if (s_lastPresentQpc.QuadPart) {
             auto since = [&](const LARGE_INTEGER& t) { return t.QuadPart ? (float)(1000.0 * (double)(now.QuadPart - t.QuadPart) / (double)freq.QuadPart) : 0.f; };
             const bool mw = s_nextKind != Kind::KeepAlive;
-            s_bars[s_barAt] = { since(s_lastPresentQpc), s_nextKind, mw ? since(s_lastMwQpc) : 0.f };
+            s_bars[s_barAt] = { since(s_lastPresentQpc), s_nextKind, mw ? std::max(0.f, since(s_lastMwQpc) - (float)framePaceTakeWaited()) : 0.f };
             if (mw) { s_lastMwQpc = now; }
             // The pictures' evenness over 300 of them, for the log.
             static float s_ms[300]; static int s_n = 0; static float s_mwMax = 0.f;
@@ -278,9 +280,21 @@ namespace {
             s_mwMax = std::max(s_mwMax, s_bars[s_barAt].mw);
             if (s_n == 300) {
                 std::sort(s_ms, s_ms + 300);
-                LOG::logline(">> [pictures] 300: p1 %.1f p10 %.1f p50 %.1f p90 %.1f p99 %.1f | MAX MW %.1f FORGE %.1f ms",
+                LOG::logline(">> [pictures] 300: p1 %.1f p10 %.1f p50 %.1f p90 %.1f p99 %.1f | MAX MW work %.1f FORGE %.1f ms",
                              s_ms[3], s_ms[30], s_ms[150], s_ms[270], s_ms[297], s_mwMax, s_ms[299]);
                 s_n = 0; s_mwMax = 0.f;
+            }
+            // The pictures around a stop: four before its first keep-alive one (K) to four after its last.
+            static int s_stop = 0, s_after = 0;
+            if (!mw) { ++s_stop; s_after = 0; }
+            else if (s_stop && ++s_after == 4) {
+                char line[256]; int at = 0;
+                for (int i = std::min({ s_stop + 7, s_barN, 24 }); i >= 0; --i) {
+                    const Bar& b = s_bars[(s_barAt - i + kBars) % kBars];
+                    at += std::snprintf(line + at, sizeof(line) - at, " %s%.1f", b.kind == Kind::KeepAlive ? "K" : "", b.ms);
+                }
+                LOG::logline(">> [pictures] around a stop:%s ms", line);
+                s_stop = 0;
             }
             s_barAt = (s_barAt + 1) % kBars;
             s_barN = std::min(s_barN + 1, kBars);
@@ -331,11 +345,11 @@ namespace {
             switch (c) {
                 case '.': return 000002; case 'F': return 074744; case 'P': return 075744; case 'S': return 074717;
                 case 'M': return 057755; case 'A': return 075755; case 'X': return 055255; case 'W': return 055775;
-                case 'O': return 075557; case 'R': return 075765; case 'G': return 074557; case 'E': return 074647; default: return 0;
+                case 'K': return 055655; case 'O': return 075557; case 'R': return 075765; case 'G': return 074557; case 'E': return 074647; default: return 0;
             }
         };
         char text[64];
-        std::snprintf(text, sizeof(text), "%.0f FPS  %.1f MS  MAX MW %.1f  FORGE %.1f", sum > 0.f ? 1000.f * avgN / sum : 0.f, median, worstMw, worst);
+        std::snprintf(text, sizeof(text), "%.0f FPS  %.1f MS  MAX MW WORK %.1f  FORGE %.1f", sum > 0.f ? 1000.f * avgN / sum : 0.f, median, worstMw, worst);
         int tx = x0;
         const int px = 2 * u, ty = base + 5 * u;
         for (const char* c = text; *c; ++c, tx += 4 * px) {

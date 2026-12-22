@@ -7,7 +7,8 @@
 
 namespace MwLine {
     bool on();
-    bool inCrossing();                              // MW is inside its border-crossing loader
+    bool inCrossing();
+    double loaderMs();   // how long MW's cell loader has been running (any thread); 0 = not in it. An ordinary call takes 0.3 ms                              // MW is inside its border-crossing loader
     void begin();                                   // Present returned to MW
     void target(IDirect3DSurface9* rt, bool back);  // SetRenderTarget
     void end(double gapMs);                         // the next main scene: print if the stop was long

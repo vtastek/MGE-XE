@@ -1,5 +1,6 @@
 #include "renderprocess.h"
 #include "framepace.h"
+#include "mwstall.h"
 #include "d3d11present.h"
 #include "configuration.h"
 #include "ipc/client.h"
@@ -9634,6 +9635,17 @@ namespace RenderProcess {
         double intervalMs    = 0.0;       // normal present-to-present time (main's frames only)
         double lastCadenceMs = 0.0;
         double armMs         = 0.0;       // when MW last left our code
+        // A border crossing: the camera keeps its speed. MW counts the stop one frame late, in one step (measured 12-22:
+        // 20 units a picture, then 61), and that step only uses up the camera's lead.
+        bool   crossing = false, catchUp = false;
+        double owedS = 0.0;               // how far the shown camera is ahead of MW, seconds
+        double fireMs = 0.0;              // main's last fire
+        float  leadV[3] = {};             // the speed the camera kept through the stop
+        float  speed[3] = {};             // velocity without the doubts: over the last three frames, through a turn too
+        std::vector<float> steps;         // [motion]: how far each picture moved the camera, around a stop
+        double stepEye[3] = {};
+        int    stepsLeft = 0;
+        double backMs        = -1.0e9;    // when MW came back from the last stop
         unsigned lastFrames  = 0;         // keep-alive frames of the stop before this Present
         double lagMs         = 0.0;       // normal fire -> present time
         // the last frame main fired
@@ -9776,7 +9788,26 @@ namespace RenderProcess {
     // the start. (12-22: 160 ms' worth sent the user level through the air off a staircase, 35-70 units ahead.) Called once per fire, before anything reads kaEye() or kaShipClock().
     constexpr double kEaseS = 0.4;
     constexpr double kCarryS = 0.03;
-    double kaTravel(double s) { return kCarryS * (1.0 - std::exp(-s / kCarryS)); }
+    double kaTravel(double s) {
+        if (!g_ka.crossing) { return kCarryS * (1.0 - std::exp(-s / kCarryS)); }
+        // Full speed: MW makes the time good in its next frame. Only a stop past 0.2 s slows the camera, to 0.3 s' worth.
+        return s < 0.2 ? s : 0.3 - 0.1 * std::exp(-(s - 0.2) / 0.1);
+    }
+    // [motion]: one more picture, at `eye`. Four main ones before a stop to ten after it.
+    void kaNoteStep(const double eye[3], bool keepAlive) {
+        const double dx = eye[0] - g_ka.stepEye[0], dy = eye[1] - g_ka.stepEye[1];
+        for (int i = 0; i < 3; ++i) { g_ka.stepEye[i] = eye[i]; }
+        const float d = (float)std::sqrt(dx * dx + dy * dy);
+        g_ka.steps.push_back(keepAlive ? -1.0f - d : d);
+        if (keepAlive) { g_ka.stepsLeft = 20; return; }
+        if (!g_ka.stepsLeft) { if (g_ka.steps.size() > 4) { g_ka.steps.erase(g_ka.steps.begin()); } return; }
+        if (--g_ka.stepsLeft) { return; }
+        std::string s;
+        char b[24];
+        for (float v : g_ka.steps) { std::snprintf(b, sizeof b, v < 0.0f ? " K%.1f" : " %.1f", v < 0.0f ? -1.0f - v : v); s += b; }
+        LOG::logline(">> [motion] units per picture:%s", s.c_str());
+        g_ka.steps.clear();
+    }
     void kaBeginFire() {
         const double* eye = MGE::ExactPos::eye();
         for (int i = 0; i < 3; ++i) { g_ka.eyeNow[i] = eye[i]; }
@@ -9790,8 +9821,45 @@ namespace RenderProcess {
         const float mw = MWBridge::get()->simulationTime();
         const double dMw = (double)mw - g_ka.mwSim;
         g_ka.mwSim = mw;
-        if (g_ka.resume) {
+        const double fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
+        g_ka.fireMs = fireMs;
+        if (g_ka.resume && g_ka.crossing && dMw > 0.0 && g_ka.baseEpoch == g_cellEpoch) {
+            // Back from a border crossing: the camera is `owed` ahead of MW on the same path, and stays on it.
             g_ka.resume = false;
+            const double wall = std::max((fireMs - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
+            const double owed = std::max(0.0, kaTravel(wall) - dMw);
+            g_ka.clockOfs = std::max(0.0, g_ka.baseSim + wall - mw);
+            for (int i = 0; i < 3; ++i) {
+                g_ka.leadV[i] = g_ka.velocity[i];
+                g_ka.easeNow[i] += g_ka.velocity[i] * owed;
+                g_ka.eyeNow[i] += g_ka.easeNow[i];
+            }
+            g_ka.owedS = (g_ka.catchUp ? g_ka.owedS : 0.0) + owed;
+            g_ka.catchUp = true;
+            g_ka.easeT = 1.0e9;
+            LOG::logline(">> [keepalive] MW is back from a border: its clock moved %.1f ms over %.1f ms | %.1f ms to catch up, speed %.0f",
+                         1000.0 * dMw, 1000.0 * wall, 1000.0 * g_ka.owedS, std::sqrt(g_ka.velocity[0] * g_ka.velocity[0] + g_ka.velocity[1] * g_ka.velocity[1]));
+            return;
+        }
+        if (g_ka.catchUp && !g_ka.resume) {
+            // What MW's clock gains on the wall leaves the camera's lead and the shipped clock.
+            const double was = g_ka.owedS;
+            g_ka.owedS = std::min(std::max(was - (dMw - dFire), 0.0), 0.3);
+            if (fireMs - g_ka.backMs > 1200.0) { g_ka.owedS *= std::exp(-dFire / 0.3); }   // not made good: glide home
+            g_ka.clockOfs = std::max(0.0, g_ka.clockOfs - (was - g_ka.owedS));
+            double left = 0.0;
+            const double k = 1.0 - std::exp(-dFire / 0.1);   // the player stops or turns: the lead follows softly
+            for (int i = 0; i < 3; ++i) {
+                g_ka.easeNow[i] -= g_ka.leadV[i] * (was - g_ka.owedS);   // MW's step, at the speed the lead was built with
+                g_ka.easeNow[i] += k * (g_ka.speed[i] * g_ka.owedS - g_ka.easeNow[i]);
+                g_ka.eyeNow[i] += g_ka.easeNow[i];
+                left += g_ka.easeNow[i] * g_ka.easeNow[i];
+            }
+            if (g_ka.owedS < 0.002 && left < 0.01) { g_ka.catchUp = false; g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0; }
+            return;
+        }
+        if (g_ka.resume) {
+            g_ka.resume = g_ka.catchUp = false;
             // Real time since the last frame MW fired, and at least a normal frame past the newest keep-alive one: MW often
             // comes back just after that was kicked, and the two would show almost the same instant.
             const double wall = std::max((nowMs() - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
@@ -9832,6 +9900,8 @@ namespace RenderProcess {
         // level (the picture then left the staircase).
         const EyeAt& a = g_ka.eyes[g_ka.eyes.size() > 4 ? g_ka.eyes.size() - 4 : 0];
         const EyeAt& b = g_ka.eyes.back();
+        kaNoteStep(b.eye, false);
+        g_ka.speed[0] = g_ka.speed[1] = g_ka.speed[2] = 0.0f;
         float v[3] = {};
         const double ds = b.sim - a.sim;
         if (g_ka.eyes.size() >= 3 && a.epoch == b.epoch && ds > 0.001) {
@@ -9847,6 +9917,13 @@ namespace RenderProcess {
                 all2 += (double)v[i] * v[i];
             }
             v[2] = (float)((b.eye[2] - z->eye[2]) / std::max(0.001, b.sim - z->sim));
+            std::memcpy(g_ka.speed, v, sizeof v);
+            if (off2 > 0.25 * all2) {
+                static unsigned s_said = 0;
+                if (all2 > 100.0 * 100.0 && s_said++ < 40) {
+                    LOG::logline(">> [keepalive] speed in doubt: %.0f over 3 frames, last step off by %.0f (%.1f ms)", std::sqrt(all2), std::sqrt(off2), 1000.0 * lastDs);
+                }
+            }
             if (off2 > 0.25 * all2 || all2 > 3000.0 * 3000.0) { v[0] = v[1] = v[2] = 0.0f; }
         }
         std::memcpy(g_ka.velocity, v, sizeof(v));
@@ -9914,6 +9991,7 @@ namespace RenderProcess {
         g_ka.inStep = true;
         copyHostRtToDst(fence, slot);
         g_ka.inStep = false;
+        framePaceNoteKeepAlive();
         const double now = nowMs();
         g_ka.lastStepMs = now;
         if (g_ka.frames++ == 0) { g_ka.firstMs = now; }
@@ -9922,6 +10000,7 @@ namespace RenderProcess {
         const double shown = std::max((now + g_ka.intervalMs - g_ka.lagMs - g_ka.baseKickMs) * 0.001,
                                       g_ka.shownS + 0.00025 * g_ka.intervalMs);
         g_ka.shownS = shown;
+        if (g_ka.frames == 1) { g_ka.crossing = MwLine::loaderMs() > 0.0; }
         const double travel = kaTravel(shown);
         float d[3], step[3];
         for (int i = 0; i < 3; ++i) {
@@ -9929,6 +10008,8 @@ namespace RenderProcess {
             step[i] = d[i] - g_ka.moved[i];
             g_ka.moved[i] = d[i];
         }
+        const double shownEye[3] = { g_ka.baseEyeAbs[0] + d[0], g_ka.baseEyeAbs[1] + d[1], g_ka.baseEyeAbs[2] + d[2] };
+        kaNoteStep(shownEye, true);
         if (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f) { kaMoveAttached(step); }
 
         IPC::Client::AgainPatch a = {};
@@ -9962,10 +10043,15 @@ namespace RenderProcess {
             {
                 std::unique_lock<std::mutex> l(g_ka.mx);
                 g_ka.cv.wait(l, [] { return g_ka.armed.load(); });
-                // Half a frame of grace before the first one: MW's ordinary unevenness is not a stop.
-                const double due = (g_ka.frames ? g_ka.lastStepMs + g_ka.intervalMs
-                                                : g_ka.lastPresentMs + 1.5 * g_ka.intervalMs);
-                wait = due - nowMs();
+                // Half a frame of grace before the first one: MW's ordinary unevenness is not a stop. None when MW is
+                // inside its cell loader for longer than an ordinary call: that is a stop, and the picture stays on the beat.
+                const double beat = (g_ka.frames ? g_ka.lastStepMs : g_ka.lastPresentMs) + g_ka.intervalMs;
+                // Just after a stop the frames carry the new cells' work: a late one is likely, so only 2 ms of grace.
+                const double grace = (g_ka.frames || MwLine::loaderMs() > 3.0) ? 0.0
+                                   : nowMs() - g_ka.backMs < 300.0 ? 2.0 : 0.5 * g_ka.intervalMs;
+                wait = beat + grace - nowMs();
+                if (grace > 0.0 && wait > 0.2) { wait = std::max(1.0, beat - nowMs()); }   // look again on the beat, then every ms
+                else
                 if (wait <= 0.2) {
                     // A modal dialog or a debugger is not a load: leave the picture after 20 s.
                     if (g_ka.frames && nowMs() - g_ka.firstMs > 20000.0) { g_ka.armed.store(false); continue; }
@@ -9994,6 +10080,7 @@ namespace RenderProcess {
                          "hand-back %.2f ms", g_ka.stops, g_ka.frames, now - g_ka.firstMs, g_ka.intervalMs, g_ka.lagMs,
                          std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), now - t0);
             g_ka.lastFrames = g_ka.frames;
+            if (now - g_ka.backMs > 300.0) { g_ka.backMs = now; }   // a stop inside the window does not extend it
             g_ka.frames = 0;
             g_ka.resume = true;
         }

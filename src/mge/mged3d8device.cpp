@@ -8,6 +8,7 @@
 #include "proxydx/devicelock.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -214,6 +215,8 @@ void DrawStats::logFrame() {
 // waits in Present for the whole period, as before.
 static double s_paceLead = 0.0, s_paceWake = 0.0;   // QPC ticks
 static bool s_picturePaced = false;
+static double s_paceWaited = 0.0;                   // QPC ticks held here since framePaceTakeWaited
+static std::atomic<LONGLONG> s_paceKeepAlive{ 0 };  // QPC of the newest keep-alive picture, 0 = none since the last wait
 
 static void framePaceWait(bool picture) {
     const int target = Configuration.FPSLimit;
@@ -236,12 +239,16 @@ static void framePaceWait(bool picture) {
         return;
     }
 
+    // MW is back from a stop: its picture follows the last keep-alive one on the same beat.
+    if (const LONGLONG ka = s_paceKeepAlive.exchange(0)) { nextTick = std::max(nextTick, double(ka) + period); }
+
+    const double waitFrom = double(now.QuadPart);
     double until = nextTick;
     const bool early = !picture && s_picturePaced;    // this frame's picture had its deadline: nextTick is the next one's
     if (early) { until -= s_paceLead; s_picturePaced = false; }
     if (picture && s_paceWake > 0.0) {
         const double span = double(now.QuadPart) - s_paceWake + double(freq.QuadPart) / 1000.0;   // + 1 ms
-        s_paceLead = std::min(std::max(span, s_paceLead * 0.997), 0.75 * period);
+        if (span < period) { s_paceLead = std::min(std::max(span, s_paceLead * 0.997), 0.75 * period); }   // longer = a stop, not a habit
         s_paceWake = 0.0;
     }
 
@@ -257,6 +264,7 @@ static void framePaceWait(bool picture) {
         }
     }
 
+    s_paceWaited += double(now.QuadPart) - waitFrom;
     s_paceWake = picture ? 0.0 : double(now.QuadPart);
     if (early) { return; }
     s_picturePaced = picture;
@@ -271,6 +279,20 @@ static void framePaceWait(bool picture) {
 }
 
 static void framePaceLimit() { framePaceWait(false); }
+
+void framePaceNoteKeepAlive() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    s_paceKeepAlive.store(t.QuadPart);
+}
+
+double framePaceTakeWaited() {
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    const double ms = 1000.0 * s_paceWaited / double(f.QuadPart);
+    s_paceWaited = 0.0;
+    return ms;
+}
 
 void framePacePicture() {
     static const bool s_on = [] {

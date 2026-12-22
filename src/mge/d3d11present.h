@@ -30,7 +30,8 @@ namespace D3D11Present {
     // FRAME GRAPH: the time between presents, drawn into the window's back buffer at the present itself (DXVK's HUD draws
     // on DXVK's own present, which nobody sees in the takeover). One bar per present, newest at the right: grey = a
     // frame of Morrowind's, blue = a keep-alive frame, yellow = a loading / UI-only picture, red = more than 1.5x the
-    // median. Lines at 16.7 and 33.3 ms. On at start with DXVK_HUD=frametimes (or full / 1); the panel toggles it.
+    // median. Lines at 16.7 and 33.3 ms. MAX MW WORK = Morrowind's main thread
+    // without the limiter's wait, FORGE = the longest time between two pictures. On at start with DXVK_HUD=frametimes (or full / 1); the panel toggles it.
     bool& frameGraph();
     enum class Kind : unsigned char { World, KeepAlive, Other };
     void nextKind(Kind k);   // what the next present shows (World unless told)

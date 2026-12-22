@@ -1,6 +1,7 @@
 #include "mwstall.h"
 #include "maptiles.h"
 #include "support/log.h"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,6 +49,7 @@ namespace {
     void __fastcall hkProps(void* t, void* d)   { MarkScope m("tileProps"); s_props(t, d); }
     void __fastcall hkFx(void* t, void* d)      { MarkScope m("tileFx"); s_fx(t, d); }
     void __fastcall hkUpdate(void* t, void* d, float f, int a, int b) { MarkScope m("tileLandUpdate"); s_update(t, d, f, a, b); }
+    std::atomic<int64_t> s_loaderT0{ 0 };
     bool s_inLoader = false; int s_mapUiIn = 0;   // frames until the map menu's rebuild put off from a crossing
     // MW rebuilds the map menu from its current state (it does the same whenever the map opens), so late is only late.
     // Doors, teleports and loads reach it by other paths and stay as they were.
@@ -61,13 +63,15 @@ namespace {
         if (s_mapUiIn > 0 && --s_mapUiIn == 0) { MarkScope m("mapUi(later)"); s_mapUi(); }
         MarkScope m("CROSSING");
         s_inLoader = true;
+        s_loaderT0.store(now());
         const int r = s_loader(t, d, p);
+        s_loaderT0.store(0);
         s_inLoader = false;
         MapTiles::afterLoader();
         return r;
     }
     void __cdecl hkMapUi() {
-        if (s_inLoader && s_mapLater) { s_mapUiIn = 1; return; }
+        if (s_inLoader && s_mapLater) { s_mapUiIn = 7; return; }   // ~0.2 s at 30 fps: clear of the frames right after the stop, which carry the new cells
         MarkScope m("mapUi"); s_mapUi();
     }
 
@@ -97,7 +101,7 @@ void hookSteps() {
     on();
     s_loader  = (Loader)retarget(0x41B771, (void*)&hkLoader);
     s_mapUi   = (C0)retarget(0x420415, (void*)&hkMapUi);
-    LOG::logline(">> [mwline] map rebuild after a crossing: %s", s_mapLater ? "in the next frame" : "at once");
+    LOG::logline(">> [mwline] map rebuild after a crossing: %s", s_mapLater ? "7 frames later" : "at once");
     if (!on()) { return; }
     s_relight = (This0)retarget(0x486FBE, (void*)&hkRelight);
     s_props   = (This0)retarget(0x420089, (void*)&hkProps);
@@ -107,6 +111,7 @@ void hookSteps() {
 }
 
 bool inCrossing() { return s_inLoader; }
+double loaderMs() { const int64_t t = s_loaderT0.load(); return t ? ms(now() - t) : 0.0; }
 
 void begin() {
     if (!on()) { return; }
