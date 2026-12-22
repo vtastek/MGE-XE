@@ -31,7 +31,7 @@ STRUCT(SpecVisParams)
     // frame's colour (pSpecVisColor: the world snapshotted before the first-person arms), the only
     // image of the scene that exists before this frame's colour pass.
     DATA(float4x4, prevViewProjRel, None);   // 56..71
-    DATA(float4,   svParams2,    None);   // 72..75 x = 1 when last frame's colour is usable; else no hit can
+    DATA(float4,   svParams2,    None);   // 72..75 x > 0 when last frame's colour is usable (its scale: this frame's P / its own); else no hit can
                                           //        be given a radiance and every hit is dropped (the
                                           //        probes stand), y = screen-edge fade width (uv),
                                           //        z = HALF render w, w = HALF render h

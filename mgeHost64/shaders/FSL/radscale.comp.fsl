@@ -1,0 +1,79 @@
+// mgeHost64 — PRE-EXPOSURE STEP: a store of scene radiance x Pnew / Pold (radscale.srt.h).
+// P moves in whole stops, so the factor is a power of two: exact in fp16 and in R11G11B10 for every normal
+// value. One thread per texel; what is not radiance (coverage, distances, validity, albedo) is left alone.
+
+#include "radscale.srt.h"
+
+#define RADS_MAX 65000.0f   // fp16's top, the bound the flow field already keeps
+
+// pgi.comp.fsl pgiPackR11G11B10 / pgiUnpackR11G11B10.
+uint radsPack(float3 c)
+{
+    const uint3 h = f32tof16(clamp(c, f3(0.0f), f3(64000.0f)));
+    return ((h.x >> 4u) & 0x7FFu) | (((h.y >> 4u) & 0x7FFu) << 11u) | (((h.z >> 5u) & 0x3FFu) << 22u);
+}
+float3 radsUnpack(uint v)
+{
+    return float3(f16tof32((v & 0x7FFu) << 4u), f16tof32(((v >> 11u) & 0x7FFu) << 4u), f16tof32(((v >> 22u) & 0x3FFu) << 5u));
+}
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const uint3 id = DispatchThreadID;
+    if (id.x >= (uint)gRadScale.dims.x || id.y >= (uint)gRadScale.dims.y || id.z >= (uint)gRadScale.dims.z) { return; }
+    const float k = gRadScale.scale.x;
+    const uint  kind = (uint)gRadScale.scale.y;
+
+    if (kind <= RADS_FLOW) {
+        float4 s = float4(k, k, k, 1.0f);
+        if (kind != RADS_ARRAY) {
+            // The nine radiance planes shared by the three: 0-5 SH (all four lanes), 6 SH (rgb; w = the rejected
+            // share), 8 the lanterns' L0 (rgb). 7 = validity, sky visibility, directions.
+            uint plane;
+            if (kind == RADS_SH) {   // slices: layer x 7 + plane, 14-15 heights, 16-17 sky visibility, 18-19 the lanterns
+                plane = (id.z < 14u) ? id.z % 7u : (id.z >= 18u) ? 8u : 7u;
+            } else {
+                plane = id.z / (uint)gRadScale.dims.w;
+                if (kind == RADS_VOL)  { plane = (plane < 18u) ? plane % 9u : 7u; }   // 18 EYEVIS, 19 LINKS
+                else if (plane > 8u)   { plane = 7u; }                                // 9 the cells' priority
+            }
+            if (plane == 7u) { return; }
+            if (plane < 6u) { s.w = k; }
+        }
+        const int3 at = int3(id);
+        Write3D(gRadArr, at, clamp(LoadRWTex3D(gRadArr, at) * s, f4(-RADS_MAX), f4(RADS_MAX)));
+        return;
+    }
+
+    const int2 p = int2(id.xy);
+    if (kind == RADS_GBUF) {
+        uint4 g = LoadRWTex2D(gRadGBuf, p);
+        if (g.z != 0u) { g.z = radsPack(radsUnpack(g.z) * k); Write2D(gRadGBuf, p, g); }
+        const uint e = LoadRWTex2D(gRadGBufE, p).r;
+        if (e != 0u) { Write2D(gRadGBufE, p, radsPack(radsUnpack(e) * k)); }
+        return;
+    }
+    const float4 v = LoadRWTex2D(gRadTex, p);
+    if (kind == RADS_PEEK) {
+        // Which rows are RAW: peek rows 0-1 and 4 (2-3 and 5 relit); then per hold raw / lit pairs, the static rows
+        // (raw), the static rows relit (forgerender.cpp pgiNearRawY / LitY / StaticY / StatLitY).
+        const uint R = (uint)gRadScale.peek.x, y0 = (uint)gRadScale.peek.y, Rn = (uint)gRadScale.peek.z, nh = (uint)gRadScale.peek.w;
+        bool raw;
+        if (id.y < 6u * R) { const uint r = id.y / max(R, 1u); raw = r < 2u || r == 4u; }
+        else if (id.y < y0) { return; }
+        else {
+            const uint r = (id.y - y0) / max(Rn, 1u);
+            raw = (r < 2u * nh) ? (r & 1u) == 0u : r < 3u * nh;
+        }
+        if (raw) {
+            if (v.w < -1.5f) { return; }   // a back face (the gather's mark)
+            // Geometry (w = its distance): the odd pixels of the checkerboard are emitted radiance, the even ones albedo.
+            if (v.w > 0.0f && (gRadScale.scale.z < 0.5f || ((id.x ^ id.y) & 1u) == 0u)) { return; }
+        }
+    }
+    Write2D(gRadTex, p, float4(min(v.rgb * k, f3(RADS_MAX)), v.a));
+    RETURN();
+}

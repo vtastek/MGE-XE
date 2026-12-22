@@ -975,7 +975,7 @@ namespace Atmosphere {
                            const float toMoon[3],
                            float moonIrradiance,
                            const float moonMu[2],
-                           float airglow,
+                           float airglow, const float glowClear[4], const float glowDeck[3],
                            float mieScaleMul,
                            int   miePhaseModel,
                            float ozoneMul,
@@ -1107,8 +1107,7 @@ namespace Atmosphere {
         // irradiance in the SAME native units, so it enters the identical integral. 0 disarms it.
         dst[i++] = toMoon[0]; dst[i++] = toMoon[1]; dst[i++] = toMoon[2];
         dst[i++] = std::max(0.0f, moonIrradiance);
-        // row 9: the airglow floor (native radiance) — the night sky's own emission, which is what
-        // stops "no sun" from meaning "no photons" once the sun is genuinely below the horizon.
+        // row 9: x = the airglow at the zenith (native); the rest of the night's own light is rows 17-18.
         dst[i++] = std::max(0.0f, airglow);
         // .yzw: THE AEROSOL PHASE (S2l) — body g, spike weight, model. Model 0 is the single-HG A/B
         // arm on row 2's .w and the shader evaluates exactly the pre-S2l expression there; the two
@@ -1200,6 +1199,11 @@ namespace Atmosphere {
         // orange horizon a measurable claim rather than an argued one. Same kind of arm as
         // `atmosDeck` and `atmosMs`, and it exists for the same reason they do.
         dst[i++] = std::max(0.0f, deckDownMul);
+        // rows 17-18: the night sky's own light per cover arm (airglow + the towns), which is what
+        // stops "no sun" from meaning "no photons" once the sun is genuinely below the horizon.
+        for (int c = 0; c < 4; ++c) { dst[i++] = std::max(0.0f, glowClear[c]); }   // w = the airglow's blue
+        for (int c = 0; c < 3; ++c) { dst[i++] = std::max(0.0f, glowDeck[c]); }
+        dst[i++] = 0.0f;
     }
 
     // The REFERENCE configuration the S2 gate is measured at, as a Params. Row 0 verbatim — the

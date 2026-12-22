@@ -151,6 +151,9 @@ struct UpscaleInputs
     // the DELIVERED image, so handing DLSS an exposure derived from DLSS output closes a loop around
     // the upscaler ([[project_forge_exposure_rail_instrument]]).
     float exposure = 1.0f;
+    // The multiplier already in the colour (forgerender.cpp preExpP). `exposure` is the TRUE one, beside it, so a
+    // step of P leaves the upscaler's history valid.
+    float preExposure = 1.0f;
     // History discontinuity — a camera cut, a cell change, a device reset. Declared and unread in
     // 4b (the passthrough has no history to reset); READ BY THE NGX BACKEND since 4d.
     bool reset = false;

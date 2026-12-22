@@ -1442,7 +1442,7 @@ bool svHitRadiance(float2 huv, float2 screen, float2 invScr, out(float3) L, out(
 {
     L = f3(0.0f);
     puv = float2(0.0f, 0.0f);
-    if (gAOParams.svParams2.x < 0.5f)
+    if (gAOParams.svParams2.x <= 0.0f)
     {
         return false;
     }
@@ -1469,7 +1469,7 @@ bool svHitRadiance(float2 huv, float2 screen, float2 invScr, out(float3) L, out(
         puv = float2(0.0f, 0.0f);
         return false;
     }
-    L = max(c, f3(0.0f));
+    L = max(c, f3(0.0f)) * gAOParams.svParams2.x;
     return true;
 }
 

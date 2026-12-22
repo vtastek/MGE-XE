@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1501 "FSL/shaders.list"
+#line 1507 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -1481,7 +1481,12 @@ STRUCT(AtmosphereParams)
     float4 deckMsB;
 #line 107 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
     float4 deckMix;
-#line 108
+
+
+
+    float4 glowClear;
+    float4 glowDeck;
+#line 113
 };
 #line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 
@@ -2277,7 +2282,29 @@ float atmosPhaseCornetteShanks(float cosT, float g)
     return (3.0f / (8.0f *  3.14159265358979323846f )) * (1.0f - g2) * (1.0f + cosT * cosT)
          / ((2.0f + g2) * den * sqrt(den));
 }
-#line 237 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+
+
+
+
+
+
+
+float3 atmosAirglow(AtmosphereParams P)
+{
+    return P.nightP.x * lerp(f3(1.0f), float3(0.735f, 1.019f, 1.600f), P.glowClear.w);
+}
+float3 atmosNightHaze(AtmosphereParams P, float mu)
+{
+    return atmosAirglow(P) + P.glowClear.xyz * (1.2f / (saturate(mu) + 0.2f));
+}
+float3 atmosNightClear(AtmosphereParams P, float mu, float3 T)
+{
+    float m = saturate(mu);
+    float shell = 1.0f / sqrt(1.0f - 0.9722f * (1.0f - m * m));
+    return atmosAirglow(P) * (shell * T + f3(1.0f) - T)
+         + P.glowClear.xyz * (1.2f / (m + 0.2f));
+}
+#line 260 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 float atmosPhaseAerosol(AtmosphereParams P, float cosT)
 {
     if (P.nightP.w < 0.5f)
@@ -2309,7 +2336,7 @@ float atmosHorizonCos(float r, float Rg)
     float s = Rg / max(r, 1.0f);
     return -sqrt(max(0.0f, 1.0f - s * s));
 }
-#line 297 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 320 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 bool atmosDeckSpan(AtmosphereParams P, float3 ro, float3 rd, float tMax,
                    out(float) tIn, out(float) tOut)
 {
@@ -2492,11 +2519,11 @@ void atmosMultiScatterParams(AtmosphereParams P, float2 uv, out(float) r, out(fl
     float xS = atmosUnitFromUv(uv.x, P.lutDims2.x);
     float xR = atmosUnitFromUv(uv.y, P.lutDims2.y);
     muSun = clamp(saturate(xS) * 2.0f - 1.0f, -1.0f, 1.0f);
-#line 503 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 526 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
     float rGround = P.planet.x +  10.0f ;
     r = max(rGround, P.planet.x + saturate(xR) * (P.planet.y - P.planet.x));
 }
-#line 518 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
+#line 541 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosphere.h.fsl"
 void atmosSkyViewParams(AtmosphereParams P, float2 uv, float r,
                         out(float) viewZenithCos, out(float) lightViewCos)
 {
@@ -3591,8 +3618,11 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
 
 
 
-            const bool skyLive = gPgiParams.skyLive.x > 0.5f;
-            if (!skyLive && worldSky && skyF > 0.0f) {
+
+
+            const float skyLiveW = saturate(gPgiParams.skyLive.x);
+            const bool skyLive = skyLiveW > 0.5f;
+            if (skyLiveW < 1.0f && worldSky && skyF > 0.0f) {
                 const uint4 wg = LoadRWTex2D(gPgiGBuf, int2((G - 1u) * 6u *  8u  + f *  8u  + tx,
                                                             (G + G - 1u) *  8u  + ty));
                 const float3 ws = pgiUnpackR11G11B10(wg.z);
@@ -3601,8 +3631,10 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
             const bool useCap = (skyCap.r + skyCap.g + skyCap.b) > 0.0f && dot(d, S) < 0.9962f;
 
 
-            const float3 moonAmb = (skyLive || useCap) ? gPgiParams.ambCol.rgb * gPgiParams.fogCol.w : f3(0.0f);
-            float3 L = skyF * gPgiParams.skyLive.w * ((skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d)) + moonAmb);
+            const float3 moonAmb = gPgiParams.ambCol.rgb * (gPgiParams.fogCol.w * ((skyLive || useCap) ? 1.0f : skyLiveW));
+            float3 skyL = useCap ? skyCap : pgiSkyRadiance(d);
+            if (skyLiveW > 0.0f) { skyL = lerp(skyL, pgiSkyLive(d), skyLiveW); }
+            float3 L = skyF * gPgiParams.skyLive.w * (skyL + moonAmb);
             float3 Ldir = f3(0.0f);
             const float hd = pgiGbDistPlane(gb);
 
@@ -3849,4 +3881,4 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
     }
     return;
 }
-#line 1502 "FSL/shaders.list"
+#line 1508 "FSL/shaders.list"

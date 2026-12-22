@@ -967,6 +967,12 @@
 #include "svcolorpyr.comp.fsl"
 #end
 
+// PRE-EXPOSURE (tasks/forge-moonlight.md P0b): the stores of scene radiance x Pnew / Pold on the frame P
+// steps (radscale.srt.h).
+#comp radscale.comp
+#include "radscale.comp.fsl"
+#end
+
 // SH2 sky AO: the TERRAIN layer of the top-down world height map. One thread per texel, straight
 // off the resident heightfield (no cull, no instance build, no draw); runs LAST in the rebuild so it
 // folds max() over the statics raster. Rebuilt only when the camera leaves its snap cell.

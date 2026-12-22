@@ -471,6 +471,8 @@ static int forgeEcoQoSState()
 #include "shaders/FSL/specvis.srt.h"
 #include "shaders/FSL/specvisup.srt.h"
 #include "shaders/FSL/svcolorpyr.srt.h"
+// PRE-EXPOSURE: the stores of scene radiance x Pnew / Pold on the frame P steps (radScaleRecord).
+#include "shaders/FSL/radscale.srt.h"
 // SH2 sky-AO: the top-down world height map's TERRAIN-fill compute SRT (SkyHeightSrtData, PerBatch
 // frequency). Shares the merged ComputeRootSignature. Re-declares the two terrain buffers in its
 // OWN set rather than reaching them through the graphics PerFrame sets — see the header.
@@ -8403,6 +8405,47 @@ namespace {
     };
     Pgi g_pgi;
     // The peek atlas's near rows, as PIXEL y: hold j's raw faces, its relit faces (w = 1/L), its STATIC faces.
+    // ─── THE GPU STORES THAT REMEMBER RADIANCE, x Pnew / Pold (radscale.srt.h) ───────────────────
+    // Not here: SPECVIS's snapshot and the MSAA upsample's history carry the P they were taken at (g_svSnapP,
+    // g_muHistP) and are scaled where they are read; DLSS is told P (UpscaleInputs::preExposure); the atmosphere's
+    // LUTs are native units; everything else is redrawn every frame.
+    constexpr uint32_t kRadScaleMax = 2u * kPgiCubeMips + kPgiCubeMips + kSvColorMips + 8u;
+    struct RadScale {
+        Shader* shader = nullptr; Pipeline* pipeline = nullptr; DescriptorSet* set = nullptr;
+        Buffer* cbv[kRadScaleMax] = {};
+        Texture* bound[kRadScaleMax] = {};   // what each instance's descriptors point at (rewritten only when it changes)
+        Texture* fill[4] = {};
+        bool ready = false;
+    } g_radScale;
+
+    void radScaleInit(Renderer* R) {
+        ShaderLoadDesc sd = {};
+        sd.mComp.pFileName = "radscale.comp";
+        addShader(R, &sd, &g_radScale.shader);
+        if (g_radScale.shader) {
+            PipelineDesc pd = {};
+            pd.mType = PIPELINE_TYPE_COMPUTE;
+            pd.mComputeDesc.pShaderProgram = g_radScale.shader;
+            addPipeline(R, &pd, &g_radScale.pipeline);
+        }
+        DescriptorSetDesc dsd = SRT_SET_DESC(RadScaleSrtData, PerBatch, kRadScaleMax, 0);
+        addDescriptorSet(R, &dsd, &g_radScale.set);
+        g_radScale.ready = g_radScale.pipeline && g_radScale.set;
+        for (uint32_t i = 0; i < kRadScaleMax; ++i) {
+            BufferLoadDesc b = {};
+            b.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            b.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+            b.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+            b.mDesc.mSize        = 256;
+            b.mDesc.pName        = "radScaleParams";
+            b.ppBuffer           = &g_radScale.cbv[i];
+            addFrameBuf(&b);
+            g_radScale.ready = g_radScale.ready && g_radScale.cbv[i];
+        }
+        LOG::logline("%s [pre-exp] store rescale %s (%u instances)", g_radScale.ready ? ">>" : "!!",
+                     g_radScale.ready ? "ready" : "FAILED: P stays 1", kRadScaleMax);
+    }
+    void radScaleExit(Renderer* R);
     inline uint32_t pgiNearRawY(uint32_t j)    { return g_pgi.nearY0 + (2u * j) * g_pgi.nearRes; }
     inline uint32_t pgiNearLitY(uint32_t j)    { return g_pgi.nearY0 + (2u * j + 1u) * g_pgi.nearRes; }
     inline uint32_t pgiNearStaticY(uint32_t j) { return g_pgi.nearY0 + (2u * kPgiNear + j) * g_pgi.nearRes; }
@@ -9145,7 +9188,8 @@ namespace {
         float  sunScene[3];         // E_sun_normal / pi in SCENE units: sunCol's physical value
         float  sh[4][3];            // [0..2] = the L1 lobe / DC (a direction FACTOR), [3] = DC = 1
         float  nightRamp;           // 1 = full model, 0 = the sun is down and the model is out
-        float  sceneScale;          // native -> scene, night ramp and sky strength folded in
+        float  lightScale;          // native -> scene for the sky as a LIGHT (the GI's sky rays)
+        float  sceneScale;          // ...and as DRAWN: lightScale x 2^skyNightStops at night
         double EskyLux;             // reported: the sky's own horizontal illuminance
         double EsunLux;             // reported: the sun's DIRECT-NORMAL illuminance
         double sunShare;            // reported: E_sun_horizontal / E_total. Real clear skies ~0.80
@@ -19681,6 +19725,8 @@ namespace {
                 }
             }
 
+            radScaleInit(R);   // PRE-EXPOSURE's store rescale (radscale.comp); its descriptors are written at the first step
+
             // SH2 terrain-fill compute (skyheight.comp). Pipeline + set are built here with every
             // other compute pass; the SET CONTENTS are filled in buildTerrainResidency, because the
             // two buffers it reads do not exist until the first exterior loads the LAND records.
@@ -25899,8 +25945,20 @@ namespace {
     // P >= 1 only (whole stops): a night lift; by day fp16 headroom (SCENE_MAX) has none to spare.
     // Latched ONCE per rendered frame (preExposureLatch, beside ++g_renderFrame), so every lane of
     // one frame sees the same P, and the servo's state is rescaled on the same frame P steps.
-    float g_preExpStops  = 0.0f;   // knob preExpStops (P0: manual; P0b: the servo drives it)
+    // AUTO (P0b, knob preExpAuto): P follows the exposure, so the frame's own mid tones sit near 1 in the buffers
+    // whatever the light: 1 by day, 2^3 in a lit interior, 2^5 at the night ceiling. It steps only once E has moved
+    // preExpHyst stops from it (dusk, a door, never a look around), and on that frame every store that remembers
+    // radiance is rescaled with it (radScaleRecord), so nothing on screen moves.
+    bool  g_preExpAuto   = true;   // knob preExpAuto
+    float g_preExpHyst   = 1.25f;  // knob preExpHyst: how far E may drift from P (stops) before P follows
+    float g_preExpStops  = 0.0f;   // knob preExpStops: the manual P (preExpAuto 0)
+    float g_preExpFlipAt = 0.0f;   // harness knobs: at this frame preExpStops becomes preExpFlipTo (a step on cue; 0 = off)
+    float g_preExpFlipTo = 0.0f;
     float g_preExpP      = 1.0f;   // the latched P
+    float g_radScalePend = 1.0f;   // Pnew / Pold still to be applied to the GPU stores this frame (radScaleRecord)
+    float g_svSnapP      = 1.0f;   // the P SPECVIS's colour snapshot was taken at
+    float g_muHistP      = 1.0f;   // ...and the MSAA 2x upsample's history
+    uint32_t g_preExpSteps = 0;    // heartbeat (cumulative)
     inline float preExpP() { return g_preExpP; }
     inline float sunnyR() { return (g_sunny16 ? std::exp2(g_sunnyRStops) : 1.0f) * preExpP(); }
     inline float sunnyM() { return (g_sunny16 ? std::exp2(g_sunnyMStops) : 1.0f) * preExpP(); }
@@ -26327,7 +26385,10 @@ namespace {
     // Lerped to g_expMax along the same night ramp as everything else, so day keeps its full
     // authority and there is no step at the handover; and gated on g_skyPhys.active, so interiors
     // (which have their own 40-50 row and genuinely need the authority) are untouched.
-    float  g_expMaxNight = 8.0f;
+    //
+    // 2026-12-22: THE NIGHT CEILING IS THE CANDLE NORM + 2 STOPS (g_expIntNorm x 2^g_expNightStops = E 36), whatever
+    // the moon does. It was 8 / (m x envK): a dimmer night opened it further, to E 15,000 with no moon.
+    float  g_expNightStops = 2.0f;   // knob expNightStops
     // THE INTERIOR CEILING (user, 2026-11-26: "all lights are one of a kind in intensity ... these dark areas can be seen as
     // overexposed ... should be capped to 2 stops above norm"). Indoors the servo drove a dark pocket to house brightness, up to
     // the 1000 rail: E 348-1000, 5.3-6.8 stops over a lit room, and the bump detail of a faint light read as glowing veins
@@ -26611,7 +26672,7 @@ namespace {
     // Purkinje tint. moonLight 0 = the pre-feature night (MW's light, the sky moon opposite the sun).
     float g_moonLight    = 1.0f;     // knob moonLight
     float g_moonFullFrac = 2.4e-6f;  // knob moonFullFrac: full-moon E / E_TOA
-    float g_moonStops    = 1.0f;     // knob moonStops (applied after the night compression)
+    float g_moonStops    = -1.0f;    // knob moonStops: a full-moon night against MW's authored night (user: half)
     float g_moonMasserK  = 2.0f;     // knob moonMasserK
     float g_moonBlue     = 0.0f;     // knob moonBlue: 0 neutral (reflected sunlight), 1 full tint
     float g_moonBeam[2][3] = {};     // this frame's beams, sunCol units (scene, E/pi): [0] Secunda
@@ -26625,14 +26686,26 @@ namespace {
     // their relation to the land stays MW's. g_moonEnvNow = lerp(kEnv, 1, w): 1 by day, 1 with the
     // moons off. Lamps are NOT scaled: they are lights, and the night they light is now real.
     float g_moonEnvK     = 1.0f;     // the night-end ratio (heartbeat)
-    // NIGHT COMPRESSION (user 2026-12-19 on the physical shots: "lights are too powerful. stars dim,
-    // moonlight not visible"). The physical moon sits 2^7 (full) to 2^15 (crescent) under MW's night,
-    // so an exposure that finds the moonlit land puts every MW lamp that far over. The moonlit/MW ratio
-    // is compressed in log: the moons (beams and their sky source) are lifted by g_moonLift = r^(c-1)
-    // so the land lands at r^c of MW's night. c = 1 physical, 0 = MW's level; the phases keep their
-    // ORDER and a c-share of their spread. Airglow and stars stay absolute (they are not moonlight).
-    float g_moonNightC   = 0.3f;     // knob moonNightC
-    float g_moonLift     = 1.0f;     // this frame's lift on both moons (heartbeat)
+    // ONE NIGHT LIGHT (user 2026-12-22: "I don't want exposure to drive up ... we use moons, if not stars, if not
+    // bounce from all the cities"). The physical light on open ground is the SUM of both moons, the airglow and the
+    // towns' glow (nightSolve), 2^7 (full moon) to 2^17 (stars) under MW's night. The whole sum is lifted together,
+    // to MW's night x 2^moonStops x (sum / a full-moon night)^moonNightC: a full moon lands at half of MW's night, a
+    // crescent ~0.8 stop and bare stars ~1 stop under that. The lift is computed from the SOURCES, never from the
+    // measured sky, so it cannot feed back on itself (it used to divide the airglow by a lift it never received).
+    // The drawn stars are not in it: they are their own element with their own radiance.
+    // MW's clear night on open ground (E/pi, authored units, before m): light x sin(elevation) + trimmed ambient, as a clear
+    // Ascadian night rendered in this install (2026-12-22). The level moonStops is stated against.
+    float g_nightRefE    = 0.125f;   // knob nightRefE
+    float g_moonNightC   = 0.1f;     // knob moonNightC
+    float g_nightBlue    = 1.0f;     // knob nightBlue: the airglow's blue, as night vision reads it (0 = neutral); hue only
+    float g_townBlue     = 0.3f;     // knob townBlue: how far the towns' glow leans to that same blue; the rest is the lamps' own warmth. Hue only
+    float g_cityGlow     = 1.0f;     // knob cityGlow: x on the towns' light in the sky (0 = off)
+    float g_cityGlowH    = 400.0f;   // knob cityGlowH: metres to the layer that sends it back (MW's world is small)
+    float g_cityE[3]     = {};       // illuminance (native) of that layer over the eye, from the baked lamps (cityGlowUpdate)
+    // This frame's night-sky sources, native, unlifted: per cover arm. nightSolve fills them.
+    float g_glowClear[3] = {}, g_glowDeck[3] = {};
+    float g_nightShare[3] = { 1.0f, 0.0f, 0.0f };      // heartbeat: moons / airglow / towns, as shares of the sum
+    float g_moonLift     = 1.0f;     // this frame's lift on every night source (heartbeat)
     // User 2026-12-19 on the c = 0.3 shots: "sky looking gray. stars look dim still. point lights,
     // make them 2 stop darker. moonlights, 1 stop brighter. wanna see shadows, this is clear night
     // with a moon." So: the moons take moonStops AFTER the compression (a plain look offset, 1 stop);
@@ -26640,11 +26713,15 @@ namespace {
     // ambient = deeper moon shadows); stars +moonStarStops at night; point LIGHTS (not their emitters)
     // x 2^moonLampStops at night. All ride the blend: 1 by day, 1 with the moons off.
     float g_moonSkyShare  = 0.5f;    // knob moonSkyShare
-    float g_moonStarStops = 1.0f;    // knob moonStarStops
-    float g_moonLampStops = -2.0f;   // knob moonLampStops
+    float g_moonStarStops = 0.0f;    // knob moonStarStops
+    float g_moonLampStops = 0.0f;   // knob moonLampStops
     // The DISCS alone (user: "moons brighter without making stars brighter"): a gain on the moon pin,
     // so neither the exposure (stars, land) nor the moonlight moves. Night end only (rides nightRamp).
     float g_moonDiscStops = 1.0f;    // knob moonDiscStops
+    float g_skyNightStops = -2.0f;   // knob skyNightStops: the drawn night sky against the light it gives the land
+    // ...and further down the less of the night is moonlight. Every night lights the land about the same, but without a moon
+    // all of that light IS the sky, so it drew brighter than a moonlit one (user 2026-12-22: "should look more like" the crescent).
+    float g_skyMoonlessStops = -3.0f;   // knob skyMoonlessStops: extra at no moon at all
     float g_lampsAuthored = 0.0f;    // TEST knob lampsAuthored: near lamps with a baked twin take its authored colour (no pulse)
     // The share of the frame's ambient (fd[24..26]) that the DRAWN sky does not carry: Masser's beam on an up-facing
     // receiver (the blend below). The probe GI's sky rays read the drawn sky (live LUT / captured texels), which at
@@ -26666,7 +26743,48 @@ namespace {
         return std::max(0.0f, g_moonFullFrac) * moonPhaseFn(lv.moonPhase[i])
              * ((i == 1) ? std::max(0.0f, g_moonMasserK) : 1.0f);
     }
+    // How much of the probes' sky is the live sky-view field rather than their captures (`can` = its inputs are bound):
+    // all of it at night, whose drawn sky is not its light (skyNightStops) and whose captures are as old as the probe.
+    float pgiSkyLiveW(bool can) {
+        if (!can) { return 0.0f; }
+        return (g_pgiSkyLive > 0.5f || g_pgi.skyStale) ? 1.0f : 1.0f - std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp));
+    }
     bool moonLightOn() { return g_moonLight > 0.5f && g_skyPhys.active && Atmosphere::live().valid; }
+    // The physical night on open ground, as E/pi in native units, from its sources; fills g_glow*. *full = a full-moon night.
+    float nightSolve(float* full) {
+        const float eToa = SceneCal::luma709(Atmosphere::solarIrradianceTOA());
+        auto air = [](float mu) { return std::pow(0.8f, 1.0f / std::max(mu, 0.15f)); };   // beam + sky, down to the ground
+        const Atmosphere::Params row = Atmosphere::atmosphereAt(g_eyeAbsShadow[0], g_eyeAbsShadow[1]);
+        // The deck for DIFFUSE light, both ways: a mean slant of 0.6.
+        const Atmosphere::DeckSolution deck = Atmosphere::deckSolve(row, g_atmosDeck, 0.6f, 0.0f);
+        const float cover = deck.active ? std::max(0.0f, std::min(1.0f, deck.cover)) : 0.0f;
+        const float Td = deck.active ? std::max(0.0f, std::min(1.0f, deck.Tdif + deck.Tdir)) : 1.0f;
+        const float Rd = deck.active ? std::max(0.0f, std::min(1.0f, deck.R)) : 0.0f;
+        const float T  = 1.0f + cover * (Td - 1.0f);
+        const Atmosphere::Live& lv = Atmosphere::live();
+        float moons = 0.0f;
+        for (int i = 0; i < 2; ++i) {
+            const float mu = std::max(0.0f, lv.moonDir[i][2]);
+            moons += moonFrac(i) * eToa * mu * air(mu) * T / (float)SceneCal::kPi;
+        }
+        const float ag = std::max(0.0f, g_moonAirglow);
+        constexpr float kAirBack = 0.01f;   // what clear air + haze send back of the light going up through them
+        const float cg = std::max(0.0f, g_cityGlow) / (float)SceneCal::kPi;
+        const float townY = SceneCal::luma709(g_cityE), townT = std::max(0.0f, std::min(1.0f, g_townBlue));
+        for (int c = 0; c < 3; ++c) {
+            const float blue[3] = { 0.735f, 1.019f, 1.600f };   // atmosAirglow (atmosphere.h.fsl)
+            const float hue = 1.0f + std::max(0.0f, std::min(1.0f, g_nightBlue)) * (blue[c] - 1.0f);
+            const float town = g_cityE[c] + townT * (townY * blue[c] - g_cityE[c]);   // same luma, cooler
+            g_glowClear[c] = town * cg * kAirBack;
+            g_glowDeck[c]  = ag * hue * Td + town * cg * Rd;
+        }
+        const float sky   = (1.0f - cover) * (ag + SceneCal::luma709(g_glowClear)) + cover * SceneCal::luma709(g_glowDeck);
+        const float sum   = std::max(1.0e-12f, moons + sky);
+        g_nightShare[0] = moons / sum; g_nightShare[1] = ag * T / sum; g_nightShare[2] = (sky - ag * T) / sum;
+        *full = std::max(1.0e-12f, std::max(0.0f, g_moonFullFrac) * (1.0f + std::max(0.0f, g_moonMasserK))
+                                   * eToa * 0.7071f * air(0.7071f) / (float)SceneCal::kPi);
+        return sum;
+    }
     // Both beams from the last atmosphere readback, into g_moonBeam (sunCol units: E_normal / pi).
     void moonBeamsMeasure() {
         const float* Etoa = Atmosphere::solarIrradianceTOA();
@@ -29706,6 +29824,9 @@ namespace {
             { "sunnyRStops",        &g_sunnyRStops        },
             { "sunnyMStops",        &g_sunnyMStops        },
             { "preExpStops",        &g_preExpStops        },
+            { "preExpHyst",         &g_preExpHyst         },
+            { "preExpFlipAt",       &g_preExpFlipAt       },
+            { "preExpFlipTo",       &g_preExpFlipTo       },
             // MOONLIGHT P2 (tasks/forge-moonlight.md)
             { "moonLight",          &g_moonLight          },
             { "moonFullFrac",       &g_moonFullFrac       },
@@ -29713,7 +29834,14 @@ namespace {
             { "moonMasserK",        &g_moonMasserK        },
             { "moonBlue",           &g_moonBlue           },
             { "moonAirglow",        &g_moonAirglow        },
+            { "nightRefE",          &g_nightRefE          },
             { "moonNightC",         &g_moonNightC         },
+            { "skyNightStops",      &g_skyNightStops      },
+            { "skyMoonlessStops",   &g_skyMoonlessStops   },
+            { "nightBlue",          &g_nightBlue          },
+            { "townBlue",           &g_townBlue           },
+            { "cityGlow",           &g_cityGlow           },
+            { "cityGlowH",          &g_cityGlowH          },
             { "moonSkyShare",       &g_moonSkyShare       },
             { "moonStarStops",      &g_moonStarStops      },
             { "moonLampStops",      &g_moonLampStops      },
@@ -30422,7 +30550,7 @@ namespace {
             { "expTauRise",          &g_expTauRise          },
             { "expTauFall",          &g_expTauFall          },
             { "expOpenStops",        &g_expOpenStops        },
-            { "expMaxNight",         &g_expMaxNight         },
+            { "expNightStops",       &g_expNightStops       },
             { "expIntNorm",          &g_expIntNorm          },
             { "expIntStops",         &g_expIntStops         },
             { "expFixed",            &g_expFixed            },
@@ -30437,6 +30565,7 @@ namespace {
             { "sunFreeze",           &g_sunFreeze           },   // TEST: aimed sun held at its first frame
             { "dumpLdrOnly",         &g_dumpLdrOnly         },   // dumps skip the EXR
             { "resolveAntiRing",     &g_resolveAntiRing     },   // resolve clamp to the 3x3 sample range
+            { "preExpAuto",          &g_preExpAuto          },
             { "expNightFloor",       &g_expNightFloor       },   // full night: the ceiling is also the floor
             // The alpha fold fix (near-opaque depth prepass), so a dense-alpha scene (the CAP candle
             // staircase: 420 flame billboards in view) can be A/B'd from a minimized harness run.
@@ -32807,8 +32936,7 @@ namespace {
           // and this ceiling should never be touched. If it is, the land is far darker than MW's
           // night and the answer is upstream of here.
           // Ramps up to the MAX above as the sun rises; exterior + physical sky only.
-          t.sliderF("E clamp MAX at NIGHT (pins what the star/cloud lanes are tuned against)",
-                    &g_expMaxNight, 1.0f, 64.0f, 0.5f, "%.1f");
+          t.sliderF("NIGHT opens at most this many stops past the candle-lit norm", &g_expNightStops, 0.0f, 8.0f, 0.25f, "%.2f");
           t.sliderF("INTERIOR norm E (a candle-lit room)", &g_expIntNorm, 0.0f, 64.0f, 0.5f, "%.1f");
           t.sliderF("  ...a dark interior opens at most this many stops past it (0 = off)", &g_expIntStops, 0.0f, 8.0f, 0.25f, "%.2f");
           t.checkbox("  ...and it is the night's FLOOR too (wide open; adaptation cannot stop down)",
@@ -33315,10 +33443,17 @@ namespace {
           t.checkbox("SUNNY16: two unit families (physical x R, MW-authored x m)", &g_sunny16);
           t.sliderF("SUNNY16: R, physical rebase (stops)",      &g_sunnyRStops,   0.0f, 12.0f, 0.25f);
           t.sliderF("SUNNY16: m, MW-authored scale (stops)",    &g_sunnyMStops, -16.0f,  4.0f, 0.25f);
-          t.sliderF("PRE-EXPOSURE P (stops; R and m x P, E / P) [preExpStops]", &g_preExpStops, 0.0f, 20.0f, 1.0f, "%.0f");
+          t.checkbox("PRE-EXPOSURE follows the exposure (precision only; the picture does not move) [preExpAuto]", &g_preExpAuto);
+          t.sliderF("PRE-EXPOSURE P by hand (stops; R and m x P, E / P; needs the box off) [preExpStops]", &g_preExpStops, 0.0f, 20.0f, 1.0f, "%.0f");
           t.sliderF("MOON: real moons light the night (0 = MW's night sun) [moonLight]", &g_moonLight, 0.0f, 1.0f, 1.0f, "%.0f");
-          t.sliderF("MOON: night compression (1 = physical, 0 = MW's night level) [moonNightC]", &g_moonNightC, 0.0f, 1.0f, 0.05f, "%.2f");
-          t.sliderF("MOON: level offset after compression, stops [moonStops]", &g_moonStops, -4.0f, 12.0f, 0.25f, "%.2f");
+          t.sliderF("NIGHT: how much darker a dim night gets (0 = never, 1 = physical) [moonNightC]", &g_moonNightC, 0.0f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("NIGHT: the drawn sky against the light it gives, stops [skyNightStops]", &g_skyNightStops, -6.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("NIGHT: ...and this much more with no moon, stops [skyMoonlessStops]", &g_skyMoonlessStops, -6.0f, 0.0f, 0.25f, "%.2f");
+          t.sliderF("NIGHT: blue of the starlit sky (0 = neutral) [nightBlue]", &g_nightBlue, 0.0f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("NIGHT: blue in the towns' glow (0 = lamp colour) [townBlue]", &g_townBlue, 0.0f, 1.0f, 0.05f, "%.2f");
+          t.sliderF("NIGHT: towns' light in the sky (0 = off) [cityGlow]", &g_cityGlow, 0.0f, 16.0f, 0.25f, "%.2f");
+          t.sliderF("NIGHT: ...height it comes back from, m [cityGlowH]", &g_cityGlowH, 50.0f, 2000.0f, 50.0f, "%.0f");
+          t.sliderF("NIGHT: full-moon night against MW's own night, stops [moonStops]", &g_moonStops, -4.0f, 12.0f, 0.25f, "%.2f");
           t.sliderF("MOON: sky's share of the moon lift (lower = darker sky, deeper shadows) [moonSkyShare]", &g_moonSkyShare, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("MOON: stars at night, stops [moonStarStops]", &g_moonStarStops, -2.0f, 6.0f, 0.25f, "%.2f");
           t.sliderF("MOON: point lights at night, stops [moonLampStops]", &g_moonLampStops, -8.0f, 2.0f, 0.25f, "%.2f");
@@ -42468,6 +42603,7 @@ void destroyHostWindow(Renderer* R);
         SkyPhysical p = {};
         p.nightRamp = 0.0f;
         p.sceneScale = 0.0f;
+        p.lightScale = 0.0f;
         // The gate. Exterior only — an interior must not acquire a sky — and `g_skyHw` is the
         // master A/B. No DAY gate here, unlike P1's: night is handled by the RAMP (below), which is
         // continuous, where a step at 06:00 would have been a visible seam in both the sky and the
@@ -42639,7 +42775,11 @@ void destroyHostWindow(Renderer* R);
         // the closed form had nothing to say below the horizon; the medium does, so the DRAWN sky
         // keeps its own level all the way through twilight and into the night. The ramp still rides
         // the LIGHTING blend, which is the job it was calibrated for.
-        p.sceneScale = toScene * std::max(0.0f, g_skyHwStrength);
+        // The night sky is DRAWN skyNightStops under the light it gives (that light keeps lightScale): one glow lights the
+        // land and is seen direct, and seen direct it is 1 / albedo brighter than the land, a gray sheet over black hills.
+        p.lightScale = toScene * std::max(0.0f, g_skyHwStrength);
+        p.sceneScale = p.lightScale
+                     * ((g_moonLight > 0.5f) ? std::exp2((g_skyNightStops + g_skyMoonlessStops * (1.0f - g_nightShare[0])) * (1.0f - p.nightRamp)) : 1.0f);
         // P2b — the STAR layer's radiance.
         // ⚠ NO g_skyHwStrength, which it DID carry until the first play session. That lane is the
         // atmosphere's A/B level; a star is not atmosphere. Coupling them meant the tuned star value
@@ -43124,17 +43264,12 @@ void destroyHostWindow(Renderer* R);
         }
 
         const CalTarget ct = calTarget();
-        // The authority ceiling in force RIGHT NOW. Night gets a lower one (see g_expMaxNight) and
+        // The authority ceiling in force RIGHT NOW. Night gets its own (see g_expNightStops) and
         // it rides the same ramp calTarget()'s row does, so the band and the ceiling can never
         // describe different times of day. Read once here and used for the rail test AND both
         // clamps below — three sites that must agree or `rail=` reports on a limit that is not the
         // one being applied.
-        // g_expMaxNight is stated against MW's authored night at identity, and Sunny 16 scales that
-        // whole family by m — so the ceiling is divided by m, or a clear night (m = 2^-3) sits on
-        // the rail 3 stops under its setpoint. Same number in the knob, correct in either family.
-        // MOONLIGHT: ...and by the night's light ratio (g_moonEnvK): under the real moons the night is
-        // 1/envK darker than the MW night the knob was stated against, so the ceiling opens with it.
-        const double expMaxNightNow = (double)g_expMaxNight / ((double)sunnyM() * (double)std::max(g_moonEnvK, 1.0e-8f));
+        const double expMaxNightNow = ((g_expIntNorm > 0.0f) ? (double)g_expIntNorm : 9.0) * std::exp2((double)g_expNightStops) * invP;
         // The open-sky ceiling (g_expOpenStops): an INCIDENT meter. 1/Eopen exposes a white card under
         // the sun + sky to 1, and the frame may open at most g_expOpenStops past it, whatever the
         // frame holds (a shaded wall filling a look-up view must not open the shot 3 stops and blow
@@ -43154,9 +43289,11 @@ void destroyHostWindow(Renderer* R);
                 expMaxDay = std::min(expMaxDay, g_expOpenNow * std::exp2((double)g_expOpenStops));
             }
         }
+        // Outdoors nothing opens past the night, and dusk walks between the two in STOPS.
+        expMaxDay = std::min(expMaxDay, expMaxNightNow);
         double expMaxNow = (g_skyPhys.active)
-            ? (expMaxNightNow + (expMaxDay - expMaxNightNow)
-                                     * std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
+            ? expMaxNightNow * std::pow(std::max(expMaxDay, 1.0e-12) / expMaxNightNow,
+                                        (double)std::max(0.0f, std::min(1.0f, g_skyPhys.nightRamp)))
             : (double)g_expMax * invP;
         // THE INTERIOR CEILING (g_expIntNorm x 2^g_expIntStops): a dark pocket opens at most that far past a lit room.
         if (!g_dlExterior && g_expIntNorm > 0.0f && g_expIntStops > 0.0f) {
@@ -43170,14 +43307,7 @@ void destroyHostWindow(Renderer* R);
         const double expMinP = (double)g_expMin * invP;
         double expMinNow = expMinP;
         g_expNightBaseNow = 0.0;
-        // MOONLESS (moon model on, but no moon lights: MW hides both — overcast, new moon, down): the frame's own
-        // night light is airglow alone (~4e-8), so the card base climbs ~3 stops past what a torch-lit street needs
-        // and the floor pins it there, blown out for as long as you stay (flickertorch save, Ald'ruhn, 2026-12-20).
-        // The floor guards a MOONLIT look from being stopped down by lamps; with no moonlight there is no such look,
-        // and the lamps ARE the scene, so the meter places it (the night ceiling still bounds how far it opens).
-        // Until P5 (tasks/forge-moonlight.md) opens the night exposure properly.
-        const bool moonless = moonLightOn() && !(g_litSinEl > 0.0f && g_litSunL > 1.0e-20f);
-        if (g_expNightFloor && g_skyPhys.active && !moonless) {
+        if (g_expNightFloor && g_skyPhys.active) {
             // The card: an upward 18% grey under the frame's own light, lit = albedo·(amb + sun·sinEl),
             // put at the MIDDLE of this row's band (in the gain's domain — the scene value the curve
             // takes). NOT at mid-grey: that is day brightness, and MW's authored night row is ~0.2x
@@ -43340,28 +43470,154 @@ void destroyHostWindow(Renderer* R);
                                             : (Lt - std::max(0.0, (double)g_expResidDark));
         const double before = g_exposure;
         const double invP = 1.0 / (double)preExpP();
-        g_exposure = std::max((double)g_expMin * invP, std::min((double)g_expMax * invP, std::exp2(L)));
+        // The new place's own ceiling, as the servo will apply it next frame: the first frame obeys it too.
+        const double norm = (g_expIntNorm > 0.0f) ? (double)g_expIntNorm : 9.0;
+        double top = (double)g_expMax;
+        if (ext) { top = std::min(top, norm * std::exp2((double)g_expNightStops)); }
+        else if (g_expIntNorm > 0.0f && g_expIntStops > 0.0f) { top = std::min(top, norm * std::exp2((double)g_expIntStops)); }
+        g_exposure = std::max((double)g_expMin * invP, std::min(top * invP, std::exp2(L)));
         g_expDoorPredicted = true;
         LOG::logline(">> [exp] DOOR predicted (%s, %s place): E %.4g -> %.4g from the remembered %.4g",
                      ext ? "out" : "in", (g_expDoorDir > 0) ? "brighter" : "darker", before, g_exposure, mem);
     }
 
-    // PRE-EXPOSURE STEP (tasks/forge-moonlight.md P0). R and m take the new P this frame; the servo's
-    // state is in E' = E/P units, so it is rescaled by Pold/Pnew on the same frame and the display
-    // does not move: E'·(scene·P) is unchanged. Temporal GPU stores in scene units are NOT yet
-    // rescaled (P0b) — after a manual step, judge only once GI has re-converged.
+    // PRE-EXPOSURE STEP (tasks/forge-moonlight.md P0 / P0b). R and m take the new P this frame, so every lane drawn
+    // from here on carries it. What was computed or stored under the old P is brought along on the same frame:
+    // the servo's state (E' = E/P), the CPU values that remember light, and the GPU stores (radScaleRecord, first
+    // thing on the frame's command list). The display is E' x (scene x P): unchanged.
     void preExposureLatch() {
-        const float Pn = std::exp2(std::max(0.0f, std::min(24.0f, std::floor(g_preExpStops + 0.5f))));
+        if (g_preExpFlipAt > 0.0f && g_renderFrame >= (uint32_t)g_preExpFlipAt) {
+            g_preExpFlipAt = 0.0f;
+            g_preExpStops  = g_preExpFlipTo;
+        }
+        const float cur = std::log2(g_preExpP);
+        float stops = std::floor(g_preExpStops + 0.5f);
+        if (g_preExpAuto) {
+            stops = 0.0f;   // no servo, no exposure to follow
+            if (g_expEnable && g_live.sceneReferred && g_exposure > 0.0) {
+                const float LE = std::max(0.0f, (float)std::log2(g_exposure * (double)g_preExpP));   // TRUE E; P >= 1
+                stops = (std::fabs(LE - cur) > std::max(0.75f, g_preExpHyst)) ? std::floor(LE + 0.5f) : cur;
+            }
+        }
+        if (!g_radScale.ready) { stops = 0.0f; }   // the stores could not follow a step
+        const float Pn = std::exp2(std::max(0.0f, std::min(24.0f, stops)));
         if (Pn == g_preExpP) { return; }
         const double r = (double)g_preExpP / (double)Pn;
+        const float  k = (float)(1.0 / r);
         LOG::logline(">> [pre-exp] P 2^%.0f -> 2^%.0f at frame %u: E' %.4g -> %.4g",
-                     std::log2((double)g_preExpP), std::log2((double)Pn), g_renderFrame,
-                     g_exposure, g_exposure * r);
+                     (double)cur, std::log2((double)Pn), g_renderFrame, g_exposure, g_exposure * r);
         g_preExpP = Pn;
+        ++g_preExpSteps;
+        // The servo's state and the exposures derived from it.
         g_exposure *= r;
         if (g_expPublished > 0.0) { g_expPublished *= r; }
         g_expMem[0] *= r;
         g_expMem[1] *= r;
+        g_upscalePrevExposure *= (float)r;
+        // Light the CPU remembers: read this frame before (or beside) this frame's own measurement.
+        g_litSunL   *= k;
+        g_litAmbL   *= k;
+        g_sunnyFogK *= k;
+        for (int c = 0; c < 3; ++c) { g_skyPhys.sunScene[c] *= k; g_skyPhys.ambScene[c] *= k; }
+        g_pgi.lightRef *= (double)k;
+        for (auto& e : g_pgiLightMean) { for (float& v : e.second.rgb) { v *= k; } }
+        // A shadow slot's flicker envelope: the shadow budget ranks by its peak, the flame's drawn brightness is it.
+        for (ShadowSlot& sl : g_shadowSlots) {
+            if (sl.fPrevI >= 0.0f) { sl.fPrevI *= k; sl.fMinI *= k; sl.fMaxI *= k; }
+            if (sl.fLastI >= 0.0f) { sl.fLastI *= k; }   // compared for equality (a mod animating the light): k is a power of two
+        }
+        g_radScalePend *= k;
+    }
+
+    // First on the frame's command list: the stores must be in the new unit before this frame's captures write into
+    // them and before anything reads them.
+    void radScaleRecord() {
+        const float k = g_radScalePend;
+        g_radScalePend = 1.0f;
+        if (k == 1.0f || !g_radScale.ready) { return; }
+        struct Item { Texture* tex; uint32_t kind, mip, w, h, slices, plane; bool inSR; };
+        std::vector<Item> it;
+        const bool pgi = g_pgi.ready && g_pgi.sh && g_pgi.lit && g_pgi.gbuf && g_pgi.gbufE && g_pgi.vol && g_pgi.peek;
+        // Without the probe GI's textures the set has nothing valid to stand in the lanes an instance does not use;
+        // then only SPECVIS's pyramid is a store, and it is rebuilt from the next snapshot: drop it for the frame.
+        if (!pgi) { g_live.svPyrValid = false; return; }
+        it.push_back({ g_pgi.gbuf, RADS_GBUF, 0, g_pgi.gbuf->mWidth, g_pgi.gbuf->mHeight, 1, 0, g_pgi.gbufInSR });
+        it.push_back({ g_pgi.lit,  RADS_TEX2D, 0, g_pgi.lit->mWidth, g_pgi.lit->mHeight, 1, 0, g_pgi.gbufInSR });
+        it.push_back({ g_pgi.peek, RADS_PEEK, 0, g_pgi.peek->mWidth, g_pgi.peek->mHeight, 1, 0, g_pgi.peekInSR });
+        it.push_back({ g_pgi.sh,   RADS_SH, 0, kPgiG, kPgiG, 20u, 0, g_pgi.shInSR });
+        it.push_back({ g_pgi.vol,  RADS_VOL, 0, kPgiVX, kPgiVX, 20u * kPgiVZ, kPgiVZ, g_pgi.volInSR });
+        if (g_pgi.flow) {
+            it.push_back({ g_pgi.flow, RADS_FLOW, 0, PGI_WALL_X, PGI_WALL_X, 10u * PGI_WALL_Z, PGI_WALL_Z, g_pgi.flowInSR });
+        }
+        for (uint32_t m = 0; m < kPgiCubeMips; ++m) {
+            const uint32_t n = std::max(1u, kPgiCubeRes >> m);
+            if (g_pgi.cube)      { it.push_back({ g_pgi.cube,      RADS_ARRAY, m, n, n, 6u, 0, g_pgi.cubeInSR }); }
+            if (g_pgi.nearCubes) { it.push_back({ g_pgi.nearCubes, RADS_ARRAY, m, n, n, 6u * kPgiNearCubes, 0, g_pgi.nearInSR }); }
+            if (g_pgi.nearLay)   { it.push_back({ g_pgi.nearLay,   RADS_ARRAY, m, n, n, 6u * kPgiNearCubes, 0, g_pgi.nearInSR }); }
+        }
+        if (g_pgi.ddgiIrr) {
+            it.push_back({ g_pgi.ddgiIrr, RADS_TEX2D, 0, g_pgi.ddgiIrr->mWidth, g_pgi.ddgiIrr->mHeight, 1, 0, true });
+        }
+        if (g_live.pSpecVisColorPyr && g_live.svPyrValid) {
+            for (uint32_t m = 0; m < kSvColorMips; ++m) {
+                it.push_back({ g_live.pSpecVisColorPyr, RADS_TEX2D, m, std::max(1u, g_live.width >> m),
+                               std::max(1u, g_live.height >> m), 1, 0, true });
+            }
+        }
+        const uint32_t n = std::min((uint32_t)it.size(), kRadScaleMax);
+        // Each instance's descriptors: its own texture in its kind's lane, the probe GI's in the rest (never touched).
+        Texture* fill[4] = { g_pgi.sh, g_pgi.lit, g_pgi.gbuf, g_pgi.gbufE };
+        const bool refill = std::memcmp(fill, g_radScale.fill, sizeof(fill)) != 0;
+        std::memcpy(g_radScale.fill, fill, sizeof(fill));
+        // The key is (texture, mip): the list's order is fixed, but its length moves with what exists.
+        for (uint32_t i = 0; i < n; ++i) {
+            Item& e = it[i];
+            Texture* key = (Texture*)((uintptr_t)e.tex ^ (uintptr_t)(e.mip + 1u));
+            if (refill || g_radScale.bound[i] != key) {
+                g_radScale.bound[i] = key;
+                const bool arr = e.kind <= RADS_FLOW;
+                DescriptorData d[5] = {};
+                d[0].mIndex = SRT_RES_IDX(RadScaleSrtData, PerBatch, gRadScale); d[0].ppBuffers  = &g_radScale.cbv[i];
+                d[1].mIndex = SRT_RES_IDX(RadScaleSrtData, PerBatch, gRadArr);   d[1].ppTextures = arr ? &e.tex : &g_pgi.sh;
+                d[1].mUAVMipSlice = (uint16_t)(arr ? e.mip : 0u);
+                const bool t2 = e.kind == RADS_TEX2D || e.kind == RADS_PEEK;
+                d[2].mIndex = SRT_RES_IDX(RadScaleSrtData, PerBatch, gRadTex);   d[2].ppTextures = t2 ? &e.tex : &g_pgi.lit;
+                d[2].mUAVMipSlice = (uint16_t)(t2 ? e.mip : 0u);
+                d[3].mIndex = SRT_RES_IDX(RadScaleSrtData, PerBatch, gRadGBuf);  d[3].ppTextures = &g_pgi.gbuf;
+                d[4].mIndex = SRT_RES_IDX(RadScaleSrtData, PerBatch, gRadGBufE); d[4].ppTextures = &g_pgi.gbufE;
+                for (DescriptorData& x : d) { x.mCount = 1; }
+                updateDescriptorSet(g_live.pRenderer, i, g_radScale.set, 5, d);
+            }
+            RadScaleParams* q = (RadScaleParams*)fbw(g_radScale.cbv[i]);
+            q->scale = float4(k, (float)e.kind, pgiEmisOn() ? 1.0f : 0.0f, 0.0f);
+            q->dims  = float4((float)e.w, (float)e.h, (float)e.slices, (float)std::max(1u, e.plane));
+            q->peek  = float4((float)g_pgi.peekRes, (float)g_pgi.nearY0, (float)std::max(1u, g_pgi.nearRes), (float)kPgiNear);
+        }
+        // To UAV and back, one barrier per texture; a store already resting UAV is only synchronised after.
+        std::vector<TextureBarrier> to, back;
+        auto stage = [&](Texture* t, bool sr) {
+            for (const TextureBarrier& b : back) { if (b.pTexture == t) { return; } }
+            TextureBarrier b = {};
+            b.pTexture = t;
+            b.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; b.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            if (sr) { to.push_back(b); }
+            b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
+            b.mNewState = sr ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
+            back.push_back(b);
+        };
+        for (uint32_t i = 0; i < n; ++i) { stage(it[i].tex, it[i].inSR); }
+        stage(g_pgi.gbufE, false);
+        Cmd* cmd = g_live.pCmd;
+        cmdBeginDebugMarker(cmd, 1.0f, 0.8f, 0.2f, "PRE-EXPOSURE STEP (stores x Pnew/Pold)");
+        if (!to.empty()) { cmdResourceBarrier(cmd, 0, nullptr, (uint32_t)to.size(), to.data(), 0, nullptr); }
+        cmdBindPipeline(cmd, g_radScale.pipeline);
+        for (uint32_t i = 0; i < n; ++i) {
+            cmdBindDescriptorSet(cmd, i, g_radScale.set);
+            cmdDispatch(cmd, (it[i].w + 7u) / 8u, (it[i].h + 7u) / 8u, it[i].slices);
+        }
+        cmdResourceBarrier(cmd, 0, nullptr, (uint32_t)back.size(), back.data(), 0, nullptr);
+        cmdEndDebugMarker(cmd);
+        LOG::logline(">> [pre-exp] %u stores rescaled x %.4g at frame %u", n, (double)k, g_renderFrame);
     }
 
     void expDisableForProbe() {
@@ -44501,6 +44757,7 @@ void destroyHostWindow(Renderer* R);
         }
         g_live.specVisColorValid = true;
         g_svSnapTaken = true;   // frameEpilogue records this frame's camera as the snapshot's
+        g_svSnapP = preExpP();
         gpuPhaseEnd(kGpuPhaseSpecVisCopy);
     }
 
@@ -44649,7 +44906,8 @@ void destroyHostWindow(Renderer* R);
                     mp[2] = (float)par;
                     mp[3] = g_msaaUpSoft ? (g_msaaUpWide ? 2.0f : 1.0f) : 0.0f;
                     mp[4] = g_resolveInvLuma ? 1.0f / preExpP() : 0.0f;   // the knee scale k = 1/P
-                    mp[5] = histOk ? 1.0f : 0.0f;
+                    mp[5] = histOk ? preExpP() / g_muHistP : 0.0f;   // > 0 = usable: this frame's P over the history's
+                    g_muHistP = preExpP();
                     // jPrev - jCur in SOURCE px: the motion vectors are jittered (motionvectors.srt.h).
                     mp[6] = (par ? 0.0f : -0.25f) - (par ? -0.25f : 0.0f);
                     mp[7] = std::max(0.0f, g_msaaUpStillPx);
@@ -45913,7 +46171,8 @@ void destroyHostWindow(Renderer* R);
                 // snapshot (passSpecVisSnapshot), which left pSpecVisColor in SHADER_RESOURCE. Without
                 // it every hit is dropped and the probes keep the term, rather than reflecting a
                 // stale image (the first frame after the knob goes on).
-                sp[72] = (g_svColorVPValid && g_live.specVisColorValid) ? 1.0f : 0.0f;
+                // ...as this frame's P over the snapshot's: its radiance is in the unit of the frame it was taken on.
+                sp[72] = (g_svColorVPValid && g_live.specVisColorValid) ? preExpP() / g_svSnapP : 0.0f;
                 sp[73] = std::clamp(g_specVisEdge, 0.001f, 0.5f);
                 sp[74] = (float)svHW; sp[75] = (float)svHH;
                 // [76..79] x = the cone (the mirror hit's distance into gLocalDir.w), y = the rays off
@@ -47556,7 +47815,7 @@ void destroyHostWindow(Renderer* R);
                         auto azim = [](const float* d) { return std::atan2(d[1], d[0]) * 57.29578f; };
                         LOG::logline(">> [forge-hb][moon] secunda phase=%d%s el=%.1f az=%.1f | masser phase=%d%s el=%.1f az=%.1f"
                                      " | sun el=%.1f az=%.1f | %s beamS=%.3g beamM=%.3g fracS=%.3g fracM=%.3g lux S=%.3g M=%.3g"
-                                     " | lit key=%.3g amb=%.3g sinEl=%.2f envK=%.3g (2^%.1f) raw 2^%.1f lift 2^%.1f",
+                                     " | lit key=%.3g amb=%.3g sinEl=%.2f envK=%.3g (2^%.1f) raw 2^%.1f lift 2^%.2f | shares moon=%.2f air=%.2f town=%.2f townE=%.3g lx",
                                      lv.moonPhase[0], lv.moonRed[0] ? " RED" : "", elev(lv.moonDir[0]), azim(lv.moonDir[0]),
                                      lv.moonPhase[1], lv.moonRed[1] ? " RED" : "", elev(lv.moonDir[1]), azim(lv.moonDir[1]),
                                      elev(g_skyPhys.toSun), azim(g_skyPhys.toSun),
@@ -47567,7 +47826,9 @@ void destroyHostWindow(Renderer* R);
                                      (double)SceneCal::luma709(g_moonBeam[1]) * SceneCal::kPi * sceneUnitCdNow(),
                                      (double)g_litSunL, (double)g_litAmbL, (double)g_litSinEl,
                                      (double)g_moonEnvK, std::log2((double)std::max(g_moonEnvK, 1.0e-12f)),
-                                     std::log2((double)g_moonEnvRaw), std::log2((double)std::max(g_moonLift, 1.0e-12f)));
+                                     std::log2((double)g_moonEnvRaw), std::log2((double)std::max(g_moonLift, 1.0e-12f)),
+                                     (double)g_nightShare[0], (double)g_nightShare[1], (double)g_nightShare[2],
+                                     (double)SceneCal::luma709(g_cityE) * 683.0);
                     }
                 } else {
                     // ⚠ THE MW REFERENCE HAS TO BE PRINTED HERE TOO, AND UNTIL NOW IT WAS NOT. The
@@ -50324,17 +50585,20 @@ void destroyHostWindow(Renderer* R);
                 if (moonNight) {
                     const float upM = std::max(0.0f, Atmosphere::live().moonDir[1][2]);
                     const float upS = std::max(0.0f, Atmosphere::live().moonDir[0][2]);
-                    const float sinMw = std::max(0.0f, std::sin(g_skyPhys.elevLight * (float)(SceneCal::kPi / 180.0)));
-                    const float eMw = SceneCal::luma709(fd + 20) * sinMw + SceneCal::luma709(fd + 24) * nightAmbScaleNow();
-                    // The ratio UNLIFTED: g_moonBeam is raw (moonBeamsMeasure), the sky was cooked with
-                    // last frame's lift, so its ambient is divided back by it (airglow rides along, small).
-                    const float skyLiftPrev = std::pow(std::max(g_moonLift, 1.0f), std::max(0.0f, g_moonSkyShare));
-                    float ambRaw[3];
-                    for (int c = 0; c < 3; ++c) { ambRaw[c] = g_skyPhys.ambScene[c] / skyLiftPrev + g_moonBeam[1][c] * upM; }
-                    const float eMoonRaw = SceneCal::luma709(g_moonBeam[0]) * upS + SceneCal::luma709(ambRaw);
-                    g_moonEnvRaw = (eMw > 1.0e-20f) ? std::max(1.0e-12f, std::min(1.0f, eMoonRaw / eMw)) : 1.0f;
-                    const float cN = std::max(0.0f, std::min(1.0f, g_moonNightC));
-                    g_moonLift = std::min(1048576.0f, std::pow(g_moonEnvRaw, cN - 1.0f)) * std::exp2(g_moonStops);
+                    // One reference for every place and weather (g_nightRefE): MW's authored night, before or after the look
+                    // multipliers, differed 4-13x between towns and wilds, and the night would have with it.
+                    const float eMw = std::max(1.0e-6f, g_nightRefE) * sunnyM();
+                    // The lift, from the sources (nightSolve). In 1/32-stop steps: the sky is cooked with it, and a
+                    // lift that moved every frame would rebuild the atmosphere chain every frame.
+                    float full = 1.0f;
+                    const float sum = nightSolve(&full);
+                    const float sumScene = sum * (float)SceneCal::kNativeToScene * sunnyR();
+                    if (eMw > 1.0e-20f) {
+                        const float cN    = std::max(0.0f, std::min(1.0f, g_moonNightC));
+                        const float stops = std::log2(eMw / sumScene) + g_moonStops + cN * std::log2(sum / full);
+                        g_moonLift = std::exp2(std::round(std::max(-8.0f, std::min(24.0f, stops)) * 32.0f) / 32.0f);
+                        g_moonEnvRaw = sumScene / eMw;
+                    }
                     for (int i = 0; i < 2; ++i) { for (int c = 0; c < 3; ++c) { g_moonBeam[i][c] *= g_moonLift; } }
                     float ambM[3];
                     for (int c = 0; c < 3; ++c) { ambM[c] = g_skyPhys.ambScene[c] + g_moonBeam[1][c] * upM; }
@@ -54439,6 +54703,7 @@ void destroyHostWindow(Renderer* R);
         if (g_live.pComputePool[g_live.recSlot]) { resetCmdPool(R, g_live.pComputePool[g_live.recSlot]); }
         g_aoAsyncFrame = false;
         beginCmd(g_live.pCmd);
+        radScaleRecord();   // PRE-EXPOSURE: a step of P reaches the radiance stores before anything touches them
         // MIP FEEDBACK window (see g_mipFb): read a settled copy, then at a window boundary copy out and clear.
         if (g_mipFb && g_mipFbReset && g_mipFbRead) {
             if (g_mipFbCopiedAt && g_mipFbFrame - g_mipFbCopiedAt >= kMipFbSettle) {
@@ -61116,7 +61381,8 @@ void destroyHostWindow(Renderer* R);
             // pSceneColor is scene-referred and E is applied downstream in resolve.frag — so this
             // number tells the network roughly how bright the scene is, and nothing in the frame is
             // scaled by it. A one-frame-old value is therefore cheap; a same-frame one is a loop.
-            ui.exposure = g_upscalePrevExposure;
+            ui.exposure    = g_upscalePrevExposure * preExpP();   // TRUE E, and the P the colour carries beside it
+            ui.preExposure = preExpP();
             // History discontinuity. Declared and unread in 4b (the passthrough has no history);
             // READ by the NGX backend, where it is DLSS's InReset.
             //
@@ -65546,6 +65812,53 @@ void destroyHostWindow(Renderer* R);
         }
         g_dlBakedLightsVersion = version;
         if (version >= 3) { dlLoadFixtureTable(); }
+    }
+
+    // THE TOWNS' LIGHT IN THE SKY (nightSolve): the illuminance the baked lamps throw on a layer cityGlowH metres up,
+    // over the eye. Lamps are gathered once into 16k-unit cells; the sum is redone when the eye has moved ~7 m, and
+    // stepped by 1/32 stop so it does not rebuild the sky chain on every step. A lamp is a flame: 100 lm at luma 1
+    // and a 1000-unit radius, scaled by radius squared; 0.3 of that leaves the ground upward.
+    void cityGlowUpdate() {
+        struct Cell { float x, y, w, lm[3]; };
+        static std::vector<Cell> s_cells;
+        static size_t s_built = 0;
+        static float  s_eye[2] = { 1.0e30f, 1.0e30f }, s_h = 0.0f;
+        if (s_built != g_dlBakedLights.size()) {
+            s_built = g_dlBakedLights.size();
+            s_cells.clear();
+            std::unordered_map<uint64_t, uint32_t> at;
+            for (const DlBakedLight& L : g_dlBakedLights) {
+                const float r  = std::min(L.radius, 3000.0f) / 1000.0f;
+                const float rgb[3] = { srgbToLinearF(L.r / 255.0f), srgbToLinearF(L.g / 255.0f), srgbToLinearF(L.b / 255.0f) };
+                const float w  = SceneCal::luma709(rgb) * r * r;
+                // Flames only: 4 in 5 of the baked flux is wide blue-green swamp and water light, which is no town.
+                if (!(w > 0.0f) || rgb[0] < rgb[2]) { continue; }
+                const int32_t cx = (int32_t)std::floor(L.x / 16384.0f), cy = (int32_t)std::floor(L.y / 16384.0f);
+                const uint64_t key = ((uint64_t)(uint32_t)cx << 32) | (uint32_t)cy;
+                auto it = at.find(key);
+                if (it == at.end()) { it = at.emplace(key, (uint32_t)s_cells.size()).first; s_cells.push_back(Cell{}); }
+                Cell& c = s_cells[it->second];
+                c.x += w * L.x; c.y += w * L.y; c.w += w;
+                for (int k = 0; k < 3; ++k) { c.lm[k] += 100.0f * r * r * rgb[k]; }
+            }
+            for (Cell& c : s_cells) { c.x /= c.w; c.y /= c.w; }
+            s_eye[0] = 1.0e30f;
+        }
+        const float dx = g_eyeAbsShadow[0] - s_eye[0], dy = g_eyeAbsShadow[1] - s_eye[1];
+        if (s_h == g_cityGlowH && dx * dx + dy * dy < 512.0f * 512.0f) { return; }
+        s_eye[0] = g_eyeAbsShadow[0]; s_eye[1] = g_eyeAbsShadow[1]; s_h = g_cityGlowH;
+        const float h = std::max(10.0f, g_cityGlowH), h2 = h * h;
+        constexpr float kUnitM = 0.9144f / 64.0f;
+        double e[3] = {};
+        for (const Cell& c : s_cells) {
+            const float x = (c.x - s_eye[0]) * kUnitM, y = (c.y - s_eye[1]) * kUnitM;
+            const float q = h2 + x * x + y * y;
+            for (int k = 0; k < 3; ++k) { e[k] += 0.3 / SceneCal::kPi * c.lm[k] * h2 / (q * q); }
+        }
+        for (int k = 0; k < 3; ++k) {
+            const float v = (float)(e[k] / 683.0);
+            g_cityE[k] = (v > 1.0e-14f) ? std::exp2(std::round(std::log2(v) * 32.0f) / 32.0f) : 0.0f;
+        }
     }
 
     // G0 oracle (tasks/forge-light-gobo.md): pair every near FIXTURE light with the nearest baked
@@ -78054,6 +78367,20 @@ namespace ForgeRender {
             const float t = std::max(0.0f, std::min(1.0f, (0.02f - toSun[2]) / 0.06f));
             moonE = SceneCal::luma709(Etoa) * moonLevel * t * t * (3.0f - 2.0f * t);
         }
+        // The night sky's own light takes the night's lift over the same ramp (nightSolve: airglow + the towns).
+        float glowC[4], glowD[3], glowAir;
+        cityGlowUpdate();
+        {
+            const float t = std::max(0.0f, std::min(1.0f, (0.02f - toSun[2]) / 0.06f));
+            const bool  real = moonLightOn();
+            const float k = real ? (1.0f + (g_moonLift - 1.0f) * t * t * (3.0f - 2.0f * t)) : 1.0f;
+            glowC[3] = real ? std::max(0.0f, std::min(1.0f, g_nightBlue)) : 0.0f;
+            glowAir = std::max(0.0f, real ? g_moonAirglow * k : g_atmosAirglow);
+            for (int c = 0; c < 3; ++c) {
+                glowC[c] = real ? g_glowClear[c] * k : 0.0f;
+                glowD[c] = real ? g_glowDeck[c]  * k : std::max(0.0f, g_atmosAirglow);
+            }
+        }
 
         // ─── THE GATE (S2b) ──────────────────────────────────────────────────────────────────────
         // ⚠⚠ THE REFERENCE CONFIGURATION IS FORCED FOR EXACTLY ONE FRAME, AND IT IS MEASURED THROUGH
@@ -78090,6 +78417,8 @@ namespace ForgeRender {
             const float e = (float)(gateHigh ? SceneCal::kRefHighElevation : SceneCal::kRefElevation);
             toSun[0] = std::cos(e); toSun[1] = 0.0f; toSun[2] = std::sin(e);
             moonE = 0.0f;
+            for (int c = 0; c < 3; ++c) { glowC[c] = 0.0f; glowD[c] = g_moonAirglow; }
+            glowAir = g_moonAirglow; glowC[3] = 0.0f;
             // ⚠ THE DECK KNOB IS **NOT** FORCED ON FOR THE SECOND FRAME. A gate that armed its own
             // subject would certify a lid the running build does not draw whenever somebody set
             // atmosDeck=0 to take the A/B arm — the shape of [[feedback_guard_fallback_is_the_bug]].
@@ -78119,7 +78448,7 @@ namespace ForgeRender {
         static_assert(sizeof(pk) == kAtmosParamsCbvBytes,  "cache key must be the WHOLE cbuffer");
         Atmosphere::packParams(row, albedo, toSun, camRadius - Atmosphere::kGroundRadiusM,
                                toMoon, moonE, moonMu,
-                               std::max(0.0f, (g_moonLight > 0.5f) ? g_moonAirglow : g_atmosAirglow), g_atmosMieMul,
+                               glowAir, glowC, glowD, g_atmosMieMul,
                                (g_atmosMiePhase >= 0.5f) ? 1 : 0,
                                g_atmosOzoneMul,
                                g_atmosDeck, g_atmosMs, g_atmosDeckDown,
@@ -78269,8 +78598,9 @@ namespace ForgeRender {
             const float up[3] = { 0.0f, 0.0f, 1.0f };
             float pk[kAtmosParamFloats] = {};
             const float noMoonMu[2] = { 0.0f, 0.0f };
+            const float noGlow[4] = {};
             Atmosphere::packParams(Atmosphere::referenceRow(), 0.1f, up, (float)Atmosphere::kGroundEpsM,
-                                   up, 0.0f, noMoonMu, 0.0f, g_atmosMieMul, (g_atmosMiePhase >= 0.5f) ? 1 : 0,
+                                   up, 0.0f, noMoonMu, 0.0f, noGlow, noGlow, g_atmosMieMul, (g_atmosMiePhase >= 0.5f) ? 1 : 0,
                                    g_atmosOzoneMul, 0.0f, g_atmosMs, g_atmosDeckDown,
                                    g_atmosSkySteps, 20.0f, g_atmosMsDirs, 0.0f, lutDims, pk);
             s_clearBeta = pk[1] + pk[9];
@@ -80860,6 +81190,14 @@ namespace ForgeRender {
                      (unsigned long long)tex, g_pgiVer.ballsDone ? "ran" : "idle", dBall, g_pgiVer.ballN,
                      (unsigned long long)g_pgiVer.runs, (unsigned long long)g_pgiVer.sideDiff, (unsigned long long)g_pgiVer.sideTexels,
                      (unsigned long long)g_pgiVer.ballsDiff, (unsigned long long)g_pgiVer.ballsSeen);
+    }
+
+    void radScaleExit(Renderer* R) {
+        if (g_radScale.set)      { removeDescriptorSet(R, g_radScale.set); }
+        if (g_radScale.pipeline) { removePipeline(R, g_radScale.pipeline); }
+        if (g_radScale.shader)   { removeShader(R, g_radScale.shader); }
+        for (Buffer* b : g_radScale.cbv) { if (b) { removeFrameBuf(b); } }
+        g_radScale = RadScale();
     }
 
     void pgiTeardown(Renderer* R) {
@@ -84729,10 +85067,10 @@ namespace ForgeRender {
             P->place   = float4(std::floor(g_pgiFillOld + 0.5f), std::max(0.0f, g_pgiSunGain),   // x = pgi.comp's fill mode (test: 2 = missing faces only, 3 = hits only)
                                 (g_pgiSunMarch > 0.5f || !g_live.pSunOcc) ? 1.0f : 0.0f, std::max(0.0f, g_pgiFillGain));   // z = the old sun march, w = fill share (pgiFillGain)
             // The LIVE sky: the atmosphere's sky-view field in scene units (skyhw.frag's own scale).
-            const bool skyLive = (g_pgiSkyLive > 0.5f || g_pgi.skyStale) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
+            const bool skyLive = (g_pgiSkyLive > 0.5f || g_pgi.skyStale || g_skyPhys.nightRamp < 1.0f) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
             // Indoors no sky: a capture texel no geometry covers is the void past the cell's shell (a window,
             // a gap in the mesh), not light — its share is 0, not the stale exterior sky SH.
-            P->skyLive = float4(skyLive ? 1.0f : 0.0f, g_skyPhys.sceneScale, g_skyPhys.cameraRadiusM,
+            P->skyLive = float4(pgiSkyLiveW(skyLive), g_skyPhys.lightScale, g_skyPhys.cameraRadiusM,
                                 g_dlExterior ? std::max(0.0f, g_pgiSkyGain) : 0.0f);   // w = sky share (pgiSkyGain); x = missing faces take the old model (pgiFillOld), y = sun share (pgiSunGain)
             TextureBarrier tb = {};
             tb.pTexture = g_pgi.sh;
@@ -84793,8 +85131,8 @@ namespace ForgeRender {
                     Q->capMisc = float4(b1.p[0], b1.p[1], b1.p[2], 0.0f);
                     Q->capTile = float4(0.0f, 0.0f, (float)g_pgi.peekRes, 0.0f);
                     Q->place   = float4((float)g_pgi.peekIx, (float)g_pgi.peekIy, (float)g_pgi.peekMask[0], (float)g_pgi.peekMask[1]);
-                    const bool skyLiveQ = (g_pgiSkyLive > 0.5f || g_pgi.skyStale) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
-                    Q->skyLive = float4(skyLiveQ ? 1.0f : 0.0f, g_skyPhys.sceneScale, g_skyPhys.cameraRadiusM, 0.0f);
+                    const bool skyLiveQ = (g_pgiSkyLive > 0.5f || g_pgi.skyStale || g_skyPhys.nightRamp < 1.0f) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
+                    Q->skyLive = float4(pgiSkyLiveW(skyLiveQ), g_skyPhys.lightScale, g_skyPhys.cameraRadiusM, 0.0f);
                     cmdBindPipeline(cmd, g_pgi.pPeekLit);
                     cmdBindDescriptorSet(cmd, 5, g_pgi.set);
                     cmdDispatch(cmd, (6u * g_pgi.peekRes + 7u) / 8u, (2u * g_pgi.peekRes + 7u) / 8u, 1);
@@ -84826,8 +85164,8 @@ namespace ForgeRender {
                     Q->capPos  = float4(g_pgi.worldP[0], g_pgi.worldP[1], g_pgi.worldP[2], 0.0f);
                     Q->capTile = float4(0.0f, 0.0f, (float)R, 1.0f);   // w = 1: world mode
                     Q->place   = float4((float)kPgiWorldSlot, 0.0f, (float)g_pgi.worldHiFaces, 0.0f);
-                    const bool skyLiveW = (g_pgiSkyLive > 0.5f || g_pgi.skyStale) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
-                    Q->skyLive = float4(skyLiveW ? 1.0f : 0.0f, g_skyPhys.sceneScale, g_skyPhys.cameraRadiusM, 0.0f);
+                    const bool skyLiveW = (g_pgiSkyLive > 0.5f || g_pgi.skyStale || g_skyPhys.nightRamp < 1.0f) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
+                    Q->skyLive = float4(pgiSkyLiveW(skyLiveW), g_skyPhys.lightScale, g_skyPhys.cameraRadiusM, 0.0f);
                     cmdBindPipeline(cmd, g_pgi.pPeekLit);
                     cmdBindDescriptorSet(cmd, 6, g_pgi.set);
                     cmdDispatch(cmd, (6u * R + 7u) / 8u, (R + 7u) / 8u, 1);
@@ -84903,8 +85241,8 @@ namespace ForgeRender {
                     Q->capTile = float4(0.0f, (float)inY, (float)R, 1.0f);   // y = the row it reads (px), w = 1: world mode
                     Q->capMisc = float4(0.0f, 0.0f, 0.0f, (float)outY);      // w = the row it writes (px), 0 = the one below
                     Q->place   = float4((float)np.slot, 0.0f, (float)np.hiFaces, (float)fs);   // w: relight only these
-                    const bool skyLiveN = (g_pgiSkyLive > 0.5f || g_pgi.skyStale) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
-                    Q->skyLive = float4(skyLiveN ? 1.0f : 0.0f, g_skyPhys.sceneScale, g_skyPhys.cameraRadiusM, 0.0f);
+                    const bool skyLiveN = (g_pgiSkyLive > 0.5f || g_pgi.skyStale || g_skyPhys.nightRamp < 1.0f) && g_skyPhys.active && g_live.pAtmosParamsCbv && g_live.pAtmosSkyView;
+                    Q->skyLive = float4(pgiSkyLiveW(skyLiveN), g_skyPhys.lightScale, g_skyPhys.cameraRadiusM, 0.0f);
                     cmdBindPipeline(cmd, g_pgi.pPeekLit);
                     cmdBindDescriptorSet(cmd, inst, g_pgi.set);
                     cmdDispatch(cmd, (6u * R + 7u) / 8u, (R + 7u) / 8u, 1);
@@ -88877,6 +89215,7 @@ namespace ForgeRender {
         // SPECVIS.
         if (g_live.pSpecVisSet)         { removeDescriptorSet(R, g_live.pSpecVisSet);    g_live.pSpecVisSet = nullptr; }
         if (g_live.pSpecVisUpSet)       { removeDescriptorSet(R, g_live.pSpecVisUpSet);  g_live.pSpecVisUpSet = nullptr; }
+        radScaleExit(R);
         if (g_live.pSvPyrSet)           { removeDescriptorSet(R, g_live.pSvPyrSet);      g_live.pSvPyrSet = nullptr; }
         if (g_live.pSvPyrFirstPipeline) { removePipeline(R, g_live.pSvPyrFirstPipeline); g_live.pSvPyrFirstPipeline = nullptr; }
         if (g_live.pSvPyrPipeline)      { removePipeline(R, g_live.pSvPyrPipeline);      g_live.pSvPyrPipeline = nullptr; }

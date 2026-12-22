@@ -1519,7 +1519,12 @@ STRUCT(AtmosphereParams)
     float4 deckMsB;
 #line 107 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
     float4 deckMix;
-#line 108
+
+
+
+    float4 glowClear;
+    float4 glowDeck;
+#line 113
 };
 #line 36 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 83 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"

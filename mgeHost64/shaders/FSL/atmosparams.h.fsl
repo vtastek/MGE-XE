@@ -28,7 +28,7 @@ STRUCT(AtmosphereParams)
     DATA(float4, sunDir,    None);  // xyz = unit vector TOWARD the sun (world, Z up), w = its z
     DATA(float4, solar,     None);  // xyz = E_TOA per primary (W/m^2), w spare
     DATA(float4, moonDir,   None);  // xyz = unit vector TOWARD the moon, w = its E_TOA-equivalent
-    DATA(float4, nightP,    None);  // x = airglow radiance (native)
+    DATA(float4, nightP,    None);  // x = the airglow at the zenith, native (glowClear / glowDeck below)
                                     // ─ THE AEROSOL PHASE (S2l), here only because the row had lanes:
                                     // y = Cornette-Shanks BODY g, z = SPIKE weight 0..1,
                                     // w = model: 0 = single HG on mieExt.w (the pre-S2l A/B arm),
@@ -105,5 +105,10 @@ STRUCT(AtmosphereParams)
     // w = the A/B arm on the deck's light reaching the air BENEATH it (S2h): 1 ships the term,
     //     0 reproduces the pre-S2h march exactly.
     DATA(float4, deckMix,   None);
+    // THE NIGHT SKY'S OWN LIGHT (native radiance, rgb), added after the march, one per cover arm:
+    // clear = the towns' light scattered by clear air, at the zenith (the airglow is nightP.x), w = the airglow's blue 0..1;
+    // deck = airglow through the cloud + the towns' light the cloud base sends back. Host: nightSolve() / cityGlowUpdate().
+    DATA(float4, glowClear, None);
+    DATA(float4, glowDeck,  None);
 };
 

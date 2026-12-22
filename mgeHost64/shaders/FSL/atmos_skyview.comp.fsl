@@ -48,6 +48,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // homogeneous, so only the angle to the sun matters and this frame loses nothing.
     float viewSin = sqrt(max(0.0f, 1.0f - viewZenithCos * viewZenithCos));
     float lightViewSin = sqrt(max(0.0f, 1.0f - lightViewCos * lightViewCos));
+    float3 nightT = f3(0.0f);   // the clear air's transmittance to space along this ray (atmosNightClear)
     float3 rd = float3(viewSin * lightViewCos, viewSin * lightViewSin, viewZenithCos);
     float3 origin = float3(0.0f, 0.0f, r);
 
@@ -157,6 +158,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             throughput  *= stepT;
             throughputC *= stepTC;
         }
+        nightT = hitG ? f3(0.0f) : throughputC;
 
         // --- THE GROUND, when the ray hits it -------------------------------------------------
         // Lambertian, lit by the sun through the atmosphere. This is what makes the below-horizon
@@ -202,11 +204,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // the LIGHT integrates the mixed field over directions, where a mean field is exact; the IMAGE
     // samples ONE direction, where it is not — a direction is cloud or gap, never `cover` of both.
     // Writing Lc here costs one store and keeps the mix below byte-identical.
-    Write2D(gAtmosOutB, px, float4(max(Lc + f3(gAtmosParams.nightP.x), f3(0.0f)), 1.0f));
+    // Each arm takes its own glow (glowClear / glowDeck): a cloud hides the airglow and lights up over a town.
+    Lc += atmosNightClear(gAtmosParams, viewZenithCos, nightT);
+    L  += gAtmosParams.glowDeck.xyz;
+    Write2D(gAtmosOutB, px, float4(max(Lc, f3(0.0f)), 1.0f));
 
     L = lerp(Lc, L, saturate(gAtmosParams.deckMix.x));
-
-    L += f3(gAtmosParams.nightP.x);
 
     Write2D(gAtmosOutA, px, float4(max(L, f3(0.0f)), 1.0f));
 

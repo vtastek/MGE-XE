@@ -631,12 +631,10 @@ namespace
             // — this is the field that would carry a conversion, and there is none to carry.
             ep.InMVScaleX = 1.0f;
             ep.InMVScaleY = 1.0f;
-            // ⚠ THE COLOUR IS NOT PRE-EXPOSED. pSceneColor holds scene-referred radiance and E is
-            // applied downstream, in resolve.frag. InPreExposure describes a multiplier ALREADY
-            // BAKED INTO the colour so DLSS can divide it out of its history; ours is 1 for exactly
-            // as long as that stays true. The exposure DLSS should expect is the separate texture
-            // above, not this.
-            ep.InPreExposure = 1.0f;
+            // InPreExposure is the multiplier ALREADY BAKED INTO the colour (P, forgerender.cpp
+            // preExpP), which DLSS divides out so its history survives a step of it. The exposure it
+            // should expect on top is the separate texture above: the TRUE E, not E / P.
+            ep.InPreExposure = inputs.preExposure;
             ep.InReset = inputs.reset ? 1 : 0;
 
             // ⚠ THE FIRST EVALUATE SAYS WHAT IT IS ABOUT TO HAND OVER, once. A device hang inside
@@ -648,13 +646,13 @@ namespace
                 mEvalAnnounced = true;
                 ngxLog(">> [upscale-ngx] first evaluate: colour=%p depth=%p mv=%p bias=%p "
                        "exposureTex=%p jitter=(%+.3f, %+.3f) subrect=%ux%u reset=%d "
-                       "preExposure=1.0 mvScale=(1,1)",
+                       "preExposure=%.4g mvScale=(1,1)",
                        (void*)ep.Feature.pInColor, (void*)ep.pInDepth,
                        (void*)ep.pInMotionVectors, (void*)ep.pInBiasCurrentColorMask,
                        (void*)ep.pInExposureTexture,
                        (double)ep.InJitterOffsetX, (double)ep.InJitterOffsetY,
                        ep.InRenderSubrectDimensions.Width, ep.InRenderSubrectDimensions.Height,
-                       ep.InReset);
+                       ep.InReset, (double)ep.InPreExposure);
             }
             const NVSDK_NGX_Result r =
                 NGX_D3D12_EVALUATE_DLSS_EXT(pCmd->mDx.pCmdList, mFeature, mParams, &ep);

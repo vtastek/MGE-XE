@@ -1055,7 +1055,7 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
 
 
     bool useHist = false;
-    if (gMuParams.opts.y > 0.5f)
+    if (gMuParams.opts.y > 0.0f)
     {
         float2 mv = LoadTex2D(gMuMv, NO_SAMPLER, q, 0).xy - float2(gMuParams.opts.z, 0.0f);
         float th = gMuParams.opts.w;
@@ -1124,7 +1124,7 @@ void CS_MAIN( uint3 GroupID : SV_GROUPID, uint3 GroupThreadID : SV_GROUPTHREADID
                     int ly = (pp == 0) ? ((k == 0 || k == 2) ? 0 : 1) : ((k == 0) ? 1 : ((k == 1 || k == 2) ? 0 : 1));
                     int cc = ox * 2 + lx;
                     int rr = oy * 2 + ly;
-                    float4 h = clamp(LoadTex2D(gMuHistIn, NO_SAMPLER, o, 0), mn, mx);
+                    float4 h = clamp(LoadTex2D(gMuHistIn, NO_SAMPLER, o, 0) * gMuParams.opts.y, mn, mx);
                     g_muRec[muIdx(t.y * 4 + rr, t.x * 4 + cc)] = muPack(h);
                     mask |= 1u << (16 + rr * 4 + cc);
                 }

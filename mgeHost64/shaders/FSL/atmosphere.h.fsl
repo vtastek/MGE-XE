@@ -221,6 +221,29 @@ float atmosPhaseCornetteShanks(float cosT, float g)
     return (3.0f / (8.0f * ATMOS_PI)) * (1.0f - g2) * (1.0f + cosT * cosT)
          / ((2.0f + g2) * den * sqrt(den));
 }
+// THE NIGHT SKY'S OWN LIGHT IN CLEAR AIR (native). Seen from the ground it is not a flat sheet:
+//   the airglow is a thin shell ~90 km up, so a slanted ray crosses more of it (van Rhijn: x6 at the horizon);
+//   the air then dims that shell (T) and, being lit by the same glow from every side, gives (1 - T) of it back;
+//   the towns light the air itself, so their share grows with the air the ray crosses.
+// mu = the ray's zenith cosine, T = the clear air's transmittance along it. With T = 0 this is the glow of the air
+// alone (atmosNightHaze), which is what a distant hill fades into.
+// The eye's night vision reads blue (glowClear.w = how much): luma 1, so only the hue moves.
+float3 atmosAirglow(AtmosphereParams P)
+{
+    return P.nightP.x * lerp(f3(1.0f), float3(0.735f, 1.019f, 1.600f), P.glowClear.w);
+}
+float3 atmosNightHaze(AtmosphereParams P, float mu)
+{
+    return atmosAirglow(P) + P.glowClear.xyz * (1.2f / (saturate(mu) + 0.2f));
+}
+float3 atmosNightClear(AtmosphereParams P, float mu, float3 T)
+{
+    float m = saturate(mu);
+    float shell = 1.0f / sqrt(1.0f - 0.9722f * (1.0f - m * m));
+    return atmosAirglow(P) * (shell * T + f3(1.0f) - T)
+         + P.glowClear.xyz * (1.2f / (m + 0.2f));
+}
+
 // ─── THE AEROSOL's PHASE (S2l) ───────────────────────────────────────────────────────────────────
 // ⚠⚠ THE ONE PLACE THE AIR'S MIE LOBE IS DECIDED; the deck keeps atmosPhaseMie with its own g.
 // Single HG at g 0.80 was measured against BHMIE over OPAC's aerosols (mgeHost64/tools/

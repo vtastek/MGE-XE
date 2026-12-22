@@ -1709,8 +1709,11 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
             // is at infinity), where it saw sky. It is re-shot every few seconds; a probe's own capture is
             // as old as the probe, and the ones shot in the first frames held a dark sky for good (floors
             // 0.15 of the oracle on open ground, 2026-10-13). Its own capture stays the fallback.
-            const bool skyLive = gPgiParams.skyLive.x > 0.5f;
-            if (!skyLive && worldSky && skyF > 0.0f) {
+            // skyLive.x is a WEIGHT: 0 by day, 1 at night. The captures hold the DRAWN sky of whenever they were shot, which at
+            // night is far under the light it gives: open land took 1/100 of its night light (2026-12-22).
+            const float skyLiveW = saturate(gPgiParams.skyLive.x);
+            const bool  skyLive  = skyLiveW > 0.5f;
+            if (skyLiveW < 1.0f && worldSky && skyF > 0.0f) {
                 const uint4 wg = LoadRWTex2D(gPgiGBuf, int2((G - 1u) * 6u * PGI_FACE_TEX + f * PGI_FACE_TEX + tx,
                                                             (G + G - 1u) * PGI_FACE_TEX + ty));
                 const float3 ws = pgiUnpackR11G11B10(wg.z);
@@ -1719,8 +1722,10 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
             const bool   useCap = (skyCap.r + skyCap.g + skyCap.b) > 0.0f && dot(d, S) < 0.9962f;
             // MOONLIGHT: the drawn sky (live LUT, captured texels) lacks Masser's beam, which the frame's ambient carries
             // (fogCol.w = its share of ambCol; 0 by day). The stand-in is ambCol itself and has it already.
-            const float3 moonAmb = (skyLive || useCap) ? gPgiParams.ambCol.rgb * gPgiParams.fogCol.w : f3(0.0f);
-            float3 L = skyF * gPgiParams.skyLive.w * ((skyLive ? pgiSkyLive(d) : useCap ? skyCap : pgiSkyRadiance(d)) + moonAmb);   // w = knob pgiSkyGain (test)
+            const float3 moonAmb = gPgiParams.ambCol.rgb * (gPgiParams.fogCol.w * ((skyLive || useCap) ? 1.0f : skyLiveW));
+            float3 skyL = useCap ? skyCap : pgiSkyRadiance(d);
+            if (skyLiveW > 0.0f) { skyL = lerp(skyL, pgiSkyLive(d), skyLiveW); }
+            float3 L = skyF * gPgiParams.skyLive.w * (skyL + moonAmb);   // w = knob pgiSkyGain (test)
             float3 Ldir = f3(0.0f);   // the oracle's split preview (below)
             const float hd = pgiGbDistPlane(gb);   // the hit ON the block's centre ray (pgiGbDistPlane)
             // SPLIT (pgiSplit; gather): the near and the far surface, each lit at its own hit and weighted by

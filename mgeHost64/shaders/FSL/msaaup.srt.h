@@ -7,7 +7,7 @@
 STRUCT(MuParams)
 {
     DATA(float4, dims, None);   // xy = OUTPUT rect ; z = this frame's parity (0/1) ; w = 0 hard / 1 soft / 2 soft + wide
-    DATA(float4, opts, None);   // x = firefly space on ; y = history usable ; z = jPrev - jCur, x, SOURCE px ; w = still threshold, SOURCE px
+    DATA(float4, opts, None);   // x = firefly space on ; y > 0 = history usable (its scale: this frame's pre-exposure / its own) ; z = jPrev - jCur, x, SOURCE px ; w = still threshold, SOURCE px
     DATA(float4, rect, None);   // xy = SOURCE (render) rect
 };
 

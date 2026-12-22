@@ -110,8 +110,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         }
         dPrev = dK;
 
+        // The air between here and there is lit by the night's own glow too (atmosNightHaze): without it a hazy
+        // horizon lost the sky behind it and gave nothing back, a black strip.
+        const float3 Ln  = L  + gAtmosParams.glowDeck.xyz * (f3(1.0f) - T);
+        const float3 LnC = Lc + atmosNightHaze(gAtmosParams, rd.z) * (f3(1.0f) - Tc);
         const int x = k * W + c.x;
-        Write2D(gAtmosAerialOut, int2(x, c.y),     float4(max(lerp(Lc, L, mixW), f3(0.0f)), 1.0f));
+        Write2D(gAtmosAerialOut, int2(x, c.y),     float4(max(lerp(LnC, Ln, mixW), f3(0.0f)), 1.0f));
         Write2D(gAtmosAerialOut, int2(x, c.y + H), float4(saturate(lerp(Tc, T, mixW)), 1.0f));
     }
 
