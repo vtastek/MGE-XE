@@ -5,6 +5,7 @@
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
+#include <dxgi1_3.h>
 #include <dxgi1_6.h>
 
 #include "framepace.h"
@@ -516,7 +517,38 @@ bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h) {
 void waitSlotReuse(std::uint64_t f1) {
     if (!s_copyFence) { return; }
     Lock l(s_ctxMx);
-    waitCopyValue((f1 != 0 && s_rec[0].hostFence == f1) ? s_rec[1].value : s_rec[0].value);
+    const CopyRec r = (f1 != 0 && s_rec[0].hostFence == f1) ? s_rec[1] : s_rec[0];
+    if (r.value == 0 || s_copyFence->GetCompletedValue() >= r.value) { return; }
+    // How the window is shown: a change of it, or of the window in front, is the suspect for the ~82 ms holds here (3 caught 12-23).
+    static int s_mode = -2;
+    static HWND s_front = nullptr;
+    const auto mode = [] {
+        IDXGISwapChainMedia* m = nullptr;
+        DXGI_FRAME_STATISTICS_MEDIA st = {};
+        int v = -1;
+        if (s_swap && SUCCEEDED(s_swap->QueryInterface(__uuidof(IDXGISwapChainMedia), (void**)&m)) && m) {
+            if (SUCCEEDED(m->GetFrameStatisticsMedia(&st))) { v = (int)st.CompositionMode; }
+            m->Release();
+        }
+        return v;
+    };
+    const double t0 = splitNow();
+    const bool drawn0 = s_hostFence && s_hostFence->GetCompletedValue() >= r.hostFence;
+    double drawn = drawn0 ? 0.0 : -1.0;
+    s_copyFence->SetEventOnCompletion(r.value, s_copyEvent);
+    for (int i = 0; i < 250 && WaitForSingleObject(s_copyEvent, 4) == WAIT_TIMEOUT; ++i) {
+        if (drawn < 0.0 && s_hostFence && s_hostFence->GetCompletedValue() >= r.hostFence) { drawn = splitNow() - t0; }
+    }
+    const double ms = splitNow() - t0;
+    if (ms > 30.0) {
+        const int now = mode();
+        const HWND front = GetForegroundWindow();
+        LOG::logline("!! [slot-wait] %.1f ms for the window's copy of an earlier picture; that picture was drawn %s%.1f ms into the wait"
+                     " | shown as %d, at the last such wait %d (0 composed, 1 overlay, 2 none, -1 unknown) | window in front: %s%s",
+                     ms, drawn0 ? "before it, " : drawn < 0.0 ? "only at its end, " : "", std::max(0.0, drawn), now, s_mode,
+                     front == s_hwnd ? "ours" : "another", front != s_front ? " (changed since)" : "");
+        s_mode = now; s_front = front;
+    }
 }
 
 namespace {

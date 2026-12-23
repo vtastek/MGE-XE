@@ -1,5 +1,7 @@
 #include "loadscreen.h"
 #include "nifmodel.h"
+#include "terrain.h"
+#include "vistaplaces.h"
 #include "ipc/loadscreenlink.h"
 #include "support/log.h"
 
@@ -48,7 +50,7 @@ namespace {
         float lx = -0.55f, ly = 0.6f, lz = 0.55f, light = 1.25f, ambient = 0.12f, contrast = 0.6f, spec = 0.35f, sat = 0.85f;
     };
     struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f; };
-    // Handwriting: a name, or (no `say`) a tip out of tips.txt, another one each time the screen comes up.
+    // Handwriting: a name, or (no `say`) one of the hints, another one each time the screen comes up.
     struct TextDesc {
         std::string say, font = "Ash Quill";
         float x = 0, y = 0;                       // the first line's top left corner, screen fractions
@@ -61,7 +63,7 @@ namespace {
                                                   // wear: tone drifting in large patches over the relief, nibbled edges
     };
     struct ScreenDesc {
-        std::string background = "Background01.dds";
+        std::string id, background;
         std::vector<FigDesc> figs;
         std::vector<ImgDesc> imgs;
         std::vector<TextDesc> texts;
@@ -117,25 +119,16 @@ namespace {
         std::fclose(f);
         return !out.empty();
     }
-    // One tip a line; '#' lines are comments.
-    std::vector<std::string> readTips(const std::string& path) {
-        Bytes b;
-        std::vector<std::string> out;
-        if (!readFile(path, b)) { return out; }
-        std::string line;
-        b.push_back('\n');
-        for (const std::uint8_t c : b) {
-            if (c != '\n') { if (c != '\r') { line += (char)c; } continue; }
-            if (!line.empty() && line[0] != '#') { out.push_back(line); }
-            line.clear();
-        }
-        return out;
-    }
-    bool readLayout(const std::string& path, const std::string& screen, ScreenDesc& out, std::string& error) {
-        Bytes b;
-        if (!readFile(path, b)) { error = "cannot read " + path; return false; }
-        const std::string s((const char*)b.data(), b.size());
-        bool in = false, found = false;
+    // The screens and hints as the MWSE mod sends them (mods/MGE XE Loading Screens: document.lua). "font file=" (under Data Files\Fonts)
+    // and "hint <text>" lines first, then each screen: [id], and its "screen", "fig", "img" and "text" lines of key=value pairs.
+    // Images are paths under Data Files\Textures. A screen with a line nobody understands is left out; the others stay.
+    struct Document {
+        std::vector<ScreenDesc> screens;
+        std::vector<std::string> hints, fonts, errors;
+    };
+    Document readDocument(const std::string& s) {
+        Document doc;
+        bool bad = false;
         for (std::size_t p = 0; p < s.size();) {
             std::size_t e = s.find('\n', p);
             if (e == std::string::npos) { e = s.size(); }
@@ -143,8 +136,16 @@ namespace {
             p = e + 1;
             while (!line.empty() && (unsigned char)line.back() <= ' ') { line.pop_back(); }
             if (line.empty() || line[0] == '#') { continue; }
-            if (line[0] == '[') { in = line == "[" + screen + "]"; found |= in; continue; }
-            if (!in) { continue; }
+            if (line[0] == '[') {
+                if (bad) { doc.screens.pop_back(); bad = false; }
+                doc.screens.emplace_back();
+                doc.screens.back().id = line.substr(1, line.find(']') - 1);
+                continue;
+            }
+            if (line.rfind("hint ", 0) == 0) { doc.hints.push_back(line.substr(5)); continue; }
+            if (line.rfind("font ", 0) == 0) { for (const auto& kv : pairs(line.substr(5))) { doc.fonts.push_back(kv.second); } continue; }
+            if (doc.screens.empty()) { doc.errors.push_back(line); continue; }
+            ScreenDesc& out = doc.screens.back();
             bool ok = true;
             if (line.rfind("fig ", 0) == 0) {
                 FigDesc f;
@@ -169,11 +170,23 @@ namespace {
                     ok &= used;
                 }
                 out.texts.push_back(t);
-            } else { for (const auto& kv : pairs(line)) { ok &= set(out, kv.first, kv.second); } }
-            if (!ok) { error = "unknown key in: " + line; return false; }
+            } else if (line.rfind("screen ", 0) == 0) { for (const auto& kv : pairs(line.substr(7))) { ok &= set(out, kv.first, kv.second); }
+            } else { ok = false; }
+            if (!ok) { doc.errors.push_back(out.id + ": " + line); bad = true; }
         }
-        if (!found) { error = "no screen [" + screen + "]"; }
-        return found;
+        if (bad) { doc.screens.pop_back(); }
+        return doc;
+    }
+    // For the tools: one screen out of a file with such a document (MGE_LOADSCREEN_DOC=<file> writes it).
+    bool readLayout(const std::string& path, const std::string& screen, ScreenDesc& out, std::vector<std::string>& fonts, std::string& error) {
+        Bytes b;
+        if (!readFile(path, b)) { error = "cannot read " + path; return false; }
+        const Document doc = readDocument(std::string((const char*)b.data(), b.size()));
+        if (!doc.errors.empty()) { error = "not understood: " + doc.errors.front(); return false; }
+        fonts = doc.fonts;
+        for (const ScreenDesc& d : doc.screens) { if (d.id == screen) { out = d; return true; } }
+        error = "no screen [" + screen + "]";
+        return false;
     }
 
     // ---- images ------------------------------------------------------------------------------------------------------
@@ -240,7 +253,7 @@ namespace {
     }
 
     // ---- handwriting -------------------------------------------------------------------------------------------------
-    // The letters over their shadow; `letter` = the letter height in pixels. The fonts in the art folder are for this
+    // The letters over their shadow; `letter` = the letter height in pixels. The fonts of the document are for this
     // process only. A font that is not there falls back to one of Windows' own handwriting fonts.
     bool drawText(const TextDesc& t, const std::string& say, int letter, Image& o) {
         struct IsThere { static int CALLBACK found(const LOGFONTA*, const TEXTMETRICA*, DWORD, LPARAM p) { *(bool*)p = true; return 0; } };
@@ -488,7 +501,7 @@ namespace {
         }
         void dropTargets() { for (auto& t : m_rt) { t.Reset(); } m_depth.Reset(); }   // nothing in flight (flush waits)
 
-        bool load(const ScreenDesc& s, const NifModel::Files& files, const std::string& art) {
+        bool load(const ScreenDesc& s, const NifModel::Files& files, const std::string& game, const std::vector<std::string>& fonts) {
             m_desc = s;
             m_figs.clear(); m_imgs.clear(); m_tex.clear(); m_texNames.clear();
             const std::uint32_t white = 0xFFFFFFFFu;
@@ -496,26 +509,21 @@ namespace {
             if (!texture("", w1)) { return false; }   // index 0
             Bytes b;
             Image im;
-            if (!readFile(art + "\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
+            if (!files.read("textures\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
             if (!texture("bg", im)) { return false; }
             m_bgAspect = (float)im.w / (float)im.h;
             for (const ImgDesc& d : s.imgs) {
                 Bytes fb;
                 Image fi;
-                if (!readFile(art + "\\" + d.file, fb) || !parseImage(fb, fi)) { error = "image " + d.file; return false; }
+                if (!files.read("textures\\" + d.file, fb) || !parseImage(fb, fi)) { error = "image " + d.file; return false; }
                 if (!texture(d.file, fi)) { return false; }
                 m_imgs.push_back({ d, (UINT)m_tex.size() - 1, (float)fi.w / (float)fi.h });
             }
-            static bool s_fonts = false;
-            if (!s_fonts) {
-                s_fonts = true;
-                for (const std::string& dir : { art, art + "\\.." }) {   // ours lie next to screens.txt
-                    WIN32_FIND_DATAA fd;
-                    HANDLE f = FindFirstFileA((dir + "\\*.ttf").c_str(), &fd);
-                    if (f == INVALID_HANDLE_VALUE) { continue; }
-                    do { AddFontResourceExA((dir + "\\" + fd.cFileName).c_str(), FR_PRIVATE, nullptr); } while (FindNextFileA(f, &fd));
-                    FindClose(f);
-                }
+            static std::vector<std::string> s_fonts;   // (one thread loads screens)
+            for (const std::string& f : fonts) {
+                if (std::find(s_fonts.begin(), s_fonts.end(), f) != s_fonts.end()) { continue; }
+                s_fonts.push_back(f);
+                if (!AddFontResourceExA((game + "\\Data Files\\Fonts\\" + f).c_str(), FR_PRIVATE, nullptr)) { LOG::logline("!! [loadscreen] no font %s", f.c_str()); }
             }
             m_texts.clear();
             for (const TextDesc& d : s.texts) {
@@ -593,8 +601,7 @@ namespace {
             const float aspect = (float)m_w / (float)m_h;
             FrameCB fr = { { (float)m_w, (float)m_h, m_ss, 1.0f }, { m_desc.inkR, m_desc.inkG, m_desc.inkB, m_desc.ink },
                            { m_desc.line, m_desc.depthEdge, m_desc.normalEdge, m_desc.lineWobble }, { 1, 1, 0, 0 } };
-            if (aspect > m_bgAspect) { fr.bg[1] = m_bgAspect / aspect; fr.bg[3] = 0.5f - 0.5f * fr.bg[1]; }   // cover, never stretch
-            else { fr.bg[0] = aspect / m_bgAspect; fr.bg[2] = 0.5f - 0.5f * fr.bg[0]; }
+            coverSheet(aspect, fr.bg);
             const PaperCB pc = { fr, { m_desc.dodge, m_desc.dodgeSize, 0, 0 } };
             static_assert(sizeof(PaperCB) <= kCbStride, "one constant slot");
             std::memcpy(cb, &pc, sizeof(pc));
@@ -690,8 +697,7 @@ namespace {
             struct { FrameCB fr; float size[4], vista[16]; } v = {};
             const float aspect = (float)f.width / (float)f.height;
             v.fr = { { (float)f.width, (float)f.height, 1.0f, 0.0f }, { 0.10f, 0.10f, 0.05f, 1.0f }, {}, { 1, 1, 0, 0 } };
-            if (aspect > m_bgAspect) { v.fr.bg[1] = m_bgAspect / aspect; v.fr.bg[3] = 0.5f - 0.5f * v.fr.bg[1]; }
-            else { v.fr.bg[0] = aspect / m_bgAspect; v.fr.bg[2] = 0.5f - 0.5f * v.fr.bg[0]; }
+            coverSheet(aspect, v.fr.bg);
             const D3D12_RESOURCE_DESC dd = f.depth->GetDesc();
             v.size[0] = f.depthU * (float)dd.Width; v.size[1] = f.depthV * (float)dd.Height;
             std::memcpy(v.vista, f.vista, sizeof v.vista);
@@ -991,6 +997,12 @@ namespace {
         UINT m_w = 0, m_h = 0, m_hw = 0, m_hh = 0, m_srvStep = 0, m_rtvStep = 0, m_vertices = 0;
         UINT64 m_value = 0;
         float m_bgAspect = 1.0f;
+        // The sheet over the whole screen: drawn a little wider or narrower (its burnt edges stay in view), the rest cut off.
+        void coverSheet(float aspect, float (&bg)[4]) const {
+            const float a = aspect / std::clamp(aspect / m_bgAspect, 1.0f / 1.35f, 1.12f);
+            if (a > m_bgAspect) { bg[1] = m_bgAspect / a; bg[3] = 0.5f - 0.5f * bg[1]; }
+            else { bg[0] = a / m_bgAspect; bg[2] = 0.5f - 0.5f * bg[0]; }
+        }
         ScreenDesc m_desc;
         std::vector<Figure> m_figs;
         std::vector<Img> m_imgs;
@@ -1013,14 +1025,15 @@ namespace {
 
 namespace LoadScreen {
     int offline(int argc, char** argv) {
-        if (argc < 8) { std::printf("--loadscreen <game dir> <art dir> <shader> <layout> <screen> <out.tga> [w h] [key=value ...]\n"); return 2; }
-        const std::string game = argv[2], art = argv[3], shader = argv[4], layout = argv[5], screen = argv[6], outPath = argv[7];
+        if (argc < 7) { std::printf("--loadscreen <game dir> <shader> <layout> <screen> <out.tga> [w h] [key=value ...]\n"); return 2; }
+        const std::string game = argv[2], shader = argv[3], layout = argv[4], screen = argv[5], outPath = argv[6];
         UINT w = 1920, h = 1080;
         int next = 8;
         if (argc > 9 && !std::strchr(argv[8], '=')) { w = (UINT)std::atoi(argv[8]); h = (UINT)std::atoi(argv[9]); next = 10; }
         ScreenDesc s;
         std::string error;
-        if (!readLayout(layout, screen, s, error)) { std::printf("!! %s\n", error.c_str()); return 1; }
+        std::vector<std::string> fonts;
+        if (!readLayout(layout, screen, s, fonts, error)) { std::printf("!! %s\n", error.c_str()); return 1; }
         float clock = 0.0f;
         std::string tip;
         bool debug = false;
@@ -1053,7 +1066,7 @@ namespace LoadScreen {
         const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
         bool ok = r->init(dev.Get(), shader, fmt) && r->size(w, h) && r->target(fmt, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, zero, out);
         const auto t2 = GetTickCount64();
-        ok = ok && r->load(s, files, art) && r->tip(tip);
+        ok = ok && r->load(s, files, game, fonts) && r->tip(tip);
         const auto t3 = GetTickCount64();
         if (ok && timing) {   // whole pictures one after the other, CPU and GPU together
             LARGE_INTEGER f, a, b;
@@ -1165,8 +1178,8 @@ namespace LoadScreen {
     }
 
     int viewer(int argc, char** argv) {
-        if (argc < 7) { std::printf("--loadscreen-view <game dir> <art dir> <shader> <layout> <screen>\n"); return 2; }
-        const std::string game = argv[2], art = argv[3], shader = argv[4], layout = argv[5], screen = argv[6];
+        if (argc < 6) { std::printf("--loadscreen-view <game dir> <shader> <layout> <screen>\n"); return 2; }
+        const std::string game = argv[2], shader = argv[3], layout = argv[4], screen = argv[5];
         SetProcessDPIAware();
         InitCommonControls();
         WNDCLASSA wc = {};
@@ -1210,9 +1223,10 @@ namespace LoadScreen {
         auto open = [&]() -> bool {   // a broken edit keeps the picture that is up
             ScreenDesc s;
             std::string error;
-            if (!readLayout(layout, screen, s, error)) { MessageBoxA(win, error.c_str(), "Layout", MB_OK | MB_ICONWARNING); return false; }
+            std::vector<std::string> fonts;
+            if (!readLayout(layout, screen, s, fonts, error)) { MessageBoxA(win, error.c_str(), "Layout", MB_OK | MB_ICONWARNING); return false; }
             auto n = std::make_unique<Renderer>();
-            if (!n->init(dev.Get(), shader, fmt) || !n->size(w, h) || !n->load(s, files, art) || !n->flush()) {
+            if (!n->init(dev.Get(), shader, fmt) || !n->size(w, h) || !n->load(s, files, game, fonts) || !n->flush()) {
                 MessageBoxA(win, n->error.c_str(), "Loading screen", MB_OK | MB_ICONWARNING);
                 return false;
             }
@@ -1277,15 +1291,14 @@ namespace LoadScreen {
         if (s_state.load() == 0) {
             s_state = 1;
             dev->AddRef();
-            std::thread([dev, seed = f.vista[2]] {
+            std::thread([dev] {
                 char dir[MAX_PATH] = {};
                 GetCurrentDirectoryA(sizeof dir, dir);
                 const std::string home = std::string(dir) + "\\mge3\\loadscreens\\";
+                const std::string art = std::string(dir) + "\\Data Files\\Textures\\mgexe\\loadingScreens\\";   // the mod's; without it no ink
                 auto* r = new Renderer;
-                char name[32];
-                std::snprintf(name, sizeof name, "art\\Background%02d.dds", 1 + (int)(seed * 6.0f) % 6);
                 const bool ok = r->init(dev, home + "loadscreen.hlsl", DXGI_FORMAT_B8G8R8A8_UNORM)
-                    && (r->paper(home + name) || r->paper(home + "art\\Background01.dds")) && r->flush();
+                    && r->paper(art + "Background01.dds") && r->flush();
                 if (!ok) { LOG::logline("!! [vista] no ink: %s", r->error.c_str()); }
                 s_r = r;
                 s_state = ok ? 2 : 3;
@@ -1316,23 +1329,63 @@ namespace LoadScreen {
             const std::string game = dir, home = game + "\\mge3\\loadscreens\\";
             const ULONGLONG t0 = GetTickCount64();
             NifModel::Files files(game);
-            ScreenDesc s;
             Renderer r;
             const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
-            if (!readLayout(home + "screens.txt", "bonelord", s, r.error) || !r.init(dev, home + "loadscreen.hlsl", fmt)
-                || !r.load(s, files, home + "art") || !r.flush()) {
+            if (!r.init(dev, home + "loadscreen.hlsl", fmt) || !r.flush()) {
                 LOG::logline("!! [loadscreen] off: %s", r.error.c_str());
                 return;   // `ready` stays 0: Morrowind's own loading screen shows
             }
-            LOG::logline(">> [loadscreen] ready in %llu ms", GetTickCount64() - t0);
-            // The tips in a shuffled order; the next one is written while no screen is up.
-            std::vector<std::string> tips = readTips(home + "tips.txt");
+            LOG::logline(">> [loadscreen] pipelines in %llu ms", GetTickCount64() - t0);
             LARGE_INTEGER seed;
             QueryPerformanceCounter(&seed);
-            std::shuffle(tips.begin(), tips.end(), std::mt19937((unsigned)seed.QuadPart));
-            std::size_t tipAt = 0;
-            auto nextTip = [&] { if (!tips.empty() && !(r.tip(tips[tipAt++ % tips.size()]) && r.flush())) { LOG::logline("!! [loadscreen] tip: %s", r.error.c_str()); r.error.clear(); } };
-            nextTip();
+            std::mt19937 dice((unsigned)seed.QuadPart);
+            // Everything below happens while no screen is up. The screens and the hints go round in shuffled orders of their own.
+            Document doc;
+            LONG docSerial = 0;
+            std::string layoutText;                // the document without its hints
+            std::size_t screenAt = 0, hintAt = 0;
+            std::string lastHint;
+            bool loaded = false;
+            auto nextHint = [&] {
+                if (doc.hints.empty()) { return; }
+                if (doc.hints.size() > 1 && doc.hints[hintAt % doc.hints.size()] == lastHint) { ++hintAt; }
+                lastHint = doc.hints[hintAt++ % doc.hints.size()];
+                if (!(r.tip(lastHint) && r.flush())) { LOG::logline("!! [loadscreen] hint: %s", r.error.c_str()); r.error.clear(); }
+            };
+            auto nextScreen = [&] {
+                loaded = false;
+                for (std::size_t tries = 0; tries < doc.screens.size() && !loaded; ++tries) {
+                    const ScreenDesc& s = doc.screens[screenAt++ % doc.screens.size()];
+                    loaded = r.load(s, files, game, doc.fonts) && r.flush();
+                    if (!loaded) { LOG::logline("!! [loadscreen] %s left out: %s", s.id.c_str(), r.error.c_str()); r.error.clear(); r.flush(); }
+                }
+                if (loaded) { nextHint(); }
+            };
+            auto takeDocument = [&] {
+                const LONG serial = b->docSerial;
+                if (serial == docSerial || (serial & 1)) { return; }
+                std::string text(b->document, strnlen(b->document, kDocument));
+                MemoryBarrier();
+                if (b->docSerial != serial) { return; }   // written again meanwhile: next time round
+                docSerial = serial;
+                const ULONGLONG t1 = GetTickCount64();
+                Document d = readDocument(text);
+                for (const std::string& e : d.errors) { LOG::logline("!! [loadscreen] not understood: %s", e.c_str()); }
+                std::string layout;
+                for (std::size_t p = 0; p < text.size();) {
+                    const std::size_t e = std::min(text.find('\n', p), text.size());
+                    if (text.compare(p, 5, "hint ") != 0) { layout.append(text, p, e - p + 1); }
+                    p = e + 1;
+                }
+                std::shuffle(d.hints.begin(), d.hints.end(), dice);
+                const bool screens = layout != layoutText, hintsGone = d.hints.empty() && !doc.hints.empty();
+                if (screens) { std::shuffle(d.screens.begin(), d.screens.end(), dice); screenAt = 0; }
+                else { d.screens = std::move(doc.screens); }
+                doc = std::move(d);
+                layoutText = layout;
+                if (screens || hintsGone) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextHint(); }
+                LOG::logline(">> [loadscreen] %zu screens and %zu hints from the mod, ready in %llu ms", doc.screens.size(), doc.hints.size(), GetTickCount64() - t1);
+            };
             ComPtr<ID3D12Resource> out[kPictures];
             UINT w = 0, h = 0;
             LONG last = 0;
@@ -1341,6 +1394,22 @@ namespace LoadScreen {
             double worst = 0.0, sum = 0.0;
             unsigned pictures = 0;
             for (;;) {
+                if (!b->placesReady && VistaPlaces::ready()) {
+                    b->placeCount = std::min<LONG>(LoadScreenLink::kPlaces, VistaPlaces::count());
+                    for (LONG i = 0; i < b->placeCount; ++i) {
+                        const VistaPlaces::Place& p = VistaPlaces::place(i);
+                        LoadScreenLink::Place& o = b->places[i];
+                        for (int k = 0; k < 3; ++k) { o.eye[k] = p.eye[k]; o.at[k] = p.at[k]; }
+                        o.cell[0] = p.cell[0]; o.cell[1] = p.cell[1]; o.kind = p.kind;
+                    }
+                    constexpr int half = LoadScreenLink::kLandSpan / 2;
+                    for (int y = -half; y < half; ++y) for (int x = -half; x < half; ++x) {
+                        const int bit = (y + half) * LoadScreenLink::kLandSpan + x + half;
+                        if (Terrain::cellAt(x, y)) { b->land[bit >> 3] |= (std::uint8_t)(1 << (bit & 7)); }
+                    }
+                    InterlockedExchange(&b->placesReady, 1);
+                }
+                if (!b->up) { takeDocument(); InterlockedExchange(&b->ready, loaded && w ? 1 : 0); }
                 // The shared pictures follow the window; made as soon as its size is known, not at the first load.
                 const UINT ww = (UINT)b->width, wh = (UINT)b->height;
                 if (ww && wh && (ww != w || wh != h)) {
@@ -1362,7 +1431,7 @@ namespace LoadScreen {
                     w = ww; h = wh;
                     b->texW = (LONG)w; b->texH = (LONG)h;
                     InterlockedIncrement(&b->texSerial);
-                    InterlockedExchange(&b->ready, 1);
+                    InterlockedExchange(&b->ready, loaded ? 1 : 0);
                     LOG::logline(">> [loadscreen] shared pictures %ux%u", w, h);
                 }
                 if ((!b->up || last >= b->request) && WaitForSingleObject(evWork, 500) == WAIT_TIMEOUT && WaitForSingleObject(client, 0) == WAIT_OBJECT_0) { return; }
@@ -1372,7 +1441,7 @@ namespace LoadScreen {
                         LOG::logline(">> [loadscreen] %u pictures, %.2f ms each, worst %.2f", pictures, sum / pictures, worst);
                         pictures = 0; sum = worst = 0.0;
                         r.dropTargets();
-                        nextTip();
+                        if (doc.screens.size() > 1) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextHint(); }
                     }
                     continue;
                 }

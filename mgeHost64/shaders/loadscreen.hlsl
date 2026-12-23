@@ -211,8 +211,9 @@ float4 CompPS(Comp i) : SV_Target {
 cbuffer Vista : register(b0) {   // the Frame constants, then:
     float4 vOut, vInk, vLine, vBg;
     float4 vDepth;      // the depth texture's used size
-    float4 vNow;        // colour 0..1, 1, seed, near plane
-    float4 vX, vY, vF;  // the view ray: vF + ndc.x * vX + ndc.y * vY, xyz; vX.w = the water level under the eye
+    float4 vNow;        // colour 0..1, 1 (2: the menu is hidden), seed, near plane
+    float4 vX, vY, vF;  // the view ray: vF + ndc.x * vX + ndc.y * vY, xyz; vX.w = the water level under the eye,
+                        // vF.w = how much of the drawing is gone, 1 = the bare sheet (between two views)
 };
 Texture2D<float> gDepth : register(t1, space2);
 
@@ -334,11 +335,12 @@ float4 VistaPS(Full i) : SV_Target {
     // Olive under a light hand, nearly black under a heavy one.
     // Behind the menu's own words (middle, lower half) the sheet stays dark and the pen light, so they read.
     const float2 word = (i.uv - float2(0.5f, 0.78f)) / float2(0.13f, 0.27f);
-    const float quiet = smoothstep(1.3f, 0.5f, length(word));
-    const float held = pen * trail * (1.0f - 0.55f * quiet);
+    const float quiet = smoothstep(1.3f, 0.5f, length(word)) * (2.0f - vNow.y);
+    const float left = 1.0f - smoothstep(cloud - 0.10f, cloud + 0.10f, lerp(-0.12f, 1.12f, vF.w));
+    const float held = pen * trail * (1.0f - 0.55f * quiet) * left;
     // Pale where it is drawn on, as the pages of the art book: the sheet shows its own colour towards the borders.
     const float grey = dot(paper, float3(0.3f, 0.59f, 0.11f));
-    const float3 sheet = lerp(paper, saturate(lerp(grey.xxx, paper, 0.55f) * 0.75f + float3(0.42f, 0.38f, 0.28f)), 0.85f * trail * (1.0f - 0.6f * quiet));
+    const float3 sheet = lerp(paper, saturate(lerp(grey.xxx, paper, 0.55f) * 0.75f + float3(0.42f, 0.38f, 0.28f)), 0.85f * trail * (1.0f - 0.6f * quiet) * (1.0f - smoothstep(0.0f, 1.0f, vF.w)));
     const float3 drawing = lerp(sheet, sheet * lerp(float3(0.36f, 0.42f, 0.14f), vInk.rgb, smoothstep(0.35f, 0.95f, held)), held);
     // The wash: thin colour that lets the paper and the pen through.
     const float3 thin = drawing * lerp(1.0f.xxx, saturate(col * 1.5f + 0.12f), 0.75f);

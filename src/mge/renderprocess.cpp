@@ -13442,6 +13442,13 @@ namespace RenderProcess {
     // Seconds after it came up: it warms up unseen under the menu's own picture, which dissolves into the drawing; the colour
     // comes over the drawing from near to far; then it moves.
     constexpr double kVistaHidden = 1.5, kVistaInk = 4.5, kVistaColour = 6.5, kVistaFull = 13.0, kVistaAlive = 9.5;
+    // Then the way back: the colour goes, then the drawing, and on the bare sheet the next view takes its place. Nothing stays on
+    // the screen for long (burn-in); Morrowind's menu itself moves by a few pixels for the same reason.
+    constexpr double kVistaUncolour = 5.0, kVistaRest = 1.0, kVistaUndraw = 2.0, kVistaBare = 0.4;
+    static double s_vistaStay = 60.0;    // seconds in full colour; MGE_VISTA_STAY
+    static bool s_vistaNext = false;     // not the menu's first one: it starts from the bare sheet, the menu's own picture is long gone
+    static double s_vistaFirst = 0.0;    // when the first one came up
+    static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw + kVistaBare; }
     static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
     struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
     static std::unordered_map<std::uint32_t, SkyKept> s_skyKept;         // geometry key -> its upload
@@ -13461,7 +13468,7 @@ namespace RenderProcess {
         const auto it = s_vistaMesh.find(name);
         if (it != s_vistaMesh.end()) { return it->second; }
         std::uint32_t slot = 0xFFFFFFFFu, n[2] = {};
-        if (FILE* f = std::fopen(("mge3\\vistas\\" + name).c_str(), "rb")) {
+        if (FILE* f = std::fopen(name.c_str(), "rb")) {
             if (std::fread(n, 4, 2, f) == 2 && n[0] && n[1] && n[0] < 65536u && n[1] < 400000u) {
                 std::vector<std::uint8_t> b(n[0] * sizeof(IPC::GeomVertexWire) + n[1] * 2u);
                 if (std::fread(b.data(), 1, b.size(), f) == b.size()) {
@@ -13515,6 +13522,30 @@ namespace RenderProcess {
         return (std::uint32_t)s_items.size();
     }
 
+    // How far the menu is hidden, 0..1: nobody touched it for a while (nothing in it changed: the cursor is a part of it). Any
+    // change brings it back at once. Not while something else than the bare menu is open (Options, the list of saved games).
+    static float menuHidden(double t) {
+        constexpr double kIdle = 15.0, kAway = 2.0, kBack = 0.25;
+        static std::uint64_t s_last = 0;
+        static std::size_t s_bare = 0;
+        static double s_touched = 0.0, s_then = 0.0;
+        static float s_hidden = 0.0f;
+        std::uint64_t h = g_uiReadyIdx.size();
+        for (std::uint16_t i : g_uiReadyIdx) {
+            std::uint32_t w[3] = { g_uiReady[i].color, 0, 0 };
+            std::memcpy(&w[1], &g_uiReady[i].x, 8);
+            for (std::uint32_t x : w) { h = (h ^ x) * 1099511628211ull; }
+        }
+        const double now = nowMs() * 0.001, dt = std::min(0.1, now - s_then);
+        s_then = now;
+        if (!s_vistaNext && t < kVistaAlive) { s_bare = g_uiReadyIdx.size(); s_touched = now; }
+        if (h != s_last || g_uiReadyIdx.size() > s_bare + 24) { s_last = h; s_touched = now; }
+        const bool hide = now - s_touched > kIdle;
+        static bool s_was = false;
+        if (hide != s_was) { s_was = hide; LOG::logline(">> [vista] menu %s", hide ? "hidden" : "back"); }
+        return s_hidden = std::clamp(s_hidden + (float)(hide ? dt / kAway : -dt / kBack), 0.0f, 1.0f);
+    }
+
     static bool vistaFrame() {
         const double t = (nowMs() - s_vistaT0) * 0.001;
         double alive = std::max(0.0, t - kVistaAlive);
@@ -13524,14 +13555,28 @@ namespace RenderProcess {
         const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
         Vista::at(*s_vista, alive, aspect, v, vp);
         static std::uint32_t s_said = 0;
-        const int gone = t < kVistaHidden ? 0 : t < kVistaInk ? 1 + (int)(253.0 * (t - kVistaHidden) / (kVistaInk - kVistaHidden)) : -1;
+        const int gone = s_vistaNext ? -1 : t < kVistaHidden ? 0 : t < kVistaInk ? 1 + (int)(253.0 * (t - kVistaHidden) / (kVistaInk - kVistaHidden)) : -1;
         const bool haveUi = dropBackdrop("vista", s_said, gone);
+        const float hidden = haveUi && gone < 0 ? menuHidden(t) : 0.0f;
+        if (hidden > 0.0f) {
+            for (IPC::UiVertexWire& u : g_uiReady) { u.color = (u.color & 0x00FFFFFFu) | (std::uint32_t)((u.color >> 24) * (1.0f - hidden)) << 24; }
+        }
+        if (gone < 0 && g_bbW && g_bbH) {   // whole pixels, the cursor with it: what is clicked is what is seen
+            const double m = (nowMs() - s_vistaFirst) * 0.001 - kVistaInk;
+            const float dx = 2.0f * (float)std::lround(6.0 * std::sin(m * 6.2831853 / 420.0)) / (float)g_bbW;
+            const float dy = 2.0f * (float)std::lround(4.0 * std::sin(m * 6.2831853 / 300.0)) / (float)g_bbH;
+            for (IPC::UiVertexWire& u : g_uiReady) { const float w = u.w != 0.0f ? u.w : 1.0f; u.x += dx * w; u.y += dy * w; }
+        }
         if (!g_skyVec) { return false; }
         const std::uint32_t skyCount = vistaSky(v, alive);
         {
-            const float ink = (float)std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0);
+            const double back = t - kVistaFull - s_vistaStay;   // > 0: on the way back
+            const float ink = (float)std::min(std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0),
+                                              std::clamp(1.0 - back / kVistaUncolour, 0.0, 1.0));
+            const float bare = (float)std::max(s_vistaNext ? std::clamp(1.0 - (t - kVistaHidden) / (kVistaInk - kVistaHidden), 0.0, 1.0) : 0.0,
+                                               std::clamp((back - kVistaUncolour - kVistaRest) / kVistaUndraw, 0.0, 1.0));
             const float seed = (float)((std::uint32_t)(s_vistaT0) % 997u) / 997.0f;
-            float w[16] = { ink, 1.0f, seed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], 0 };
+            float w[16] = { ink, 1.0f + hidden, seed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], bare };
             for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
             g_client->setNextVista(w);
         }
@@ -13580,13 +13625,17 @@ namespace RenderProcess {
         static bool s_reveal = false;  // MGE_VISTA=reveal:<name>: the reveal's pictures as mge3\\vistas\\reveal<k>.bmp
         if (s_on < 0) {
             GetEnvironmentVariableA("MGE_VISTA", s_want, sizeof s_want);
-            s_on = std::strcmp(s_want, "0") != 0 && D3D11Present::enabled() && !Vista::views().empty();
+            s_on = std::strcmp(s_want, "0") != 0 && D3D11Present::enabled();
             s_sheet = std::strcmp(s_want, "sheet") == 0;
             s_reveal = std::strncmp(s_want, "reveal:", 7) == 0;
+            char stay[16] = {};
+            if (GetEnvironmentVariableA("MGE_VISTA_STAY", stay, sizeof stay)) { s_vistaStay = std::atof(stay); }
             if (s_reveal) { std::memmove(s_want, s_want + 7, sizeof(s_want) - 7); }
         }
         auto* mwb = MWBridge::get();
         if (!s_on || !mwb) { return false; }
+        static unsigned s_rev = 0;   // the mod named other folders (or none): the view on screen is gone
+        if (s_rev != Vista::revision()) { s_rev = Vista::revision(); vistaRelease(); }
         const bool loaded = mwb->IsLoaded(), busy = loaded && mwb->isLoadingBar();
         const int state = (int)inPlayOnce | (int)loaded << 1 | (int)busy << 2 | (int)DistantLand::ready << 3 | (int)(loaded && mwb->IsMenu()) << 4;
         static int s_state = -1;
@@ -13594,9 +13643,10 @@ namespace RenderProcess {
             s_state = state;
             LOG::logline("   [vista] played %d, loaded %d, loading %d, distant land %d, menu flag %d", (int)inPlayOnce, (int)loaded, (int)busy, (int)DistantLand::ready, state >> 4);
         }
-        if (inPlayOnce || busy) { vistaRelease(); }
+        if (inPlayOnce || busy) { vistaRelease(); s_vistaNext = false; }
         if (inPlayOnce || !loaded || busy || !DistantLand::ready) { return false; }
-        const std::vector<Vista::View>& all = Vista::views();
+        if (Vista::views().empty()) { return false; }
+        static std::vector<Vista::View> all;   // (s_vista points into it: made anew only while there is none)
         if (!s_vista) {
             // The menu's own start plays out first: its draws stand still for 1.5 s (the last one is the cursor), 10 s at most.
             static double s_since = 0.0, s_first = 0.0;
@@ -13611,24 +13661,25 @@ namespace RenderProcess {
             const double now = nowMs();
             if (s_first <= 0.0) { s_first = now; }
             if (h != s_last || g_uiReadyIdx.empty()) { s_last = h; s_since = now; }
-            if (now - s_since < 1500.0 && now - s_first < 10000.0) { return false; }
-            // One of them by chance, not last time's; from above is rare, night is seldom.
+            if (!s_vistaNext && now - s_since < 1500.0 && now - s_first < 10000.0) { return false; }
+            // One of them by chance, not last time's.
+            static std::vector<std::string> s_seen;
             char last[64] = {};
-            if (FILE* f = std::fopen("mge3\\vistas\\last.txt", "r")) { if (std::fscanf(f, "%63s", last) != 1) { last[0] = 0; } std::fclose(f); }
-            std::vector<std::size_t> hat;
-            for (std::size_t i = 0; i < all.size(); ++i) {
-                const std::string& n = all[i].name;
-                if (n == last && all.size() > 1) { continue; }
-                hat.insert(hat.end(), n.find("above") != std::string::npos ? 1u : n.find("night") != std::string::npos ? 2u : 4u, i);
-            }
+            if (FILE* f = std::fopen("mge3\\lastvista.txt", "r")) { if (std::fscanf(f, "%63s", last) != 1) { last[0] = 0; } std::fclose(f); }
             LARGE_INTEGER tick;
             QueryPerformanceCounter(&tick);
-            std::size_t k = hat[(std::size_t)((std::uint64_t)tick.QuadPart * 2654435761ull >> 16) % hat.size()];
+            const unsigned chance = (unsigned)((std::uint64_t)tick.QuadPart * 2654435761ull >> 16);
+            if (s_seen.empty() && *last) { s_seen.push_back(last); }
+            if (!s_vistaNext || all.empty()) { all = Vista::withPlaces(LoadPicture::places(), s_sheet ? 1u : chance); }
+            if (all.empty()) { s_on = 0; LOG::logline(">> [vista] none: no view fits the installed land"); return false; }
+            std::size_t k = Vista::pick(all, s_seen, chance);
             if (s_sheet) { k = 0; }
-            for (std::size_t i = 0; i < all.size(); ++i) { if (all[i].name == s_want) { k = i; } }
+            if (!s_vistaNext) for (std::size_t i = 0; i < all.size(); ++i) { if (all[i].name == s_want || (*s_want && all[i].name.rfind(std::string(s_want) + "@", 0) == 0)) { k = i; } }
             s_vista = &all[k];
+            s_seen.push_back(s_vista->name);
+            if (!s_vistaNext) { s_vistaFirst = now; }
             s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : now;
-            if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\vistas\\last.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
+            if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\lastvista.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
             LOG::logline(">> [vista] \"%s\" up, %.1f s after the menu's first picture", s_vista->name.c_str(), (now - s_first) * 0.001);
         }
         if (s_sheet) {
@@ -13643,12 +13694,18 @@ namespace RenderProcess {
             }
         }
         if (s_reveal) {
-            static const float kAt[] = { 1.2f, 2.4f, 3.4f, 5.8f, 7.6f, 8.4f, 9.2f, 10.0f, 10.8f, 11.6f, 14.0f, 40.0f };
+            static const float kAt[] = { 1.2f, 2.4f, 3.4f, 5.8f, 7.6f, 8.4f, 9.2f, 10.0f, 10.8f, 11.6f, 14.0f,   // and with MGE_VISTA_STAY=10 the change to the next one
+                                          22.0f, 24.5f, 26.0f, 27.0f, 28.6f, 29.6f, 30.2f, 30.8f, 31.2f, 32.5f, 33.6f, 34.6f, 36.0f, 38.0f, 40.0f, 44.0f, 50.0f };
             static std::size_t s_k = 0;
-            if (s_k < std::size(kAt) && (nowMs() - s_vistaT0) * 0.001 >= kAt[s_k]) {
+            if (s_k < std::size(kAt) && (nowMs() - s_vistaFirst) * 0.001 >= kAt[s_k]) {
                 D3D11Present::saveNextPicture(("mge3\\vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());
                 if (++s_k == std::size(kAt)) { LOG::logline(">> [vista] sheet done"); }
             }
+        }
+        if (!s_sheet && all.size() > 1 && (nowMs() - s_vistaT0) * 0.001 >= vistaEnd()) {   // on the bare sheet: the next one
+            vistaRelease();
+            s_vistaNext = true;
+            return vistaAtMenu(inPlayOnce);
         }
         return vistaFrame();
     }
@@ -13657,7 +13714,7 @@ namespace RenderProcess {
     static void vistaCapture() {
         static double s_next = 0.0;
         static const bool s_dir = GetFileAttributesA("mge3\\vistas") != INVALID_FILE_ATTRIBUTES;
-        if (!s_dir || !g_client || nowMs() < s_next) { return; }
+        if (!s_dir || !g_client || nowMs() < s_next || Vista::folder().empty()) { return; }
         s_next = nowMs() + 500.0;
         const char* const file = "mge3\\vistas\\capture.txt";
         if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) { return; }
@@ -13671,6 +13728,7 @@ namespace RenderProcess {
         DeleteFileA(file);
         Vista::View v;
         v.name = name;
+        v.folder = Vista::folder();
         Vista::fromViewProj(v, p->viewProj);
         std::memcpy(v.light, p->lighting, sizeof v.light);
         std::memcpy(v.water, p->waterParams, sizeof v.water);
@@ -13689,8 +13747,8 @@ namespace RenderProcess {
                 if (k == s_skyKept.end()) { break; }
                 char file2[32];
                 std::snprintf(file2, sizeof file2, "sky_%08x.mesh", meshHash(k->second.bytes));
-                s.mesh = file2;
-                if (FILE* f = std::fopen((std::string("mge3\\vistas\\") + file2).c_str(), "wb")) {
+                s.mesh = v.folder + "\\" + file2;
+                if (FILE* f = std::fopen(s.mesh.c_str(), "wb")) {
                     std::fwrite(&k->second.vc, 4, 1, f); std::fwrite(&k->second.ic, 4, 1, f);
                     std::fwrite(k->second.bytes.data(), 1, k->second.bytes.size(), f);
                     std::fclose(f);

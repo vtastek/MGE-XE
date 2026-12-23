@@ -9,9 +9,12 @@
 #include <cstdio>
 
 namespace LoadScreenLink {
-    constexpr std::uint32_t kVersion = 2;
+    constexpr std::uint32_t kVersion = 4;
+    constexpr LONG kDocument = 256 * 1024;
     constexpr LONG kPictures = 5;
     constexpr LONG kAhead = 3;                 // drawn ahead: what a load may hold the host up without a gap
+    constexpr LONG kPlaces = 96, kLandSpan = 512;
+    struct Place { float eye[3], at[3]; std::int32_t cell[2]; std::int32_t kind; };   // vistaplaces.h
     constexpr double kBeatMs = 1000.0 / 60.0;
     struct Block {
         std::uint32_t version;                 // host, last of its first writes
@@ -20,12 +23,19 @@ namespace LoadScreenLink {
         volatile LONG first;                   // this load's first picture
         volatile LONG request;                 // the newest picture wanted; 0 = none yet
         volatile LONG up;                      // 1 = pictures are being asked for; 0 = the host may let its targets go
+        volatile LONG docSerial;               // odd while `document` is being written
+        char document[kDocument];              // the screens and hints, from the MWSE mod (readDocument in loadscreen.cpp); "" = no screens
         // host -> client
         volatile LONG ready;                   // 1 = a request will be answered
         volatile LONG done;                    // the newest finished picture (its GPU work too)
         volatile LONG texSerial;               // counts up when the textures were made anew
         volatile LONG texture[kPictures];              // handles in the client's process
         volatile LONG texW, texH;
+        // For the main menu vistas (mgeHost64/vistaplaces.h), written once.
+        volatile LONG placesReady;             // 1 = the rest is there
+        LONG placeCount;
+        Place places[kPlaces];                 // best first
+        std::uint8_t land[kLandSpan * kLandSpan / 8];   // a bit for every cell that has land; cell (0, 0) in the middle
     };
     inline void names(DWORD clientPid, char (&block)[64], char (&work)[64], char (&done)[64]) {
         std::snprintf(block, sizeof block, "Local\\MGELoadScreen-%lu", clientPid);

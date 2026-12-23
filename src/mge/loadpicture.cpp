@@ -6,7 +6,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 
 namespace LoadPicture {
@@ -29,6 +33,18 @@ namespace {
         LARGE_INTEGER t;
         QueryPerformanceCounter(&t);
         return (double)t.QuadPart * k;
+    }
+
+    std::string& s_document = *new std::string;   // what the mod sent last; waits here until the host is up
+    bool         s_documentDue = false;
+
+    void sendDocument() {
+        if (!s_block || !s_documentDue) { return; }
+        s_documentDue = false;
+        InterlockedIncrement(&s_block->docSerial);
+        std::memcpy(s_block->document, s_document.c_str(), s_document.size() + 1);
+        InterlockedIncrement(&s_block->docSerial);
+        SetEvent(s_work);
     }
 
     // The host makes the block when it starts; until then every Present looks again, twice a second.
@@ -107,6 +123,7 @@ namespace {
 
 void note(HWND window, UINT w, UINT h) {
     if (!open()) { return; }
+    sendDocument();
     if (window) { s_window = window; }
     if (w && h && (s_block->width != (LONG)w || s_block->height != (LONG)h)) {
         s_block->width = (LONG)w;
@@ -117,6 +134,7 @@ void note(HWND window, UINT w, UINT h) {
 
 bool ready() { return s_block && s_block->ready; }
 bool up() { return s_up.load(); }
+    const Block* places() { return open() && s_block->placesReady ? s_block : nullptr; }
 double lastMs() { return s_lastMs; }
 
 bool begin(HWND window, UINT w, UINT h) {
@@ -148,4 +166,20 @@ void end(const char* why) {
     SetEvent(s_work);
     LOG::logline(">> [loadscreen] down (%s): %.0f ms, %u pictures, longest gap %.1f ms", why, nowMs() - s_beginMs, s_pictures, s_worstMs);
 }
+}
+
+// For the MWSE mod "MGE XE Loading Screens" (LuaJIT ffi, main thread): its screens and hints, as text. "" = Morrowind's own.
+// 0 = too long.
+extern "C" int __cdecl MGELoadingScreens(const char* document) {
+    const std::string text = document ? document : "";
+    if (text.size() >= (std::size_t)LoadScreenLink::kDocument) { return 0; }
+    LOG::logline(">> [loadscreen] the mod sent %zu bytes of screens and hints", text.size());
+    char dump[MAX_PATH] = {};   // for the tools that draw one screen without the game
+    if (GetEnvironmentVariableA("MGE_LOADSCREEN_DOC", dump, sizeof dump) && dump[0]) {
+        if (FILE* f = std::fopen(dump, "wb")) { std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); }
+    }
+    LoadPicture::s_document = text;
+    LoadPicture::s_documentDue = true;
+    LoadPicture::sendDocument();
+    return 1;
 }

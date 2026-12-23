@@ -7,10 +7,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <random>
 #include <sstream>
 
 namespace Vista {
-    static const char* const kFile = "mge3\\vistas\\vistas.txt";
+    static std::vector<std::string> s_folders;
+    static unsigned s_revision = 0;
     static std::vector<View> s_views;
     static bool s_read = false;
 
@@ -20,16 +22,26 @@ namespace Vista {
     }
 
     // One view = a "vista <name>" line, then its value lines, in any order; an unknown word is skipped.
+    static void read(const std::string& folder);
+    unsigned revision() { return s_revision; }
+    std::string folder() { return s_folders.empty() ? std::string() : s_folders.front(); }
     const std::vector<View>& views() {
-        if (s_read) { return s_views; }
-        s_read = true;
-        std::ifstream f(kFile);
+        if (!s_read) {
+            s_read = true;
+            for (const std::string& d : s_folders) { read(d); }
+        }
+        return s_views;
+    }
+
+    static void read(const std::string& folder) {
+        const std::size_t first = s_views.size();
+        std::ifstream f(folder + "\\vistas.txt");
         std::string line, word;
         while (std::getline(f, line)) {
             std::istringstream in(line);
             if (!(in >> word) || word[0] == '#') { continue; }
-            if (word == "vista") { s_views.emplace_back(); in >> s_views.back().name; continue; }
-            if (s_views.empty()) { continue; }
+            if (word == "vista") { s_views.emplace_back(); in >> s_views.back().name; s_views.back().folder = folder; continue; }
+            if (s_views.size() == first) { continue; }
             View& v = s_views.back();
             bool ok = true;
             if (word == "eye")          { ok = readFloats(in, v.eye, 3); }
@@ -49,6 +61,7 @@ namespace Vista {
                 std::getline(in >> std::ws, s.texture);
                 while (!s.texture.empty() && (unsigned char)s.texture.back() <= ' ') { s.texture.pop_back(); }
                 if (s.texture == "-") { s.texture.clear(); }
+                s.mesh = folder + "\\" + s.mesh;
                 if (ok) { v.sky.push_back(s); }
             }
             else if (word == "weather") {
@@ -60,8 +73,58 @@ namespace Vista {
             }
             if (!ok) { LOG::logline("!! [vista] %s: bad \"%s\" line", v.name.c_str(), word.c_str()); }
         }
-        LOG::logline(">> [vista] %zu views in %s", s_views.size(), kFile);
-        return s_views;
+        LOG::logline(">> [vista] %zu views in %s", s_views.size() - first, folder.c_str());
+    }
+
+    static int rarity(const View& v) {   // from above is rare, night is seldom
+        return v.name.find("above") != std::string::npos ? 1 : v.name.find("night") != std::string::npos ? 2 : 4;
+    }
+
+    std::vector<View> withPlaces(const LoadScreenLink::Block* b, unsigned seed) {
+        std::vector<View> all;
+        const std::vector<View>& saved = views();
+        if (!b) { return saved; }
+        constexpr int span = LoadScreenLink::kLandSpan, half = span / 2;
+        auto hasLand = [&](int x, int y) {
+            const int bit = (y + half) * span + x + half;
+            return x >= -half && y >= -half && x < half && y < half && (b->land[bit >> 3] >> (bit & 7) & 1);
+        };
+        for (const View& v : saved) {
+            const int cx = (int)std::floor(v.eye[0] / 8192.0f), cy = (int)std::floor(v.eye[1] / 8192.0f);
+            bool land = false;
+            for (int y = -4; y <= 4; ++y) for (int x = -4; x <= 4; ++x) { land = land || hasLand(cx + x, cy + y); }
+            if (land) { all.push_back(v); } else { LOG::logline("   [vista] \"%s\" left out: its land is not installed", v.name.c_str()); }
+        }
+        std::vector<const View*> moods;
+        for (const View& v : saved) { if (rarity(v) > 1) { moods.insert(moods.end(), rarity(v), &v); } }
+        std::mt19937 dice(seed);
+        for (LONG i = 0; i < b->placeCount && !moods.empty(); ++i) {
+            const LoadScreenLink::Place& p = b->places[i];
+            const View& mood = *moods[dice() % moods.size()];
+            View v = mood;
+            v.found = true;
+            v.name = (p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + "@" + mood.name;
+            lookAt(v, p.eye, p.at);
+            all.push_back(std::move(v));
+        }
+        LOG::logline(">> [vista] %zu views to choose from: %zu saved, %ld places in the installed land", all.size(), all.size() - (std::size_t)b->placeCount, b->placeCount);
+        return all;
+    }
+
+    std::size_t pick(const std::vector<View>& all, std::vector<std::string>& seen, unsigned chance) {
+        std::vector<std::size_t> hat[2];   // saved, found: as likely as each other, whatever their numbers
+        auto place = [](const std::string& n) { return n.substr(0, n.find('@')); };
+        for (;;) {
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                if (std::any_of(seen.begin(), seen.end(), [&](const std::string& s) { return place(s) == place(all[i].name); })) { continue; }
+                hat[all[i].found].insert(hat[all[i].found].end(), rarity(all[i]), i);
+            }
+            if (!hat[0].empty() || !hat[1].empty() || seen.empty()) { break; }
+            if (seen.size() > 1 && all.size() > 1) { seen.erase(seen.begin(), seen.end() - 1); } else { seen.clear(); }
+        }
+        std::mt19937 dice(chance);
+        const auto& h = hat[1].empty() || (!hat[0].empty() && dice() % 2) ? hat[0] : hat[1];
+        return h.empty() ? 0 : h[dice() % h.size()];
     }
 
     static void put(FILE* f, const char* word, const float* p, int n) {
@@ -73,12 +136,14 @@ namespace Vista {
     void append(const View& v) {
         views();
         bool found = false;
-        for (View& o : s_views) { if (o.name == v.name) { o = v; found = true; } }
+        const std::string file = folder() + "\\vistas.txt";
+        for (View& o : s_views) { if (o.name == v.name && o.folder == v.folder) { o = v; found = true; } }
         if (!found) { s_views.push_back(v); }
-        FILE* f = std::fopen(kFile, "w");
-        if (!f) { LOG::logline("!! [vista] cannot write %s", kFile); return; }
+        FILE* f = std::fopen(file.c_str(), "w");
+        if (!f) { LOG::logline("!! [vista] cannot write %s", file.c_str()); return; }
         std::fprintf(f, "# Main menu vistas. Saved from the running game; delete a block to drop a view.\n");
         for (const View& o : s_views) {
+            if (o.folder != v.folder) { continue; }
             const IPC::WeatherWire& w = o.weather;
             std::fprintf(f, "\nvista %s\n", o.name.c_str());
             put(f, "eye", o.eye, 3); put(f, "right", o.right, 3); put(f, "up", o.up, 3); put(f, "forward", o.fwd, 3);
@@ -94,7 +159,7 @@ namespace Vista {
             for (float x : w.masser) { std::fprintf(f, " %.7g", x); }
             std::fprintf(f, " %d\n", w.moonFlags);
             for (const View::Sky& s : o.sky) {
-                std::fprintf(f, "sky %s ", s.mesh.c_str());
+                std::fprintf(f, "sky %s ", s.mesh.substr(s.mesh.find_last_of('\\') + 1).c_str());
                 for (std::size_t i = 0; i < sizeof(s.draw); ++i) { std::fprintf(f, "%02x", reinterpret_cast<const unsigned char*>(&s.draw)[i]); }
                 std::fprintf(f, " %s\n", s.texture.empty() ? "-" : s.texture.c_str());
             }
@@ -150,4 +215,17 @@ namespace Vista {
         m[14] = -v.zNear;
         for (int i = 0; i < 3; ++i) { v.light[24 + i] = v.eye[i]; v.light[20 + i] = 0.0f; v.water[8 + i] = v.fwd[i]; }
     }
+}
+
+// For the MWSE mod "MGE XE Loading Screens" (LuaJIT ffi, main thread): the folders with views, '|' between them. "" = no vistas.
+extern "C" int __cdecl MGEMenuVistas(const char* folders) {
+    std::vector<std::string> list;
+    std::istringstream in(folders ? folders : "");
+    for (std::string d; std::getline(in, d, '|');) { if (!d.empty()) { list.push_back(d); } }
+    if (list == Vista::s_folders) { return 1; }
+    Vista::s_folders = list;
+    Vista::s_views.clear();
+    Vista::s_read = false;
+    ++Vista::s_revision;
+    return 1;
 }

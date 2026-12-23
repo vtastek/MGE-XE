@@ -238,6 +238,7 @@
          Forge's no-exceptions/IMemory one) so its containers stay on the CRT allocator; it talks
          to forgerender.cpp through terrain.h's POD-only surface. -->
     <ClCompile Include="terrain.cpp" />
+    <ClCompile Include="vistaplaces.cpp" />
     <ClCompile Include="nifmodel.cpp" />
     <ClCompile Include="loadscreen.cpp" />
     <ClCompile Include="atmosphere.cpp" />

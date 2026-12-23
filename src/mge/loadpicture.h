@@ -3,6 +3,7 @@
 // src/ipc/loadscreenlink.h). While Morrowind's main thread loads, a thread here asks the host for one picture after the other and
 // presents it. Main only says when: begin() at Morrowind's first loading picture, end() when the world is ready to be shown.
 #include <windows.h>
+#include "ipc/loadscreenlink.h"
 
 namespace LoadPicture {
     void note(HWND window, UINT w, UINT h);   // every Present: tells the host the window's size, so it is ready before the first load
@@ -10,5 +11,6 @@ namespace LoadPicture {
     bool begin(HWND window, UINT w, UINT h);  // false = not available, Morrowind's own loading screen shows
     bool up();
     void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it
+    const LoadScreenLink::Block* places();    // the host's block once it has the places for the menu vistas, else null
     double lastMs();                          // when the newest loading picture was presented (QueryPerformanceCounter ms), 0 = none
 }

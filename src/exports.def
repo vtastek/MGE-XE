@@ -2,3 +2,5 @@ LIBRARY mgecore
 EXPORTS
 Direct3DCreate8=FakeDirect3DCreate
 DirectInput8Create=FakeDirectInputCreate
+MGELoadingScreens
+MGEMenuVistas

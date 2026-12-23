@@ -1,0 +1,182 @@
+--[[
+	For other mods:
+
+		local loadingScreens = include("mgexe.loadingScreens.interop")
+		if loadingScreens then
+			loadingScreens.removeHint("mgexe:tired")
+			loadingScreens.registerHint({ id = "myMod:tired", text = "Swings never miss, but they tire you." })
+			loadingScreens.registerHint({ id = "myMod:late", text = "...", condition = function() return tes3.player ~= nil end })
+		end
+
+	Call it in the `initialized` event or at any time later. A hint or screen registered under an id that is taken replaces it.
+]]
+local config = require("mgexe.loadingScreens.config")
+local document = require("mgexe.loadingScreens.document")
+local log = mwse.Logger.new({ modName = "MGE XE Loading Screens", level = config.logLevel })
+
+--- @class mgexe.loadingScreens.hint
+--- @field id string Unique; start it with your mod's name.
+--- @field text string|fun(): string Under about 70 letters (four lines).
+--- @field condition nil|fun(): boolean Asked after every load and cell change. Not given = always shown.
+
+--- @class mgexe.loadingScreens.screen
+--- @field id string Unique; start it with your mod's name.
+--- @field background string Path under Data Files\Textures.
+--- @field figures table[]
+--- @field images table[]
+--- @field texts table[] One without `say` is where the hint goes.
+--- @field condition nil|fun(): boolean
+
+--- @class mgexe.loadingScreens.vistas
+--- @field id string Unique; start it with your mod's name.
+--- @field folder string Under Data Files: a vistas.txt as MGE XE saves it, and the sky meshes it names.
+--- @field condition nil|fun(): boolean For land that not everyone has.
+
+local interop = { version = 1 }
+
+local hints, screens, vistas, fonts = {}, {}, {}, {}   -- in the order they came
+local started, lastText, lastFolders = false, nil, nil
+local mgexe   -- MGE XE's functions, or false when they are not there
+
+local function index(list, id)
+	for i, e in ipairs(list) do
+		if e.id == id then return i end
+	end
+end
+
+local function register(list, e, what)
+	assert(type(e) == "table" and type(e.id) == "string" and e.id ~= "" and not e.id:find("[%[%]\r\n]"), "a " .. what .. " needs an id")
+	list[index(list, e.id) or #list + 1] = e
+	interop.refresh()
+end
+
+local function remove(list, id)
+	local i = index(list, id)
+	if i then table.remove(list, i) end
+	interop.refresh()
+	return i ~= nil
+end
+
+--- @param hint mgexe.loadingScreens.hint
+function interop.registerHint(hint)
+	assert(type(hint.text) == "string" or type(hint.text) == "function", "a hint needs a text")
+	register(hints, hint, "hint")
+end
+--- @param id string
+--- @return boolean found
+function interop.removeHint(id) return remove(hints, id) end
+function interop.clearHints() hints = {}; interop.refresh() end
+--- @return string[] ids
+function interop.getHints()
+	local ids = {}
+	for i, e in ipairs(hints) do ids[i] = e.id end
+	return ids
+end
+
+--- @param screen mgexe.loadingScreens.screen
+function interop.registerScreen(screen)
+	assert(type(screen.background) == "string", "a screen needs a background")
+	register(screens, screen, "screen")
+end
+--- @param id string
+--- @return boolean found
+function interop.removeScreen(id) return remove(screens, id) end
+function interop.clearScreens() screens = {}; interop.refresh() end
+
+--- @param set mgexe.loadingScreens.vistas
+function interop.registerVistas(set)
+	assert(type(set.folder) == "string" and not set.folder:find("|"), "vistas need a folder")
+	register(vistas, set, "set of vistas")
+end
+--- @param id string
+--- @return boolean found
+function interop.removeVistas(id) return remove(vistas, id) end
+
+--- @param path string A .ttf under Data Files\Fonts. Texts then use it by the font's own name.
+function interop.registerFont(path)
+	if not table.find(fonts, path) then fonts[#fonts + 1] = path end
+	interop.refresh()
+end
+
+--- Another mod's function must not cost the player every hint.
+local told = {}
+local function ask(e, f)
+	local ok, result = pcall(f)
+	if ok then return result end
+	if told[e.id] ~= result then log:error("%s left out: %s", e.id, result) end   -- once, not at every cell
+	told[e.id] = result
+end
+
+local function active(list)
+	local out = {}
+	for _, e in ipairs(list) do
+		if not e.condition or ask(e, e.condition) then out[#out + 1] = e end
+	end
+	return out
+end
+
+local function connect()
+	local ffi = require("ffi")
+	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders);")
+	local lib = ffi.load("mgecore")
+	return { screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas }
+end
+
+local function sendVistas()
+	local folders = {}
+	if config.menuVistas then
+		for _, e in ipairs(active(vistas)) do folders[#folders + 1] = "Data Files\\" .. e.folder end
+	end
+	local list = table.concat(folders, "|")
+	if list == lastFolders then return end
+	lastFolders = list
+	mgexe.vistas(list)
+end
+
+--- Asks every condition again and hands the result to MGE XE. Cheap when nothing changed.
+function interop.refresh()
+	if not started then return end
+	if mgexe == nil then
+		local ok, functions = pcall(connect)
+		mgexe = ok and functions or false
+		if not ok then log:warn("This MGE XE has no loading screens of its own; Morrowind's are shown.") end
+	end
+	if not mgexe then return end
+	sendVistas()
+
+	local text = ""
+	if config.enabled then
+		local lines = {}
+		if config.showHints then
+			for _, e in ipairs(active(hints)) do
+				local say = type(e.text) == "function" and ask(e, e.text) or e.text
+				if type(say) == "string" and say ~= "" then lines[#lines + 1] = say end
+			end
+		end
+		local shown = {}
+		for _, e in ipairs(active(screens)) do
+			if not config.showNames then
+				e = table.copy(e)
+				local texts = {}
+				for _, t in ipairs(e.texts or {}) do
+					if not t.name then texts[#texts + 1] = t end
+				end
+				e.texts = texts
+			end
+			shown[#shown + 1] = e
+		end
+		if #shown > 0 then text = document.build(fonts, shown, lines) end
+	end
+	if text == lastText then return end
+	lastText = text
+	if mgexe.screens(text) == 0 then log:error("The screens and hints are too long for MGE XE (%d bytes).", #text) end
+	log:debug("Sent:\n%s", text)
+end
+
+--- Called by main.lua once every mod has had its `initialized` event.
+function interop.start()
+	started = true
+	interop.refresh()
+end
+
+return interop

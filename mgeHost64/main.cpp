@@ -5,6 +5,7 @@
 #include "loadscreen.h"
 #include "forgerender.h"
 #include "terrain.h"
+#include "vistaplaces.h"
 #include "knobs.h"
 
 #include <cstdio>
@@ -311,6 +312,12 @@ int main(int argc, char** argv) {
 		return (ok && Terrain::cellCount() > 0) ? 0 : 1;
 	}
 
+	// The places main menu vistas can use in this install (vistaplaces.h). cwd = the install dir.
+	if (argc >= 2 && std::strcmp(argv[1], "--vista-places") == 0) {
+		LOG::open("mgeHost64_places.log");
+		return VistaPlaces::census();
+	}
+
 	LOG::open("mgeHost64.log");
 	LOG::logline("Host process started");
 	// What the pre-main proxy preload did, now that there is somewhere to say it.
@@ -397,6 +404,7 @@ int main(int argc, char** argv) {
 		LOG::flush();
 		return 2;
 	}
+	VistaPlaces::beginAsync();
 	LoadScreen::serve(clientProcess, ForgeRender::d3d12Device);
 	if (!server.listen()) {
 		LOG::logline("!! Server listen failed");
