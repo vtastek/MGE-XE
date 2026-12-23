@@ -71,6 +71,7 @@ import json, sys
 il, save, aw, delay, speed, distance, heading, settle, fly, route, interior = sys.argv[1:12]
 iv = dict(p.split("=") for p in interior.split(",")) if interior else None
 with open(il) as f: cfg = json.load(f)
+cfg["enabled"] = True            # (the player may have it off; put back on exit)
 cfg["continue"] = False          # else the mod loads the NEWEST save, not ours
 cfg["overrideFile"] = save
 with open(il, "w") as f: json.dump(cfg, f, indent=2)

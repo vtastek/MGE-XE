@@ -12,7 +12,7 @@ return {
 			{ mesh = "r\\bonelord.nif", group = "attack3", time = 0.23, x = 0.13, y = 0.98, h = 0.95, yaw = 12, pitch = 28, front = 0.40, soft = 0.08,
 				noise = 0.2, ax = -0.5, ay = 0.8, az = 0.5, seed = 5, fade0 = -0.05, fade1 = -0.3, rate = 0 },
 			{ mesh = "r\\bonelord.nif", group = "walkforward", time = 0.9, x = 0.83, y = 0.84, h = 1.58, yaw = -32, front = 0.10, soft = 0.07,
-				noise = 0.16, ax = -0.75, ay = 0.75, az = 0.45, seed = 3, rate = 0.12, wake = 2, waking = 3.5, ["then"] = "idle3" },
+				noise = 0.16, ax = -0.75, ay = 0.75, az = 0.45, seed = 3, rate = 0.12, wake = 1.2, waking = 3.5, ["then"] = "idle3" },
 		},
 		images = { { file = art .. "Logo.dds", x = 0.04, y = 0.04, w = 0.40 } },
 		-- name: which text it is, for the "show names" option. A text without `say` is where the hint goes.

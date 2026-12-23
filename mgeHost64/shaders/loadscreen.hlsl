@@ -134,24 +134,33 @@ Full FullVS(uint id : SV_VertexID) {
 Texture2D<float4> gColor : register(t0, space2);
 Texture2D<float4> gAux   : register(t1, space2);
 Texture2D<float4> gNrm   : register(t2, space2);
+Texture2D<float>  gCover : register(t3, space2);   // CoverPS
 
 // The original screens dodge the parchment right around what is on it: a pale rim that hugs the outline, blue most, so the paper
 // turns less orange there and not only brighter (screens sharing one parchment: blue +21 % at the outline, +8 % a pixel of 200
 // further out). Farther out the paper stays as it is. The letters bring their own rim (loadscreen.cpp drawText).
 // It is found on a grid of points, 16 pixels apart at 2560x1600: per pixel it took 5 ms there.
+// The figures' cover, averaged over each of 320 x 200 places. (Single points of the full picture came and went with every small
+// movement of an outline: the paper flickered in patches.)
+float CoverPS(Full i) : SV_Target {
+    const float2 cell = gOut.xy * gOut.z / float2(320, 200);
+    const int2 lo = int2(floor(i.clip.xy) * cell), n = max(1, int2(ceil(cell))), hi = int2(gOut.xy * gOut.z) - 1;
+    float sum = 0.0f;
+    [loop] for (int y = 0; y < n.y; ++y) {
+        [loop] for (int x = 0; x < n.x; ++x) { const int2 q = min(lo + int2(x, y), hi); sum += gColor[q].a * gAux[q].y; }
+    }
+    return sum / (n.x * n.y);
+}
 struct Comp { float4 clip : SV_Position; float2 uv : TEXCOORD0; float near : TEXCOORD1; };
 Comp CompVS(uint id : SV_VertexID, uint cell : SV_InstanceID) {   // 160 x 100 cells, two triangles each
     static const uint2 corner[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(0, 1), uint2(1, 0), uint2(1, 1) };
     Comp o;
     o.uv = float2(uint2(cell % 160, cell / 160) + corner[id]) / float2(160, 100);
     o.clip = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    const float2 size = gOut.xy * gOut.z, mid = o.uv * size;
-    const int2 hi = int2(size) - 1;
     float near = 0.0f, sum = 0.0f;
     [loop] for (int k = 0; k < 48 && gDodge.x > 0.0f; ++k) {
         const float r = sqrt((k + 0.5f) / 48.0f), a = k * 2.3999632f, w = exp(-2.0f * r * r);
-        const int2 q = clamp(int2(mid + float2(cos(a), sin(a)) * r * gDodge.y * size.y), 0, hi);
-        near += w * gColor[q].a * gAux[q].y; sum += w;
+        near += w * gCover.SampleLevel(gClamp, o.uv + float2(cos(a) * gOut.y / gOut.x, sin(a)) * r * gDodge.y, 0); sum += w;
     }
     o.near = saturate(near / max(sum, 1e-6f) * 2.0f);
     return o;
@@ -207,13 +216,14 @@ float4 CompPS(Comp i) : SV_Target {
 
 // ---- VISTA ------------------------------------------------------------------------------------------------------------
 // The main menu's view of the land as a pen drawing: outlines and strokes from the finished picture and its depth, on the same
-// parchment. The colour comes back from the near ground to the sky, large noise breaking up its edge, a pale wash ahead of it.
+// parchment. The colour comes back from the dark places to the bright ones, the sky last, large noise breaking up the order, a pale
+// wash ahead of it.
 cbuffer Vista : register(b0) {   // the Frame constants, then:
     float4 vOut, vInk, vLine, vBg;
     float4 vDepth;      // the depth texture's used size
     float4 vNow;        // colour 0..1, 1 (2: the menu is hidden), seed, near plane
     float4 vX, vY, vF;  // the view ray: vF + ndc.x * vX + ndc.y * vY, xyz; vX.w = the water level under the eye,
-                        // vF.w = how much of the drawing is gone, 1 = the bare sheet (between two views)
+                        // vF.w = how much of the drawing is gone, 1 = the blank pale page (between two views)
 };
 Texture2D<float> gDepth : register(t1, space2);
 
@@ -230,22 +240,40 @@ float3 vistaAt(float2 uv, out float w) {   // where the surface is, from the eye
 }
 float vistaLuma(float2 uv) { return dot(gColor.SampleLevel(gClamp, uv, 0).rgb, float3(0.3f, 0.59f, 0.11f)); }
 
-float4 VistaPS(Full i) : SV_Target {
+struct VistaIn { float4 clip : SV_Position; float2 uv : TEXCOORD0; nointerpolation float mean : TEXCOORD1; };
+VistaIn VistaVS(uint id : SV_VertexID) {
+    const Full f = FullVS(id);
+    VistaIn o;
+    o.clip = f.clip; o.uv = f.uv;
+    float sum = 0.0f, n = 1e-3f;   // how bright the land is as a whole: a night's bright is a day's dark
+    [loop] for (int k = 0; k < 384; ++k) {
+        const float2 at = (float2(k % 24, k / 24) + 0.5f) / float2(24, 16);
+        const float land = vistaW(at) > 0.0f ? 1.0f : 0.0f;
+        sum += land * vistaLuma(at); n += land;
+    }
+    o.mean = max(sum / n, 0.01f);
+    return o;
+}
+float4 VistaPS(VistaIn i) : SV_Target {
     const float2 px = 1.0f / vOut.xy;
     const float k = vOut.y / 1080.0f;
     const float2 at = i.clip.xy;
     const float3 col = gColor[int2(at)].rgb;
     const float3 paper = gTex[(uint)vOut.w].SampleLevel(gClamp, i.uv * vBg.xy + vBg.zw, 0).rgb;
 
-    // The colour's edge, in "how far": 0 at 400 units, 1 at the horizon, the sky last.
+    // When the colour comes to this place: the dark first, 0.5 = as bright as the land is on the whole, the sky last.
     float w;
     vistaAt(i.uv, w);
     const float cloud = fbm(float3(at / (190.0f * k), vNow.z * 13.0f)), fine = fbm(float3(at / (28.0f * k), vNow.z * 7.0f));
     const float up = saturate(1.0f - i.uv.y);
-    const float far = w > 0.0f ? saturate(log2(max(w, 400.0f) / 400.0f) / 9.0f) : 1.0f + 0.35f * up;
-    const float s = far + (cloud - 0.5f) * 0.9f + (fine - 0.5f) * 0.12f;
-    const float front = lerp(-0.75f, 2.0f, vNow.x);
-    const float full = smoothstep(s - 0.10f, s + 0.10f, front - 0.22f), wash = smoothstep(s - 0.06f, s + 0.06f, front);
+    float luma = 2.0f * vistaLuma(i.uv);
+    [unroll] for (int c = 0; c < 8; ++c) { luma += vistaLuma(i.uv + float2(cos(c * 0.7853982f), sin(c * 0.7853982f)) * px * k * (c & 1 ? 5.0f : 11.0f)); }
+    luma *= 0.1f;
+    const float bright = luma / (luma + i.mean);
+    const float turn = w > 0.0f ? 0.95f * bright : 0.95f + 0.35f * up + 0.25f * bright;
+    const float s = turn + (cloud - 0.5f) * 1.0f + (fine - 0.5f) * 0.12f;
+    const float front = lerp(-0.45f, 2.15f, vNow.x);
+    const float full = smoothstep(s - 0.12f, s + 0.12f, front - 0.22f), wash = smoothstep(s - 0.06f, s + 0.06f, front);
     if (full >= 1.0f) { return float4(col, 1.0f); }
 
     // The pen's hand: everything is read a little beside itself, by slow noise.
@@ -331,7 +359,7 @@ float4 VistaPS(Full i) : SV_Target {
     const float pen = saturate(max(edge, ink)) * vInk.w * (0.78f + 0.22f * noise(float3(at / (3.0f * k), 2.0f)));
     // The drawing trails off into the paper towards the borders.
     const float2 mid = abs(i.uv - float2(0.5f, 0.52f)) * 2.0f;
-    const float trail = smoothstep(1.16f, 0.80f, pow(pow(mid.x, 3.0f) + pow(mid.y, 3.0f), 0.3333f) + (cloud - 0.5f) * 0.7f);
+    const float trail = smoothstep(1.16f, 0.80f, pow(pow(mid.x, 3.0f) + pow(mid.y, 3.0f), 0.3333f) + (fbm(float3(at / (190.0f * k), 4.0f)) - 0.5f) * 0.7f);   // (the same page for every view)
     // Olive under a light hand, nearly black under a heavy one.
     // Behind the menu's own words (middle, lower half) the sheet stays dark and the pen light, so they read.
     const float2 word = (i.uv - float2(0.5f, 0.78f)) / float2(0.13f, 0.27f);
@@ -340,7 +368,7 @@ float4 VistaPS(Full i) : SV_Target {
     const float held = pen * trail * (1.0f - 0.55f * quiet) * left;
     // Pale where it is drawn on, as the pages of the art book: the sheet shows its own colour towards the borders.
     const float grey = dot(paper, float3(0.3f, 0.59f, 0.11f));
-    const float3 sheet = lerp(paper, saturate(lerp(grey.xxx, paper, 0.55f) * 0.75f + float3(0.42f, 0.38f, 0.28f)), 0.85f * trail * (1.0f - 0.6f * quiet) * (1.0f - smoothstep(0.0f, 1.0f, vF.w)));
+    const float3 sheet = lerp(paper, saturate(lerp(grey.xxx, paper, 0.55f) * 0.75f + float3(0.42f, 0.38f, 0.28f)), 0.85f * trail * (1.0f - 0.6f * quiet));
     const float3 drawing = lerp(sheet, sheet * lerp(float3(0.36f, 0.42f, 0.14f), vInk.rgb, smoothstep(0.35f, 0.95f, held)), held);
     // The wash: thin colour that lets the paper and the pen through.
     const float3 thin = drawing * lerp(1.0f.xxx, saturate(col * 1.5f + 0.12f), 0.75f);

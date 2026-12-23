@@ -13444,11 +13444,12 @@ namespace RenderProcess {
     constexpr double kVistaHidden = 1.5, kVistaInk = 4.5, kVistaColour = 6.5, kVistaFull = 13.0, kVistaAlive = 9.5;
     // Then the way back: the colour goes, then the drawing, and on the bare sheet the next view takes its place. Nothing stays on
     // the screen for long (burn-in); Morrowind's menu itself moves by a few pixels for the same reason.
-    constexpr double kVistaUncolour = 5.0, kVistaRest = 1.0, kVistaUndraw = 2.0, kVistaBare = 0.4;
+    constexpr double kVistaUncolour = 5.0, kVistaRest = 1.0, kVistaUndraw = 2.0;
+    constexpr double kVistaBlank = 0.76;   // `bare` from which no stroke is left; the page is empty for under half a second between two drawings
     static double s_vistaStay = 60.0;    // seconds in full colour; MGE_VISTA_STAY
     static bool s_vistaNext = false;     // not the menu's first one: it starts from the bare sheet, the menu's own picture is long gone
     static double s_vistaFirst = 0.0;    // when the first one came up
-    static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw + kVistaBare; }
+    static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw; }
     static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
     struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
     static std::unordered_map<std::uint32_t, SkyKept> s_skyKept;         // geometry key -> its upload
@@ -13573,8 +13574,8 @@ namespace RenderProcess {
             const double back = t - kVistaFull - s_vistaStay;   // > 0: on the way back
             const float ink = (float)std::min(std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0),
                                               std::clamp(1.0 - back / kVistaUncolour, 0.0, 1.0));
-            const float bare = (float)std::max(s_vistaNext ? std::clamp(1.0 - (t - kVistaHidden) / (kVistaInk - kVistaHidden), 0.0, 1.0) : 0.0,
-                                               std::clamp((back - kVistaUncolour - kVistaRest) / kVistaUndraw, 0.0, 1.0));
+            const float bare = (float)std::max(s_vistaNext ? kVistaBlank * std::pow(std::clamp(1.0 - (t - kVistaHidden) / (kVistaInk - kVistaHidden), 0.0, 1.0), 1.5) : 0.0,
+                                               kVistaBlank * std::pow(std::clamp((back - kVistaUncolour - kVistaRest) / kVistaUndraw, 0.0, 1.0), 1.5));   // (fast at the empty end)
             const float seed = (float)((std::uint32_t)(s_vistaT0) % 997u) / 997.0f;
             float w[16] = { ink, 1.0f + hidden, seed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], bare };
             for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
@@ -13678,7 +13679,7 @@ namespace RenderProcess {
             s_vista = &all[k];
             s_seen.push_back(s_vista->name);
             if (!s_vistaNext) { s_vistaFirst = now; }
-            s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : now;
+            s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : s_vistaNext ? now - 1000.0 * kVistaHidden : now;   // the next one is drawn at once
             if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\lastvista.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
             LOG::logline(">> [vista] \"%s\" up, %.1f s after the menu's first picture", s_vista->name.c_str(), (now - s_first) * 0.001);
         }
@@ -13695,7 +13696,7 @@ namespace RenderProcess {
         }
         if (s_reveal) {
             static const float kAt[] = { 1.2f, 2.4f, 3.4f, 5.8f, 7.6f, 8.4f, 9.2f, 10.0f, 10.8f, 11.6f, 14.0f,   // and with MGE_VISTA_STAY=10 the change to the next one
-                                          22.0f, 24.5f, 26.0f, 27.0f, 28.6f, 29.6f, 30.2f, 30.8f, 31.2f, 32.5f, 33.6f, 34.6f, 36.0f, 38.0f, 40.0f, 44.0f, 50.0f };
+                                          22.0f, 24.5f, 26.0f, 27.0f, 28.6f, 30.0f, 30.5f, 30.7f, 30.9f, 31.1f, 31.3f, 31.5f, 31.7f, 32.0f, 33.0f, 36.0f, 38.0f, 40.0f, 44.0f, 50.0f };
             static std::size_t s_k = 0;
             if (s_k < std::size(kAt) && (nowMs() - s_vistaFirst) * 0.001 >= kAt[s_k]) {
                 D3D11Present::saveNextPicture(("mge3\\vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());

@@ -76,8 +76,10 @@ namespace Vista {
         LOG::logline(">> [vista] %zu views in %s", s_views.size() - first, folder.c_str());
     }
 
-    static int rarity(const View& v) {   // from above is rare, night is seldom
-        return v.name.find("above") != std::string::npos ? 1 : v.name.find("night") != std::string::npos ? 2 : 4;
+    constexpr unsigned kNightPercent = 15;   // of all vistas, however many night views there are
+    static bool night(const View& v) { return v.name.find("night") != std::string::npos; }
+    static int rarity(const View& v) {   // from above is rare
+        return v.name.find("above") != std::string::npos ? 1 : 4;
     }
 
     std::vector<View> withPlaces(const LoadScreenLink::Block* b, unsigned seed) {
@@ -95,12 +97,13 @@ namespace Vista {
             for (int y = -4; y <= 4; ++y) for (int x = -4; x <= 4; ++x) { land = land || hasLand(cx + x, cy + y); }
             if (land) { all.push_back(v); } else { LOG::logline("   [vista] \"%s\" left out: its land is not installed", v.name.c_str()); }
         }
-        std::vector<const View*> moods;
-        for (const View& v : saved) { if (rarity(v) > 1) { moods.insert(moods.end(), rarity(v), &v); } }
+        std::vector<const View*> moods[2];   // the light of day and of night
+        for (const View& v : saved) { if (rarity(v) > 1) { moods[night(v)].push_back(&v); } }
         std::mt19937 dice(seed);
-        for (LONG i = 0; i < b->placeCount && !moods.empty(); ++i) {
+        for (LONG i = 0; i < b->placeCount && !(moods[0].empty() && moods[1].empty()); ++i) {
             const LoadScreenLink::Place& p = b->places[i];
-            const View& mood = *moods[dice() % moods.size()];
+            const auto& light = moods[1].empty() || (!moods[0].empty() && dice() % 100 >= kNightPercent) ? moods[0] : moods[1];
+            const View& mood = *light[dice() % light.size()];
             View v = mood;
             v.found = true;
             v.name = (p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + "@" + mood.name;
@@ -124,7 +127,10 @@ namespace Vista {
         }
         std::mt19937 dice(chance);
         const auto& h = hat[1].empty() || (!hat[0].empty() && dice() % 2) ? hat[0] : hat[1];
-        return h.empty() ? 0 : h[dice() % h.size()];
+        std::vector<std::size_t> of[2];   // day, night
+        for (std::size_t i : h) { of[night(all[i])].push_back(i); }
+        const auto& k = of[1].empty() || (!of[0].empty() && dice() % 100 >= kNightPercent) ? of[0] : of[1];
+        return k.empty() ? 0 : k[dice() % k.size()];
     }
 
     static void put(FILE* f, const char* word, const float* p, int n) {

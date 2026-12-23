@@ -39,7 +39,8 @@ namespace {
         float time = 0.0f;                        // seconds into the group
         // Its life: `rate` = the speed it moves at first (0 = frozen, 0.1 = slow motion). From `wake` seconds on (-1 = never) the 3D
         // runs through the whole figure in `waking` seconds while it eases into the group `then` at normal speed.
-        float rate = 0.0f, wake = -1.0f, waking = 3.0f;
+        // Everything is still for the first `hold` seconds, one beat as a drawing (a figure that wakes: until it wakes).
+        float rate = 0.0f, wake = -1.0f, waking = 3.0f, hold = 1.2f;
         float x = 0.5f, y = 0.5f, h = 0.8f;       // the figure's middle in screen fractions, its height in screen heights
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;   // degrees; 0 = facing the viewer
         float front = 0.0f, soft = 0.12f, noise = 0.25f, noiseSize = 0.22f;   // 3D before the front; -9 = all 3D, 9 = all ink
@@ -73,7 +74,7 @@ namespace {
 
     bool set(FigDesc& f, const std::string& k, const std::string& v) {
         const struct { const char* n; float* p; } num[] = {
-            { "time", &f.time }, { "rate", &f.rate }, { "wake", &f.wake }, { "waking", &f.waking }, { "x", &f.x }, { "y", &f.y }, { "h", &f.h }, { "yaw", &f.yaw }, { "pitch", &f.pitch }, { "roll", &f.roll },
+            { "time", &f.time }, { "rate", &f.rate }, { "wake", &f.wake }, { "waking", &f.waking }, { "hold", &f.hold }, { "x", &f.x }, { "y", &f.y }, { "h", &f.h }, { "yaw", &f.yaw }, { "pitch", &f.pitch }, { "roll", &f.roll },
             { "front", &f.front }, { "soft", &f.soft }, { "noise", &f.noise }, { "noisesize", &f.noiseSize }, { "ax", &f.ax }, { "ay", &f.ay },
             { "az", &f.az }, { "seed", &f.seed }, { "fade0", &f.fade0 }, { "fade1", &f.fade1 }, { "fadenoise", &f.fadeNoise },
             { "hatch", &f.hatch }, { "dark", &f.dark }, { "wobble", &f.wobble }, { "pen", &f.pen }, { "fine", &f.fine }, { "wide", &f.wide }, { "bright", &f.bright }, { "lx", &f.lx }, { "ly", &f.ly }, { "lz", &f.lz },
@@ -453,6 +454,8 @@ namespace {
         UINT firstVertex = 0, vertices = 0;
     };
 
+    constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;   // vertex shaders too
+    constexpr UINT kCoverW = 320, kCoverH = 200;   // (as in the shader)
     constexpr UINT kMaxTex = 128, kTargets = 3;   // the figure targets' views come after the textures in the heap
     constexpr UINT64 kCbStride = 512;
     const DXGI_FORMAT kTargetFmt[kTargets] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM };
@@ -471,9 +474,9 @@ namespace {
             TRY(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_alloc)));
             TRY(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_alloc.Get(), nullptr, IID_PPV_ARGS(&m_cl)));
             TRY(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence)));
-            D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTex + kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+            D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTex + kTargets + 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_srv)));
-            hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets + 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+            hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets + 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_rtv)));
             hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_dsv)));
@@ -494,12 +497,19 @@ namespace {
                 m_dev->CreateRenderTargetView(m_rt[i].Get(), nullptr, rtv(i));
                 m_dev->CreateShaderResourceView(m_rt[i].Get(), nullptr, srv(kMaxTex + i));
             }
+            const float none[4] = {};
+            if (!target(DXGI_FORMAT_R16_FLOAT, kCoverW, kCoverH, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, none, m_cover)) { return false; }
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Transition = { m_cover.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kRead };
+            m_cl->ResourceBarrier(1, &b);
+            m_dev->CreateRenderTargetView(m_cover.Get(), nullptr, rtv(kTargets + 1));
+            m_dev->CreateShaderResourceView(m_cover.Get(), nullptr, srv(kMaxTex + kTargets));
             const float one[4] = { 1, 0, 0, 0 };
             if (!target(DXGI_FORMAT_D32_FLOAT, m_hw, m_hh, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, one, m_depth)) { return false; }
             m_dev->CreateDepthStencilView(m_depth.Get(), nullptr, m_dsv->GetCPUDescriptorHandleForHeapStart());
             return true;
         }
-        void dropTargets() { for (auto& t : m_rt) { t.Reset(); } m_depth.Reset(); }   // nothing in flight (flush waits)
+        void dropTargets() { for (auto& t : m_rt) { t.Reset(); } m_cover.Reset(); m_depth.Reset(); }   // nothing in flight (flush waits)
 
         bool load(const ScreenDesc& s, const NifModel::Files& files, const std::string& game, const std::vector<std::string>& fonts) {
             m_desc = s;
@@ -643,6 +653,16 @@ namespace {
                 }
             }
             barrier(D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            D3D12_RESOURCE_BARRIER cover = {};   // the figures' cover, small and averaged: what the pale rim spreads from
+            cover.Transition = { m_cover.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, kRead, D3D12_RESOURCE_STATE_RENDER_TARGET };
+            m_cl->ResourceBarrier(1, &cover);
+            rt = rtv(kTargets + 1);
+            m_cl->OMSetRenderTargets(1, &rt, FALSE, nullptr);
+            view(kCoverW, kCoverH);
+            m_cl->SetPipelineState(m_psoCover.Get());
+            m_cl->DrawInstanced(3, 1, 0, 0);
+            std::swap(cover.Transition.StateBefore, cover.Transition.StateAfter);
+            m_cl->ResourceBarrier(1, &cover);
             rt = rtv(kTargets);
             m_cl->OMSetRenderTargets(1, &rt, FALSE, nullptr);
             view(m_w, m_h);
@@ -679,7 +699,7 @@ namespace {
                 m_copy.Reset();
                 D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
                 D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, pd.Width, pd.Height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 } };
-                TRY(m_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&m_copy)));
+                TRY(m_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, kRead, nullptr, IID_PPV_ARGS(&m_copy)));
                 m_dev->CreateShaderResourceView(m_copy.Get(), nullptr, srv(kMaxTex));
                 m_vistaDepth = nullptr;
             }
@@ -707,7 +727,7 @@ namespace {
 
             D3D12_RESOURCE_BARRIER b[2] = {};
             b[0].Transition = { f.picture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE };
-            b[1].Transition = { m_copy.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+            b[1].Transition = { m_copy.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, kRead, D3D12_RESOURCE_STATE_COPY_DEST };
             cl->ResourceBarrier(2, b);
             cl->CopyResource(m_copy.Get(), f.picture);
             for (auto& x : b) { std::swap(x.Transition.StateBefore, x.Transition.StateAfter); }
@@ -802,8 +822,9 @@ namespace {
             };
             const float u = awake(f.d, clock), since = f.d.wake >= 0 ? std::max(0.0f, clock - f.d.wake) : 0.0f;
             const float mix = u * u * (3 - 2 * u), w = std::max(1e-3f, f.d.waking);
+            const float moved = std::max(0.0f, clock - (f.d.wake >= 0 ? f.d.wake : f.d.hold)), run = moved < 0.8f ? moved * moved / 1.6f : moved - 0.4f;   // from rest
             // Both keep moving through the blend: the held pose at its own rate, the new one speeding up with the blend.
-            const float held = inGroup(f.start, f.stop, f.loops, f.d.time + f.d.rate * clock);
+            const float held = inGroup(f.start, f.stop, f.loops, f.d.time + f.d.rate * run);
             const float eased = since < w ? w * (u * u * u - 0.5f * u * u * u * u) : since - 0.5f * w;
             std::vector<NifModel::Xform> world;
             f.model.pose(f.clip, held, world, inGroup(f.thenStart, f.thenStop, f.thenLoops, eased), f.thenStop > f.thenStart ? mix : 0.0f);
@@ -922,12 +943,12 @@ namespace {
                 if (FAILED(hr)) { error = std::string(entry) + ": " + (msg ? (const char*)msg->GetBufferPointer() : "compile failed"); }
                 return SUCCEEDED(hr);
             };
-            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaP;
+            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaV, vistaP, coverP;
             if (!shader("FigVS", "vs_5_1", figV) || !shader("FigPS", "ps_5_1", figP) || !shader("FullVS", "vs_5_1", fullV)
                 || !shader("CompVS", "vs_5_1", compV) || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP)
-                || !shader("VistaPS", "ps_5_1", vistaP)) { return false; }
+                || !shader("VistaVS", "vs_5_1", vistaV) || !shader("VistaPS", "ps_5_1", vistaP) || !shader("CoverPS", "ps_5_1", coverP)) { return false; }
 
-            const D3D12_DESCRIPTOR_RANGE all = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTex, 0, 1, 0 }, rts = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kTargets, 0, 2, 0 };
+            const D3D12_DESCRIPTOR_RANGE all = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTex, 0, 1, 0 }, rts = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kTargets + 1, 0, 2, 0 };
             D3D12_ROOT_PARAMETER p[5] = {};
             p[0].ParameterType = p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
             p[1].Descriptor.ShaderRegister = 1;
@@ -980,6 +1001,11 @@ namespace {
             d.RTVFormats[0] = outFmt; d.RTVFormats[1] = d.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoComp)));
             d.VS = { fullV->GetBufferPointer(), fullV->GetBufferSize() };
+            d.PS = { coverP->GetBufferPointer(), coverP->GetBufferSize() };
+            d.RTVFormats[0] = DXGI_FORMAT_R16_FLOAT;
+            TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoCover)));
+            d.RTVFormats[0] = outFmt;
+            d.VS = { vistaV->GetBufferPointer(), vistaV->GetBufferSize() };
             d.PS = { vistaP->GetBufferPointer(), vistaP->GetBufferSize() };
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoVista)));
             d.VS = { imgV->GetBufferPointer(), imgV->GetBufferSize() };
@@ -1014,9 +1040,9 @@ namespace {
         ComPtr<ID3D12GraphicsCommandList> m_cl;
         ComPtr<ID3D12Fence> m_fence;
         ComPtr<ID3D12DescriptorHeap> m_srv, m_rtv, m_dsv;
-        ComPtr<ID3D12Resource> m_rt[kTargets], m_depth, m_cb, m_vb, m_ib;
+        ComPtr<ID3D12Resource> m_rt[kTargets], m_cover, m_depth, m_cb, m_vb, m_ib;
         ComPtr<ID3D12RootSignature> m_root;
-        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoVista;
+        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoVista, m_psoCover;
         ComPtr<ID3D12Resource> m_copy;       // the vista: the picture it is drawn from
         ID3D12Resource* m_vistaDepth = nullptr;
         UINT64 m_vistaN = 0;
