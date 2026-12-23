@@ -9,11 +9,11 @@
 #include <cstdio>
 
 namespace LoadScreenLink {
-    constexpr std::uint32_t kVersion = 4;
+    constexpr std::uint32_t kVersion = 6;
     constexpr LONG kDocument = 256 * 1024;
     constexpr LONG kPictures = 5;
     constexpr LONG kAhead = 3;                 // drawn ahead: what a load may hold the host up without a gap
-    constexpr LONG kPlaces = 96, kLandSpan = 512;
+    constexpr LONG kPlaces = 200, kLandSpan = 512;
     struct Place { float eye[3], at[3]; std::int32_t cell[2]; std::int32_t kind; };   // vistaplaces.h
     constexpr double kBeatMs = 1000.0 / 60.0;
     struct Block {
@@ -31,6 +31,7 @@ namespace LoadScreenLink {
         volatile LONG texSerial;               // counts up when the textures were made anew
         volatile LONG texture[kPictures];              // handles in the client's process
         volatile LONG texW, texH;
+        volatile LONG docTaken;                // the docSerial whose screen is ready
         // For the main menu vistas (mgeHost64/vistaplaces.h), written once.
         volatile LONG placesReady;             // 1 = the rest is there
         LONG placeCount;

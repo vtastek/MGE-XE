@@ -236,13 +236,32 @@ namespace VistaPlaces {
         return true;
     }
 
-    static bool bestCamera(const World& w, const Subject& u, Place& best) {
+    // Dry land that ends in a straight wall, its next cell never made: anywhere across the picture (47 degrees to either side).
+    static bool cutEdge(const Vec& e, float dir, float reach) {
+        for (int k = -9; k <= 9; ++k) {
+            const float c = std::cos(dir + k * 0.095f), q = std::sin(dir + k * 0.095f);
+            bool dry = false, gone = false;
+            for (float s = 400.0f; s < reach; s += 512.0f) {
+                const float x = e.x + c * s, y = e.y + q * s;
+                const bool land = ground(x, y) > 0.0f, none = !Terrain::cellAt((int)std::floor(x / Terrain::kCellSize), (int)std::floor(y / Terrain::kCellSize));
+                if ((dry && none) || (gone && land)) { return true; }
+                dry = land; gone = none;
+            }
+        }
+        return false;
+    }
+
+    static bool bestCamera(const World& w, const Subject& u, Place& best, const Place* other = nullptr) {   // other: from quite another side than this one
         const Tops t(w, u.c.x, u.c.y);
         const bool town = u.kind == 0;
         const float base = town ? 3.2f * u.spread + 2500.0f : 2.6f * u.spread + 6000.0f;
         best.score = -1.0f;
         for (int az = 0; az < 24; ++az) for (int dk = 0; dk < 3; ++dk) for (int hk = 0; hk < 4; ++hk) {
             const float a = az * 0.261799f, dist = base * (0.8f + 0.35f * dk), ca = std::cos(a), sa = std::sin(a);
+            if (other) {
+                const float ox = other->eye[0] - u.c.x, oy = other->eye[1] - u.c.y;
+                if (ox * ca + oy * sa > 0.0f) { continue; }                 // at least a quarter turn away
+            }
             Vec e = { u.c.x + ca * dist, u.c.y + sa * dist, 0.0f };
             if (std::max(std::abs(e.x - u.c.x), std::abs(e.y - u.c.y)) > 31000.0f && town) { continue; }
             static const float kUp[2][4] = { { 450.0f, 900.0f, 1600.0f, 2600.0f }, { 700.0f, 1500.0f, 2800.0f, 4500.0f } };
@@ -275,7 +294,7 @@ namespace VistaPlaces {
                 }
                 lo = std::min(lo, line); hi = std::max(hi, line);
             }
-            if (hi > 0.42f) { continue; }                                      // no sky left
+            if (hi > 0.42f || cutEdge(e, a + 3.14159265f, 4.0f * dist)) { continue; }                                      // no sky left
             const float water = looked ? (float)wet / (float)looked : 0.0f;
             const float score = u.weight + 1.4f * share + 0.7f * std::min(1.0f, (hi - lo) / 0.12f)
                               + 0.8f * std::min(1.0f, std::min(water, 1.0f - water) / 0.3f)
@@ -292,6 +311,68 @@ namespace VistaPlaces {
         return best.score > 0.0f;
     }
 
+    // FROM ABOVE: steep down on it, a little sky-side slant so near and far still part. No horizon, so what counts is the drawing on
+    // the ground: water and land in good shares and a long shore between them, high and low.
+    static bool aboveCamera(const Vec& c, float reach, float height, float weight, Place& p) {   // reach = half of what the picture shows
+        constexpr int N = 24;
+        int wet = 0, none = 0, shore = 0, cut = 0;
+        float sum = 0.0f, sq = 0.0f;
+        bool row[N] = {}, last = false;
+        for (int j = 0; j < N; ++j) for (int i = 0; i < N; ++i) {
+            const float x = c.x + ((i + 0.5f) / N * 2.0f - 1.0f) * reach, y = c.y + ((j + 0.5f) / N * 2.0f - 1.0f) * reach, g = ground(x, y);
+            const int cx = (int)std::floor(x / Terrain::kCellSize), cy = (int)std::floor(y / Terrain::kCellSize);
+            if (!Terrain::cellAt(cx, cy)) { ++none; }
+            else if (g > -400.0f) {                                         // dry land that ends in a straight line: the next cell was never made
+                const float s = Terrain::kCellSize, d = 0.07f * reach + 0.25f * s;
+                for (int k = 0; k < 4; ++k) { cut += !Terrain::cellAt((int)std::floor((x + (k == 0 ? d : k == 1 ? -d : 0.0f)) / s), (int)std::floor((y + (k == 2 ? d : k == 3 ? -d : 0.0f)) / s)); }
+            }
+            const bool sea = g < 0.0f;
+            shore += (i && sea != last) + (j && sea != row[i]);
+            wet += sea; last = row[i] = sea;
+            const float h = std::max(0.0f, g);
+            sum += h; sq += h * h;
+        }
+        const float n = N * N, water = wet / n, rough = std::sqrt(std::max(0.0f, sq / n - sum * sum / (n * n)));
+        if (water > 0.85f || none > 0.6f * n || cut > 3) { return false; }
+        p.score = weight + 1.0f * std::min(1.0f, std::min(water, 1.0f - water) / 0.3f) + 0.8f * std::min(1.0f, shore / (0.22f * n)) + 0.6f * std::min(1.0f, rough / (0.05f * reach));
+        // From the lower side: the high ground stands at the back.
+        float gx = 0.0f, gy = 0.0f;
+        for (int k = 0; k < 16; ++k) { const float a = k * 0.3927f, h = surface(c.x + 0.7f * reach * std::cos(a), c.y + 0.7f * reach * std::sin(a)); gx += h * std::cos(a); gy += h * std::sin(a); }
+        const float l = std::hypot(gx, gy), back = height * 0.62f;               // 58 degrees down
+        if (l > 1.0f) { gx /= l; gy /= l; } else { gx = 0.0f; gy = 1.0f; }
+        p.eye[0] = c.x - gx * back; p.eye[1] = c.y - gy * back; p.eye[2] = c.z + height;
+        p.at[0] = c.x; p.at[1] = c.y; p.at[2] = c.z;
+        p.kind = 2;
+        p.cell[0] = (int)std::floor(c.x / Terrain::kCellSize); p.cell[1] = (int)std::floor(c.y / Terrain::kCellSize);
+        return true;
+    }
+    static std::vector<Place> fromAbove(const std::vector<Subject>& subjects) {
+        std::vector<Place> town, land, out;
+        for (const Subject& u : subjects) {
+            Place p;
+            const float height = std::clamp(3.4f * u.spread + 5000.0f, 10000.0f, 20000.0f);
+            if (u.kind == 0 && u.weight > 0.4f && aboveCamera({ u.c.x, u.c.y, std::max(0.0f, u.c.z - 250.0f) }, 0.7f * height, height, 1.5f * u.weight, p)) { town.push_back(p); }
+        }
+        const std::uint32_t n = Terrain::defaultSlot();
+        for (std::uint32_t i = 0; i < n && i < Terrain::cellCount(); ++i) {   // coasts and islands from high up
+            const Terrain::LandCell& c = Terrain::cells()[i];
+            if (c.cellX % 3 || c.cellY % 3) { continue; }
+            const float x = (c.cellX + 0.5f) * Terrain::kCellSize, y = (c.cellY + 0.5f) * Terrain::kCellSize;
+            Place p;
+            if (aboveCamera({ x, y, surface(x, y) }, 38000.0f, 52000.0f, 0.0f, p)) { land.push_back(p); }
+        }
+        for (auto* from : { &town, &land }) {   // the best ones, well apart
+            const std::size_t most = from == &town ? 6 : 4, first = out.size();
+            const int apart = from == &town ? 4 : 11;
+            std::sort(from->begin(), from->end(), [](const Place& a, const Place& b) { return a.score > b.score; });
+            for (const Place& p : *from) {
+                if (out.size() - first >= most) { break; }
+                if (std::none_of(out.begin() + first, out.end(), [&](const Place& o) { return std::abs(o.cell[0] - p.cell[0]) < apart && std::abs(o.cell[1] - p.cell[1]) < apart; })) { out.push_back(p); }
+            }
+        }
+        return out;
+    }
+
     static void find() {
         const ULONGLONG t0 = GetTickCount64();
         if (!Terrain::waitLoaded(600000) || !Terrain::cellCount()) { s_ready = true; return; }
@@ -304,8 +385,20 @@ namespace VistaPlaces {
         std::vector<Place> all;
         for (const Subject& u : subjects) { Place p; if (bestCamera(w, u, p)) { all.push_back(p); } }
         std::sort(all.begin(), all.end(), [](const Place& a, const Place& b) { return a.score > b.score; });
-        LOG::logline(">> [vista] %zu places in the installed land (%zu towns, %zu mountains looked at) in %llu ms, land after %llu",
-                     all.size(), nTowns, subjects.size() - nTowns, GetTickCount64() - t1, t1 - t0);
+        std::vector<Place> both;                                            // and the other side of it, where that is worth a picture too
+        for (const Place& p : all) {
+            both.push_back(p);
+            for (const Subject& u : subjects) {
+                Place q;
+                if (u.kind == p.kind && (int)std::floor(u.c.x / Terrain::kCellSize) == p.cell[0] && (int)std::floor(u.c.y / Terrain::kCellSize) == p.cell[1]
+                    && bestCamera(w, u, q, &p) && q.score > 1.6f && q.score > 0.7f * p.score) { both.push_back(q); break; }
+            }
+        }
+        all = std::move(both);
+        const std::size_t level = all.size();
+        for (const Place& p : fromAbove(subjects)) { all.push_back(p); }
+        LOG::logline(">> [vista] %zu places in the installed land, %zu of them from above (%zu towns, %zu mountains looked at) in %llu ms, land after %llu",
+                     all.size(), all.size() - level, nTowns, subjects.size() - nTowns, GetTickCount64() - t1, t1 - t0);
         s_places = std::move(all);
         s_ready = true;
     }
@@ -323,7 +416,7 @@ namespace VistaPlaces {
         Terrain::beginLoadAsync();
         find();
         for (const Place& p : s_places) {
-            LOG::logline("%s %d,%d score %.2f eye %.0f %.0f %.0f at %.0f %.0f %.0f", p.kind ? "mountain" : "town", p.cell[0], p.cell[1], p.score,
+            LOG::logline("%s %d,%d score %.2f eye %.0f %.0f %.0f at %.0f %.0f %.0f", p.kind == 2 ? "above" : p.kind ? "mountain" : "town", p.cell[0], p.cell[1], p.score,
                          p.eye[0], p.eye[1], p.eye[2], p.at[0], p.at[1], p.at[2]);
         }
         LOG::flush();

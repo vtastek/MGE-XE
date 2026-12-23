@@ -183,3 +183,16 @@ extern "C" int __cdecl MGELoadingScreens(const char* document) {
     LoadPicture::sendDocument();
     return 1;
 }
+
+// A load is about to begin and what the mod sent just now is for it: waits until the host has that screen ready, `ms` at most. 1 = it is.
+extern "C" int __cdecl MGELoadingScreensWait(int ms) {
+    LoadPicture::Block* b = LoadPicture::s_block;
+    if (!b || LoadPicture::up()) { return 0; }   // (no host yet: the text waits on our side)
+    const double until = LoadPicture::nowMs() + (double)std::clamp(ms, 0, 1000);
+    while (b->docTaken != b->docSerial) {
+        if (LoadPicture::nowMs() >= until) { LOG::logline(">> [loadscreen] the load goes on without the new screen: not ready in %d ms", ms); return 0; }
+        SetEvent(LoadPicture::s_work);
+        Sleep(2);
+    }
+    return 1;
+}

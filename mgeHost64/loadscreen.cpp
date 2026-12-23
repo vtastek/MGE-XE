@@ -35,7 +35,8 @@ namespace {
     // ---- layout ------------------------------------------------------------------------------------------------------
     // One [screen] per section. "fig key=value ..." and "img key=value ..." lines; the values below are the defaults.
     struct FigDesc {
-        std::string mesh, anim, group = "idle", then = "idle";
+        std::string mesh, anim, group = "idle", then = "idle";   // no mesh: the screen's `body`
+        float armed = 0.0f;                       // 1 = a body's weapon and shield are shown
         float time = 0.0f;                        // seconds into the group
         // Its life: `rate` = the speed it moves at first (0 = frozen, 0.1 = slow motion). From `wake` seconds on (-1 = never) the 3D
         // runs through the whole figure in `waking` seconds while it eases into the group `then` at normal speed.
@@ -49,6 +50,9 @@ namespace {
         float hatch = 3.6f, dark = 1.0f, wobble = 1.4f;
         float pen = 2.0f, fine = 1.0f, wide = 5.0f, bright = 0.0f;           // the texture's own drawing in the ink
         float lx = -0.55f, ly = 0.6f, lz = 0.55f, light = 1.25f, ambient = 0.12f, contrast = 0.6f, spec = 0.35f, sat = 0.85f;
+        // On the dark stage (ScreenDesc.dark): the light above in colour, and a second one from the other side. The second is there from
+        // the start; the first begins a third weaker, from the side, and comes round onto the figure at `dawn`, taking `dawning`.
+        float lr = 1.0f, lg = 0.62f, lb = 0.3f, sx = 0.9f, sy = 0.15f, sz = -0.1f, sr = 0.15f, sg = 0.5f, sb = 0.8f, second = 1.6f, lying = 0.0f /* 1 = h is the length of the body, not its height */, dawn = 0.1f, dawning = 1.1f;
     };
     struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f; };
     // Handwriting: a name, or (no `say`) one of the hints, another one each time the screen comes up.
@@ -70,11 +74,15 @@ namespace {
         std::vector<TextDesc> texts;
         float line = 0.75f, depthEdge = 14.0f, normalEdge = 1.6f, lineWobble = 1.3f, inkR = 0.06f, inkG = 0.045f, inkB = 0.04f, ink = 1.0f;
         float dodge = 1.4f, dodgeSize = 0.035f;   // a pale rim on the paper around the figures; how far, in screen heights
+        std::string body;       // a person: "skeleton|animation|slot:mesh|slot:mesh ...", under Data Files\Meshes (nifmodel.h, wear)
+        float mist = 1.0f;      // the dark stage: how much of it drifts behind the figure
+        float dark = 0.0f;      // 1 = no paper: one figure on black between two coloured lights, like the game's own wallpapers
+        float shuffle = 0.0f;   // 1 = the figures that wake take each other's `wake` times by chance, anew for every load
     };
 
     bool set(FigDesc& f, const std::string& k, const std::string& v) {
         const struct { const char* n; float* p; } num[] = {
-            { "time", &f.time }, { "rate", &f.rate }, { "wake", &f.wake }, { "waking", &f.waking }, { "hold", &f.hold }, { "x", &f.x }, { "y", &f.y }, { "h", &f.h }, { "yaw", &f.yaw }, { "pitch", &f.pitch }, { "roll", &f.roll },
+            { "armed", &f.armed }, { "lr", &f.lr }, { "lg", &f.lg }, { "lb", &f.lb }, { "sx", &f.sx }, { "sy", &f.sy }, { "sz", &f.sz }, { "sr", &f.sr }, { "sg", &f.sg }, { "sb", &f.sb }, { "second", &f.second }, { "lying", &f.lying }, { "dawn", &f.dawn }, { "dawning", &f.dawning }, { "time", &f.time }, { "rate", &f.rate }, { "wake", &f.wake }, { "waking", &f.waking }, { "hold", &f.hold }, { "x", &f.x }, { "y", &f.y }, { "h", &f.h }, { "yaw", &f.yaw }, { "pitch", &f.pitch }, { "roll", &f.roll },
             { "front", &f.front }, { "soft", &f.soft }, { "noise", &f.noise }, { "noisesize", &f.noiseSize }, { "ax", &f.ax }, { "ay", &f.ay },
             { "az", &f.az }, { "seed", &f.seed }, { "fade0", &f.fade0 }, { "fade1", &f.fade1 }, { "fadenoise", &f.fadeNoise },
             { "hatch", &f.hatch }, { "dark", &f.dark }, { "wobble", &f.wobble }, { "pen", &f.pen }, { "fine", &f.fine }, { "wide", &f.wide }, { "bright", &f.bright }, { "lx", &f.lx }, { "ly", &f.ly }, { "lz", &f.lz },
@@ -90,10 +98,11 @@ namespace {
     bool set(ScreenDesc& s, const std::string& k, const std::string& v) {
         const struct { const char* n; float* p; } num[] = {
             { "line", &s.line }, { "depthedge", &s.depthEdge }, { "normaledge", &s.normalEdge }, { "linewobble", &s.lineWobble },
-            { "inkr", &s.inkR }, { "inkg", &s.inkG }, { "inkb", &s.inkB }, { "ink", &s.ink }, { "dodge", &s.dodge }, { "dodgesize", &s.dodgeSize },
+            { "inkr", &s.inkR }, { "inkg", &s.inkG }, { "inkb", &s.inkB }, { "ink", &s.ink }, { "dodge", &s.dodge }, { "dodgesize", &s.dodgeSize }, { "shuffle", &s.shuffle }, { "dark", &s.dark }, { "mist", &s.mist },
         };
         for (const auto& e : num) { if (k == e.n) { *e.p = (float)std::atof(v.c_str()); return true; } }
         if (k == "background") { s.background = v; return true; }
+        if (k == "body") { s.body = v; return true; }
         return false;
     }
     // "key=value" pairs; a value with spaces goes in quotes.
@@ -437,8 +446,8 @@ namespace {
 
     struct Vertex { float pos[3], nrm[3], uv[2], rest[3]; };
     struct FrameCB { float out[4], ink[4], line[4], bg[4]; };
-    struct PaperCB { FrameCB fr; float dodge[4]; };
-    struct FigureCB { M4 clip, view; float front[4], axis[4], fade[4], hatch[4], key[4], amb[4], pen[4]; };
+    struct PaperCB { FrameCB fr; float dodge[4], mist[4]; };
+    struct FigureCB { M4 clip, view; float front[4], axis[4], fade[4], hatch[4], key[4], amb[4], pen[4], keyColor[4], second[4], secondColor[4], ground[4], ray[4]; };
     struct DrawCB { UINT tex; float alphaRef; UINT pad[2]; float color[4], rect[4]; };
 
     struct Figure {
@@ -449,7 +458,7 @@ namespace {
         bool loops = false, thenLoops = false;
         Vec3 centre, rootAt;
         int root = -1;                       // the skeleton's root: its travel (a walk) is the actor's to make, not ours
-        float height = 1;
+        float height = 1, bottom = 0;
         std::vector<UINT> tex, firstIndex;   // per part
         UINT firstVertex = 0, vertices = 0;
     };
@@ -457,6 +466,8 @@ namespace {
     constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;   // vertex shaders too
     constexpr UINT kCoverW = 320, kCoverH = 200;   // (as in the shader)
     constexpr UINT kMaxTex = 128, kTargets = 3;   // the figure targets' views come after the textures in the heap
+    constexpr UINT kViews = kTargets + 2;                      // those, the cover, the dark stage's shadows
+    constexpr UINT kShadow = 2048;                             // a side; the two lights' maps lie side by side
     constexpr UINT64 kCbStride = 512;
     const DXGI_FORMAT kTargetFmt[kTargets] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM };
 
@@ -474,14 +485,16 @@ namespace {
             TRY(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&m_alloc)));
             TRY(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_alloc.Get(), nullptr, IID_PPV_ARGS(&m_cl)));
             TRY(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence)));
-            D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTex + kTargets + 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+            D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTex + kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_srv)));
             hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets + 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_rtv)));
-            hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
+            hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0 };
             TRY(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_dsv)));
             m_srvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             m_rtvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            m_dsvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+            shadowView(nullptr);
             return buffer(256 * kCbStride, D3D12_HEAP_TYPE_UPLOAD, m_cb) && pipelines(shader, outFmt);
         }
 
@@ -509,7 +522,7 @@ namespace {
             m_dev->CreateDepthStencilView(m_depth.Get(), nullptr, m_dsv->GetCPUDescriptorHandleForHeapStart());
             return true;
         }
-        void dropTargets() { for (auto& t : m_rt) { t.Reset(); } m_cover.Reset(); m_depth.Reset(); }   // nothing in flight (flush waits)
+        void dropTargets() { for (auto& t : m_rt) { t.Reset(); } m_cover.Reset(); m_depth.Reset(); m_shadow.Reset(); }   // nothing in flight (flush waits)
 
         bool load(const ScreenDesc& s, const NifModel::Files& files, const std::string& game, const std::vector<std::string>& fonts) {
             m_desc = s;
@@ -519,9 +532,11 @@ namespace {
             if (!texture("", w1)) { return false; }   // index 0
             Bytes b;
             Image im;
-            if (!files.read("textures\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
-            if (!texture("bg", im)) { return false; }
-            m_bgAspect = (float)im.w / (float)im.h;
+            if (s.dark <= 0.0f) {
+                if (!files.read("textures\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
+                if (!texture("bg", im)) { return false; }
+                m_bgAspect = (float)im.w / (float)im.h;
+            }
             for (const ImgDesc& d : s.imgs) {
                 Bytes fb;
                 Image fi;
@@ -544,13 +559,21 @@ namespace {
             }
             std::vector<std::uint32_t> indices;
             UINT vertices = 0;
+            NifModel::Model person;
+            std::string personAnim;
+            if (!s.body.empty() && !dress(s.body, files, person, personAnim)) { return false; }
             for (const FigDesc& d : s.figs) {
                 Figure f;
                 f.d = d;
-                if (!files.read("meshes\\" + d.mesh, b)) { error = "no mesh " + d.mesh; return false; }
-                std::string why;
-                if (!NifModel::parseMesh(b, f.model, why)) { error = d.mesh + ": " + why; return false; }
-                std::string kf = d.anim;
+                std::string why, kf = d.anim;
+                if (d.mesh.empty()) {
+                    f.model = person;
+                    if (d.armed <= 0.0f) { auto& all = f.model.parts; all.erase(std::remove_if(all.begin(), all.end(), armament), all.end()); }
+                    if (kf.empty()) { kf = personAnim; }
+                } else {
+                    if (!files.read("meshes\\" + d.mesh, b)) { error = "no mesh " + d.mesh; return false; }
+                    if (!NifModel::parseMesh(b, f.model, why)) { error = d.mesh + ": " + why; return false; }
+                }
                 if (kf.empty()) {   // r\bonelord.nif -> r\xbonelord.kf, as the game does
                     const std::size_t at = d.mesh.find_last_of("\\/") + 1;
                     kf = d.mesh.substr(0, at) + "x" + d.mesh.substr(at, d.mesh.find_last_of('.') - at) + ".kf";
@@ -559,8 +582,9 @@ namespace {
                 else { f.clip = f.model.own; }
                 f.clip.group(d.then, f.thenStart, f.thenStop, f.thenLoops);
                 if (!f.clip.group(d.group, f.start, f.stop, f.loops)) { std::printf("%s: no group '%s'\n", kf.c_str(), d.group.c_str()); for (const auto& n : f.clip.notes) { std::printf("  %.2f %s\n", n.first, n.second.c_str()); } }
+                if (!f.loops && f.stop > f.start) { f.d.time = std::min(d.time, f.stop - f.start); }   // (a large time = its last pose)
                 std::vector<NifModel::Xform> world;
-                f.model.pose(f.clip, f.start + d.time, world);
+                f.model.pose(f.clip, f.start + f.d.time, world);
                 for (std::size_t i = 0; i < f.model.nodes.size() && f.root < 0; ++i) {
                     if (f.model.nodes[i].name == "bip01" || f.model.nodes[i].name == "root bone") { f.root = (int)i; f.rootAt = world[i].t; }
                 }
@@ -570,10 +594,10 @@ namespace {
                 for (const NifModel::Part& p : f.model.parts) {
                     std::vector<Vec3> pos, nrm;
                     f.model.skin(p, world, pos, nrm);
-                    for (const Vec3& v : pos) {
+                    if (!armament(p)) { for (const Vec3& v : pos) {   // (a spear must not make its bearer small)
                         lo = { std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z) };
                         hi = { std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z) };
-                    }
+                    } }
                     f.firstIndex.push_back((UINT)indices.size());
                     for (std::uint16_t i : p.tris) { indices.push_back(vertices + i); }
                     vertices += (UINT)p.pos.size();
@@ -581,8 +605,9 @@ namespace {
                     if (!error.empty()) { return false; }
                 }
                 f.vertices = vertices - f.firstVertex;
+                f.bottom = lo.z;
                 f.centre = { (lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2 };
-                f.height = std::max(1e-3f, hi.z - lo.z);
+                f.height = std::max(1e-3f, d.lying > 0.0f ? std::hypot(hi.x - lo.x, hi.y - lo.y) : hi.z - lo.z);
                 std::printf("%s: %zu parts, %u vertices, %zu tracks, group %s %.2f-%.2f s, height %.0f\n", d.mesh.c_str(), f.model.parts.size(),
                             f.vertices, f.clip.tracks.size(), d.group.c_str(), f.start, f.stop, f.height);
                 m_figs.push_back(std::move(f));
@@ -612,7 +637,8 @@ namespace {
             FrameCB fr = { { (float)m_w, (float)m_h, m_ss, 1.0f }, { m_desc.inkR, m_desc.inkG, m_desc.inkB, m_desc.ink },
                            { m_desc.line, m_desc.depthEdge, m_desc.normalEdge, m_desc.lineWobble }, { 1, 1, 0, 0 } };
             coverSheet(aspect, fr.bg);
-            const PaperCB pc = { fr, { m_desc.dodge, m_desc.dodgeSize, 0, 0 } };
+            const bool dark = m_desc.dark > 0.0f;
+            const PaperCB pc = { fr, { dark ? 0.0f : m_desc.dodge, m_desc.dodgeSize, dark ? 1.0f : 0.0f, 0 }, { clock, m_desc.mist, 0, 0 } };
             static_assert(sizeof(PaperCB) <= kCbStride, "one constant slot");
             std::memcpy(cb, &pc, sizeof(pc));
             Vertex* vb = nullptr;
@@ -629,6 +655,12 @@ namespace {
             m_cl->SetGraphicsRootDescriptorTable(3, g);
             g.ptr += (UINT64)kMaxTex * m_srvStep;
             m_cl->SetGraphicsRootDescriptorTable(4, g);
+            const D3D12_VERTEX_BUFFER_VIEW vv = { m_vb->GetGPUVirtualAddress(), m_vertices * (UINT)sizeof(Vertex), sizeof(Vertex) };
+            const D3D12_INDEX_BUFFER_VIEW iv = { m_ib->GetGPUVirtualAddress(), (UINT)m_ib->GetDesc().Width, DXGI_FORMAT_R32_UINT };
+            m_cl->IASetVertexBuffers(0, 1, &vv);
+            m_cl->IASetIndexBuffer(&iv);
+            m_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            if (dark && !m_figs.empty() && !shadows()) { return false; }
             barrier(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
             D3D12_CPU_DESCRIPTOR_HANDLE rt = rtv(0), ds = m_dsv->GetCPUDescriptorHandleForHeapStart();
             m_cl->OMSetRenderTargets(kTargets, &rt, TRUE, &ds);
@@ -636,21 +668,11 @@ namespace {
             for (UINT i = 0; i < kTargets; ++i) { m_cl->ClearRenderTargetView(rtv(i), zero, 0, nullptr); }
             view(m_hw, m_hh);
             m_cl->SetPipelineState(m_psoFig.Get());
-            const D3D12_VERTEX_BUFFER_VIEW vv = { m_vb->GetGPUVirtualAddress(), m_vertices * (UINT)sizeof(Vertex), sizeof(Vertex) };
-            const D3D12_INDEX_BUFFER_VIEW iv = { m_ib->GetGPUVirtualAddress(), (UINT)m_ib->GetDesc().Width, DXGI_FORMAT_R32_UINT };
-            m_cl->IASetVertexBuffers(0, 1, &vv);
-            m_cl->IASetIndexBuffer(&iv);
-            m_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             for (std::size_t i = 0; i < m_figs.size(); ++i) {   // each figure over the ones before it, whatever its depth
                 const Figure& f = m_figs[i];
                 m_cl->ClearDepthStencilView(ds, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                 m_cl->SetGraphicsRootConstantBufferView(1, m_cb->GetGPUVirtualAddress() + (i + 1) * kCbStride);
-                for (std::size_t p = 0; p < f.model.parts.size(); ++p) {
-                    const NifModel::Part& part = f.model.parts[p];
-                    const DrawCB d = { f.tex[p], part.alphaRef, {}, { part.diffuse[0], part.diffuse[1], part.diffuse[2], 1 }, {} };
-                    m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
-                    m_cl->DrawIndexedInstanced((UINT)part.tris.size(), 1, f.firstIndex[p], 0, 0);
-                }
+                drawParts(f, 0);
             }
             barrier(D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             D3D12_RESOURCE_BARRIER cover = {};   // the figures' cover, small and averaged: what the pale rim spreads from
@@ -682,6 +704,53 @@ namespace {
                 m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
                 m_cl->DrawInstanced(4, 1, 0, 0);
             }
+            return true;
+        }
+
+        void drawParts(const Figure& f, UINT light) {
+            for (std::size_t p = 0; p < f.model.parts.size(); ++p) {
+                const NifModel::Part& part = f.model.parts[p];
+                const DrawCB d = { f.tex[p], part.alphaRef, { light, 0 }, { part.diffuse[0], part.diffuse[1], part.diffuse[2], 1 }, {} };
+                m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
+                m_cl->DrawIndexedInstanced((UINT)part.tris.size(), 1, f.firstIndex[p], 0, 0);
+            }
+        }
+        void shadowView(ID3D12Resource* r) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
+            sd.Format = DXGI_FORMAT_R32_FLOAT; sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sd.Texture2D.MipLevels = 1;
+            m_dev->CreateShaderResourceView(r, &sd, srv(kMaxTex + kTargets + 1));
+        }
+        // The first figure as each of the two lights sees it (the dark stage has one figure).
+        bool shadows() {
+            D3D12_CPU_DESCRIPTOR_HANDLE ds = m_dsv->GetCPUDescriptorHandleForHeapStart();
+            ds.ptr += m_dsvStep;
+            if (!m_shadow) {
+                const float one[4] = { 1, 0, 0, 0 };
+                if (!target(DXGI_FORMAT_R32_TYPELESS, 2 * kShadow, kShadow, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, one, m_shadow)) { return false; }
+                D3D12_DEPTH_STENCIL_VIEW_DESC dd = {};
+                dd.Format = DXGI_FORMAT_D32_FLOAT; dd.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                m_dev->CreateDepthStencilView(m_shadow.Get(), &dd, ds);
+                shadowView(m_shadow.Get());
+            } else {
+                D3D12_RESOURCE_BARRIER b = {};
+                b.Transition = { m_shadow.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE };
+                m_cl->ResourceBarrier(1, &b);
+            }
+            m_cl->OMSetRenderTargets(0, nullptr, FALSE, &ds);
+            m_cl->ClearDepthStencilView(ds, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+            m_cl->SetPipelineState(m_psoShadow.Get());
+            m_cl->SetGraphicsRootConstantBufferView(1, m_cb->GetGPUVirtualAddress() + kCbStride);
+            for (UINT i = 0; i < 2; ++i) {
+                const D3D12_VIEWPORT vp = { (float)(i * kShadow), 0, (float)kShadow, (float)kShadow, 0, 1 };
+                const D3D12_RECT sc = { (LONG)(i * kShadow), 0, (LONG)((i + 1) * kShadow), (LONG)kShadow };
+                m_cl->RSSetViewports(1, &vp);
+                m_cl->RSSetScissorRects(1, &sc);
+                drawParts(m_figs[0], i);
+            }
+            D3D12_RESOURCE_BARRIER b = {};
+            b.Transition = { m_shadow.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+            m_cl->ResourceBarrier(1, &b);
             return true;
         }
 
@@ -773,6 +842,20 @@ namespace {
         }
         ID3D12GraphicsCommandList* list() { return m_cl.Get(); }
         ID3D12CommandQueue* queue() { return m_queue.Get(); }
+        // Another order than last time's. Returns it: the first figure to wake, the second...
+        std::string shuffleWakes(std::mt19937& dice) {
+            std::vector<std::size_t> who;
+            std::vector<float> now;
+            for (std::size_t i = 0; i < m_figs.size(); ++i) { if (m_figs[i].d.wake >= 0) { who.push_back(i); now.push_back(m_figs[i].d.wake); } }
+            if (m_desc.shuffle <= 0 || who.size() < 2) { return {}; }
+            std::vector<float> then = now;
+            for (int tries = 0; tries < 20 && then == now; ++tries) { std::shuffle(then.begin(), then.end(), dice); }
+            for (std::size_t i = 0; i < who.size(); ++i) { m_figs[who[i]].d.wake = then[i]; }
+            std::sort(who.begin(), who.end(), [&](std::size_t a, std::size_t b) { return m_figs[a].d.wake < m_figs[b].d.wake; });
+            std::string said;
+            for (std::size_t i : who) { said += (said.empty() ? "" : ", ") + std::to_string(i + 1); }
+            return said;
+        }
         void look(const ScreenDesc& s) {   // new values for the same figures; what is loaded stays
             m_desc = s;
             for (std::size_t i = 0; i < m_figs.size() && i < s.figs.size(); ++i) { m_figs[i].d = s.figs[i]; }
@@ -782,7 +865,7 @@ namespace {
             const bool depth = flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
             D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
             D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, 1, fmt, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, flags };
-            D3D12_CLEAR_VALUE cv = { fmt, {} };
+            D3D12_CLEAR_VALUE cv = { depth ? DXGI_FORMAT_D32_FLOAT : fmt, {} };
             if (depth) { cv.DepthStencil.Depth = clear[0]; } else { std::memcpy(cv.Color, clear, 16); }
             TRY(m_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
                                                depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv, IID_PPV_ARGS(out.ReleaseAndGetAddressOf())));
@@ -863,12 +946,46 @@ namespace {
             const float al = std::max(1e-4f, std::sqrt(d.ax * d.ax + d.ay * d.ay + d.az * d.az));
             // The front runs from where the layout has it to behind the whole figure.
             const float front = d.front + awake(d, clock) * std::min(0.0f, -(0.9f + d.noise + d.soft) - d.front);
-            const float v[7][4] = { { front, std::max(1e-3f, d.soft), d.noise, d.noiseSize }, { d.ax / al, d.ay / al, d.az / al, d.seed * 13.7f },
-                                    { d.fade0, d.fade1, d.fadeNoise, 0 }, { d.hatch, d.dark, d.wobble, 0 }, { d.lx, d.ly, d.lz, d.light },
-                                    { d.ambient, d.contrast, d.spec, d.sat }, { d.pen, d.fine, d.wide, d.bright } };
+            // The dark stage's first light: from the side to its place, unsteady like a flame.
+            const float lit = std::clamp((clock - d.dawn) / std::max(1e-3f, d.dawning), 0.0f, 1.0f), up = lit * lit * (3 - 2 * lit), side = d.lx < 0 ? -1.0f : 1.0f;
+            const float flame = (0.7f + 0.3f * up) * (1.0f + 0.035f * std::sin(clock * 7.3f) * std::sin(clock * 3.1f + 1.0f) + 0.02f * std::sin(clock * 13.7f + 2.0f));
+            const float key[3] = { d.lx + (1 - up) * side * 0.3f, d.ly + (1 - up) * 0.15f, d.lz - (1 - up) * 0.25f };
+            // Whoever lies has ground under them: its plane in the figure's view space, and how a place on the screen becomes a ray to it.
+            const float un = 1.0f / k, nx = un * c.view.m[0][2], ny = un * c.view.m[1][2], nz = un * c.view.m[2][2], at0 = k * (f.bottom - f.centre.z);
+            const float v[12][4] = { { front, std::max(1e-3f, d.soft), d.noise, d.noiseSize }, { d.ax / al, d.ay / al, d.az / al, d.seed * 13.7f },
+                                    { d.fade0, d.fade1, d.fadeNoise, 0 }, { d.hatch, d.dark, d.wobble, 0 }, { key[0], key[1], key[2], d.light },
+                                    { d.ambient, d.contrast, d.spec, d.sat }, { d.pen, d.fine, d.wide, d.bright },
+                                    { d.lr * flame, d.lg * flame, d.lb * flame, m_desc.dark }, { d.sx, d.sy, d.sz, 1.0f / (float)kShadow },
+                                    { d.sr * d.second, d.sg * d.second, d.sb * d.second, d.lying },
+                                    { nx, ny, nz, at0 }, { 1.0f / p.m[0][0], 1.0f / p.m[1][1], 2 * d.x - 1, 1 - 2 * d.y } };
             std::memcpy(c.front, v, sizeof(v));
             static_assert(sizeof(FigureCB) <= kCbStride, "one figure per constant slot");
             std::memcpy(at, &c, sizeof(c));
+        }
+
+        static bool armament(const NifModel::Part& p) { return p.slot == 10 || p.slot == 25; }
+        // A piece that cannot be read is left out: a person without a belt is still that person.
+        bool dress(const std::string& body, const NifModel::Files& files, NifModel::Model& out, std::string& anim) {
+            std::vector<std::string> list;
+            for (std::size_t p = 0; p <= body.size();) {
+                const std::size_t e = std::min(body.find('|', p), body.size());
+                list.push_back(body.substr(p, e - p));
+                p = e + 1;
+            }
+            Bytes b;
+            std::string why;
+            if (list.size() < 3 || !files.read("meshes\\" + list[0], b) || (!NifModel::parseMesh(b, out, why) && out.nodes.empty())) { error = "no skeleton " + list[0] + " " + why; return false; }
+            out.parts.clear();   // (its own shapes, if any, only show where everything goes)
+            anim = list[1];
+            std::map<std::string, NifModel::Model> read;   // skins and shirts serve many places
+            for (std::size_t i = 2; i < list.size(); ++i) {
+                const std::string mesh = list[i].substr(std::min(list[i].find(':'), list[i].size() - 1) + 1);
+                const auto [it, fresh] = read.try_emplace(mesh);
+                if (fresh && (!files.read("meshes\\" + mesh, b) || !NifModel::parseMesh(b, it->second, why))) { std::printf("!! piece %s: %s\n", mesh.c_str(), why.c_str()); }
+                if (!NifModel::wear(out, std::atoi(list[i].c_str()), it->second)) { std::printf("!! piece %s has no place\n", list[i].c_str()); }
+            }
+            if (out.parts.empty()) { error = "nobody in " + body; return false; }
+            return true;
         }
 
         UINT modelTexture(const std::string& name, const NifModel::Files& files) {
@@ -943,12 +1060,13 @@ namespace {
                 if (FAILED(hr)) { error = std::string(entry) + ": " + (msg ? (const char*)msg->GetBufferPointer() : "compile failed"); }
                 return SUCCEEDED(hr);
             };
-            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaV, vistaP, coverP;
+            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaV, vistaP, coverP, shadowV, shadowP;
             if (!shader("FigVS", "vs_5_1", figV) || !shader("FigPS", "ps_5_1", figP) || !shader("FullVS", "vs_5_1", fullV)
                 || !shader("CompVS", "vs_5_1", compV) || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP)
-                || !shader("VistaVS", "vs_5_1", vistaV) || !shader("VistaPS", "ps_5_1", vistaP) || !shader("CoverPS", "ps_5_1", coverP)) { return false; }
+                || !shader("VistaVS", "vs_5_1", vistaV) || !shader("VistaPS", "ps_5_1", vistaP) || !shader("CoverPS", "ps_5_1", coverP)
+                || !shader("ShadowVS", "vs_5_1", shadowV) || !shader("ShadowPS", "ps_5_1", shadowP)) { return false; }
 
-            const D3D12_DESCRIPTOR_RANGE all = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTex, 0, 1, 0 }, rts = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kTargets + 1, 0, 2, 0 };
+            const D3D12_DESCRIPTOR_RANGE all = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTex, 0, 1, 0 }, rts = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kViews, 0, 2, 0 };
             D3D12_ROOT_PARAMETER p[5] = {};
             p[0].ParameterType = p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
             p[1].Descriptor.ShaderRegister = 1;
@@ -992,6 +1110,15 @@ namespace {
             d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             d.SampleDesc.Count = 1;
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoFig)));
+            {
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC s = d;
+                s.VS = { shadowV->GetBufferPointer(), shadowV->GetBufferSize() };
+                s.PS = { shadowP->GetBufferPointer(), shadowP->GetBufferSize() };
+                s.NumRenderTargets = 0;
+                for (auto& f : s.RTVFormats) { f = DXGI_FORMAT_UNKNOWN; }
+                s.RasterizerState.SlopeScaledDepthBias = 2.0f;
+                TRY(m_dev->CreateGraphicsPipelineState(&s, IID_PPV_ARGS(&m_psoShadow)));
+            }
             d.VS = { compV->GetBufferPointer(), compV->GetBufferSize() };
             d.PS = { compP->GetBufferPointer(), compP->GetBufferSize() };
             d.InputLayout = {};
@@ -1020,7 +1147,7 @@ namespace {
 
         ID3D12Device* m_dev = nullptr;
         float m_ss = 1.0f;
-        UINT m_w = 0, m_h = 0, m_hw = 0, m_hh = 0, m_srvStep = 0, m_rtvStep = 0, m_vertices = 0;
+        UINT m_w = 0, m_h = 0, m_hw = 0, m_hh = 0, m_srvStep = 0, m_rtvStep = 0, m_dsvStep = 0, m_vertices = 0;
         UINT64 m_value = 0;
         float m_bgAspect = 1.0f;
         // The sheet over the whole screen: drawn a little wider or narrower (its burnt edges stay in view), the rest cut off.
@@ -1040,9 +1167,9 @@ namespace {
         ComPtr<ID3D12GraphicsCommandList> m_cl;
         ComPtr<ID3D12Fence> m_fence;
         ComPtr<ID3D12DescriptorHeap> m_srv, m_rtv, m_dsv;
-        ComPtr<ID3D12Resource> m_rt[kTargets], m_cover, m_depth, m_cb, m_vb, m_ib;
+        ComPtr<ID3D12Resource> m_rt[kTargets], m_cover, m_depth, m_shadow, m_cb, m_vb, m_ib;
         ComPtr<ID3D12RootSignature> m_root;
-        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoVista, m_psoCover;
+        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoVista, m_psoCover, m_psoShadow;
         ComPtr<ID3D12Resource> m_copy;       // the vista: the picture it is drawn from
         ID3D12Resource* m_vistaDepth = nullptr;
         UINT64 m_vistaN = 0;
@@ -1063,11 +1190,12 @@ namespace LoadScreen {
         float clock = 0.0f;
         std::string tip;
         bool debug = false;
-        int timing = 0;
+        int timing = 0, dice = 0;
         for (; next < argc; ++next) {
             for (const auto& kv : pairs(argv[next])) {
                 if (kv.first == "clock") { clock = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "timing") { timing = std::atoi(kv.second.c_str()); continue; }
+                if (kv.first == "dice") { dice = std::atoi(kv.second.c_str()); continue; }
                 if (kv.first == "tip") { tip = kv.second; continue; }
                 if (kv.first == "debug") { debug = kv.second != "0"; continue; }
                 bool used = set(s, kv.first, kv.second);
@@ -1093,6 +1221,7 @@ namespace LoadScreen {
         bool ok = r->init(dev.Get(), shader, fmt) && r->size(w, h) && r->target(fmt, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, zero, out);
         const auto t2 = GetTickCount64();
         ok = ok && r->load(s, files, game, fonts) && r->tip(tip);
+        if (ok && dice) { std::mt19937 d((unsigned)dice); std::printf("order %s\n", r->shuffleWakes(d).c_str()); }
         const auto t3 = GetTickCount64();
         if (ok && timing) {   // whole pictures one after the other, CPU and GPU together
             LARGE_INTEGER f, a, b;
@@ -1378,14 +1507,20 @@ namespace LoadScreen {
                 lastHint = doc.hints[hintAt++ % doc.hints.size()];
                 if (!(r.tip(lastHint) && r.flush())) { LOG::logline("!! [loadscreen] hint: %s", r.error.c_str()); r.error.clear(); }
             };
+            std::string lastScreen;
+            auto nextOrder = [&] {
+                const std::string said = r.shuffleWakes(dice);
+                if (!said.empty()) { LOG::logline(">> [loadscreen] next: %s, its figures wake in the order %s", lastScreen.c_str(), said.c_str()); }
+            };
             auto nextScreen = [&] {
                 loaded = false;
                 for (std::size_t tries = 0; tries < doc.screens.size() && !loaded; ++tries) {
                     const ScreenDesc& s = doc.screens[screenAt++ % doc.screens.size()];
                     loaded = r.load(s, files, game, doc.fonts) && r.flush();
+                    lastScreen = s.id;
                     if (!loaded) { LOG::logline("!! [loadscreen] %s left out: %s", s.id.c_str(), r.error.c_str()); r.error.clear(); r.flush(); }
                 }
-                if (loaded) { nextHint(); }
+                if (loaded) { nextOrder(); nextHint(); }
             };
             auto takeDocument = [&] {
                 const LONG serial = b->docSerial;
@@ -1405,7 +1540,7 @@ namespace LoadScreen {
                 }
                 std::shuffle(d.hints.begin(), d.hints.end(), dice);
                 const bool screens = layout != layoutText, hintsGone = d.hints.empty() && !doc.hints.empty();
-                if (screens) { std::shuffle(d.screens.begin(), d.screens.end(), dice); screenAt = 0; }
+                if (screens) { std::shuffle(d.screens.begin(), d.screens.end(), dice); screenAt = 0; if (d.screens.size() > 1 && d.screens[0].id == lastScreen) { std::swap(d.screens.front(), d.screens.back()); } }
                 else { d.screens = std::move(doc.screens); }
                 doc = std::move(d);
                 layoutText = layout;
@@ -1435,7 +1570,7 @@ namespace LoadScreen {
                     }
                     InterlockedExchange(&b->placesReady, 1);
                 }
-                if (!b->up) { takeDocument(); InterlockedExchange(&b->ready, loaded && w ? 1 : 0); }
+                if (!b->up) { takeDocument(); InterlockedExchange(&b->ready, loaded && w ? 1 : 0); InterlockedExchange(&b->docTaken, docSerial); }
                 // The shared pictures follow the window; made as soon as its size is known, not at the first load.
                 const UINT ww = (UINT)b->width, wh = (UINT)b->height;
                 if (ww && wh && (ww != w || wh != h)) {
@@ -1467,7 +1602,7 @@ namespace LoadScreen {
                         LOG::logline(">> [loadscreen] %u pictures, %.2f ms each, worst %.2f", pictures, sum / pictures, worst);
                         pictures = 0; sum = worst = 0.0;
                         r.dropTargets();
-                        if (doc.screens.size() > 1) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextHint(); }
+                        if (doc.screens.size() > 1) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextOrder(); nextHint(); }
                     }
                     continue;
                 }

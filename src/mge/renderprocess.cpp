@@ -3196,6 +3196,7 @@ namespace {
             if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }   // (a loading screen that is up stays up)
             if (LoadPicture::up()) {
                 LoadPicture::end("the world is ready");
+                D3D11Present::fadeLoadPicture();
                 RenderProcess::kaNoteLoadPicture(LoadPicture::lastMs());   // the gap to the first world picture is measured from it
             }
             g_pictureReadyMs = nowMs();
@@ -13449,6 +13450,13 @@ namespace RenderProcess {
     static double s_vistaStay = 60.0;    // seconds in full colour; MGE_VISTA_STAY
     static bool s_vistaNext = false;     // not the menu's first one: it starts from the bare sheet, the menu's own picture is long gone
     static double s_vistaFirst = 0.0;    // when the first one came up
+    static float s_vistaSeed = 0.0f;
+    static double s_vistaMoved = 0.0;    // seconds the camera has been moving, in real time
+    // A CLICK BESIDE THE MENU: this view goes and the next one comes, both faster. The timeline above runs faster meanwhile.
+    static std::atomic<bool> s_vistaClick{ false };
+    static bool s_vistaRush = false;
+    constexpr double kRushAway = 6.0, kRushHere = 2.5;
+    void vistaClick() { s_vistaClick = true; }
     static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw; }
     static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
     struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
@@ -13547,9 +13555,50 @@ namespace RenderProcess {
         return s_hidden = std::clamp(s_hidden + (float)(hide ? dt / kAway : -dt / kBack), 0.0f, 1.0f);
     }
 
+    // Nothing of a menu lies under the cursor (the last thing drawn; its tip is the upper left corner).
+    static bool clickOnNothing() {
+        const std::size_t n = g_uiReadyIdx.size();
+        if (n < 6) { return true; }
+        auto box = [](std::size_t from, std::size_t count, float (&b)[4]) {
+            b[0] = b[1] = 1e9f; b[2] = b[3] = -1e9f;
+            for (std::size_t i = from; i < from + count; ++i) {
+                const IPC::UiVertexWire& u = g_uiReady[g_uiReadyIdx[i]];
+                const float w = u.w != 0.0f ? u.w : 1.0f, x = u.x / w, y = u.y / w;
+                b[0] = std::min(b[0], x); b[1] = std::min(b[1], y); b[2] = std::max(b[2], x); b[3] = std::max(b[3], y);
+            }
+        };
+        float tip[4], b[4];
+        box(n - 6, 6, tip);
+        for (std::size_t i = 0; i + 9 <= n; i += 3) {
+            box(i, 3, b);
+            if (tip[0] >= b[0] && tip[0] <= b[2] && tip[3] >= b[1] && tip[3] <= b[3]) { return false; }
+        }
+        return true;
+    }
+
+    // From wherever the view is in its coming, to the same place in its going: the picture does not jump.
+    static void vistaSkip(double t) {
+        s_vistaRush = true;
+        double back = t - kVistaFull - s_vistaStay;
+        if (back >= 0.0) { return; }
+        const double colour = std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0);
+        const double undrawn = s_vistaNext ? std::clamp(1.0 - (t - kVistaHidden) / (kVistaInk - kVistaHidden), 0.0, 1.0) : 0.0;
+        back = undrawn > 0.0 ? kVistaUncolour + kVistaRest + undrawn * kVistaUndraw : (1.0 - colour) * kVistaUncolour;
+        s_vistaT0 = nowMs() - 1000.0 * (kVistaFull + s_vistaStay + back);
+    }
+
     static bool vistaFrame() {
-        const double t = (nowMs() - s_vistaT0) * 0.001;
-        double alive = std::max(0.0, t - kVistaAlive);
+        static double s_then = 0.0;
+        const double now = nowMs(), dt = std::clamp((now - s_then) * 0.001, 0.0, 0.25);
+        s_then = now;
+        if (s_vistaRush) {
+            const double r = (now - s_vistaT0) * 0.001, back = r - kVistaFull - s_vistaStay;
+            if (r >= kVistaFull && back < 0.0) { s_vistaRush = false; }   // all here
+            else { s_vistaT0 -= 1000.0 * dt * ((back >= 0.0 ? kRushAway : kRushHere) - 1.0); }
+        }
+        double t = (now - s_vistaT0) * 0.001;
+        if (t >= kVistaAlive) { s_vistaMoved += dt; }
+        double alive = s_vistaMoved;
         alive = alive < 4.0 ? alive * alive / 8.0 : alive - 2.0;   // starts from rest
         Vista::View v;
         float vp[16];
@@ -13558,6 +13607,11 @@ namespace RenderProcess {
         static std::uint32_t s_said = 0;
         const int gone = s_vistaNext ? -1 : t < kVistaHidden ? 0 : t < kVistaInk ? 1 + (int)(253.0 * (t - kVistaHidden) / (kVistaInk - kVistaHidden)) : -1;
         const bool haveUi = dropBackdrop("vista", s_said, gone);
+        if (s_vistaClick.exchange(false) && gone < 0) {
+            const bool empty = clickOnNothing();
+            LOG::logline(">> [vista] a click %s at %.1f s", empty ? "beside the menu: the next view," : "on the menu", t);
+            if (empty) { vistaSkip(t); t = (now - s_vistaT0) * 0.001; }
+        }
         const float hidden = haveUi && gone < 0 ? menuHidden(t) : 0.0f;
         if (hidden > 0.0f) {
             for (IPC::UiVertexWire& u : g_uiReady) { u.color = (u.color & 0x00FFFFFFu) | (std::uint32_t)((u.color >> 24) * (1.0f - hidden)) << 24; }
@@ -13576,8 +13630,7 @@ namespace RenderProcess {
                                               std::clamp(1.0 - back / kVistaUncolour, 0.0, 1.0));
             const float bare = (float)std::max(s_vistaNext ? kVistaBlank * std::pow(std::clamp(1.0 - (t - kVistaHidden) / (kVistaInk - kVistaHidden), 0.0, 1.0), 1.5) : 0.0,
                                                kVistaBlank * std::pow(std::clamp((back - kVistaUncolour - kVistaRest) / kVistaUndraw, 0.0, 1.0), 1.5));   // (fast at the empty end)
-            const float seed = (float)((std::uint32_t)(s_vistaT0) % 997u) / 997.0f;
-            float w[16] = { ink, 1.0f + hidden, seed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], bare };
+            float w[16] = { ink, 1.0f + hidden, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], bare };
             for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
             g_client->setNextVista(w);
         }
@@ -13622,12 +13675,12 @@ namespace RenderProcess {
     static bool vistaAtMenu(bool inPlayOnce) {
         static int s_on = -1;
         static char s_want[64] = {};
-        static bool s_sheet = false;   // MGE_VISTA=sheet: every view for a few seconds, each saved as mge3\\vistas\\<name>.bmp
+        static bool s_sheet = false;   // MGE_VISTA=sheet: every view for a few seconds, each saved as mge3\\vistas\\<name>.bmp; sheet:<text>: those with it in their name
         static bool s_reveal = false;  // MGE_VISTA=reveal:<name>: the reveal's pictures as mge3\\vistas\\reveal<k>.bmp
         if (s_on < 0) {
             GetEnvironmentVariableA("MGE_VISTA", s_want, sizeof s_want);
             s_on = std::strcmp(s_want, "0") != 0 && D3D11Present::enabled();
-            s_sheet = std::strcmp(s_want, "sheet") == 0;
+            s_sheet = std::strncmp(s_want, "sheet", 5) == 0;
             s_reveal = std::strncmp(s_want, "reveal:", 7) == 0;
             char stay[16] = {};
             if (GetEnvironmentVariableA("MGE_VISTA_STAY", stay, sizeof stay)) { s_vistaStay = std::atof(stay); }
@@ -13672,6 +13725,7 @@ namespace RenderProcess {
             const unsigned chance = (unsigned)((std::uint64_t)tick.QuadPart * 2654435761ull >> 16);
             if (s_seen.empty() && *last) { s_seen.push_back(last); }
             if (!s_vistaNext || all.empty()) { all = Vista::withPlaces(LoadPicture::places(), s_sheet ? 1u : chance); }
+            if (s_sheet && s_want[5] == ':') { std::erase_if(all, [](const Vista::View& v) { return v.name.find(s_want + 6) == std::string::npos; }); }
             if (all.empty()) { s_on = 0; LOG::logline(">> [vista] none: no view fits the installed land"); return false; }
             std::size_t k = Vista::pick(all, s_seen, chance);
             if (s_sheet) { k = 0; }
@@ -13681,15 +13735,18 @@ namespace RenderProcess {
             if (!s_vistaNext) { s_vistaFirst = now; }
             s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : s_vistaNext ? now - 1000.0 * kVistaHidden : now;   // the next one is drawn at once
             if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\lastvista.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
+            s_vistaSeed = (float)((std::uint32_t)now % 997u) / 997.0f;
+            s_vistaMoved = 0.0;
+            s_vistaClick = false;
             LOG::logline(">> [vista] \"%s\" up, %.1f s after the menu's first picture", s_vista->name.c_str(), (now - s_first) * 0.001);
         }
         if (s_sheet) {
             const double t = nowMs() - s_vistaT0 - 1000.0 * kVistaFull;
             static const Vista::View* s_saved = nullptr;
-            if (t > 6000.0 && s_saved != s_vista) {
+            if (t > 3500.0 && s_saved != s_vista) {
                 s_saved = s_vista;
                 D3D11Present::saveNextPicture(("mge3\\vistas\\" + s_vista->name + ".bmp").c_str());
-            } else if (t > 6500.0) {
+            } else if (t > 4000.0) {
                 if (s_vista == &all.back()) { static bool s_done = false; if (!s_done) { s_done = true; LOG::logline(">> [vista] sheet done"); } }
                 else { ++s_vista; s_vistaT0 = nowMs() - 1000.0 * kVistaFull; }
             }
@@ -13697,6 +13754,9 @@ namespace RenderProcess {
         if (s_reveal) {
             static const float kAt[] = { 1.2f, 2.4f, 3.4f, 5.8f, 7.6f, 8.4f, 9.2f, 10.0f, 10.8f, 11.6f, 14.0f,   // and with MGE_VISTA_STAY=10 the change to the next one
                                           22.0f, 24.5f, 26.0f, 27.0f, 28.6f, 30.0f, 30.5f, 30.7f, 30.9f, 31.1f, 31.3f, 31.5f, 31.7f, 32.0f, 33.0f, 36.0f, 38.0f, 40.0f, 44.0f, 50.0f };
+            static double s_shot = 0.0;   // and the way a click takes, close together
+            static int s_rushed = 0;
+            if (s_vistaRush && s_rushed < 40 && nowMs() - s_shot >= 250.0) { s_shot = nowMs(); D3D11Present::saveNextPicture(("mge3\\vistas\\rush" + std::to_string(10 + s_rushed++) + ".bmp").c_str()); }
             static std::size_t s_k = 0;
             if (s_k < std::size(kAt) && (nowMs() - s_vistaFirst) * 0.001 >= kAt[s_k]) {
                 D3D11Present::saveNextPicture(("mge3\\vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());

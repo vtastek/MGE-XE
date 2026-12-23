@@ -1,4 +1,5 @@
 #include "vista.h"
+#include "renderprocess.h"
 #include "support/log.h"
 
 #include <algorithm>
@@ -76,11 +77,12 @@ namespace Vista {
         LOG::logline(">> [vista] %zu views in %s", s_views.size() - first, folder.c_str());
     }
 
-    constexpr unsigned kNightPercent = 15;   // of all vistas, however many night views there are
+    constexpr unsigned kNightPercent = 15;   // of all vistas, however many night views there are; of the found places only towns, which have lamps
     static bool night(const View& v) { return v.name.find("night") != std::string::npos; }
-    static int rarity(const View& v) {   // from above is rare
-        return v.name.find("above") != std::string::npos ? 1 : 4;
-    }
+    constexpr unsigned kAbovePercent = 10;   // and so many look down from above
+    static bool above(const View& v) { return v.name.find("above") != std::string::npos; }
+
+    static bool same(const LoadScreenLink::Place& a, const LoadScreenLink::Place& b) { return a.kind == b.kind && a.cell[0] == b.cell[0] && a.cell[1] == b.cell[1]; }
 
     std::vector<View> withPlaces(const LoadScreenLink::Block* b, unsigned seed) {
         std::vector<View> all;
@@ -98,15 +100,21 @@ namespace Vista {
             if (land) { all.push_back(v); } else { LOG::logline("   [vista] \"%s\" left out: its land is not installed", v.name.c_str()); }
         }
         std::vector<const View*> moods[2];   // the light of day and of night
-        for (const View& v : saved) { if (rarity(v) > 1) { moods[night(v)].push_back(&v); } }
+        for (const View& v : saved) { if (!above(v)) { moods[night(v)].push_back(&v); } }
         std::mt19937 dice(seed);
         for (LONG i = 0; i < b->placeCount && !(moods[0].empty() && moods[1].empty()); ++i) {
             const LoadScreenLink::Place& p = b->places[i];
-            const auto& light = moods[1].empty() || (!moods[0].empty() && dice() % 100 >= kNightPercent) ? moods[0] : moods[1];
-            const View& mood = *light[dice() % light.size()];
+            const auto& light = moods[1].empty() || (!moods[0].empty() && (p.kind != 0 || dice() % 100 >= kNightPercent)) ? moods[0] : moods[1];
+            // Not into the sun: half the sky goes white and the land black (light[0..2] = the way the sunlight goes).
+            // From above only a sun that stands high: a low one leaves the ground dark.
+            const float dx = p.at[0] - p.eye[0], dy = p.at[1] - p.eye[1], flat = std::hypot(dx, dy);
+            const View* m = light[dice() % light.size()];
+            auto bad = [&](const View& o) { return dx * o.light[0] + dy * o.light[1] < -0.45f * flat || (p.kind == 2 && o.light[2] > -0.335f); };
+            for (int k = 0; k < 60 && !night(*m) && bad(*m); ++k) { m = light[dice() % light.size()]; }
+            const View& mood = *m;
             View v = mood;
             v.found = true;
-            v.name = (p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + "@" + mood.name;
+            v.name = (p.kind == 2 ? "above_" : p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + (i && same(b->places[i - 1], p) ? "@2_" : "@") + mood.name;   // 2 = the other side of it
             lookAt(v, p.eye, p.at);
             all.push_back(std::move(v));
         }
@@ -115,22 +123,21 @@ namespace Vista {
     }
 
     std::size_t pick(const std::vector<View>& all, std::vector<std::string>& seen, unsigned chance) {
-        std::vector<std::size_t> hat[2];   // saved, found: as likely as each other, whatever their numbers
+        std::vector<std::size_t> hat[3];   // day, night, from above; within one, every view is as likely as the next
         auto place = [](const std::string& n) { return n.substr(0, n.find('@')); };
         for (;;) {
             for (std::size_t i = 0; i < all.size(); ++i) {
                 if (std::any_of(seen.begin(), seen.end(), [&](const std::string& s) { return place(s) == place(all[i].name); })) { continue; }
-                hat[all[i].found].insert(hat[all[i].found].end(), rarity(all[i]), i);
+                hat[above(all[i]) ? 2 : night(all[i])].push_back(i);
             }
-            if (!hat[0].empty() || !hat[1].empty() || seen.empty()) { break; }
+            if (!hat[0].empty() || !hat[1].empty() || !hat[2].empty() || seen.empty()) { break; }
             if (seen.size() > 1 && all.size() > 1) { seen.erase(seen.begin(), seen.end() - 1); } else { seen.clear(); }
         }
         std::mt19937 dice(chance);
-        const auto& h = hat[1].empty() || (!hat[0].empty() && dice() % 2) ? hat[0] : hat[1];
-        std::vector<std::size_t> of[2];   // day, night
-        for (std::size_t i : h) { of[night(all[i])].push_back(i); }
-        const auto& k = of[1].empty() || (!of[0].empty() && dice() % 100 >= kNightPercent) ? of[0] : of[1];
-        return k.empty() ? 0 : k[dice() % k.size()];
+        const unsigned r = dice() % 100;
+        int h = r < kAbovePercent ? 2 : r < kAbovePercent + kNightPercent ? 1 : 0;
+        for (int k = 0; k < 3 && hat[h].empty(); ++k) { h = k; }
+        return hat[h].empty() ? 0 : hat[h][dice() % hat[h].size()];
     }
 
     static void put(FILE* f, const char* word, const float* p, int n) {
@@ -207,7 +214,7 @@ namespace Vista {
         const double w = 6.2831853 / 150.0;
         t = std::max(0.0, t);
         const float swing = (float)(0.5 - 0.5 * std::cos(w * t));
-        const float side = 1400.0f * swing;
+        const float side = 1400.0f * swing * (from.fwd[2] < -0.7f ? std::clamp(from.eye[2] / 8000.0f, 1.0f, 5.0f) : 1.0f);   // (from above everything is far)
         const float zAxis[3] = { 0.0f, 0.0f, 1.0f };
         const float yaw = 0.035f * swing;
         for (int i = 0; i < 3; ++i) { v.eye[i] += from.right[i] * side; }
@@ -235,3 +242,5 @@ extern "C" int __cdecl MGEMenuVistas(const char* folders) {
     ++Vista::s_revision;
     return 1;
 }
+
+extern "C" int __cdecl MGEMenuVistaClick() { RenderProcess::vistaClick(); return 1; }

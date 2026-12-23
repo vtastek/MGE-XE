@@ -8,7 +8,8 @@ cbuffer Frame : register(b0) {
     float4 gInk;        // ink colour rgb, strength
     float4 gLine;       // outline radius (px at 1080), depth edge gain, normal edge gain, line wobble (px at 1080)
     float4 gBg;         // parchment uv scale xy, offset zw
-    float4 gDodge;      // strength, reach (screen heights)
+    float4 gDodge;      // strength, reach (screen heights), 1 = the dark stage: no paper, no ink
+    float4 gMist;       // the dark stage: seconds since the screen came up, how much mist
 };
 cbuffer Figure : register(b1) {
     row_major float4x4 fClip;    // model -> clip
@@ -20,9 +21,15 @@ cbuffer Figure : register(b1) {
     float4 fKey;        // light direction (figure view space), strength
     float4 fAmb;        // ambient, contrast, specular, 3D saturation
     float4 fPen;        // how strongly the texture's drawing shows in the ink, its fine and wide mips, brightness
+    float4 fKeyColor;   // the dark stage: the first light's colour, 1 = we are on it
+    float4 fSecond;     // the other light: its direction, one shadow texel
+    float4 fSecondColor; // w: 1 = the figure lies on the ground
+    float4 fGround;     // that ground: its normal, distance from the figure's middle (figure view space)
+    float4 fRay;        // place on the screen -> direction from the eye, at (0, 0, kEye): scale, middle
 };
 cbuffer Draw : register(b2) { uint dTex; float dAlphaRef; uint dPad0, dPad1; float4 dColor; float4 dRect; };
 Texture2D gTex[] : register(t0, space1);
+Texture2D<float> gShadow : register(t4, space2);   // both lights' maps, side by side
 SamplerState gWrap : register(s0);
 SamplerState gClamp : register(s1);
 
@@ -69,6 +76,59 @@ float3 tone3D(float3 c) {
     return lerp(c * (to / m), to.xxx, 0.6f * saturate(1.0f - 2.0f / (m + 1.0f)));
 }
 
+// The dark stage's two lights cast shadows: hair on a face, an arm on the chest. A map holds a box around the figure as the light sees it.
+static const float kReach = 1.05f;   // half its side, in figure heights
+float3 inLight(float3 p, float3 l) {   // -1..1 across, 0..1 from the light
+    const float3 r = normalize(cross(float3(0, 1, 0), l)), u = cross(l, r);
+    return float3(dot(p, r) / kReach, dot(p, u) / kReach, 0.5f - 0.5f * dot(p, l) / kReach);
+}
+struct ShadowOut { float4 clip : SV_Position; float2 uv : TEXCOORD0; };
+ShadowOut ShadowVS(FigIn i) {
+    ShadowOut o;
+    o.clip = float4(inLight(mul(fView, float4(i.pos, 1.0f)).xyz, normalize(dPad0 ? fSecond.xyz : fKey.xyz)), 1.0f);
+    o.uv = i.uv;
+    return o;
+}
+void ShadowPS(ShadowOut i) { if (dAlphaRef >= 0.0f && gTex[dTex].Sample(gWrap, i.uv).a <= dAlphaRef) { discard; } }
+float lit2(float3 p, float3 n, float3 l, uint which, float2 pixel) {   // 1 = the light reaches it
+    const float3 q = inLight(p + n * 0.004f, l);
+    const float2 at = q.xy * float2(0.5f, -0.5f) + 0.5f;
+    const float turn = 6.2831853f * frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+    float sum = 0.0f;
+    [unroll] for (int k = 0; k < 16; ++k) {
+        const float a = k * 2.3999632f + turn, r = sqrt((k + 0.5f) / 16.0f) * 5.0f * fSecond.w;
+        const float2 s = saturate(at + float2(cos(a), sin(a)) * r);
+        sum += gShadow.SampleLevel(gClamp, float2((s.x + which) * 0.5f, s.y), 0) + 0.0015f >= q.z ? 1.0f : 0.0f;
+    }
+    return sum / 16.0f;
+}
+// The ground under the dead: rough stone in a pool of the first light, with their shadow on it.
+static const float kEye = 3.4f;   // (loadscreen.cpp fill)
+float3 ground(float2 uv, float2 pixel) {
+    const float3 dir = float3((float2(uv.x, 1.0f - uv.y) * 2.0f - 1.0f - fRay.zw) * fRay.xy, -1.0f);
+    const float down = dot(dir, fGround.xyz);
+    if (down > -1e-4f) { return 0.0f; }
+    const float3 p = float3(0, 0, kEye) + dir * ((fGround.w - fGround.z * kEye) / down);
+    const float away = length(p - fGround.xyz * fGround.w);
+    if (away > 1.0f) { return 0.0f; }
+    const float stone = fbm(p * 9.0f + 3.0f), grain = fbm(p * 70.0f), pool = pow(saturate(1.0f - away * away), 2.0f);
+    const float3 l = normalize(fKey.xyz);
+    const float hit = saturate(dot(fGround.xyz, l) + (grain - 0.5f) * 0.5f + (stone - 0.5f) * 0.6f);
+    return tone3D(fKeyColor.rgb * fKey.w * 0.16f * (0.5f + stone) * hit * pool * lit2(p, fGround.xyz, l, 0, pixel));
+}
+float3 stage(FigOut i, float3 n, float3 albedo) {
+    const float3 v = float3(0, 0, 1);
+    float3 sum = albedo * fAmb.x * (0.6f * fKeyColor.rgb + 0.4f * fSecondColor.rgb);
+    [unroll] for (uint k = 0; k < 2; ++k) {
+        const float3 l = normalize(k ? fSecond.xyz : fKey.xyz), c = k ? fSecondColor.rgb : fKeyColor.rgb * fKey.w;
+        const float ndl = saturate(dot(n, l));
+        if (ndl <= 0.0f) { continue; }
+        const float spec = pow(saturate(dot(n, normalize(l + v))), 28.0f) * fAmb.z;
+        sum += c * ndl * (albedo + spec) * lit2(i.view, n, l, k, i.clip.xy);
+    }
+    return tone3D(sum);
+}
+
 struct FigPix { float4 color : SV_Target0; float4 aux : SV_Target1; float4 nrm : SV_Target2; };
 FigPix FigPS(FigOut i) {
     const float4 tex = gTex[dTex].Sample(gWrap, i.uv);
@@ -83,6 +143,13 @@ FigPix FigPS(FigOut i) {
     const float spec = pow(saturate(dot(n, normalize(l + v))), 24.0f) * fAmb.z;
     const float light = fAmb.x * (0.75f + 0.25f * n.y) * open + fKey.w * ndl;
     const float3 albedo = tex.rgb * dColor.rgb;
+    if (fKeyColor.w > 0.0f) {
+        FigPix s;
+        s.color = float4(stage(i, n, albedo), 1.0f);
+        s.aux = float4(1.0f, smoothstep(fFade.y, fFade.x, i.view.y), 0.0f, 0.0f);
+        s.nrm = 0.0f;
+        return s;
+    }
     float3 lit = albedo * light + spec * ndl;
     lit = lerp(dot(lit, float3(0.3f, 0.59f, 0.11f)).xxx, lit, fAmb.w);
     lit = tone3D(lit);
@@ -169,8 +236,33 @@ float3 dodged(float3 paper, float2 at, float near) {
     return paper * (1.0f + gDodge.x * near * (0.7f + 0.6f * noise(float3(at / gOut.y * 14.0f, 5.0f))) * float3(0.22f, 0.36f, 0.62f));
 }
 
+// Thin mist behind the figure, in the colours of the two lights: dark steel and dark cloth stand out against it as it drifts by.
+float3 mist(float2 uv) {
+    const float2 p = float2(uv.x * gOut.x / gOut.y, uv.y);
+    const float t = gMist.x * 0.055f;
+    const float2 bend = float2(fbm(float3(p * 1.7f + float2(t, 0.0f), 0.6f * t)), fbm(float3(p * 1.7f + float2(4.0f, 9.0f - t), 0.6f * t + 5.0f))) - 0.5f;
+    const float m = smoothstep(0.34f, 0.72f, fbm(float3(p * float2(1.9f, 2.8f) + bend * 2.2f + float2(-1.6f * t, 0.5f * t), t + 11.0f)));
+    // Round the figure's upper half, gone before the words; the light from behind colours its own side.
+    const float2 off = p - float2((0.5f * fRay.z + 0.5f) * gOut.x / gOut.y, fSecondColor.w > 0.0f ? 0.62f : 0.42f);
+    const float near = exp(-dot(off * float2(1.35f, 0.9f), off * float2(1.35f, 0.9f)) * 2.4f);
+    const float side = saturate(0.5f + off.x * sign(fSecond.x) * 1.2f);
+    float3 c = lerp(0.35f * fKeyColor.rgb * fKey.w + 0.10f * fSecondColor.rgb, 0.45f * fSecondColor.rgb + 0.05f * fKeyColor.rgb, side);
+    c = lerp(dot(c, float3(0.3f, 0.59f, 0.11f)).xxx, c, 0.6f);
+    return c * near * (0.05f + 0.31f * m) * gMist.y;
+}
 float4 CompPS(Comp i) : SV_Target {
     const int n = max(1, (int)ceil(gOut.z - 0.01f));   // samples per axis: the figures' targets are gOut.z times the picture
+    if (gDodge.z > 0.0f) {
+        float3 under = mist(i.uv);
+        if (fSecondColor.w > 0.0f) { under = 0.5f * under + ground(i.uv, i.clip.xy); }
+        under += (hash(float3(i.clip.xy, 1.0f)) - 0.5f) / 255.0f;   // (so dark a gradient shows its steps)
+        float3 all = 0.0f;
+        for (int k = 0; k < n * n; ++k) {
+            const int2 q = min(int2((floor(i.clip.xy) + (float2(k % n, k / n) + 0.5f) / n) * gOut.z), int2(gOut.xy * gOut.z) - 1);
+            all += lerp(under, gColor[q].rgb, gColor[q].a * gAux[q].y);
+        }
+        return float4(all / (n * n), 1.0f);
+    }
     const float2 size = gOut.xy * gOut.z;
     const int2 hi = int2(size) - 1;
     const float px = gOut.y / 1080.0f * gOut.z;
@@ -216,8 +308,8 @@ float4 CompPS(Comp i) : SV_Target {
 
 // ---- VISTA ------------------------------------------------------------------------------------------------------------
 // The main menu's view of the land as a pen drawing: outlines and strokes from the finished picture and its depth, on the same
-// parchment. The colour comes back from the dark places to the bright ones, the sky last, large noise breaking up the order, a pale
-// wash ahead of it.
+// parchment. The colour comes back by large noise and brightness together, the dark a little before the bright, land and sky
+// alike, a pale wash ahead of it.
 cbuffer Vista : register(b0) {   // the Frame constants, then:
     float4 vOut, vInk, vLine, vBg;
     float4 vDepth;      // the depth texture's used size
@@ -240,18 +332,21 @@ float3 vistaAt(float2 uv, out float w) {   // where the surface is, from the eye
 }
 float vistaLuma(float2 uv) { return dot(gColor.SampleLevel(gClamp, uv, 0).rgb, float3(0.3f, 0.59f, 0.11f)); }
 
-struct VistaIn { float4 clip : SV_Position; float2 uv : TEXCOORD0; nointerpolation float mean : TEXCOORD1; };
+struct VistaIn { float4 clip : SV_Position; float2 uv : TEXCOORD0; nointerpolation float mean : TEXCOORD1; nointerpolation float first : TEXCOORD2; };
 VistaIn VistaVS(uint id : SV_VertexID) {
     const Full f = FullVS(id);
     VistaIn o;
     o.clip = f.clip; o.uv = f.uv;
-    float sum = 0.0f, n = 1e-3f;   // how bright the land is as a whole: a night's bright is a day's dark
+    float first = 1e9f;   // where the land begins: from high above all of it is far, and is drawn as if it were near
+    float sum = 0.0f;   // how bright the picture is as a whole: a night's bright is a day's dark
     [loop] for (int k = 0; k < 384; ++k) {
         const float2 at = (float2(k % 24, k / 24) + 0.5f) / float2(24, 16);
-        const float land = vistaW(at) > 0.0f ? 1.0f : 0.0f;
-        sum += land * vistaLuma(at); n += land;
+        sum += vistaLuma(at);
+        const float w = vistaW(at);
+        if (w > 0.0f) { first = min(first, w); }
     }
-    o.mean = max(sum / n, 0.01f);
+    o.mean = max(sum / 384.0f, 0.01f);
+    o.first = first < 1e9f ? max(6000.0f, 1.2f * first) : 6000.0f;
     return o;
 }
 float4 VistaPS(VistaIn i) : SV_Target {
@@ -261,18 +356,14 @@ float4 VistaPS(VistaIn i) : SV_Target {
     const float3 col = gColor[int2(at)].rgb;
     const float3 paper = gTex[(uint)vOut.w].SampleLevel(gClamp, i.uv * vBg.xy + vBg.zw, 0).rgb;
 
-    // When the colour comes to this place: the dark first, 0.5 = as bright as the land is on the whole, the sky last.
-    float w;
-    vistaAt(i.uv, w);
+    // When the colour comes to this place: the dark first, `bright` 0.5 = as bright as the picture is on the whole.
     const float cloud = fbm(float3(at / (190.0f * k), vNow.z * 13.0f)), fine = fbm(float3(at / (28.0f * k), vNow.z * 7.0f));
-    const float up = saturate(1.0f - i.uv.y);
     float luma = 2.0f * vistaLuma(i.uv);
     [unroll] for (int c = 0; c < 8; ++c) { luma += vistaLuma(i.uv + float2(cos(c * 0.7853982f), sin(c * 0.7853982f)) * px * k * (c & 1 ? 5.0f : 11.0f)); }
     luma *= 0.1f;
     const float bright = luma / (luma + i.mean);
-    const float turn = w > 0.0f ? 0.95f * bright : 0.95f + 0.35f * up + 0.25f * bright;
-    const float s = turn + (cloud - 0.5f) * 1.0f + (fine - 0.5f) * 0.12f;
-    const float front = lerp(-0.45f, 2.15f, vNow.x);
+    const float s = 0.45f * bright + (cloud - 0.5f) * 1.7f + (fine - 0.5f) * 0.15f;
+    const float front = lerp(-0.75f, 1.65f, vNow.x);
     const float full = smoothstep(s - 0.12f, s + 0.12f, front - 0.22f), wash = smoothstep(s - 0.06f, s + 0.06f, front);
     if (full >= 1.0f) { return float4(col, 1.0f); }
 
@@ -285,6 +376,7 @@ float4 VistaPS(VistaIn i) : SV_Target {
 
     // Outlines. 1 / distance is linear over a flat surface, so its second difference is 0 there and jumps at an edge.
     float edge = 0.0f;
+    const float relief = min(sqrt(i.first / 6000.0f), 3.5f);   // the same ridge is a smaller part of a longer way
     const float q0 = w0 > 0.0f ? 1.0f / w0 : 0.0f;
     [unroll] for (int a = 0; a < 4; ++a) {
         const float2 d = float2(cos(a * 0.7853982f), sin(a * 0.7853982f)) * rad * px;
@@ -293,7 +385,7 @@ float4 VistaPS(VistaIn i) : SV_Target {
         const float qa = wa > 0.0f ? 1.0f / wa : 0.0f, qb = wb > 0.0f ? 1.0f / wb : 0.0f;
         const float ref = max(q0, max(qa, qb));
         // Only the nearer side of a step gets the line: the outline belongs to the thing in front.
-        const float step2 = (2.0f * q0 - qa - qb) / max(ref, 1e-9f);
+        const float step2 = relief * (2.0f * q0 - qa - qb) / max(ref, 1e-9f);
         edge = max(edge, saturate((step2 - 0.030f) * 14.0f));
         edge = max(edge, saturate((-step2 - 0.12f) * 6.0f) * 0.7f);
     }
@@ -319,7 +411,7 @@ float4 VistaPS(VistaIn i) : SV_Target {
         if (dot(n, p0) > 0.0f) { n = -n; }
         const bool sea = abs(p0.z - vX.w) < 1.0f && vX.w < 0.0f;
         const float ndl = saturate(dot(n, normalize(float3(-0.5f, 0.35f, 0.65f))));
-        const float haze = saturate(log2(max(w0, 6000.0f) / 6000.0f) / 5.0f);   // far hills: fewer, paler lines
+        const float haze = saturate(log2(max(w0, i.first) / i.first) / 5.0f);   // far hills: fewer, paler lines
         float tone = saturate((0.25f + 0.85f * ndl) * pow(max(drawn, 1e-3f), 1.6f));
         if (sea) { tone = saturate(0.42f + 0.6f * (drawn - 0.75f)); }
         tone = lerp(tone, 1.0f, 0.75f * haze);

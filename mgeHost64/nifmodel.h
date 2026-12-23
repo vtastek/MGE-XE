@@ -45,7 +45,8 @@ namespace NifModel {
     struct Clip {
         std::map<std::string, Track> tracks;                    // by node name, lower case
         std::vector<std::pair<float, std::string>> notes;       // text keys, lower case, one line each
-        // "idle" -> its start and stop, the loop points where it has them. False = no such group.
+        // "idle" -> its start and stop, the loop points where it has them. Without them (an attack: "chop min attack" ...) from the group's
+        // first key to its last. False = no such group.
         bool group(const std::string& name, float& start, float& stop, bool& loops) const;
     };
 
@@ -60,6 +61,7 @@ namespace NifModel {
         std::vector<std::uint16_t> tris;
         struct Bone { int node; Xform bind; std::vector<std::pair<std::uint16_t, float>> weights; };
         std::vector<Bone> bones;                                 // empty = rigid on `node`
+        int slot = -1;                                           // a dressed person's: which body part (tes3.activeBodyPart)
     };
     struct Model {
         std::vector<Node> nodes;                                 // parents before children
@@ -73,4 +75,7 @@ namespace NifModel {
 
     bool parseMesh(const Bytes& file, Model& out, std::string& error);
     bool parseClip(const Bytes& file, Clip& out, std::string& error);
+    // People are a skeleton and some twenty meshes hung on it: head, hair, skin, clothes, armour. `slot` 0..26 as in
+    // tes3.activeBodyPart. A mesh made for several places (skins, shirts) gives only the shapes named after this one.
+    bool wear(Model& body, int slot, const Model& piece);
 }

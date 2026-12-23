@@ -43,6 +43,7 @@ namespace D3D11Present {
     // Morrowind's own interface over the loading pictures: takes what the host just drew into shared slot 0 (colour x alpha).
     // It stays until the next one; false = none (a new screen starts without).
     void setLoadOverlay(bool on);
+    void fadeLoadPicture();   // the world is ready: its next pictures come through the last loading picture, for a second
     void waitLoadPictureCopy(unsigned slot);   // the host may draw into it again
     // Morrowind's own picture (B8G8R8X8 rows) into its window: the frames with no host.
     bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h);

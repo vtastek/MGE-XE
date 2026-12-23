@@ -162,9 +162,10 @@ namespace NifModel {
 
     bool Clip::group(const std::string& name, float& start, float& stop, bool& loops) const {
         const std::string n = lower(name) + ":";
-        float s = -1, e = -1, ls = -1, le = -1;
+        float s = -1, e = -1, ls = -1, le = -1, first = -1, last = -1;
         for (const auto& k : notes) {
             if (k.second.rfind(n, 0) != 0) { continue; }
+            first = first < 0 ? k.first : std::min(first, k.first); last = std::max(last, k.first);
             std::string what = k.second.substr(n.size());
             what.erase(0, what.find_first_not_of(' ') == std::string::npos ? what.size() : what.find_first_not_of(' '));
             if (what == "start") { s = k.first; } else if (what == "stop") { e = k.first; }
@@ -172,7 +173,8 @@ namespace NifModel {
         }
         loops = ls >= 0 && le > ls;
         if (loops) { s = ls; e = le; }
-        if (s < 0 || e < s) { return false; }
+        if (s < 0 || e < s) { s = first; e = last; }
+        if (s < 0) { return false; }
         start = s; stop = e;
         return true;
     }
@@ -536,6 +538,47 @@ namespace NifModel {
             out.parts.push_back(std::move(p));
         }
         if (out.parts.empty()) { error = "no visible shapes"; return false; }
+        return true;
+    }
+
+    bool wear(Model& body, int slot, const Model& piece) {
+        static const char* const kBones[] = { "head", "head", "neck", "chest", "groin", "groin", "right hand", "left hand", "right wrist", "left wrist",
+            "shield bone", "right forearm", "left forearm", "right upper arm", "left upper arm", "right foot", "left foot", "right ankle", "left ankle",
+            "right knee", "left knee", "right upper leg", "left upper leg", "right clavicle", "left clavicle", "weapon bone", "tail" };
+        if (slot < 0 || slot >= (int)std::size(kBones)) { return false; }
+        const std::string bone = kBones[slot];
+        auto find = [&](const std::string& name) {
+            for (std::size_t i = 0; i < body.nodes.size(); ++i) { if (body.nodes[i].name == name) { return (int)i; } }
+            return -1;
+        };
+        const int at = find(bone);
+        if (at < 0) { return false; }
+        auto ours = [&](const Part& p) { return p.name.rfind(bone, 0) == 0 || p.name.rfind("tri " + bone, 0) == 0; };
+        bool any = false, skinned = false;
+        for (const Part& p : piece.parts) { skinned |= !p.bones.empty(); any |= !p.bones.empty() && ours(p); }
+        std::vector<Xform> rest;
+        piece.pose({}, 0.0f, rest);
+        Vec3 off;   // where the artist wants a rigid piece on its bone
+        for (const Node& n : piece.nodes) { if (n.name == "boneoffset") { off = n.local.t; } }
+        const bool mirror = bone.rfind("left", 0) == 0;   // rigid pieces are made for the right side
+        for (Part p : piece.parts) {
+            if (skinned && (p.bones.empty() || (any && !ours(p)))) { continue; }
+            p.slot = slot;
+            if (p.bones.empty()) {
+                std::vector<Vec3> pos, nrm;
+                piece.skin(p, rest, pos, nrm);
+                for (Vec3& v : pos) { v.x += off.x; v.y += off.y; v.z += off.z; }
+                if (mirror) { for (Vec3& v : pos) { v.x = -v.x; } for (Vec3& v : nrm) { v.x = -v.x; } }
+                p.pos = std::move(pos); p.nrm = std::move(nrm);
+                p.node = at;
+            } else {
+                for (Part::Bone& b : p.bones) {
+                    const int to = b.node >= 0 ? find(piece.nodes[(std::size_t)b.node].name) : -1;
+                    b.node = to >= 0 ? to : at;
+                }
+            }
+            body.parts.push_back(std::move(p));
+        }
         return true;
     }
 

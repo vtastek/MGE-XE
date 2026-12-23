@@ -396,6 +396,7 @@ namespace RenderProcess {
     };
     void noteUpload(std::uint8_t cat, std::uint32_t bytes);
     // A sky shape's bytes as uploaded (GeomVertexWire): kept so a main menu vista can be saved with its sky (vista.h).
+    void vistaClick();   // the mouse was clicked at the main menu: beside it, the next vista comes
     void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vertexCount, const std::uint16_t* indices, std::uint32_t indexCount);
 
     // Geometry dedup 1b-0 probe (MGE_GEOM_CONTENT_PROBE=1, tasks/forge-geometry-dedup.md). The cache

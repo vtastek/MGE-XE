@@ -5,10 +5,10 @@
 #include <cstdint>
 
 namespace VistaPlaces {
-    struct Place { float eye[3], at[3]; std::int32_t cell[2]; std::int32_t kind; float score; };   // kind 0 = town, 1 = mountain
+    struct Place { float eye[3], at[3]; std::int32_t cell[2]; std::int32_t kind; float score; };   // kind 0 = town, 1 = mountain, 2 = from above
     void beginAsync();            // a low-priority thread; waits for the land itself. Needs cwd = the install directory
     bool ready();
-    int count();                  // best first; valid once ready()
+    int count();                  // best first, those from above last; valid once ready()
     const Place& place(int i);
     int census();                 // --vista-places: find them now and print them
 }

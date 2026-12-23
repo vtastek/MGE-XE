@@ -21,7 +21,9 @@ local log = mwse.Logger.new({ modName = "MGE XE Loading Screens", level = config
 
 --- @class mgexe.loadingScreens.screen
 --- @field id string Unique; start it with your mod's name.
---- @field background string Path under Data Files\Textures.
+--- @field background nil|string Path under Data Files\Textures. Not needed with `dark`.
+--- @field dark nil|number 1 = no paper: one figure on black between two coloured lights (layout.stage).
+--- @field body nil|string A person for the figures without a mesh (mgexe.loadingScreens.body makes it from an NPC).
 --- @field figures table[]
 --- @field images table[]
 --- @field texts table[] One without `say` is where the hint goes.
@@ -34,8 +36,9 @@ local log = mwse.Logger.new({ modName = "MGE XE Loading Screens", level = config
 
 local interop = { version = 1 }
 
+local nameless = setmetatable({}, { __mode = "k" })   -- a screen -> the same without its name
 local hints, screens, vistas, fonts = {}, {}, {}, {}   -- in the order they came
-local started, lastText, lastFolders = false, nil, nil
+local started, lastScreens, lastHints, lastFonts, lastFolders = false, nil, nil, 0, nil
 local mgexe   -- MGE XE's functions, or false when they are not there
 
 local function index(list, id)
@@ -75,7 +78,10 @@ end
 
 --- @param screen mgexe.loadingScreens.screen
 function interop.registerScreen(screen)
-	assert(type(screen.background) == "string", "a screen needs a background")
+	assert(screen.dark or type(screen.background) == "string", "a screen needs a background, or dark = 1")
+	document.changed(screen)
+	lastScreens = nil
+	nameless[screen] = nil
 	register(screens, screen, "screen")
 end
 --- @param id string
@@ -117,9 +123,10 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders);")
+	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms);")
 	local lib = ffi.load("mgecore")
-	return { screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas }
+	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
+	return { wait = ok and wait or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -133,6 +140,20 @@ local function sendVistas()
 	mgexe.vistas(list)
 end
 
+--- The mouse was clicked: beside the main menu it brings the next vista. MGE XE knows what lies under the cursor.
+function interop.click()
+	if mgexe and lastFolders ~= "" then mgexe.click() end
+end
+
+--- The same things in the same order?
+local function same(a, b)
+	if not b or #a ~= #b then return false end
+	for i = 1, #a do
+		if a[i] ~= b[i] then return false end
+	end
+	return true
+end
+
 --- Asks every condition again and hands the result to MGE XE. Cheap when nothing changed.
 function interop.refresh()
 	if not started then return end
@@ -144,33 +165,41 @@ function interop.refresh()
 	if not mgexe then return end
 	sendVistas()
 
-	local text = ""
+	local shown, lines = {}, {}
 	if config.enabled then
-		local lines = {}
 		if config.showHints then
 			for _, e in ipairs(active(hints)) do
 				local say = type(e.text) == "function" and ask(e, e.text) or e.text
 				if type(say) == "string" and say ~= "" then lines[#lines + 1] = say end
 			end
 		end
-		local shown = {}
 		for _, e in ipairs(active(screens)) do
 			if not config.showNames then
-				e = table.copy(e)
-				local texts = {}
-				for _, t in ipairs(e.texts or {}) do
-					if not t.name then texts[#texts + 1] = t end
+				if not nameless[e] then
+					local copy, texts = table.copy(e), {}
+					for _, t in ipairs(e.texts or {}) do
+						if not t.name then texts[#texts + 1] = t end
+					end
+					copy.texts = texts
+					nameless[e] = copy
 				end
-				e.texts = texts
+				e = nameless[e]
 			end
 			shown[#shown + 1] = e
 		end
-		if #shown > 0 then text = document.build(fonts, shown, lines) end
 	end
-	if text == lastText then return end
-	lastText = text
+	-- (this runs at every cell change, and spelling it all out takes milliseconds)
+	if same(shown, lastScreens) and same(lines, lastHints) and #fonts == lastFonts then return end
+	lastScreens, lastHints, lastFonts = shown, lines, #fonts
+	local text = #shown > 0 and document.build(fonts, shown, lines) or ""
 	if mgexe.screens(text) == 0 then log:error("The screens and hints are too long for MGE XE (%d bytes).", #text) end
 	log:debug("Sent:\n%s", text)
+end
+
+--- The same right before a load: a screen that is new is given the time to get ready (about 0.1 s).
+function interop.refreshForLoad()
+	interop.refresh()
+	if mgexe then mgexe.wait(400) end
 end
 
 --- Called by main.lua once every mod has had its `initialized` event.
