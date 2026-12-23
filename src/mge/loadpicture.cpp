@@ -24,6 +24,7 @@ namespace {
     std::atomic<bool> s_up{ false };
     std::atomic<bool> s_saving{ false };
     double            s_savingMs = 0.0;
+    std::atomic<bool> s_wait{ false };      // the player says when the world is shown
     HWND              s_window = nullptr;
     UINT              s_w = 0, s_h = 0;
     double            s_beginMs = 0.0, s_lastMs = 0.0, s_worstMs = 0.0;
@@ -136,6 +137,16 @@ void note(HWND window, UINT w, UINT h) {
 
 bool ready() { return s_block && s_block->ready; }
 bool up() { return s_up.load(); }
+bool waits() { return s_wait.load(); }
+bool ripe() {
+    if (!s_wait.load()) { return true; }
+    if (!s_block->prompt) {   // Morrowind's bar goes, the words come
+        D3D11Present::setLoadOverlay(false);
+        InterlockedExchange(&s_block->prompt, 1);
+        LOG::logline(">> [loadscreen] the world is ready; waiting for the player");
+    }
+    return false;
+}
 bool saving() { return s_saving.load(); }
 void noteWorldFrame() {
     // A save that failed never says it is over. (Not at once: Morrowind draws the world once more for the save's own little picture.)
@@ -155,6 +166,8 @@ bool begin(HWND window, UINT w, UINT h) {
     }
     s_w = w; s_h = h;
     D3D11Present::setLoadOverlay(false);
+    s_wait.store(false);
+    InterlockedExchange(&s_block->prompt, 0);
     s_beginMs = s_lastMs = nowMs();
     s_worstMs = 0.0;
     s_pictures = 0;
@@ -168,6 +181,7 @@ bool begin(HWND window, UINT w, UINT h) {
 
 void end(const char* why) {
     if (!s_up.exchange(false)) { return; }
+    s_wait.store(false);
     SetEvent(s_done);   // the thread may be waiting for a picture nobody needs any more
     std::lock_guard<std::mutex> l(s_presentMx);
     InterlockedExchange(&s_block->up, 0);
@@ -190,6 +204,14 @@ extern "C" int __cdecl MGELoadingScreens(const char* document) {
     LoadPicture::s_documentDue = true;
     LoadPicture::sendDocument();
     return 1;
+}
+
+// 1 = the screen that is up stays until 0: the world gets ready behind it, then the screen's prompt shows. -1 = only asks.
+// Returns whether it waits. (Never in the test runs: nobody is there to press a key.)
+extern "C" int __cdecl MGELoadingScreensHold(int on) {
+    static const bool s_nobody = GetEnvironmentVariableA("MGE_AUTODISMISS", nullptr, 0) != 0 && GetEnvironmentVariableA("MGE_LOADSCREEN_HOLD", nullptr, 0) == 0;
+    if (on >= 0) { LoadPicture::s_wait.store(on > 0 && LoadPicture::up() && !s_nobody); }
+    return LoadPicture::waits() ? 1 : 0;
 }
 
 // 1 = the game is about to save: the bar that comes up now is no load and stays Morrowind's own. 0 = it has saved.

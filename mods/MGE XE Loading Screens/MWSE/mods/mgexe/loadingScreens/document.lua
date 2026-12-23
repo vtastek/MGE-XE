@@ -42,11 +42,15 @@ function document.changed(screen) spelled[screen] = nil end
 --- @param fonts string[] Paths under Data Files\Fonts.
 --- @param screens table[]
 --- @param hints string[]
-function document.build(fonts, screens, hints)
+--- @param prompt table? One more text for every screen.
+--- @param odds number? So many screens of a hundred show a hint; nil = all.
+function document.build(fonts, screens, hints, prompt, odds)
+	local last = prompt and "\n" .. pairsLine("text", prompt) or ""
 	local out = {}
 	for _, font in ipairs(fonts) do out[#out + 1] = pairsLine("font", { file = font }) end
+	if odds then out[#out + 1] = string.format("hintodds %d", odds) end
 	for _, hint in ipairs(hints) do out[#out + 1] = "hint " .. hint:gsub("[\r\n]", " ") end
-	for _, screen in ipairs(screens) do out[#out + 1] = screenText(screen) end
+	for _, screen in ipairs(screens) do out[#out + 1] = screenText(screen) .. last end
 	return table.concat(out, "\n")
 end
 

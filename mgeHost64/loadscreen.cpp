@@ -54,13 +54,15 @@ namespace {
         // the start; the first begins a third weaker, from the side, and comes round onto the figure at `dawn`, taking `dawning`.
         float lr = 1.0f, lg = 0.62f, lb = 0.3f, sx = 0.9f, sy = 0.15f, sz = -0.1f, sr = 0.15f, sg = 0.5f, sb = 0.8f, second = 1.6f, lying = 0.0f /* 1 = h is the length of the body, not its height */, dawn = 0.1f, dawning = 1.1f;
     };
-    struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f; };
+    struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f, h = 0.0f; };   // h = 0: as the picture is; else stretched to this much of the screen
     // Handwriting: a name, or (no `say`) one of the hints, another one each time the screen comes up.
     struct TextDesc {
         std::string say, font = "Ash Quill";
         float x = 0, y = 0;                       // the first line's top left corner, screen fractions
         float size = 0.05f, wrap = 0.6f;          // letter height and longest line, in screen heights
+        float tall = 0.0f;                        // no taller than this, or the letters get smaller until it is; 0 = as tall as it gets
         float narrow = 1.0f, track = 0.0f;        // letters this much narrower; extra space between them, in letter heights
+        float mid = 0.0f, prompt = 0.0f;          // 1 = x is the middle of the text; 1 = only there once the player's key is waited for
         float step = 0.0f, alpha = 0.92f;         // every line starts this much further right than the one above, in letter heights
         float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f, spread = 1.0f;   // shadow: how dark the soft drop shadow is; spread: how big its blobs are
         float glow = 0.42f;                       // the paper paler right around the letters
@@ -135,6 +137,7 @@ namespace {
     struct Document {
         std::vector<ScreenDesc> screens;
         std::vector<std::string> hints, fonts, errors;
+        int hintOdds = 100;   // so many screens of a hundred show a hint
     };
     Document readDocument(const std::string& s) {
         Document doc;
@@ -152,6 +155,7 @@ namespace {
                 doc.screens.back().id = line.substr(1, line.find(']') - 1);
                 continue;
             }
+            if (line.rfind("hintodds ", 0) == 0) { doc.hintOdds = std::atoi(line.c_str() + 9); continue; }
             if (line.rfind("hint ", 0) == 0) { doc.hints.push_back(line.substr(5)); continue; }
             if (line.rfind("font ", 0) == 0) { for (const auto& kv : pairs(line.substr(5))) { doc.fonts.push_back(kv.second); } continue; }
             if (doc.screens.empty()) { doc.errors.push_back(line); continue; }
@@ -166,13 +170,14 @@ namespace {
                 for (const auto& kv : pairs(line.substr(4))) {
                     if (kv.first == "file") { m.file = kv.second; } else if (kv.first == "x") { m.x = (float)std::atof(kv.second.c_str()); }
                     else if (kv.first == "y") { m.y = (float)std::atof(kv.second.c_str()); } else if (kv.first == "w") { m.w = (float)std::atof(kv.second.c_str()); }
+                    else if (kv.first == "h") { m.h = (float)std::atof(kv.second.c_str()); }
                     else if (kv.first == "alpha") { m.alpha = (float)std::atof(kv.second.c_str()); } else { ok = false; }
                 }
                 out.imgs.push_back(m);
             } else if (line.rfind("text ", 0) == 0) {
                 TextDesc t;
-                const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "step", &t.step }, { "narrow", &t.narrow }, { "track", &t.track },
-                                                                    { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow }, { "spread", &t.spread }, { "gap", &t.gap }, { "bevel", &t.bevel }, { "lead", &t.lead }, { "wear", &t.wear }, { "glow", &t.glow } };
+                const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "tall", &t.tall }, { "step", &t.step }, { "narrow", &t.narrow }, { "track", &t.track },
+                                                                    { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow }, { "spread", &t.spread }, { "gap", &t.gap }, { "bevel", &t.bevel }, { "lead", &t.lead }, { "wear", &t.wear }, { "glow", &t.glow }, { "mid", &t.mid }, { "prompt", &t.prompt } };
                 for (const auto& kv : pairs(line.substr(5))) {
                     bool used = kv.first == "say" || kv.first == "font";
                     if (used) { (kv.first == "say" ? t.say : t.font) = kv.second; }
@@ -290,14 +295,26 @@ namespace {
             font = slim;
         }
         SetTextCharacterExtra(dc, (int)(t.track * (float)letter));
-        auto extent = [&](const std::string& s) { SIZE z = {}; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &z); return (int)z.cx; };
+        // The mod's own words are UTF-8, names out of the game's records are in Windows' code page.
+        auto wideText = [](const std::string& s) {
+            for (UINT cp : { (UINT)CP_UTF8, (UINT)CP_ACP }) {
+                const DWORD strict = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+                const int n = MultiByteToWideChar(cp, strict, s.data(), (int)s.size(), nullptr, 0);
+                if (n <= 0) { continue; }
+                std::wstring w((std::size_t)n, L' ');
+                MultiByteToWideChar(cp, strict, s.data(), (int)s.size(), w.data(), n);
+                return w;
+            }
+            return std::wstring();
+        };
+        auto extent = [&](const std::string& s) { SIZE z = {}; const std::wstring w = wideText(s); GetTextExtentPoint32W(dc, w.c_str(), (int)w.size(), &z); return (int)z.cx; };
         const int space = (int)((float)extent(" ") * t.gap + 0.5f);
         auto line = [&](const std::string& s, int x, int y, bool draw) {   // word by word; its width
             const int x0 = x;
             for (std::size_t p = 0; p < s.size();) {
                 const std::size_t e = std::min(s.find(' ', p), s.size());
                 const std::string word = s.substr(p, e - p);
-                if (draw) { TextOutA(dc, x, y, word.c_str(), (int)word.size()); }
+                if (draw) { const std::wstring w = wideText(word); TextOutW(dc, x, y, w.c_str(), (int)w.size()); }
                 x += extent(word) + (e < s.size() ? space : 0);
                 p = e + 1;
             }
@@ -536,7 +553,11 @@ namespace {
                 if (!files.read("textures\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
                 if (!texture("bg", im)) { return false; }
                 m_bgAspect = (float)im.w / (float)im.h;
+            } else if (files.read("textures\\mgexe\\loadingScreens\\Background01.dds", b) && parseImage(b, im)) {   // the blank sheet between two screens
+                if (!texture("bg", im)) { return false; }
+                m_bgAspect = (float)im.w / (float)im.h;
             }
+            m_sheet = (UINT)m_tex.size() - 1;
             for (const ImgDesc& d : s.imgs) {
                 Bytes fb;
                 Image fi;
@@ -622,6 +643,9 @@ namespace {
             return true;
         }
 
+        static constexpr float kNever = -1e9f;
+        void prompt(float at) { m_promptAt = at; }   // when it came up, by record()'s clock (may be before 0); kNever = it is not there
+        void blank(float v) { m_blank = v; }         // 1 = nothing but the paper (and the prompt)
         // The tips' places get this one. Between two pictures (nothing in flight); goes out with the next flush.
         bool tip(const std::string& say) {
             for (Txt& t : m_texts) { if (t.d.say.empty() && !write(t, say)) { return false; } }
@@ -644,6 +668,7 @@ namespace {
             Vertex* vb = nullptr;
             TRY(m_vb->Map(0, nullptr, (void**)&vb));
             for (std::size_t i = 0; i < m_figs.size(); ++i) { pose(m_figs[i], clock, vb); fill(m_figs[i], clock, aspect, cb + (i + 1) * kCbStride); }
+            if (m_figs.empty()) { std::memset(cb + kCbStride, 0, kCbStride); }   // the background reads the first figure's
             m_vb->Unmap(0, nullptr);
             m_cb->Unmap(0, nullptr);
 
@@ -651,6 +676,7 @@ namespace {
             m_cl->SetDescriptorHeaps(1, heaps);
             m_cl->SetGraphicsRootSignature(m_root.Get());
             m_cl->SetGraphicsRootConstantBufferView(0, m_cb->GetGPUVirtualAddress());
+            m_cl->SetGraphicsRootConstantBufferView(1, m_cb->GetGPUVirtualAddress() + kCbStride);
             D3D12_GPU_DESCRIPTOR_HANDLE g = m_srv->GetGPUDescriptorHandleForHeapStart();
             m_cl->SetGraphicsRootDescriptorTable(3, g);
             g.ptr += (UINT64)kMaxTex * m_srvStep;
@@ -693,16 +719,30 @@ namespace {
             m_cl->SetPipelineState(m_psoImg.Get());
             m_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             for (const Img& m : m_imgs) {
-                const DrawCB d = { m.tex, -1, {}, { 1, 1, 1, m.d.alpha }, { m.d.x, m.d.y, m.d.w, m.d.w * aspect / m.aspect } };
+                const DrawCB d = { m.tex, -1, {}, { 1, 1, 1, m.d.alpha }, { m.d.x, m.d.y, m.d.w, m.d.h > 0.0f ? m.d.h : m.d.w * aspect / m.aspect } };
+                m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
+                m_cl->DrawInstanced(4, 1, 0, 0);
+            }
+            for (int last = 0; last < 2; ++last) {   // the prompt stays while everything else comes and goes
+            if (last && m_blank > 0.0f && m_sheet) {
+                const DrawCB d = { m_sheet, -1, {}, { 1, 1, 1, m_blank }, { -fr.bg[2] / fr.bg[0], -fr.bg[3] / fr.bg[1], 1.0f / fr.bg[0], 1.0f / fr.bg[1] } };   // as CompPS lays it
                 m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
                 m_cl->DrawInstanced(4, 1, 0, 0);
             }
             for (const Txt& t : m_texts) {
-                if (t.h <= 0.0f) { continue; }
+                if (t.h <= 0.0f || (t.d.prompt > 0.0f) != (last == 1)) { continue; }
                 const float pad = 0.5f * t.d.size;   // (drawText's margin)
-                const DrawCB d = { t.tex, -1, {}, { 1, 1, 1, t.d.alpha }, { t.d.x - pad / aspect, t.d.y - pad, t.w / aspect, t.h } };
+                float alpha = t.d.alpha;
+                if (t.d.prompt > 0.0f) {   // comes softly, then breathes
+                    if (m_promptAt == kNever) { continue; }
+                    const float s = std::max(0.0f, clock - m_promptAt);
+                    alpha *= std::min(1.0f, s / 0.5f) * (0.82f + 0.18f * std::cos(1.8f * s));
+                }
+                const float x = t.d.mid > 0.0f ? t.d.x - 0.5f * t.w / aspect : t.d.x - pad / aspect;
+                const DrawCB d = { t.tex, -1, {}, { 1, 1, 1, alpha }, { x, t.d.y - pad, t.w / aspect, t.h } };
                 m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
                 m_cl->DrawInstanced(4, 1, 0, 0);
+            }
             }
             return true;
         }
@@ -1001,12 +1041,20 @@ namespace {
             return texture(name, im) ? (UINT)m_tex.size() - 1 : 0;
         }
         bool write(Txt& t, const std::string& say) {
-            const int letter = std::max(16, (int)(t.d.size * 1800.0f));   // sharp up to 1800 lines, no mips needed down to 900
+            TextDesc d = t.d;
             Image im;
             t.h = 0.0f;
             if (say.empty()) { return true; }
-            if (!drawText(t.d, say, letter, im) || !texture("", im, t.tex)) { error = "text " + say + " " + error; return false; }
-            t.h = (float)im.h / (float)letter * t.d.size; t.w = (float)im.w / (float)letter * t.d.size;
+            for (int go = 0;; ++go) {
+                const int letter = std::max(16, (int)(d.size * 1800.0f));   // sharp up to 1800 lines, no mips needed down to 900
+                im = Image();
+                if (!drawText(d, say, letter, im)) { error = "text " + say + " " + error; return false; }
+                t.h = (float)im.h / (float)letter * d.size; t.w = (float)im.w / (float)letter * d.size;
+                const float over = (t.h - d.size) / std::max(d.tall, 0.01f);   // (a letter's height of the picture is margin)
+                if (d.tall <= 0.0f || over <= 1.0f || go == 5) { break; }
+                d.size *= std::clamp(1.0f / std::sqrt(over), 0.85f, 0.97f);
+            }
+            if (!texture("", im, t.tex)) { error = "text " + say + " " + error; return false; }
             return true;
         }
         bool texture(const std::string& name, const Image& im, UINT at = ~0u) {   // `at` = in the place of an earlier one
@@ -1159,6 +1207,8 @@ namespace {
         ScreenDesc m_desc;
         std::vector<Figure> m_figs;
         std::vector<Img> m_imgs;
+        float m_promptAt = kNever, m_blank = 0.0f;
+        UINT m_sheet = 0;
         std::vector<Txt> m_texts;
         std::vector<ComPtr<ID3D12Resource>> m_tex, m_staging;
         std::vector<std::string> m_texNames;
@@ -1191,12 +1241,15 @@ namespace LoadScreen {
         std::string tip;
         bool debug = false;
         int timing = 0, dice = 0;
+        float prompt = Renderer::kNever, blank = 0.0f;
         for (; next < argc; ++next) {
             for (const auto& kv : pairs(argv[next])) {
                 if (kv.first == "clock") { clock = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "timing") { timing = std::atoi(kv.second.c_str()); continue; }
                 if (kv.first == "dice") { dice = std::atoi(kv.second.c_str()); continue; }
                 if (kv.first == "tip") { tip = kv.second; continue; }
+                if (kv.first == "prompt") { prompt = (float)std::atof(kv.second.c_str()); continue; }
+                if (kv.first == "blank") { blank = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "debug") { debug = kv.second != "0"; continue; }
                 bool used = set(s, kv.first, kv.second);
                 for (FigDesc& f : s.figs) { used |= set(f, kv.first, kv.second); }
@@ -1221,6 +1274,8 @@ namespace LoadScreen {
         bool ok = r->init(dev.Get(), shader, fmt) && r->size(w, h) && r->target(fmt, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, zero, out);
         const auto t2 = GetTickCount64();
         ok = ok && r->load(s, files, game, fonts) && r->tip(tip);
+        r->prompt(prompt);
+        r->blank(blank);
         if (ok && dice) { std::mt19937 d((unsigned)dice); std::printf("order %s\n", r->shuffleWakes(d).c_str()); }
         const auto t3 = GetTickCount64();
         if (ok && timing) {   // whole pictures one after the other, CPU and GPU together
@@ -1501,10 +1556,13 @@ namespace LoadScreen {
             std::size_t screenAt = 0, hintAt = 0;
             std::string lastHint;
             bool loaded = false;
+            bool shown = false;                    // a screen has been up since the game was started
             auto nextHint = [&] {
                 if (doc.hints.empty()) { return; }
+                if (shown && (int)(dice() % 100u) >= doc.hintOdds) { r.tip(""); LOG::logline(">> [loadscreen] no hint this time"); return; }   // (the first one always has a hint)
                 if (doc.hints.size() > 1 && doc.hints[hintAt % doc.hints.size()] == lastHint) { ++hintAt; }
                 lastHint = doc.hints[hintAt++ % doc.hints.size()];
+                LOG::logline(">> [loadscreen] hint: %s", lastHint.c_str());
                 if (!(r.tip(lastHint) && r.flush())) { LOG::logline("!! [loadscreen] hint: %s", r.error.c_str()); r.error.clear(); }
             };
             std::string lastScreen;
@@ -1512,16 +1570,26 @@ namespace LoadScreen {
                 const std::string said = r.shuffleWakes(dice);
                 if (!said.empty()) { LOG::logline(">> [loadscreen] next: %s, its figures wake in the order %s", lastScreen.c_str(), said.c_str()); }
             };
+            std::size_t screenIs = 0;              // the loaded one
             auto nextScreen = [&] {
                 loaded = false;
                 for (std::size_t tries = 0; tries < doc.screens.size() && !loaded; ++tries) {
-                    const ScreenDesc& s = doc.screens[screenAt++ % doc.screens.size()];
+                    screenIs = screenAt++ % doc.screens.size();
+                    const ScreenDesc& s = doc.screens[screenIs];
                     loaded = r.load(s, files, game, doc.fonts) && r.flush();
                     lastScreen = s.id;
                     if (!loaded) { LOG::logline("!! [loadscreen] %s left out: %s", s.id.c_str(), r.error.c_str()); r.error.clear(); r.flush(); }
                 }
                 if (loaded) { nextOrder(); nextHint(); }
             };
+            // While the player is away three screens take turns, so that nothing burns into the display and the others stay new:
+            // one goes to blank paper, the next comes out of it.
+            constexpr double kStay = 12.0, kTurn = 0.5;   // seconds
+            constexpr std::size_t kRound = 3;
+            std::vector<std::size_t> round;        // their places in doc.screens
+            std::size_t turns = 0;
+            double since = 0.0;                    // when the screen that is up came, by the pictures' clock
+            double promptAt = 0.0;
             auto takeDocument = [&] {
                 const LONG serial = b->docSerial;
                 if (serial == docSerial || (serial & 1)) { return; }
@@ -1540,7 +1608,13 @@ namespace LoadScreen {
                 }
                 std::shuffle(d.hints.begin(), d.hints.end(), dice);
                 const bool screens = layout != layoutText, hintsGone = d.hints.empty() && !doc.hints.empty();
-                if (screens) { std::shuffle(d.screens.begin(), d.screens.end(), dice); screenAt = 0; if (d.screens.size() > 1 && d.screens[0].id == lastScreen) { std::swap(d.screens.front(), d.screens.back()); } }
+                if (screens) { std::shuffle(d.screens.begin(), d.screens.end(), dice); screenAt = 0; if (d.screens.size() > 1 && d.screens[0].id == lastScreen) { std::swap(d.screens.front(), d.screens.back()); }
+                    if (!shown && !d.hints.empty()) {   // one with a place for the hint first
+                        const auto place = [](const ScreenDesc& s) { return std::any_of(s.texts.begin(), s.texts.end(), [](const TextDesc& t) { return t.say.empty(); }); };
+                        const auto at = std::find_if(d.screens.begin(), d.screens.end(), place);
+                        if (at != d.screens.end()) { std::iter_swap(d.screens.begin(), at); }
+                    }
+                }
                 else { d.screens = std::move(doc.screens); }
                 doc = std::move(d);
                 layoutText = layout;
@@ -1554,6 +1628,8 @@ namespace LoadScreen {
             QueryPerformanceFrequency(&freq);
             double worst = 0.0, sum = 0.0;
             unsigned pictures = 0;
+            bool prompted = false;
+            double leave = 1e9;                    // when it goes
             for (;;) {
                 if (!b->placesReady && VistaPlaces::ready()) {
                     b->placeCount = std::min<LONG>(LoadScreenLink::kPlaces, VistaPlaces::count());
@@ -1599,9 +1675,12 @@ namespace LoadScreen {
                 if (!b->up) {
                     last = b->request;   // nobody wants the rest
                     if (pictures) {
+                        shown = true;
+                        round.clear(); turns = 0;
                         LOG::logline(">> [loadscreen] %u pictures, %.2f ms each, worst %.2f", pictures, sum / pictures, worst);
                         pictures = 0; sum = worst = 0.0;
                         r.dropTargets();
+                        r.prompt(Renderer::kNever); r.blank(0.0f); prompted = false; since = 0.0;
                         if (doc.screens.size() > 1) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextOrder(); nextHint(); }
                     }
                     continue;
@@ -1610,6 +1689,33 @@ namespace LoadScreen {
                 const LONG want = ++last;
                 QueryPerformanceCounter(&now);
                 const double clock = 0.001 * kBeatMs * (double)std::max(0L, want - b->first);
+                if (b->prompt && !prompted) {
+                    prompted = true;
+                    promptAt = clock;
+                    r.prompt((float)(clock - since));
+                    leave = doc.screens.size() > 1 ? std::max(clock + 0.5 * kStay, kStay) : 1e9;
+                }
+                if (prompted && clock >= leave + kTurn) {   // (the paper is blank: nobody sees that this takes a moment)
+                    LARGE_INTEGER a, z;
+                    QueryPerformanceCounter(&a);
+                    if (round.empty()) { round.push_back(screenIs); }
+                    const std::size_t after = screenAt;
+                    const bool known = round.size() >= std::min(kRound, doc.screens.size());
+                    ++turns;
+                    shown = true;
+                    if (known) { screenAt = round[turns % round.size()]; }
+                    nextScreen();
+                    if (known) { screenAt = after; } else { round.push_back(screenIs); }
+                    QueryPerformanceCounter(&z);
+                    LOG::logline(">> [loadscreen] nobody there: on to %s (%.0f ms)", lastScreen.c_str(), 1000.0 * (double)(z.QuadPart - a.QuadPart) / (double)freq.QuadPart);
+                    if (!loaded) { InterlockedExchange(&b->ready, 0); SetEvent(evDone); return; }
+                    since = clock;
+                    leave = clock + kStay;
+                    r.prompt((float)(promptAt - since));
+                }
+                const double turn = !prompted ? 0.0 : std::max((clock - leave) / kTurn, since > 0.0 ? 1.0 - (clock - since) / kTurn : 0.0);
+                const float away = (float)std::clamp(turn, 0.0, 1.0);
+                r.blank(away * away * (3.0f - 2.0f * away));
                 ID3D12Resource* to = out[want % kPictures].Get();
                 D3D12_RESOURCE_BARRIER bar = {};
                 bar.Transition = { to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET };
@@ -1617,7 +1723,7 @@ namespace LoadScreen {
                 bool ok = r.size(w, h);
                 if (ok) {
                     r.list()->ResourceBarrier(1, &bar);
-                    ok = r.record(to, (float)clock);
+                    ok = r.record(to, (float)(clock - since));
                     std::swap(bar.Transition.StateBefore, bar.Transition.StateAfter);
                     r.list()->ResourceBarrier(1, &bar);
                     QueryPerformanceCounter(&recorded);

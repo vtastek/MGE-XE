@@ -4860,8 +4860,24 @@ namespace MGE::GeometryCache {
     //   MobileActor vtbl getAnimationAttachment @ byte 0xCC (TES3MobileObject.h:167)
     //   AnimationData: headGeometry 0x2E8, headMorphTiming 0x2F4
     //   (TES3AnimationData.h:43-50)
+    // MW FILLS THE LIST ANEW ONLY WHEN IT SIMULATES. A game paused in the first frame after a load (a message box, our "press a key")
+    // still lists the actors of the save before, freed: a crash (12-23), and so does the first picture after the pause. So after a loading
+    // bar: not before the simulation's own clock (it stands still in menus) has moved twice.
+    static bool g_actorListStale = false;
     template <typename Fn>
     static void forEachActorHead(Fn&& fn) {
+        if (g_actorListStale) {
+            static float s_clock = 0.0f;
+            static int s_moves = 0;
+            auto* mwBridge = MWBridge::get();
+            const float clock = mwBridge->simulationTime();
+            if (mwBridge->isLoadingBar() || mwBridge->IsMenu()) { s_moves = 0; }
+            else if (clock != s_clock) { ++s_moves; }
+            s_clock = clock;
+            if (s_moves < 2) { return; }
+            s_moves = 0;
+            g_actorListStale = false;
+        }
         const char* wc = *(const char* const*)0x7C67DC;
         if (!wc) return;
         const char* mobMgr = *(const char* const*)(wc + 0x5C);
@@ -7826,6 +7842,7 @@ namespace MGE::GeometryCache {
 
     void releaseAdoptedPins() { g_visiblePinsHeld.clear(); }
 
+    void noteActorsUnloaded() { g_actorListStale = true; }
     void setLoadBoost(bool on) { g_loadBoost.store(on); }
     bool postLoadWalkPending() { return g_walkPending.load(); }
 

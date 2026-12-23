@@ -12,6 +12,7 @@
 ]]
 local config = require("mgexe.loadingScreens.config")
 local document = require("mgexe.loadingScreens.document")
+local layout = require("mgexe.loadingScreens.layout")
 local log = mwse.Logger.new({ modName = "MGE XE Loading Screens", level = config.logLevel })
 
 --- @class mgexe.loadingScreens.hint
@@ -39,6 +40,8 @@ local interop = { version = 1 }
 local nameless = setmetatable({}, { __mode = "k" })   -- a screen -> the same without its name
 local hints, screens, vistas, fonts = {}, {}, {}, {}   -- in the order they came
 local started, lastScreens, lastHints, lastFonts, lastFolders = false, nil, nil, 0, nil
+local lastOdds
+local prompt, lastPrompt   -- the text of "press a key"
 local mgexe   -- MGE XE's functions, or false when they are not there
 
 local function index(list, id)
@@ -123,11 +126,12 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on);")
+	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on);")
 	local lib = ffi.load("mgecore")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
-	return { wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
+	local holds, hold = pcall(function() return lib.MGELoadingScreensHold end)
+	return { hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -190,9 +194,9 @@ function interop.refresh()
 		end
 	end
 	-- (this runs at every cell change, and spelling it all out takes milliseconds)
-	if same(shown, lastScreens) and same(lines, lastHints) and #fonts == lastFonts then return end
-	lastScreens, lastHints, lastFonts = shown, lines, #fonts
-	local text = #shown > 0 and document.build(fonts, shown, lines) or ""
+	if same(shown, lastScreens) and same(lines, lastHints) and #fonts == lastFonts and prompt == lastPrompt and config.hintChance == lastOdds then return end
+	lastScreens, lastHints, lastFonts, lastPrompt, lastOdds = shown, lines, #fonts, prompt, config.hintChance
+	local text = #shown > 0 and document.build(fonts, shown, lines, prompt and layout.prompt(prompt) or nil, config.hintChance) or ""
 	if mgexe.screens(text) == 0 then log:error("The screens and hints are too long for MGE XE (%d bytes).", #text) end
 	log:debug("Sent:\n%s", text)
 end
@@ -207,6 +211,17 @@ end
 --- @param on boolean
 function interop.saving(on)
 	if mgexe then mgexe.saving(on and 1 or 0) end
+end
+
+--- What the screens say when they wait for the player; nil = they do not.
+--- @param say string?
+function interop.setPrompt(say) prompt = say end
+
+--- true = the loading screen that is up stays until false; nil = only asks.
+--- @param on boolean?
+--- @return boolean waits
+function interop.hold(on)
+	return mgexe and mgexe.hold(on == nil and -1 or on and 1 or 0) == 1 or false
 end
 
 --- Called by main.lua once every mod has had its `initialized` event.

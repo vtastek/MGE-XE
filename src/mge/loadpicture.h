@@ -10,6 +10,8 @@ namespace LoadPicture {
     bool ready();                             // the host would answer
     bool begin(HWND window, UINT w, UINT h);  // false = not available, Morrowind's own loading screen shows
     bool up();
+    bool waits();    // it stays until the player presses a key
+    bool ripe();     // the world is ready to be shown: false = the player has not said so yet (the prompt is up from here on)
     bool saving();   // the game is writing a save: the bar on screen is no load
     void noteWorldFrame();
     void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it

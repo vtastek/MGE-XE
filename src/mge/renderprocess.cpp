@@ -3195,6 +3195,7 @@ namespace {
             // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
             if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }   // (a loading screen that is up stays up)
             if (LoadPicture::up()) {
+                if (!LoadPicture::ripe()) { return true; }
                 LoadPicture::end("the world is ready");
                 D3D11Present::fadeLoadPicture();
                 RenderProcess::kaNoteLoadPicture(LoadPicture::lastMs());   // the gap to the first world picture is measured from it
@@ -13932,7 +13933,7 @@ namespace RenderProcess {
                 s_since = 0.0;
                 // The load is over and no world came: the main menu, a video. One such Present alone may still be the load's.
                 if (LoadPicture::up()) {
-                    if (++s_quiet < 3) { return; }
+                    if (LoadPicture::waits() || ++s_quiet < 3) { return; }
                     LoadPicture::end("no world to show");
                 }
             }
@@ -14110,6 +14111,7 @@ namespace RenderProcess {
     }
 
     void noteLoadingBar(bool loading) {
+        if (loading) { MGE::GeometryCache::noteActorsUnloaded(); }
         // Set only — cleared by checkCellEpochAndPurge when it acts on it. A load spans many
         // frames and the purge may not get a produced frame until well after the bar drops, so
         // sampling the edge here and hoping the consumer is listening would lose it.

@@ -3,5 +3,8 @@ return mwse.loadConfig("MGE XE Loading Screens", {
 	menuVistas = true,
 	showNames = true,
 	showHints = true,
+	hintChance = 20,   -- of a hundred screens
+	splashes = true,
+	waitForKey = false,
 	logLevel = "INFO",
 })

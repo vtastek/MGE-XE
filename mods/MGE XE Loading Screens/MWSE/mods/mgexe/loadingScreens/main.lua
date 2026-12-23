@@ -20,6 +20,11 @@ for _, screen in ipairs(require("mgexe.loadingScreens.screens")) do
 	interop.registerScreen(screen)
 end
 
+for _, screen in ipairs(require("mgexe.loadingScreens.splashes")) do
+	screen.condition = function() return require("mgexe.loadingScreens.config").splashes end
+	interop.registerScreen(screen)
+end
+
 interop.registerVistas({ id = "mgexe:vistas", folder = "MWSE\\mods\\mgexe\\loadingScreens\\vistas" })
 
 -- People are dressed from the game's records, which are there once it has loaded them.
@@ -49,12 +54,17 @@ event.register(tes3.event.initialized, function()
 	event.register(tes3.event.death, function() timer.delayOneFrame(interop.refresh) end)   -- the door out must know already
 end)
 
-event.register(tes3.event.initialized, interop.start, { priority = -1000 })   -- after every other mod's own
+local continue = require("mgexe.loadingScreens.continue")
+event.register(tes3.event.initialized, function()
+	continue.update()
+	interop.start()
+end, { priority = -1000 })   -- after every other mod's own
 event.register(tes3.event.load, function(e)
 	if e.block then return end
 	local known, killed
 	if not e.newGame and e.filename then known, killed = require("mgexe.loadingScreens.savefile").people("Saves\\" .. e.filename .. ".ess") end
 	local met = require("mgexe.loadingScreens.met")
+	continue.update()   -- (the key may have been changed)
 	met.of({ met = known or {}, killed = killed or {} })
 	interop.refreshForLoad()
 	met.of(nil)

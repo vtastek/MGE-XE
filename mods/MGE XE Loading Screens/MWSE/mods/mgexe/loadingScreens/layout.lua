@@ -15,22 +15,44 @@ function layout.figure(mesh, group, time, x, y, h, yaw, front, wake, more)
 	return f
 end
 
---- right = the logo in the right corner, for a large figure on the left; else the other way round. The hint goes beside or below
---- the logo. say = the name, name = where it stands: x, y and its longest line.
-function layout.screen(id, right, say, name, figures)
-	return {
+-- Where the logo and the hint go. The rest of the page is the figures': a very large one on the other side, small ones round the words.
+-- Nothing of ours stands at the bottom in the middle: Morrowind's bar does.
+local places = {
+	top = { logo = { 0.04, 0.04 }, hint = { 0.452, 0.05, 0.50, 0.36 } },          -- both along the top, the logo left
+	left = { logo = { 0.04, 0.04 }, hint = { 0.065, 0.24, 0.54, 0.36 } },         -- the hint under the logo
+	right = { logo = { 0.56, 0.04 }, hint = { 0.60, 0.24, 0.56, 0.36 } },
+	lowLeft = { logo = { 0.04, 0.70 }, hint = { 0.065, 0.40, 0.54, 0.29 } },      -- the hint over the logo
+	lowRight = { logo = { 0.56, 0.70 }, hint = { 0.60, 0.40, 0.54, 0.29 } },
+}
+
+--- place = one of the above. names = { { say, x, y, longest line in screen heights }, ... }, each beside its figure.
+function layout.screen(id, place, names, figures)
+	local at = places[place]
+	local screen = {
 		id = "mgexe:" .. id,
 		background = art .. "Background01.dds",
 		shuffle = 1,
 		figures = figures,
-		images = { { file = art .. "Logo.dds", x = right and 0.56 or 0.04, y = 0.04, w = 0.40 } },
-		-- name: which text it is, for the "show names" option. A text without `say` is where the hint goes.
-		texts = {
-			{ name = true, say = say, x = name[1], y = name[2], size = 0.052, wrap = name[3] or 0.6, lead = 0.95, alpha = 1 },
-			{ font = "Ash Cards", x = right and 0.60 or 0.452, y = right and 0.24 or 0.05, size = 0.054, wrap = right and 0.56 or 0.50, step = 0.3,
-				lead = 1.15, alpha = 1, r = 0.92, g = 0.78, b = 0.42, shadow = 0.95, spread = 1, bevel = 1, wear = 1.3, glow = 0.15 },
-		},
+		images = { { file = art .. "Logo.dds", x = at.logo[1], y = at.logo[2], w = 0.40 } },
+		texts = {},
 	}
+	-- name: which text it is, for the "show names" option. A text without `say` is where the hint goes.
+	for i, name in ipairs(names) do
+		screen.texts[i] = { name = true, say = name[1], x = name[2], y = name[3], size = 0.052, wrap = name[4] or 0.6, lead = 0.95, alpha = 1 }
+	end
+	table.insert(screen.texts, { font = "Ash Cards", x = at.hint[1], y = at.hint[2], size = 0.054, wrap = at.hint[3], tall = at.hint[4], step = 0.3,
+		lead = 1.15, alpha = 1, r = 0.92, g = 0.78, b = 0.42, shadow = 0.95, spread = 1, bevel = 1, wear = 1.3, glow = 0.15 })
+	return screen
+end
+
+--- "Press E to continue", where Morrowind's bar was.
+function layout.prompt(say)
+	return { font = "Ash Cards", say = say, prompt = 1, mid = 1, x = 0.5, y = 0.915, size = 0.046, wrap = 1.2, alpha = 1, r = 0.92, g = 0.78, b = 0.42, shadow = 0.95, spread = 1, bevel = 1, glow = 0.1 }
+end
+
+--- A still picture over the whole screen, whatever its shape, as Morrowind shows it.
+function layout.still(id, file)
+	return { id = id, dark = 1, mist = 0, images = { { file = file, x = 0, y = 0, w = 1, h = 1 } } }
 end
 
 -- The light on somebody with a name of their own, after the official wallpapers: black all round, a strong coloured light from one

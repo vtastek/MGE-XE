@@ -531,6 +531,7 @@ namespace MGE::GeometryCache {
     // does NOT purge — the very first evaluation, where there is no old cell to flush.
     void armPostLoadWalk();
     // Our loading screen is up: the post-load walk captures as fast as it can instead of a little per shown frame.
+    void noteActorsUnloaded();   // a loading bar is up: the actors listed now may be gone after it
     void setLoadBoost(bool on);
     bool postLoadWalkPending();   // the walk armed by a load has frames left (any thread)
 

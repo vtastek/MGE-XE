@@ -79,7 +79,7 @@ return function(person, object, number, body, name, dead)
 		local mesh = object.mesh:lower():match("^r\\(.*)%.nif$")
 		if not mesh then return end
 		local groups = person.groups or { "idle", "walkforward", "idle" }
-		return layout.screen("person:" .. person.id, right, name, where, {
+		return layout.screen("person:" .. person.id, right and "right" or "top", { { name, where[1], where[2], where[3] } }, {
 			figure(mesh, groups[1], 0.5, side, 1.0, 1.55, 22 * turn, 0.05, 0.9),
 			figure(mesh, groups[2], 0.4, a, y, h, 65 * turn, 0.45, 1.9),
 			figure(mesh, groups[3], 1.5, b, y, h, -12 * turn, 0.25, 2.9),
@@ -92,7 +92,7 @@ return function(person, object, number, body, name, dead)
 	-- Up close long shafts would cross the hint, and a bow would hide its bearer.
 	local close = way and way ~= "2w" and weapon.type < tes3.weaponType.marksmanBow and number % 4 < 2
 	local armed = { armed = 1, ["then"] = way and "idle" .. way }
-	local screen = layout.screen("person:" .. person.id, right, name, where, {
+	local screen = layout.screen("person:" .. person.id, right and "right" or "top", { { name, where[1], where[2], where[3] } }, {
 		close and figure(nil, "idle" .. way, 0.6, side, 1.06, 1.75, 25 * turn, 0.02, 0.9, armed)
 			or figure(nil, "idle", 0.5, side, 1.06, 1.75, 25 * turn, 0.02, 0.9),
 		way and figure(nil, "walkforward" .. way, 0.4, a, y, h, 60 * turn, 0.45, 1.9, armed)
