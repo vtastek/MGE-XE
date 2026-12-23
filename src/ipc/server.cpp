@@ -693,6 +693,7 @@ namespace IPC {
 		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&params.hostClock[0]));
 
 		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
+		LARGE_INTEGER tScene = t0;
 		// Host idle gap: how long this process sat between finishing the previous
 		// RenderFrame and this one arriving — the host-side view of the client's
 		// frame-ahead runway (idle ≈ 0 ⇒ host-bound; large ⇒ client-bound).
@@ -819,6 +820,7 @@ namespace IPC {
 				L.bytes[kListPgiEmit],
 				L.ptr[kListPgiEmitMM], L.ptr[kListPgiEmitMM] ? params.pgiEmitMMCount : 0u,
 				L.bytes[kListPgiEmitMM]);
+			QueryPerformanceCounter(&tScene);
 			ok = ForgeRender::renderScene(params.viewProj, params.lighting,
 				L.ptr[kListDraw], params.drawCount, L.bytes[kListDraw],
 				L.ptr[kListSkinned], params.skinnedCount, L.bytes[kListSkinned],
@@ -849,6 +851,11 @@ namespace IPC {
 		// written for bytesWritten/renderMs — no extra sync, no extra RPC.
 		ForgeRender::fillFrameTimings(params.hostTimings);
 		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&params.hostClock[1]));
+		LARGE_INTEGER t2; QueryPerformanceCounter(&t2);
+		if (msBetween(t0, t2) > 45.0) {
+			LOG::logline("!! [host-late] frame %u: %.1f ms = before the scene %.1f, scene %.1f (its own clock %.1f), numbers and memory query %.1f",
+				params.frameIndex, msBetween(t0, t2), msBetween(t0, tScene), msBetween(tScene, t1), params.hostTimings.totalMs, msBetween(t1, t2));
+		}
 		// Tier 1: the shared-fence value this frame's submit signals. MUST be read after renderScene
 		// (it increments per submit) and MUST reach the client, because it is now the only thing
 		// standing between the client's RT copy and a half-drawn frame.

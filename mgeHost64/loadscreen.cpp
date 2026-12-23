@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -47,10 +48,19 @@ namespace {
         float lx = -0.55f, ly = 0.6f, lz = 0.55f, light = 1.25f, ambient = 0.12f, contrast = 0.6f, spec = 0.35f, sat = 0.85f;
     };
     struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f; };
+    // Handwriting: a name, or (no `say`) a tip out of tips.txt, another one each time the screen comes up.
+    struct TextDesc {
+        std::string say, font = "Ash Quill";
+        float x = 0, y = 0;                       // the first line's top left corner, screen fractions
+        float size = 0.05f, wrap = 0.6f;          // letter height and longest line, in screen heights
+        float step = 0.0f, alpha = 0.92f;         // every line starts this much further right than the one above, in letter heights
+        float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f;   // shadow: how dark the soft drop shadow is
+    };
     struct ScreenDesc {
         std::string background = "Background01.dds";
         std::vector<FigDesc> figs;
         std::vector<ImgDesc> imgs;
+        std::vector<TextDesc> texts;
         float line = 0.75f, depthEdge = 14.0f, normalEdge = 1.6f, lineWobble = 1.3f, inkR = 0.06f, inkG = 0.045f, inkB = 0.04f, ink = 1.0f;
     };
 
@@ -102,6 +112,20 @@ namespace {
         std::fclose(f);
         return !out.empty();
     }
+    // One tip a line; '#' lines are comments.
+    std::vector<std::string> readTips(const std::string& path) {
+        Bytes b;
+        std::vector<std::string> out;
+        if (!readFile(path, b)) { return out; }
+        std::string line;
+        b.push_back('\n');
+        for (const std::uint8_t c : b) {
+            if (c != '\n') { if (c != '\r') { line += (char)c; } continue; }
+            if (!line.empty() && line[0] != '#') { out.push_back(line); }
+            line.clear();
+        }
+        return out;
+    }
     bool readLayout(const std::string& path, const std::string& screen, ScreenDesc& out, std::string& error) {
         Bytes b;
         if (!readFile(path, b)) { error = "cannot read " + path; return false; }
@@ -129,6 +153,17 @@ namespace {
                     else if (kv.first == "alpha") { m.alpha = (float)std::atof(kv.second.c_str()); } else { ok = false; }
                 }
                 out.imgs.push_back(m);
+            } else if (line.rfind("text ", 0) == 0) {
+                TextDesc t;
+                const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "step", &t.step },
+                                                                    { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow } };
+                for (const auto& kv : pairs(line.substr(5))) {
+                    bool used = kv.first == "say" || kv.first == "font";
+                    if (used) { (kv.first == "say" ? t.say : t.font) = kv.second; }
+                    for (const auto& e : num) { if (kv.first == e.n) { *e.p = (float)std::atof(kv.second.c_str()); used = true; } }
+                    ok &= used;
+                }
+                out.texts.push_back(t);
             } else { for (const auto& kv : pairs(line)) { ok &= set(out, kv.first, kv.second); } }
             if (!ok) { error = "unknown key in: " + line; return false; }
         }
@@ -197,6 +232,94 @@ namespace {
             return true;
         }
         return false;
+    }
+
+    // ---- handwriting -------------------------------------------------------------------------------------------------
+    // The letters over their shadow; `letter` = the letter height in pixels. The fonts in the art folder are for this
+    // process only. A font that is not there falls back to one of Windows' own handwriting fonts.
+    bool drawText(const TextDesc& t, const std::string& say, int letter, Image& o) {
+        struct IsThere { static int CALLBACK found(const LOGFONTA*, const TEXTMETRICA*, DWORD, LPARAM p) { *(bool*)p = true; return 0; } };
+        HDC dc = CreateCompatibleDC(nullptr);
+        if (!dc) { return false; }
+        const char* face = "Segoe Script";
+        for (const char* f : { t.font.c_str(), "Ink Free", "Segoe Script" }) {
+            LOGFONTA lf = {};
+            lf.lfCharSet = DEFAULT_CHARSET;
+            strncpy_s(lf.lfFaceName, f, _TRUNCATE);
+            bool there = false;
+            EnumFontFamiliesExA(dc, &lf, IsThere::found, (LPARAM)&there, 0);
+            if (there) { face = f; break; }
+        }
+        HFONT font = CreateFontA(-letter, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                 ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+        const HGDIOBJ oldFont = SelectObject(dc, font);
+        auto width = [&](const std::string& s) { SIZE z = {}; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &z); return (int)z.cx; };
+        const int pad = letter / 2, pitch = letter, step = (int)(t.step * (float)letter);   // (pad: the letters' swings)
+        auto broken = [&](int longest) {
+            std::vector<std::string> out(1);
+            for (std::size_t p = 0; p < say.size();) {
+                std::size_t e = say.find(' ', p);
+                if (e == std::string::npos) { e = say.size(); }
+                const std::string word = say.substr(p, e - p), more = out.back().empty() ? word : out.back() + " " + word;
+                if (width(more) + ((int)out.size() - 1) * step > longest && !out.back().empty()) { out.push_back(word); } else { out.back() = more; }
+                p = e + 1;
+            }
+            return out;
+        };
+        // The narrowest block with no more lines than the full width needs: no lone word at the end.
+        int longest = (int)(t.wrap / t.size * (float)letter);
+        std::vector<std::string> lines = broken(longest);
+        while ((longest -= letter / 4) > letter) {
+            std::vector<std::string> less = broken(longest);
+            if (less.size() > lines.size()) { break; }
+            lines = std::move(less);
+        }
+        int wide = 0;
+        for (std::size_t i = 0; i < lines.size(); ++i) { wide = std::max(wide, width(lines[i]) + (int)i * step); }
+        o.w = (UINT)(wide + 2 * pad); o.h = (UINT)((int)lines.size() * pitch + pad + letter);   // (below: the last line's tails)
+        BITMAPINFO bi = {};
+        bi.bmiHeader = { sizeof(BITMAPINFOHEADER), (LONG)o.w, -(LONG)o.h, 1, 32, BI_RGB };
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp) {
+            const HGDIOBJ oldBmp = SelectObject(dc, bmp);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextAlign(dc, TA_BASELINE | TA_LEFT);   // (fonts disagree about where their top is)
+            SetTextColor(dc, RGB(255, 255, 255));
+            for (std::size_t i = 0; i < lines.size(); ++i) { TextOutA(dc, pad + (int)i * step, pad + (int)i * pitch + letter * 3 / 4, lines[i].c_str(), (int)lines[i].size()); }
+            GdiFlush();
+            o.fmt = DXGI_FORMAT_R8G8B8A8_UNORM; o.mips = 1;
+            o.own.assign(4ull * o.w * o.h, 255);
+            const int W = (int)o.w, H = (int)o.h, off = letter / 18, rad = std::max(1, letter / 22);
+            std::vector<float> ink((std::size_t)W * H), dark(ink.size(), 0.0f), tmp(ink.size());
+            for (std::size_t i = 0; i < ink.size(); ++i) { ink[i] = ((const std::uint8_t*)bits)[4 * i + 1] / 255.0f; }
+            if (t.shadow > 0.0f) {   // moved down right, then two box blurs each way
+                for (int y = off; y < H; ++y) { for (int x = off; x < W; ++x) { dark[(std::size_t)y * W + x] = ink[(std::size_t)(y - off) * W + x - off]; } }
+                auto blur = [&](int n, int m, int stepN, int stepM) {
+                    for (int j = 0; j < m; ++j) {
+                        float sum = 0.0f;
+                        auto at = [&](int i) { return i < 0 || i >= n ? 0.0f : dark[(std::size_t)j * stepM + (std::size_t)i * stepN]; };
+                        for (int i = -rad; i < rad; ++i) { sum += at(i); }
+                        for (int i = 0; i < n; ++i) { sum += at(i + rad); tmp[(std::size_t)j * stepM + (std::size_t)i * stepN] = sum / (float)(2 * rad + 1); sum -= at(i - rad); }
+                    }
+                    dark.swap(tmp);
+                };
+                for (int k = 0; k < 2; ++k) { blur(W, H, 1, W); blur(H, W, W, 1); }
+            }
+            const float rgb[3] = { t.r, t.g, t.b };
+            for (std::size_t i = 0; i < ink.size(); ++i) {
+                const float a = ink[i], s = std::min(1.0f, dark[i] * 2.2f) * t.shadow * (1.0f - a), all = a + s;
+                for (int c = 0; c < 3; ++c) { o.own[4 * i + c] = (std::uint8_t)(255.0f * std::min(1.0f, all > 0.0f ? rgb[c] * a / all : rgb[c]) + 0.5f); }
+                o.own[4 * i + 3] = (std::uint8_t)(255.0f * all + 0.5f);
+            }
+            o.data = o.own.data(); o.size = o.own.size();
+            SelectObject(dc, oldBmp);
+            DeleteObject(bmp);
+        }
+        SelectObject(dc, oldFont);
+        DeleteObject(font);
+        DeleteDC(dc);
+        return bmp != nullptr;
     }
 
     // ---- maths: row-major, column vectors ----------------------------------------------------------------------------
@@ -298,6 +421,24 @@ namespace {
                 if (!texture(d.file, fi)) { return false; }
                 m_imgs.push_back({ d, (UINT)m_tex.size() - 1, (float)fi.w / (float)fi.h });
             }
+            static bool s_fonts = false;
+            if (!s_fonts) {
+                s_fonts = true;
+                for (const std::string& dir : { art, art + "\\.." }) {   // ours lie next to screens.txt
+                    WIN32_FIND_DATAA fd;
+                    HANDLE f = FindFirstFileA((dir + "\\*.ttf").c_str(), &fd);
+                    if (f == INVALID_HANDLE_VALUE) { continue; }
+                    do { AddFontResourceExA((dir + "\\" + fd.cFileName).c_str(), FR_PRIVATE, nullptr); } while (FindNextFileA(f, &fd));
+                    FindClose(f);
+                }
+            }
+            m_texts.clear();
+            for (const TextDesc& d : s.texts) {
+                Image white1 = w1;
+                if (!texture("", white1)) { return false; }
+                m_texts.push_back({ d, (UINT)m_tex.size() - 1, 0.0f, 0.0f });
+                if (!d.say.empty() && !write(m_texts.back(), d.say)) { return false; }
+            }
             std::vector<std::uint32_t> indices;
             UINT vertices = 0;
             for (const FigDesc& d : s.figs) {
@@ -350,6 +491,12 @@ namespace {
             std::memcpy(p, indices.data(), indices.size() * 4);
             m_ib->Unmap(0, nullptr);
             m_vertices = vertices;
+            return true;
+        }
+
+        // The tips' places get this one. Between two pictures (nothing in flight); goes out with the next flush.
+        bool tip(const std::string& say) {
+            for (Txt& t : m_texts) { if (t.d.say.empty() && !write(t, say)) { return false; } }
             return true;
         }
 
@@ -411,6 +558,13 @@ namespace {
             m_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             for (const Img& m : m_imgs) {
                 const DrawCB d = { m.tex, -1, {}, { 1, 1, 1, m.d.alpha }, { m.d.x, m.d.y, m.d.w, m.d.w * aspect / m.aspect } };
+                m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
+                m_cl->DrawInstanced(4, 1, 0, 0);
+            }
+            for (const Txt& t : m_texts) {
+                if (t.h <= 0.0f) { continue; }
+                const float pad = 0.5f * t.d.size;   // (drawText's margin)
+                const DrawCB d = { t.tex, -1, {}, { 1, 1, 1, t.d.alpha }, { t.d.x - pad / aspect, t.d.y - pad, t.w / aspect, t.h } };
                 m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
                 m_cl->DrawInstanced(4, 1, 0, 0);
             }
@@ -532,6 +686,7 @@ namespace {
 
     private:
         struct Img { ImgDesc d; UINT tex; float aspect; };
+        struct Txt { TextDesc d; UINT tex; float w, h; };   // size in screen heights, 0 = nothing written
 
         D3D12_CPU_DESCRIPTOR_HANDLE srv(UINT i) { auto h = m_srv->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * m_srvStep; return h; }
         D3D12_CPU_DESCRIPTOR_HANDLE rtv(UINT i) { auto h = m_rtv->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * m_rtvStep; return h; }
@@ -614,8 +769,17 @@ namespace {
             }
             return texture(name, im) ? (UINT)m_tex.size() - 1 : 0;
         }
-        bool texture(const std::string& name, const Image& im) {
-            if (m_tex.size() >= kMaxTex) { error = "too many textures"; return false; }
+        bool write(Txt& t, const std::string& say) {
+            const int letter = std::max(16, (int)(t.d.size * 1800.0f));   // sharp up to 1800 lines, no mips needed down to 900
+            Image im;
+            t.h = 0.0f;
+            if (say.empty()) { return true; }
+            if (!drawText(t.d, say, letter, im) || !texture("", im, t.tex)) { error = "text " + say + " " + error; return false; }
+            t.h = (float)im.h / (float)letter * t.d.size; t.w = (float)im.w / (float)letter * t.d.size;
+            return true;
+        }
+        bool texture(const std::string& name, const Image& im, UINT at = ~0u) {   // `at` = in the place of an earlier one
+            if (at == ~0u && m_tex.size() >= kMaxTex) { error = "too many textures"; return false; }
             ComPtr<ID3D12Resource> t, up;
             D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
             D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, im.w, im.h, 1, (UINT16)im.mips, im.fmt, { 1, 0 } };
@@ -645,8 +809,9 @@ namespace {
             D3D12_SHADER_RESOURCE_VIEW_DESC sd = {};
             sd.Format = im.fmt; sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             sd.Texture2D.MipLevels = mips;
-            m_dev->CreateShaderResourceView(t.Get(), &sd, srv((UINT)m_tex.size()));
-            m_tex.push_back(t); m_texNames.push_back(name); m_staging.push_back(up);
+            m_dev->CreateShaderResourceView(t.Get(), &sd, srv(at == ~0u ? (UINT)m_tex.size() : at));
+            m_staging.push_back(up);
+            if (at == ~0u) { m_tex.push_back(t); m_texNames.push_back(name); } else { std::swap(m_tex[at], t); m_staging.push_back(t); }
             return true;
         }
 
@@ -741,6 +906,7 @@ namespace {
         ScreenDesc m_desc;
         std::vector<Figure> m_figs;
         std::vector<Img> m_imgs;
+        std::vector<Txt> m_texts;
         std::vector<ComPtr<ID3D12Resource>> m_tex, m_staging;
         std::vector<std::string> m_texNames;
         ComPtr<ID3D12CommandQueue> m_queue;
@@ -768,12 +934,14 @@ namespace LoadScreen {
         std::string error;
         if (!readLayout(layout, screen, s, error)) { std::printf("!! %s\n", error.c_str()); return 1; }
         float clock = 0.0f;
+        std::string tip;
         bool debug = false;
         int timing = 0;
         for (; next < argc; ++next) {
             for (const auto& kv : pairs(argv[next])) {
                 if (kv.first == "clock") { clock = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "timing") { timing = std::atoi(kv.second.c_str()); continue; }
+                if (kv.first == "tip") { tip = kv.second; continue; }
                 if (kv.first == "debug") { debug = kv.second != "0"; continue; }
                 bool used = set(s, kv.first, kv.second);
                 for (FigDesc& f : s.figs) { used |= set(f, kv.first, kv.second); }
@@ -797,7 +965,7 @@ namespace LoadScreen {
         const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
         bool ok = r->init(dev.Get(), shader, fmt) && r->size(w, h) && r->target(fmt, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, zero, out);
         const auto t2 = GetTickCount64();
-        ok = ok && r->load(s, files, art);
+        ok = ok && r->load(s, files, art) && r->tip(tip);
         const auto t3 = GetTickCount64();
         if (ok && timing) {   // whole pictures one after the other, CPU and GPU together
             LARGE_INTEGER f, a, b;
@@ -1069,6 +1237,14 @@ namespace LoadScreen {
                 return;   // `ready` stays 0: Morrowind's own loading screen shows
             }
             LOG::logline(">> [loadscreen] ready in %llu ms", GetTickCount64() - t0);
+            // The tips in a shuffled order; the next one is written while no screen is up.
+            std::vector<std::string> tips = readTips(home + "tips.txt");
+            LARGE_INTEGER seed;
+            QueryPerformanceCounter(&seed);
+            std::shuffle(tips.begin(), tips.end(), std::mt19937((unsigned)seed.QuadPart));
+            std::size_t tipAt = 0;
+            auto nextTip = [&] { if (!tips.empty() && !(r.tip(tips[tipAt++ % tips.size()]) && r.flush())) { LOG::logline("!! [loadscreen] tip: %s", r.error.c_str()); r.error.clear(); } };
+            nextTip();
             ComPtr<ID3D12Resource> out[kPictures];
             UINT w = 0, h = 0;
             LONG last = 0;
@@ -1108,6 +1284,7 @@ namespace LoadScreen {
                         LOG::logline(">> [loadscreen] %u pictures, %.2f ms each, worst %.2f", pictures, sum / pictures, worst);
                         pictures = 0; sum = worst = 0.0;
                         r.dropTargets();
+                        nextTip();
                     }
                     continue;
                 }
