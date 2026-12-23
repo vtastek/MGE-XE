@@ -55,7 +55,10 @@ namespace {
         float size = 0.05f, wrap = 0.6f;          // letter height and longest line, in screen heights
         float narrow = 1.0f, track = 0.0f;        // letters this much narrower; extra space between them, in letter heights
         float step = 0.0f, alpha = 0.92f;         // every line starts this much further right than the one above, in letter heights
-        float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f;   // shadow: how dark the soft drop shadow is
+        float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f, spread = 1.0f;   // shadow: how dark the soft drop shadow is; spread: how far it melts out
+        float glow = 0.42f;                       // the paper paler right around the letters
+        float gap = 1.0f, bevel = 0.0f, lead = 1.0f, wear = 0.0f;   // the space between words; raised letters, lit from the upper right; the lines' distance in letter heights;
+                                                  // wear: tone drifting in large patches over the relief, nibbled edges
     };
     struct ScreenDesc {
         std::string background = "Background01.dds";
@@ -63,6 +66,7 @@ namespace {
         std::vector<ImgDesc> imgs;
         std::vector<TextDesc> texts;
         float line = 0.75f, depthEdge = 14.0f, normalEdge = 1.6f, lineWobble = 1.3f, inkR = 0.06f, inkG = 0.045f, inkB = 0.04f, ink = 1.0f;
+        float dodge = 1.4f, dodgeSize = 0.035f;   // a pale rim on the paper around the figures; how far, in screen heights
     };
 
     bool set(FigDesc& f, const std::string& k, const std::string& v) {
@@ -83,7 +87,7 @@ namespace {
     bool set(ScreenDesc& s, const std::string& k, const std::string& v) {
         const struct { const char* n; float* p; } num[] = {
             { "line", &s.line }, { "depthedge", &s.depthEdge }, { "normaledge", &s.normalEdge }, { "linewobble", &s.lineWobble },
-            { "inkr", &s.inkR }, { "inkg", &s.inkG }, { "inkb", &s.inkB }, { "ink", &s.ink },
+            { "inkr", &s.inkR }, { "inkg", &s.inkG }, { "inkb", &s.inkB }, { "ink", &s.ink }, { "dodge", &s.dodge }, { "dodgesize", &s.dodgeSize },
         };
         for (const auto& e : num) { if (k == e.n) { *e.p = (float)std::atof(v.c_str()); return true; } }
         if (k == "background") { s.background = v; return true; }
@@ -157,7 +161,7 @@ namespace {
             } else if (line.rfind("text ", 0) == 0) {
                 TextDesc t;
                 const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "step", &t.step }, { "narrow", &t.narrow }, { "track", &t.track },
-                                                                    { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow } };
+                                                                    { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow }, { "spread", &t.spread }, { "gap", &t.gap }, { "bevel", &t.bevel }, { "lead", &t.lead }, { "wear", &t.wear }, { "glow", &t.glow } };
                 for (const auto& kv : pairs(line.substr(5))) {
                     bool used = kv.first == "say" || kv.first == "font";
                     if (used) { (kv.first == "say" ? t.say : t.font) = kv.second; }
@@ -263,8 +267,21 @@ namespace {
             font = slim;
         }
         SetTextCharacterExtra(dc, (int)(t.track * (float)letter));
-        auto width = [&](const std::string& s) { SIZE z = {}; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &z); return (int)z.cx; };
-        const int pad = letter / 2, pitch = letter, step = (int)(t.step * (float)letter);   // (pad: the letters' swings)
+        auto extent = [&](const std::string& s) { SIZE z = {}; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &z); return (int)z.cx; };
+        const int space = (int)((float)extent(" ") * t.gap + 0.5f);
+        auto line = [&](const std::string& s, int x, int y, bool draw) {   // word by word; its width
+            const int x0 = x;
+            for (std::size_t p = 0; p < s.size();) {
+                const std::size_t e = std::min(s.find(' ', p), s.size());
+                const std::string word = s.substr(p, e - p);
+                if (draw) { TextOutA(dc, x, y, word.c_str(), (int)word.size()); }
+                x += extent(word) + (e < s.size() ? space : 0);
+                p = e + 1;
+            }
+            return x - x0;
+        };
+        auto width = [&](const std::string& s) { return line(s, 0, 0, false); };
+        const int pad = letter / 2, pitch = (int)(t.lead * (float)letter), step = (int)(t.step * (float)letter);   // (pad: the letters' swings)
         auto broken = [&](int longest) {
             std::vector<std::string> out(1);
             for (std::size_t p = 0; p < say.size();) {
@@ -296,30 +313,78 @@ namespace {
             SetBkMode(dc, TRANSPARENT);
             SetTextAlign(dc, TA_BASELINE | TA_LEFT);   // (fonts disagree about where their top is)
             SetTextColor(dc, RGB(255, 255, 255));
-            for (std::size_t i = 0; i < lines.size(); ++i) { TextOutA(dc, pad + (int)i * step, pad + (int)i * pitch + letter * 3 / 4, lines[i].c_str(), (int)lines[i].size()); }
+            for (std::size_t i = 0; i < lines.size(); ++i) { line(lines[i], pad + (int)i * step, pad + (int)i * pitch + letter * 3 / 4, true); }
             GdiFlush();
             o.fmt = DXGI_FORMAT_R8G8B8A8_UNORM; o.mips = 1;
             o.own.assign(4ull * o.w * o.h, 255);
-            const int W = (int)o.w, H = (int)o.h, off = letter / 18, rad = std::max(1, letter / 22);
+            const int W = (int)o.w, H = (int)o.h, offX = letter / 10, offY = letter / 11;
             std::vector<float> ink((std::size_t)W * H), dark(ink.size(), 0.0f), tmp(ink.size());
             for (std::size_t i = 0; i < ink.size(); ++i) { ink[i] = ((const std::uint8_t*)bits)[4 * i + 1] / 255.0f; }
-            if (t.shadow > 0.0f) {   // moved down right, then two box blurs each way
-                for (int y = off; y < H; ++y) { for (int x = off; x < W; ++x) { dark[(std::size_t)y * W + x] = ink[(std::size_t)(y - off) * W + x - off]; } }
+            auto soften = [&](std::vector<float>& v, int rad, int times) {   // box blurs, each way
                 auto blur = [&](int n, int m, int stepN, int stepM) {
                     for (int j = 0; j < m; ++j) {
                         float sum = 0.0f;
-                        auto at = [&](int i) { return i < 0 || i >= n ? 0.0f : dark[(std::size_t)j * stepM + (std::size_t)i * stepN]; };
+                        auto at = [&](int i) { return i < 0 || i >= n ? 0.0f : v[(std::size_t)j * stepM + (std::size_t)i * stepN]; };
                         for (int i = -rad; i < rad; ++i) { sum += at(i); }
                         for (int i = 0; i < n; ++i) { sum += at(i + rad); tmp[(std::size_t)j * stepM + (std::size_t)i * stepN] = sum / (float)(2 * rad + 1); sum -= at(i - rad); }
                     }
-                    dark.swap(tmp);
+                    v.swap(tmp);
                 };
-                for (int k = 0; k < 2; ++k) { blur(W, H, 1, W); blur(H, W, W, 1); }
+                for (int k = 0; k < times; ++k) { blur(W, H, 1, W); blur(H, W, W, 1); }
+            };
+            std::vector<float> high, pale(ink.size(), 0.0f);
+            if (t.glow > 0.0f) { pale = ink; soften(pale, letter / 8, 2); }   // (3 blurs' reach stays inside the margin)
+            const auto noise = [](float x, float y, unsigned seed) {   // smooth, 0..1
+                const auto at = [seed](int i, int j) {
+                    unsigned h = (unsigned)i * 374761393u + (unsigned)j * 668265263u + seed * 2246822519u;
+                    h = (h ^ (h >> 13)) * 1274126177u;
+                    return (float)((h ^ (h >> 16)) & 0xffffu) / 65535.0f;
+                };
+                const float fx = std::floor(x), fy = std::floor(y);
+                float u = x - fx, v = y - fy;
+                u = u * u * (3.0f - 2.0f * u); v = v * v * (3.0f - 2.0f * v);
+                const int i = (int)fx, j = (int)fy;
+                return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
+            };
+            const float em = 1.0f / (float)letter;
+            if (t.wear > 0.0f) {
+                const int r = std::max(1, letter / 55);
+                soften(ink, r, 1);
+                for (std::size_t i = 0; i < ink.size(); ++i) {
+                    if (ink[i] <= 0.12f) { ink[i] = 0.0f; continue; }
+                    if (ink[i] >= 1.0f) { continue; }
+                    const float x = (float)(i % W) * em, y = (float)(i / W) * em;
+                    const float bite = 0.6f * noise(x * 16.0f, y * 16.0f, 1) + 0.4f * noise(x * 38.0f, y * 38.0f, 2) - 0.5f;
+                    ink[i] = std::clamp((ink[i] - 0.44f - 0.75f * t.wear * bite) * (float)(r + 1) + 0.5f, 0.0f, 1.0f);
+                }
             }
-            const float rgb[3] = { t.r, t.g, t.b };
+            // As on the Xbox help screens (Nexus 46422, measured): one soft shadow to the lower left, no edge on the other side.
+            if (t.bevel > 0.0f) { high = ink; soften(high, std::max(1, letter / 40), 2); }
+            if (t.shadow > 0.0f) {
+                for (int y = offY; y < H; ++y) { for (int x = 0; x < W - offX; ++x) { dark[(std::size_t)y * W + x] = ink[(std::size_t)(y - offY) * W + x + offX]; } }
+                soften(dark, std::clamp((int)((float)letter / 16.0f * t.spread), 1, letter / 6), 2);
+            }
+            const float base[3] = { t.r, t.g, t.b }, deep[3] = { 0.72f, 0.64f, 0.44f }, lit[3] = { 0.17f, 0.20f, 0.24f }, rim[3] = { 0.78f, 0.64f, 0.46f };
             for (std::size_t i = 0; i < ink.size(); ++i) {
-                const float a = ink[i], s = std::min(1.0f, dark[i] * 2.2f) * t.shadow * (1.0f - a), all = a + s;
-                for (int c = 0; c < 3; ++c) { o.own[4 * i + c] = (std::uint8_t)(255.0f * std::min(1.0f, all > 0.0f ? rgb[c] * a / all : rgb[c]) + 0.5f); }
+                float rgb[3] = { base[0], base[1], base[2] };
+                const int x = (int)(i % W), y = (int)(i / W);
+                if (t.bevel > 0.0f && x > 0 && y > 0 && x < W - 1 && y < H - 1) {   // the edge facing the light brighter, the far one darker
+                    const float slope = 0.5f * (0.6f * (high[i - 1] - high[i + 1]) + 0.8f * (high[i + W] - high[i - W]));
+                    float s = slope * t.bevel * (float)letter / 8.0f;
+                    if (t.wear > 0.0f) {   // the relief comes and goes, and the light wanders over it
+                        const float u = (float)x * em, v = (float)y * em;
+                        const float drift = 0.7f * noise(u * 2.6f, v * 2.6f, 3) + 0.3f * noise(u * 8.0f, v * 8.0f, 4) - 0.5f;
+                        s = s * (1.0f + t.wear * 2.0f * (noise(u * 3.7f, v * 3.7f, 5) - 0.6f)) + 2.4f * t.wear * drift;
+                    }
+                    s = std::clamp(s, -1.0f, 1.0f);
+                    for (int c = 0; c < 3; ++c) { rgb[c] += s > 0.0f ? s * (std::min(1.0f, base[c] * 0.9f + lit[c]) - base[c]) : -s * (deep[c] - 1.0f) * base[c]; }
+                }
+                // A soft shoulder, not a cut-off: a cut-off gives the shadow back the outline of the letters. Thicker and thinner in patches.
+                float d = dark[i] > 0.0f ? dark[i] * 3.2f : 0.0f;
+                if (d > 0.0f && t.wear > 0.0f) { d *= 1.0f + t.wear * 1.1f * (noise((float)x * em * 2.2f, (float)y * em * 2.2f, 6) - 0.5f); }
+                const float a = ink[i], s = (1.0f - std::exp(-std::max(0.0f, d))) * t.shadow * (1.0f - a),
+                            g = std::min(1.0f, pale[i] * 2.5f) * t.glow * (1.0f - a - s), all = a + s + g;   // letter, shadow, rim
+                for (int c = 0; c < 3; ++c) { o.own[4 * i + c] = (std::uint8_t)(255.0f * std::min(1.0f, all > 0.0f ? (rgb[c] * a + rim[c] * g) / all : rgb[c]) + 0.5f); }
                 o.own[4 * i + 3] = (std::uint8_t)(255.0f * all + 0.5f);
             }
             o.data = o.own.data(); o.size = o.own.size();
@@ -349,6 +414,7 @@ namespace {
 
     struct Vertex { float pos[3], nrm[3], uv[2], rest[3]; };
     struct FrameCB { float out[4], ink[4], line[4], bg[4]; };
+    struct PaperCB { FrameCB fr; float dodge[4]; };
     struct FigureCB { M4 clip, view; float front[4], axis[4], fade[4], hatch[4], key[4], amb[4], pen[4]; };
     struct DrawCB { UINT tex; float alphaRef; UINT pad[2]; float color[4], rect[4]; };
 
@@ -520,7 +586,9 @@ namespace {
                            { m_desc.line, m_desc.depthEdge, m_desc.normalEdge, m_desc.lineWobble }, { 1, 1, 0, 0 } };
             if (aspect > m_bgAspect) { fr.bg[1] = m_bgAspect / aspect; fr.bg[3] = 0.5f - 0.5f * fr.bg[1]; }   // cover, never stretch
             else { fr.bg[0] = aspect / m_bgAspect; fr.bg[2] = 0.5f - 0.5f * fr.bg[0]; }
-            std::memcpy(cb, &fr, sizeof(fr));
+            const PaperCB pc = { fr, { m_desc.dodge, m_desc.dodgeSize, 0, 0 } };
+            static_assert(sizeof(PaperCB) <= kCbStride, "one constant slot");
+            std::memcpy(cb, &pc, sizeof(pc));
             Vertex* vb = nullptr;
             TRY(m_vb->Map(0, nullptr, (void**)&vb));
             for (std::size_t i = 0; i < m_figs.size(); ++i) { pose(m_figs[i], clock, vb); fill(m_figs[i], clock, aspect, cb + (i + 1) * kCbStride); }
@@ -563,7 +631,7 @@ namespace {
             m_cl->OMSetRenderTargets(1, &rt, FALSE, nullptr);
             view(m_w, m_h);
             m_cl->SetPipelineState(m_psoComp.Get());
-            m_cl->DrawInstanced(3, 1, 0, 0);
+            m_cl->DrawInstanced(6, 160 * 100, 0, 0);   // (CompVS's grid)
             m_cl->SetPipelineState(m_psoImg.Get());
             m_cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             for (const Img& m : m_imgs) {
@@ -839,9 +907,9 @@ namespace {
                 if (FAILED(hr)) { error = std::string(entry) + ": " + (msg ? (const char*)msg->GetBufferPointer() : "compile failed"); }
                 return SUCCEEDED(hr);
             };
-            ComPtr<ID3DBlob> figV, figP, fullV, compP, imgV, imgP, vistaP;
+            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaP;
             if (!shader("FigVS", "vs_5_1", figV) || !shader("FigPS", "ps_5_1", figP) || !shader("FullVS", "vs_5_1", fullV)
-                || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP)
+                || !shader("CompVS", "vs_5_1", compV) || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP)
                 || !shader("VistaPS", "ps_5_1", vistaP)) { return false; }
 
             const D3D12_DESCRIPTOR_RANGE all = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTex, 0, 1, 0 }, rts = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kTargets, 0, 2, 0 };
@@ -888,7 +956,7 @@ namespace {
             d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             d.SampleDesc.Count = 1;
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoFig)));
-            d.VS = { fullV->GetBufferPointer(), fullV->GetBufferSize() };
+            d.VS = { compV->GetBufferPointer(), compV->GetBufferSize() };
             d.PS = { compP->GetBufferPointer(), compP->GetBufferSize() };
             d.InputLayout = {};
             d.DepthStencilState = {};
@@ -896,6 +964,7 @@ namespace {
             d.NumRenderTargets = 1;
             d.RTVFormats[0] = outFmt; d.RTVFormats[1] = d.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoComp)));
+            d.VS = { fullV->GetBufferPointer(), fullV->GetBufferSize() };
             d.PS = { vistaP->GetBufferPointer(), vistaP->GetBufferSize() };
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoVista)));
             d.VS = { imgV->GetBufferPointer(), imgV->GetBufferSize() };

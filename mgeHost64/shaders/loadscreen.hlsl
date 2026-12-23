@@ -8,6 +8,7 @@ cbuffer Frame : register(b0) {
     float4 gInk;        // ink colour rgb, strength
     float4 gLine;       // outline radius (px at 1080), depth edge gain, normal edge gain, line wobble (px at 1080)
     float4 gBg;         // parchment uv scale xy, offset zw
+    float4 gDodge;      // strength, reach (screen heights)
 };
 cbuffer Figure : register(b1) {
     row_major float4x4 fClip;    // model -> clip
@@ -134,12 +135,37 @@ Texture2D<float4> gColor : register(t0, space2);
 Texture2D<float4> gAux   : register(t1, space2);
 Texture2D<float4> gNrm   : register(t2, space2);
 
-float4 CompPS(Full i) : SV_Target {
+// The original screens dodge the parchment right around what is on it: a pale rim that hugs the outline, blue most, so the paper
+// turns less orange there and not only brighter (screens sharing one parchment: blue +21 % at the outline, +8 % a pixel of 200
+// further out). Farther out the paper stays as it is. The letters bring their own rim (loadscreen.cpp drawText).
+// It is found on a grid of points, 16 pixels apart at 2560x1600: per pixel it took 5 ms there.
+struct Comp { float4 clip : SV_Position; float2 uv : TEXCOORD0; float near : TEXCOORD1; };
+Comp CompVS(uint id : SV_VertexID, uint cell : SV_InstanceID) {   // 160 x 100 cells, two triangles each
+    static const uint2 corner[6] = { uint2(0, 0), uint2(1, 0), uint2(0, 1), uint2(0, 1), uint2(1, 0), uint2(1, 1) };
+    Comp o;
+    o.uv = float2(uint2(cell % 160, cell / 160) + corner[id]) / float2(160, 100);
+    o.clip = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    const float2 size = gOut.xy * gOut.z, mid = o.uv * size;
+    const int2 hi = int2(size) - 1;
+    float near = 0.0f, sum = 0.0f;
+    [loop] for (int k = 0; k < 48 && gDodge.x > 0.0f; ++k) {
+        const float r = sqrt((k + 0.5f) / 48.0f), a = k * 2.3999632f, w = exp(-2.0f * r * r);
+        const int2 q = clamp(int2(mid + float2(cos(a), sin(a)) * r * gDodge.y * size.y), 0, hi);
+        near += w * gColor[q].a * gAux[q].y; sum += w;
+    }
+    o.near = saturate(near / max(sum, 1e-6f) * 2.0f);
+    return o;
+}
+float3 dodged(float3 paper, float2 at, float near) {
+    return paper * (1.0f + gDodge.x * near * (0.7f + 0.6f * noise(float3(at / gOut.y * 14.0f, 5.0f))) * float3(0.22f, 0.36f, 0.62f));
+}
+
+float4 CompPS(Comp i) : SV_Target {
     const int n = max(1, (int)ceil(gOut.z - 0.01f));   // samples per axis: the figures' targets are gOut.z times the picture
     const float2 size = gOut.xy * gOut.z;
     const int2 hi = int2(size) - 1;
     const float px = gOut.y / 1080.0f * gOut.z;
-    const float3 paper = gTex[(uint)gOut.w].SampleLevel(gClamp, i.uv * gBg.xy + gBg.zw, 0).rgb;
+    const float3 plain = gTex[(uint)gOut.w].SampleLevel(gClamp, i.uv * gBg.xy + gBg.zw, 0).rgb, pale = dodged(plain, i.clip.xy, i.near);
     float3 sum = 0.0f;
     for (int y = 0; y < n; ++y) {
         for (int x = 0; x < n; ++x) {
@@ -149,6 +175,8 @@ float4 CompPS(Full i) : SV_Target {
             const int2 e = clamp(c + (int2)round(wob), 0, hi);
             const float4 col = gColor[c], aux = gAux[c], n0 = gNrm[e], a0 = gAux[e];
             const float in0 = gColor[e].a;
+            // Only behind the figure: inside the pen's outline the paper stays as dark as it was, or the strokes lose their contrast.
+            const float3 paper = lerp(pale, plain, in0 * a0.y);
             const float press = 0.55f + 0.9f * noise(float3(c / (30.0f * px), 17.0f));
             const float rad = gLine.x * px * press;
             float edge = 0.0f, fadeE = a0.y * in0, tE = a0.x * in0, any = in0;

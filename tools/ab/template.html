@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@@TITLE@@</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:#191817;color:#dcd8d0;font:14px/1.4 "Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding:8px 14px}
+h1{font-size:15px;font-weight:600;margin:0}
+fieldset{border:0;margin:0;padding:0;display:flex;gap:4px;align-items:center}
+legend{float:left;margin-right:6px;color:#a09a90}
+button{font:inherit;color:inherit;background:#2b2927;border:1px solid #45413c;border-radius:4px;padding:3px 10px;cursor:pointer}
+button[aria-pressed=true]{background:#d9b65c;border-color:#d9b65c;color:#191817}
+button:focus-visible,#view:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+#view{flex:1;position:relative;overflow:hidden;touch-action:none;cursor:grab;background:#0e0d0d}
+#view img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none}
+#bar{position:absolute;top:0;bottom:0;width:32px;margin-left:-16px;cursor:ew-resize}
+#bar::before{content:"";position:absolute;left:15px;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 3px #000}
+#bar::after{content:"\2194";position:absolute;left:0;top:50%;width:32px;height:32px;line-height:30px;margin-top:-16px;text-align:center;border-radius:50%;background:#fff;color:#191817;font-size:18px}
+.tag{position:absolute;bottom:10px;padding:2px 9px;background:#000b;border-radius:3px;pointer-events:none}
+#ta{left:10px}#tb{right:10px}
+footer{padding:5px 14px;color:#a09a90;font-size:12px}
+</style>
+<header><h1>@@TITLE@@</h1><fieldset id="pa"><legend>Left</legend></fieldset><fieldset id="pb"><legend>Right</legend></fieldset>
+<button id="fit">Fit</button><button id="one">100%</button></header>
+<div id="view" tabindex="0"><img id="b" alt=""><img id="a" alt=""><div id="bar"></div><span class="tag" id="ta"></span><span class="tag" id="tb"></span></div>
+<footer>Drag the line to compare. Wheel zooms, dragging the picture moves it. Hold space to see only the left picture, B to see only the right one.</footer>
+<script>
+const D=@@DATA@@,$=i=>document.getElementById(i),view=$('view'),A=$('a'),B=$('b'),bar=$('bar');
+let ia=0,ib=1,split=.5,z=1,x=0,y=0,only=null;
+function draw(){const w=view.clientWidth,s=only==='a'?w:only==='b'?0:split*w;
+ for(const m of[A,B]){m.style.transform=`translate(${x}px,${y}px) scale(${z})`;m.style.imageRendering=z>2?'pixelated':'auto'}
+ A.style.clipPath=`inset(0 ${Math.max(0,D.w-(s-x)/z)}px 0 0)`;bar.style.left=s+'px';bar.style.display=only?'none':'';
+ $('ta').textContent=D.items[ia].label;$('tb').textContent=D.items[ib].label;$('ta').style.display=only==='b'?'none':'';$('tb').style.display=only==='a'?'none':''}
+function pick(){A.src=D.items[ia].src;B.src=D.items[ib].src;
+ for(const[p,i]of[['pa',ia],['pb',ib]])[...$(p).querySelectorAll('button')].forEach((e,k)=>e.setAttribute('aria-pressed',k===i));draw()}
+function fit(){z=Math.min(view.clientWidth/D.w,view.clientHeight/D.h);x=(view.clientWidth-D.w*z)/2;y=(view.clientHeight-D.h*z)/2;draw()}
+function zoom(n,cx,cy){n=Math.min(16,Math.max(.1,n));x=cx-(cx-x)*n/z;y=cy-(cy-y)*n/z;z=n;draw()}
+for(const m of[A,B]){m.width=D.w;m.height=D.h}
+D.items.forEach((it,k)=>{for(const p of['pa','pb']){const e=document.createElement('button');e.textContent=it.label;e.onclick=()=>{if(p==='pa')ia=k;else ib=k;pick()};$(p).append(e)}});
+let drag=null;
+view.onpointerdown=e=>{drag={bar:e.target===bar,px:e.clientX,py:e.clientY};view.setPointerCapture(e.pointerId)};
+view.onpointermove=e=>{if(!drag)return;if(drag.bar)split=Math.min(1,Math.max(0,(e.clientX-view.getBoundingClientRect().left)/view.clientWidth));else{x+=e.clientX-drag.px;y+=e.clientY-drag.py}drag.px=e.clientX;drag.py=e.clientY;draw()};
+view.onpointerup=view.onpointercancel=()=>drag=null;
+view.addEventListener('wheel',e=>{e.preventDefault();const r=view.getBoundingClientRect();zoom(z*Math.exp(-e.deltaY*.0015),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();if(k===' '||k==='b'){e.preventDefault();only=k===' '?'a':'b';draw()}else if(e.target===view&&(k==='arrowleft'||k==='arrowright')){split=Math.min(1,Math.max(0,split+(k==='arrowleft'?-.02:.02)));draw()}});
+addEventListener('keyup',e=>{if(e.key===' '||e.key.toLowerCase()==='b'){e.preventDefault();only=null;draw()}});
+$('fit').onclick=fit;$('one').onclick=()=>zoom(1/devicePixelRatio,view.clientWidth/2,view.clientHeight/2);
+addEventListener('resize',fit);pick();fit();
+</script></html>

@@ -6,7 +6,7 @@ fig mesh=r\bonelord.nif group=attack3 time=0.23 x=0.13 y=0.98 h=0.95 yaw=12 pitc
 fig mesh=r\bonelord.nif group=walkforward time=0.9 x=0.83 y=0.84 h=1.58 yaw=-32 front=0.10 soft=0.07 noise=0.16 ax=-0.75 ay=0.75 az=0.45 seed=3 rate=0.12 wake=2 waking=3.5 then=idle3
 img file=Logo.dds x=0.04 y=0.04 w=0.40
 text say="Bone Lord" x=0.085 y=0.325 size=0.052 alpha=1
-text font="Mystic Cards" x=0.452 y=0.05 size=0.056 wrap=0.5 step=0.45 narrow=0.78 track=-0.012 alpha=1 r=0.96 g=0.80 b=0.36 shadow=0.95
+text font="Ash Cards" x=0.452 y=0.05 size=0.054 wrap=0.53 step=0.3 lead=1.15 alpha=1 r=0.92 g=0.78 b=0.42 shadow=0.9 spread=1.5 bevel=1 wear=1 glow=0.15
 
 [test]
 background=Background01.dds
