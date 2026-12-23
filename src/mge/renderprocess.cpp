@@ -1,6 +1,8 @@
 #include "renderprocess.h"
 #include "framepace.h"
 #include "mwstall.h"
+#include "loadpicture.h"
+#include "vista.h"
 #include "d3d11present.h"
 #include "configuration.h"
 #include "ipc/client.h"
@@ -299,6 +301,16 @@ namespace {
     unsigned g_loadHoldFrames = 0;      // presents held so far
     constexpr DWORD    kLoadHoldMaxMs = 1500;
     constexpr unsigned kLoadHoldMinFrames = 3;   // the new cell's first sights queue over the first frames
+    // A save load (not a door) also waits until the frames themselves run: textures in is not enough, the first frames after
+    // a load build the whole scene and took 110-190 ms each on screen.
+    // Its second frame alone takes ~900 ms (every mesh and texture of the scene), hence the longer limit.
+    bool     g_loadHoldSettle = false;
+    constexpr DWORD kSaveLoadHoldMaxMs = 2500;
+    constexpr DWORD kLoadScreenHoldMaxMs = 6000;   // our loading screen is up: a live picture can wait longer than a still one (12-23: 1 load of 70 was cut off at 2.5 s)
+    unsigned g_loadHoldQuick = 0;       // frames in a row under kLoadHoldQuickMs
+    double   g_loadHoldLastMs = 0.0;    // the frame before
+    constexpr double   kLoadHoldQuickMs = 60.0;
+    constexpr unsigned kLoadHoldQuickFrames = 4;   // (the driver still pauses 20-70 ms now and then right after the big upload)
     bool g_quietEpisode = false;   // a load or a menu freeze since the last eviction pass (noteLoadingBar, discardPendingCaptures)
     struct EvictedTex { double ms; std::uint32_t bytes; };
     std::unordered_map<std::string, EvictedTex> g_evictedAt;   // name -> when it was evicted (churn: re-sighted soon after)
@@ -2734,6 +2746,7 @@ namespace {
             if (g_hostHandle[i]) { CloseHandle(g_hostHandle[i]); g_hostHandle[i] = nullptr; }
             if (g_frameEvent[i]) { CloseHandle(g_frameEvent[i]); g_frameEvent[i] = nullptr; }
         }
+        LoadPicture::end("the seam closed");
         D3D11Present::releaseHost();   // before the handles it opened are closed; the window's swapchain stays
         if (g_keptHandle) { CloseHandle(g_keptHandle); g_keptHandle = nullptr; }
         D3D11Present::configureKept(nullptr);
@@ -3171,6 +3184,7 @@ namespace {
     OwedCopy g_owedCopy;
     unsigned g_owedCopies = 0, g_owedRetries = 0;   // [menu] accounting
 
+    double g_pictureReadyMs = 0.0, g_picturePacedMs = 0.0;   // [present-gap]: the picture was finished; the FPS limit let it go
     bool g_readbackCopy = false;   // the kept-frame readback's copy (P3.1): always the Vulkan copy into g_dstTex
     bool copyHostRtToDst(std::uint64_t hostFenceValue, std::uint32_t rtSlot) {
         // G-Sync prototype (d3d11present.h): Morrowind's process presents the host's finished frame through D3D11
@@ -3179,10 +3193,16 @@ namespace {
             // The holds (GI warm hold, load hold): here, not at MW's Present. In the takeover MW's own Present is always
             // skipped (probe bit 4), so a hold tested there never ran; the host's frame reaches the screen only here.
             // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
-            if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }
+            if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }   // (a loading screen that is up stays up)
+            if (LoadPicture::up()) {
+                LoadPicture::end("the world is ready");
+                RenderProcess::kaNoteLoadPicture(LoadPicture::lastMs());   // the gap to the first world picture is measured from it
+            }
+            g_pictureReadyMs = nowMs();
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             if (RenderProcess::kaPresenting()) { D3D11Present::nextKind(D3D11Present::Kind::KeepAlive); }
             else { framePacePicture(); }
+            g_picturePacedMs = nowMs();
             const bool shown = D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
             if (shown) { RenderProcess::kaNotePresent(); }
             return shown;
@@ -4141,7 +4161,19 @@ namespace {
                 const double tRpc0 = nowMs();
                 MGE_ZoneScopedN("Forge texUpload RPC");
                 g_client->texUploadBlocking(g_texVec->id(), batchCount, (std::uint32_t)bytes, &uploaded);
-                rpcMs += nowMs() - tRpc0;
+                const double one = nowMs() - tRpc0;
+                rpcMs += one;
+                if (one > 12.0 && batchCount <= 32) {   // a slow one in play: which files (the host's [texcreate] names the slot)
+                    std::string list;
+                    std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                    for (std::uint32_t i = 0; i < batchCount; ++i) {
+                        const std::uint32_t slot = reinterpret_cast<const IPC::TexUploadWire*>(entries[i].data())->slot;
+                        for (const auto& kv : g_texSlot) {
+                            if (kv.second == slot) { list += " " + std::to_string(slot) + "=" + kv.first; break; }
+                        }
+                    }
+                    LOG::logline("-- [texflush] slow %.1f ms:%s", one, list.c_str());
+                }
             }
             if (uploaded == 0xFFFFFFFFu) {
                 // Host opaque path not built yet (first scene frame) — keep the UNFLUSHED remainder
@@ -4676,7 +4708,17 @@ namespace {
     constexpr std::uint64_t kGridPrefetchFreshFrames  = 600;  // entries visited this recently only
     constexpr std::uint32_t kGridPrefetchSlotHeadroom = 256;  // never prefetch into an LRU recycle
     constexpr double        kGridPrefetchMaxMs        = 2.0;  // disk reads, per frame
+    // THE REST OF THE LOAD BEHIND OUR LOADING SCREEN (12-23). The walk that brings the whole grid in and the uploads of its textures
+    // were spread over the first ~80 frames of play: 1600 textures, 312 MB, 6 ms of every frame, and each driver pause among them a
+    // late picture. While the screen is up nobody sees the frames: both run at full speed and the hold waits for them.
+    constexpr std::size_t   kLoadBoostPrefetchMB      = 64;
+    constexpr double        kLoadBoostPrefetchMs      = 60.0;
+    std::atomic<bool>       g_loadBoost{ false };       // main sets it (loadHold), the produce side reads it
+    std::atomic<bool>       g_gridWorkLeft{ false };    // the produce side: names not scanned or textures not uploaded yet
+    bool                    g_gridScanDue = false;      // produce side: the cache grew since the last scan
     void prefetchGridTextures() {
+        struct Left { ~Left() { g_gridWorkLeft.store(g_gridScanDue || !g_gridTexQueue.empty()); } } left;
+        const bool boost = g_loadBoost.load();
         if (g_gridPrefetchMB == 0 || !g_texVec) {
             return;
         }
@@ -4692,7 +4734,8 @@ namespace {
         static std::uint32_t s_scanFrame = 0;
         const auto& cacheMap = MGE::GeometryCache::cache();
         const bool gridMoved = interiorCell != s_cell || gx != s_gx || gy != s_gy || g_cellEpoch != s_epoch;
-        const bool cacheGrew = cacheMap.size() != s_cacheSize && g_frame - s_scanFrame >= kGridPrefetchRescanFrames;
+        const bool cacheGrew = cacheMap.size() != s_cacheSize && g_frame - s_scanFrame >= (boost ? 2u : kGridPrefetchRescanFrames);
+        g_gridScanDue = cacheMap.size() != s_cacheSize && !gridMoved && !cacheGrew;
         if (dh && (gridMoved || cacheGrew)) {
             MGE_ZoneScopedN("tex:prefetch scan");
             // A CROSSING (user, 2026-09-30: "we can predict and load textures early in a relaxed way
@@ -4804,7 +4847,8 @@ namespace {
         }
         // --- Drain: resolve until this frame has staged the budget, or spent its time cap. ---
         MGE_ZoneScopedN("tex:prefetch drain");
-        const std::size_t budget = (std::size_t)g_gridPrefetchMB << 20;
+        const std::size_t budget = (boost ? kLoadBoostPrefetchMB : (std::size_t)g_gridPrefetchMB) << 20;
+        const double maxMs = boost ? kLoadBoostPrefetchMs : kGridPrefetchMaxMs;
         const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
         // P1: with the I/O thread on, the reads run AHEAD of the drain — the head of the queue is
         // submitted every frame, and the drain only resolves jobs whose reads have finished, in queue
@@ -4817,7 +4861,7 @@ namespace {
             deferAllowed = g_texStreamBudgetMB != 0 && !texSyncWindow();
         }
         if (g_texIo.on()) {
-            constexpr std::size_t kPrefetchReadAhead = 16;
+            const std::size_t kPrefetchReadAhead = boost ? 256 : 16;
             std::size_t n = 0;
             for (GridTexJob& j : g_gridTexQueue) {
                 if (n++ >= kPrefetchReadAhead) { break; }
@@ -4837,7 +4881,7 @@ namespace {
         const double t0 = nowMs();
         std::uint32_t done = 0;
         std::size_t bytes = 0;
-        while (!g_gridTexQueue.empty() && nowMs() - t0 < kGridPrefetchMaxMs
+        while (!g_gridTexQueue.empty() && nowMs() - t0 < maxMs
                && (!g_texIo.on() || ready(g_gridTexQueue.front()))) {
             std::size_t before;
             {
@@ -8567,11 +8611,15 @@ namespace RenderProcess {
 
     bool pictureHeld() { return g_loadHoldT0 || (g_client && g_initOk && g_enabled && g_client->giHold()); }
 
+    static void setLoadBoost(bool on) {
+        g_loadBoost.store(on);
+        MGE::GeometryCache::setLoadBoost(on);
+    }
     bool loadHold() {
         if (!g_loadHoldT0) { return false; }
         if (!(g_client && g_initOk && g_enabled)) {
             LOG::logline("!! [load-hold] dropped: client %d init %d enabled %d", (int)!!g_client, (int)g_initOk, (int)g_enabled);
-            g_loadHoldT0 = 0; return false;
+            g_loadHoldT0 = 0; setLoadBoost(false); return false;
         }
         if (g_loadHoldFrames == 0) { LOG::logline(">> [load-hold] first check %lu ms after arming", (unsigned long)(GetTickCount() - g_loadHoldT0)); }
         std::size_t queued = 0, flight = 0;
@@ -8581,15 +8629,24 @@ namespace RenderProcess {
             flight = g_texStreamFlight.size();
         }
         const DWORD ms = (DWORD)std::max(0L, (long)(GetTickCount() - g_loadHoldT0));   // (T0 is odd, so it can lie 1 ms ahead)
-        const bool busy = queued || flight;
-        if (ms < kLoadHoldMaxMs && (g_loadHoldFrames < kLoadHoldMinFrames || busy)) {
+        const double now = nowMs(), dt = g_loadHoldLastMs > 0.0 ? now - g_loadHoldLastMs : 1e9;
+        g_loadHoldLastMs = now;
+        g_loadHoldQuick = dt < kLoadHoldQuickMs ? g_loadHoldQuick + 1 : 0;
+        // Behind our loading screen the whole grid comes in first (g_loadBoost), then the frames settle.
+        const bool boost = g_loadHoldSettle && LoadPicture::up();
+        setLoadBoost(boost);
+        const bool rest = boost && (MGE::GeometryCache::postLoadWalkPending() || g_gridWorkLeft.load());
+        const bool busy = rest || queued || flight || (g_loadHoldSettle && g_loadHoldQuick < kLoadHoldQuickFrames);
+        const DWORD limit = !g_loadHoldSettle ? kLoadHoldMaxMs : LoadPicture::up() ? kLoadScreenHoldMaxMs : kSaveLoadHoldMaxMs;
+        if (ms < limit && (g_loadHoldFrames < kLoadHoldMinFrames || busy)) {
             ++g_loadHoldFrames;
             return true;
         }
         LOG::logline(">> [load-hold] picture held %lu ms (%u frames) after the cell change: %s", (unsigned long)ms,
-                     g_loadHoldFrames, busy ? "TIMED OUT with textures still streaming" : "textures in");
-        if (busy) { LOG::logline("   [load-hold] still queued %zu, in flight %zu", queued, flight); }
+                     g_loadHoldFrames, busy ? "TIMED OUT, still loading" : "textures in, frames running");
+        if (busy) { LOG::logline("   [load-hold] still queued %zu, in flight %zu, last frame %.1f ms", queued, flight, dt); }
         g_loadHoldT0 = 0;
+        setLoadBoost(false);
         return false;
     }
 
@@ -9646,8 +9703,9 @@ namespace RenderProcess {
         int    owedFrames = 0;            // main's fires since that stop
         double fireMs = 0.0;              // main's last fire
         double mwEye[3] = {}, mwV[3] = {};   // MW's own camera at main's last fire, and its speed per second of MW's clock
-        double stepDir[2] = {};
-        std::vector<std::pair<float, bool>> steps;   // [motion]: how far each picture moved the camera, around a stop
+        struct Step { float shown; bool keepAlive; float mw; };
+        std::vector<Step> steps;          // [motion]: how far each picture moved the camera, around a stop
+        double mwStepEye[3] = {}, mwStepDir[2] = {};
         double stepEye[3] = {};
         int    stepsLeft = 0;
         double backMs        = -1.0e9;    // when MW came back from the last stop
@@ -9756,13 +9814,22 @@ namespace RenderProcess {
     void kaNotePresent() {
         const double now = nowMs();
         const double gap = g_ka.lastPresentMs > 0.0 ? now - g_ka.lastPresentMs : 0.0;
+        const double before = g_ka.lastPresentMs;
         g_ka.lastPresentMs = now;
         if (gap <= 0.0) { return; }
         if (g_ka.intervalMs > 0.0 && gap > 2.0 * g_ka.intervalMs) {
-            LOG::logline(">> [present-gap] %.1f ms between pictures (normal %.1f) | shown by %s", gap, g_ka.intervalMs,
-                         g_ka.inStep ? "keep-alive" : "main");
+            double legs[3] = {};
+            if (g_client) { g_client->lastFrameLegs(legs); }
+            LOG::logline(">> [present-gap] %.1f ms between pictures (normal %.1f) | shown by %s | finished after %.1f, "
+                         "FPS limit %.1f, lock %.1f, copy %.1f, Present %.1f | its request: %.1f until taken up, %.1f in the host, "
+                         "%.1f until collected", gap, g_ka.intervalMs,
+                         g_ka.inStep ? "keep-alive" : "main", g_pictureReadyMs - before, g_picturePacedMs - g_pictureReadyMs,
+                         D3D11Present::presentSplit()[0], D3D11Present::presentSplit()[1], D3D11Present::presentSplit()[2],
+                         legs[0], legs[1], legs[2]);
         }
     }
+
+    void kaNoteLoadPicture(double ms) { g_ka.lastPresentMs = ms; }
 
     // The normal frame time, from MW's own Present cadence (not from the pictures: a keep-alive frame just before main's
     // would halve that, and the shorter time would call the next ordinary frame a stop). Frames after a stop are left out.
@@ -9778,7 +9845,10 @@ namespace RenderProcess {
 
     // MW draws its loading bar every ~50 ms of a slow door load. The old picture stays alive instead, and the bar comes up
     // only when the load passes kBarAfterMs: until then its Presents leave the pipeline with the keep-alive thread.
-    constexpr double kBarAfterMs = 1500.0;
+    const double kBarAfterMs = [] {   // MGE_BARAFTER=<ms>: tests, where no door takes that long
+        char v[16] = {};
+        return GetEnvironmentVariableA("MGE_BARAFTER", v, sizeof v) ? std::atof(v) : 1500.0;
+    }();
     bool kaKeepsBarBack() {
         if (g_ka.on != 1 || !g_ka.armed.load() || nowMs() - g_ka.armMs > kBarAfterMs) { return false; }
         auto* mwb = MWBridge::get();
@@ -9803,18 +9873,30 @@ namespace RenderProcess {
     void kaNoteStep(const double eye[3], bool keepAlive) {
         const double dx = eye[0] - g_ka.stepEye[0], dy = eye[1] - g_ka.stepEye[1];
         for (int i = 0; i < 3; ++i) { g_ka.stepEye[i] = eye[i]; }
-        // Negative = against the step before it: the picture went back.
-        const bool back = dx * g_ka.stepDir[0] + dy * g_ka.stepDir[1] < 0.0;
-        if (dx * dx + dy * dy > 1.0) { g_ka.stepDir[0] = dx; g_ka.stepDir[1] = dy; }   // (standing still has no direction)
         const float d = (float)std::sqrt(dx * dx + dy * dy);
-        g_ka.steps.push_back({ back ? -d : d, keepAlive });
+        // MW's own step beside it (main's pictures): a step back it made itself is a collision, not our lead.
+        float md = 0.0f;
+        if (!keepAlive) {
+            const double mx = g_ka.mwEye[0] - g_ka.mwStepEye[0], my = g_ka.mwEye[1] - g_ka.mwStepEye[1];
+            for (int i = 0; i < 3; ++i) { g_ka.mwStepEye[i] = g_ka.mwEye[i]; }
+            md = (float)std::sqrt(mx * mx + my * my);
+            if (mx * g_ka.mwStepDir[0] + my * g_ka.mwStepDir[1] < 0.0) { md = -md; }
+            if (mx * mx + my * my > 1.0) { g_ka.mwStepDir[0] = mx; g_ka.mwStepDir[1] = my; }
+        }
+        // Negative = against the way MW moves (not against the step before it: the one after a step back would count too).
+        const bool back = dx * g_ka.mwStepDir[0] + dy * g_ka.mwStepDir[1] < 0.0;
+        g_ka.steps.push_back({ back ? -d : d, keepAlive, md });
         if (keepAlive) { g_ka.stepsLeft = 20; return; }
         if (!g_ka.stepsLeft) { if (g_ka.steps.size() > 4) { g_ka.steps.erase(g_ka.steps.begin()); } return; }
         if (--g_ka.stepsLeft) { return; }
         std::string s;
         char b[24];
-        for (const auto& v : g_ka.steps) { std::snprintf(b, sizeof b, v.second ? " K%.1f" : " %.1f", v.first); s += b; }
-        LOG::logline(">> [motion] units per picture:%s", s.c_str());
+        for (const auto& v : g_ka.steps) {
+            if (v.keepAlive) { std::snprintf(b, sizeof b, " K%.1f", v.shown); }
+            else { std::snprintf(b, sizeof b, std::fabs(v.shown - v.mw) < 1.0f ? " %.1f" : " %.1f(%.1f)", v.shown, v.mw); }
+            s += b;
+        }
+        LOG::logline(">> [motion] units per picture (MW's own):%s", s.c_str());
         g_ka.steps.clear();
     }
     void kaBeginFire() {
@@ -9990,6 +10072,19 @@ namespace RenderProcess {
         g_ka.lastStepMs = now;
         if (g_ka.frames++ == 0) { g_ka.firstMs = now; }
 
+        // Past kBarAfterMs it is a long load: our loading screen takes over from here, this frame stays the last one and nothing is
+        // left in flight behind it. Only while the player looks at the game: a stop in the background is no load.
+        if (now - g_ka.armMs > kBarAfterMs && !LoadPicture::up()) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+            if ((pid == GetCurrentProcessId() || kBarAfterMs != 1500.0) && LoadPicture::begin(g_devHwnd, g_bbW, g_bbH)) {
+                g_kick.rpcPending = false;
+                g_client->closeFrameWindow();
+                g_ka.armed.store(false);
+                return;
+            }
+        }
+
         // What the next frame shows: its present time less the normal lag, never less than a quarter frame on.
         const double shown = std::max((now + g_ka.intervalMs - g_ka.lagMs - g_ka.baseKickMs) * 0.001,
                                       g_ka.shownS + 0.00025 * g_ka.intervalMs);
@@ -10064,8 +10159,9 @@ namespace RenderProcess {
                 if (grace > 0.0 && wait > 0.2) { wait = std::max(1.0, beat - nowMs()); }   // look again on the beat, then every ms
                 else
                 if (wait <= 0.2) {
-                    // A modal dialog or a debugger is not a load: leave the picture after 20 s.
-                    if (g_ka.frames && nowMs() - g_ka.firstMs > 20000.0) { g_ka.armed.store(false); continue; }
+                    // A modal dialog or a debugger is not a load: leave the picture after 20 s. Not under our loading screen: it carries the
+                    // dialog and its cursor (and a load may be longer).
+                    if (g_ka.frames && !LoadPicture::up() && nowMs() - g_ka.firstMs > 20000.0) { g_ka.armed.store(false); continue; }
                     kaStep();
                     continue;
                 }
@@ -10176,10 +10272,11 @@ namespace RenderProcess {
                 LOG::logline(">> [startup] first world scene at %.1f ms since launch", LOG::sinceLaunchMs());
             }
             g_texSyncFrame = g_frame;   // this build's first sights load full files (see g_texSyncFrame)
-            if (!firstEval) {   // see g_loadHoldT0
-                g_loadHoldT0 = GetTickCount() | 1u; g_loadHoldFrames = 0;
-                LOG::logline(">> [load-hold] armed at frame %u", frame);
-            }
+            // See g_loadHoldT0. The first load of a session too: MW's loading picture stays up for it.
+            g_loadHoldT0 = GetTickCount() | 1u; g_loadHoldFrames = 0;
+            g_gridWorkLeft.store(g_gridPrefetchMB != 0 && g_texVec);
+            g_loadHoldSettle = firstEval || reloaded; g_loadHoldQuick = 0; g_loadHoldLastMs = 0.0;
+            LOG::logline(">> [load-hold] armed at frame %u%s", frame, g_loadHoldSettle ? " (a save load)" : "");
             contentProbeWindowEnd(frame);   // MGE_GEOM_CONTENT_PROBE: the window up to this load
             aliasWindowEnd(frame);          // geometry dedup: the same window
             if (!firstEval) {
@@ -13285,6 +13382,332 @@ namespace RenderProcess {
         captureUiCore(rs, frs, lrs, proj, src);
     }
 
+    // Takes the backdrop out of Morrowind's captured interface: every run of a few triangles with one texture over half the
+    // screen or more (a loading screen's splash, the main menu's picture). False = nothing else is left.
+    // `gone` 0..255 = keep it instead, with that much of it dissolved (kUi1Dissolve).
+    static bool dropBackdrop(const char* who, std::uint32_t& said, int gone = -1) {
+        static std::vector<std::uint16_t> s_keep;
+        s_keep.clear();
+        const std::size_t n = g_uiReadyIdx.size() / 3u;
+        const bool say = said < 6 && n;
+        if (say) { ++said; }
+        for (std::size_t t = 0; t < n; ) {
+            const std::uint32_t slot = g_uiReady[g_uiReadyIdx[t * 3u]].texMode & 0xFFFFu;
+            float x0 = 1.0f, y0 = 1.0f, x1 = -1.0f, y1 = -1.0f;
+            std::size_t e = t;
+            for (; e < n && (g_uiReady[g_uiReadyIdx[e * 3u]].texMode & 0xFFFFu) == slot; ++e) {
+                for (int k = 0; k < 3; ++k) {
+                    const IPC::UiVertexWire& v = g_uiReady[g_uiReadyIdx[e * 3u + k]];
+                    const float w = v.w != 0.0f ? 1.0f / v.w : 1.0f, x = std::clamp(v.x * w, -1.0f, 1.0f), y = std::clamp(v.y * w, -1.0f, 1.0f);
+                    x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+                }
+            }
+            const float part = 0.25f * std::max(0.0f, x1 - x0) * std::max(0.0f, y1 - y0);
+            const bool backdrop = part >= 0.5f && e - t <= 16u, drop = backdrop && gone < 0;
+            if (backdrop && gone > 0) {
+                for (std::size_t i = t * 3u; i < e * 3u; ++i) {
+                    IPC::UiVertexWire& v = g_uiReady[g_uiReadyIdx[i]];
+                    v.texMode1 = (v.texMode1 & 0x00FFFFFFu) | IPC::kUi1Dissolve | ((std::uint32_t)gone << 24);
+                }
+            }
+            if (say) { LOG::logline("   [%s] interface: slot %u, %zu triangles, %.0f%% of the screen%s", who, slot, e - t, 100.0f * part, drop ? " (left out)" : ""); }
+            if (!drop) { s_keep.insert(s_keep.end(), g_uiReadyIdx.begin() + (std::ptrdiff_t)(t * 3u), g_uiReadyIdx.begin() + (std::ptrdiff_t)(e * 3u)); }
+            t = e;
+        }
+        if (s_keep.empty()) { return false; }
+        g_uiReadyIdx.swap(s_keep);
+        return true;
+    }
+
+    // Morrowind's bar, its text and its message boxes over our loading screen: its interface as it drew it, less the splash.
+    static void showLoadInterface() {
+        static std::uint32_t s_said = 0;
+        if (!dropBackdrop("loadscreen", s_said)) { return; }   // nothing but the splash: what is over the picture stays
+        flushTextures();
+        packUiList();
+        D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+        D3D11Present::waitAllCopies();
+        if (g_client->renderUiOnlyBlocking(IPC::kUiClearNothing)) { D3D11Present::setLoadOverlay(true); }
+    }
+
+    // MAIN MENU VISTA (vista.h): one world frame of distant land alone, Morrowind's menu over it. Main thread, at the menu's
+    // Present, with no world frame in flight. False = not shown, the plain menu goes out.
+    static unsigned meshHash(const std::vector<std::uint8_t>& b) {
+        unsigned h = 2166136261u;
+        for (std::uint8_t x : b) { h = (h ^ x) * 16777619u; }
+        return h;
+    }
+    static const Vista::View* s_vista = nullptr;
+    static double s_vistaT0 = 0.0;
+    // Seconds after it came up: it warms up unseen under the menu's own picture, which dissolves into the drawing; the colour
+    // comes over the drawing from near to far; then it moves.
+    constexpr double kVistaHidden = 1.5, kVistaInk = 4.5, kVistaColour = 6.5, kVistaFull = 13.0, kVistaAlive = 9.5;
+    static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
+    struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
+    static std::unordered_map<std::uint32_t, SkyKept> s_skyKept;         // geometry key -> its upload
+    static const bool s_vistaDir = GetFileAttributesA("mge3\\vistas") != INVALID_FILE_ATTRIBUTES;
+
+    void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vc, const std::uint16_t* indices, std::uint32_t ic) {
+        if (!s_vistaDir) { return; }
+        SkyKept& k = s_skyKept[key];
+        k.vc = vc; k.ic = ic;
+        k.bytes.resize(vc * sizeof(IPC::GeomVertexWire) + ic * 2u);
+        std::memcpy(k.bytes.data(), verts, vc * sizeof(IPC::GeomVertexWire));
+        std::memcpy(k.bytes.data() + vc * sizeof(IPC::GeomVertexWire), indices, ic * 2u);
+    }
+
+    // A vista's sky mesh on the host, uploaded once; 0xFFFFFFFF = no such file.
+    static std::uint32_t vistaMeshSlot(const std::string& name) {
+        const auto it = s_vistaMesh.find(name);
+        if (it != s_vistaMesh.end()) { return it->second; }
+        std::uint32_t slot = 0xFFFFFFFFu, n[2] = {};
+        if (FILE* f = std::fopen(("mge3\\vistas\\" + name).c_str(), "rb")) {
+            if (std::fread(n, 4, 2, f) == 2 && n[0] && n[1] && n[0] < 65536u && n[1] < 400000u) {
+                std::vector<std::uint8_t> b(n[0] * sizeof(IPC::GeomVertexWire) + n[1] * 2u);
+                if (std::fread(b.data(), 1, b.size(), f) == b.size()) {
+                    slot = g_nextSlot++;
+                    IPC::GeomPartWire hdr = {};
+                    hdr.slot = slot; hdr.revisionID = 1; hdr.vertexCount = n[0]; hdr.indexCount = n[1];
+                    const std::size_t at = g_pendingBlob.size();
+                    g_pendingBlob.resize(at + sizeof(hdr) + b.size());
+                    std::memcpy(g_pendingBlob.data() + at, &hdr, sizeof(hdr));
+                    std::memcpy(g_pendingBlob.data() + at + sizeof(hdr), b.data(), b.size());
+                    ++g_pendingParts;
+                }
+            }
+            std::fclose(f);
+        }
+        if (slot == 0xFFFFFFFFu) { LOG::logline("!! [vista] no sky mesh %s", name.c_str()); }
+        s_vistaMesh.emplace(name, slot);
+        return slot;
+    }
+
+    // The vista is over: its sky meshes go with the next geometry flush.
+    static void vistaRelease() {
+        for (const auto& m : s_vistaMesh) { if (m.second != 0xFFFFFFFFu) { g_pendingReleaseSlots.push_back(m.second); } }
+        if (s_vista) { LOG::logline(">> [vista] over, %zu sky meshes let go", s_vistaMesh.size()); }
+        s_vistaMesh.clear();
+        s_vista = nullptr;
+    }
+
+    // Morrowind's sky as saved, for this frame's camera; clouds drift on. Returns the item count, the list is in g_skyVec.
+    static std::uint32_t vistaSky(const Vista::View& v, double alive) {
+        static std::vector<IPC::SkyDrawWire> s_items;
+        s_items.clear();
+        for (const Vista::View::Sky& s : v.sky) {
+            IPC::SkyDrawWire d = s.draw;
+            d.slot = vistaMeshSlot(s.mesh);
+            if (d.slot == 0xFFFFFFFFu) { continue; }
+            d.texIndex = s.texture.empty() ? 0u : resolveTextureSlot(s.texture.c_str());
+            if (d.skyClass == IPC::kSkyClassCloud) { d.uvOffset[1] += (float)(alive * 0.003 * v.weather.cloudsSpeed); }
+            if (d.isSunDisc) {   // faces the camera
+                const float* axis[3] = { v.right, v.up, v.fwd };
+                for (int a = 0; a < 3; ++a) {
+                    float* m = d.world + 4 * a;
+                    const float len = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) * (a == 2 ? -1.0f : 1.0f);
+                    for (int i = 0; i < 3; ++i) { m[i] = axis[a][i] * len; }
+                }
+            }
+            s_items.push_back(d);
+        }
+        flushGeometry();
+        if (!s_items.empty()) { g_skyVec->assign_bytes(s_items.data(), (std::uint32_t)(s_items.size() * sizeof(IPC::SkyDrawWire))); }
+        return (std::uint32_t)s_items.size();
+    }
+
+    static bool vistaFrame() {
+        const double t = (nowMs() - s_vistaT0) * 0.001;
+        double alive = std::max(0.0, t - kVistaAlive);
+        alive = alive < 4.0 ? alive * alive / 8.0 : alive - 2.0;   // starts from rest
+        Vista::View v;
+        float vp[16];
+        const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
+        Vista::at(*s_vista, alive, aspect, v, vp);
+        static std::uint32_t s_said = 0;
+        const int gone = t < kVistaHidden ? 0 : t < kVistaInk ? 1 + (int)(253.0 * (t - kVistaHidden) / (kVistaInk - kVistaHidden)) : -1;
+        const bool haveUi = dropBackdrop("vista", s_said, gone);
+        if (!g_skyVec) { return false; }
+        const std::uint32_t skyCount = vistaSky(v, alive);
+        {
+            const float ink = (float)std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0);
+            const float seed = (float)((std::uint32_t)(s_vistaT0) % 997u) / 997.0f;
+            float w[16] = { ink, 1.0f, seed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], 0 };
+            for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
+            g_client->setNextVista(w);
+        }
+        flushTextures();
+        if (haveUi) { packUiList(); }
+        waitCopyForSlotReuse();
+        v.light[19] = (float)g_cellEpoch;
+        v.light[27] = 1.0f;
+        v.light[31] = v.light[33] = v.light[34] = 0.0f;
+        v.light[32] = (float)alive;
+        const float still[3] = { 0.0f, 0.0f, 0.0f };
+        // A near set that is on (the centre cell) but reaches nothing: the distant land draws everything itself.
+        g_client->setNextNearCells((std::int32_t)std::floor(v.eye[0] / 8192.0f), (std::int32_t)std::floor(v.eye[1] / 8192.0f),
+                                   1u << 4, 1.0f, 0u, v.fwd);
+        g_client->setNextFogMaps(0, nullptr);
+        g_client->setNextPgiEmitters(IPC::InvalidVector, 0, 0, IPC::InvalidVector, 0, 0);
+        g_client->setSkyParkEyeDelta(still[0], still[1], still[2]);
+        g_client->setPlayerCrush(0.0f, 0.0f, 0.0f, false);
+        g_client->setWeather(v.weather);
+        g_client->setNextKeepFrame(0u);
+        const auto none = IPC::InvalidVector;
+        // The (empty) sky list makes it a world frame for the host.
+        if (!g_client->renderSceneKickoff(g_frame, vp, v.light, none, 0, 0, none, 0, 0, none, 0, 0, none, 0, 0,
+                                                       g_skyVec->id(), skyCount, skyCount * (std::uint32_t)sizeof(IPC::SkyDrawWire),
+                                                       none, 0, 0, none, 0, 0, 0, nullptr, v.water, v.waterOn)) { return false; }
+        double hostMs = 0.0;
+        IPC::HostFrameTimings ht{};
+        std::uint64_t fence = 0;
+        std::uint32_t slot = 0;
+        if (!g_client->renderSceneFinish(&hostMs, &ht, &fence, &slot)) { return false; }
+        g_lastFinishedFence.store(fence);
+        D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+        D3D11Present::nextKind(D3D11Present::Kind::Other);
+        framePacePicture();
+        D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
+        static std::uint32_t s_n = 0;
+        if (s_n++ % 120 == 0) { LOG::logline(">> [vista] \"%s\" frame %u at %.1f s: host %.1f ms", v.name.c_str(), s_n, t, hostMs); }
+        return true;
+    }
+
+    // The menu's Present: is it time for a vista, and which one?
+    static bool vistaAtMenu(bool inPlayOnce) {
+        static int s_on = -1;
+        static char s_want[64] = {};
+        static bool s_sheet = false;   // MGE_VISTA=sheet: every view for a few seconds, each saved as mge3\\vistas\\<name>.bmp
+        static bool s_reveal = false;  // MGE_VISTA=reveal:<name>: the reveal's pictures as mge3\\vistas\\reveal<k>.bmp
+        if (s_on < 0) {
+            GetEnvironmentVariableA("MGE_VISTA", s_want, sizeof s_want);
+            s_on = std::strcmp(s_want, "0") != 0 && D3D11Present::enabled() && !Vista::views().empty();
+            s_sheet = std::strcmp(s_want, "sheet") == 0;
+            s_reveal = std::strncmp(s_want, "reveal:", 7) == 0;
+            if (s_reveal) { std::memmove(s_want, s_want + 7, sizeof(s_want) - 7); }
+        }
+        auto* mwb = MWBridge::get();
+        if (!s_on || !mwb) { return false; }
+        const bool loaded = mwb->IsLoaded(), busy = loaded && mwb->isLoadingBar();
+        const int state = (int)inPlayOnce | (int)loaded << 1 | (int)busy << 2 | (int)DistantLand::ready << 3 | (int)(loaded && mwb->IsMenu()) << 4;
+        static int s_state = -1;
+        if (state != s_state) {
+            s_state = state;
+            LOG::logline("   [vista] played %d, loaded %d, loading %d, distant land %d, menu flag %d", (int)inPlayOnce, (int)loaded, (int)busy, (int)DistantLand::ready, state >> 4);
+        }
+        if (inPlayOnce || busy) { vistaRelease(); }
+        if (inPlayOnce || !loaded || busy || !DistantLand::ready) { return false; }
+        const std::vector<Vista::View>& all = Vista::views();
+        if (!s_vista) {
+            // The menu's own start plays out first: its draws stand still for 1.5 s (the last one is the cursor), 10 s at most.
+            static double s_since = 0.0, s_first = 0.0;
+            static std::uint64_t s_last = 0;
+            std::uint64_t h = g_uiReadyIdx.size();
+            for (std::size_t i = 0; i + 6 < g_uiReadyIdx.size(); ++i) {
+                const IPC::UiVertexWire& v = g_uiReady[g_uiReadyIdx[i]];
+                std::uint32_t w[4] = { v.color, v.texMode, 0, 0 };
+                std::memcpy(&w[2], &v.x, 8);
+                for (std::uint32_t x : w) { h = (h ^ x) * 1099511628211ull; }
+            }
+            const double now = nowMs();
+            if (s_first <= 0.0) { s_first = now; }
+            if (h != s_last || g_uiReadyIdx.empty()) { s_last = h; s_since = now; }
+            if (now - s_since < 1500.0 && now - s_first < 10000.0) { return false; }
+            // One of them by chance, not last time's; from above is rare, night is seldom.
+            char last[64] = {};
+            if (FILE* f = std::fopen("mge3\\vistas\\last.txt", "r")) { if (std::fscanf(f, "%63s", last) != 1) { last[0] = 0; } std::fclose(f); }
+            std::vector<std::size_t> hat;
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                const std::string& n = all[i].name;
+                if (n == last && all.size() > 1) { continue; }
+                hat.insert(hat.end(), n.find("above") != std::string::npos ? 1u : n.find("night") != std::string::npos ? 2u : 4u, i);
+            }
+            LARGE_INTEGER tick;
+            QueryPerformanceCounter(&tick);
+            std::size_t k = hat[(std::size_t)((std::uint64_t)tick.QuadPart * 2654435761ull >> 16) % hat.size()];
+            if (s_sheet) { k = 0; }
+            for (std::size_t i = 0; i < all.size(); ++i) { if (all[i].name == s_want) { k = i; } }
+            s_vista = &all[k];
+            s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : now;
+            if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\vistas\\last.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
+            LOG::logline(">> [vista] \"%s\" up, %.1f s after the menu's first picture", s_vista->name.c_str(), (now - s_first) * 0.001);
+        }
+        if (s_sheet) {
+            const double t = nowMs() - s_vistaT0 - 1000.0 * kVistaFull;
+            static const Vista::View* s_saved = nullptr;
+            if (t > 6000.0 && s_saved != s_vista) {
+                s_saved = s_vista;
+                D3D11Present::saveNextPicture(("mge3\\vistas\\" + s_vista->name + ".bmp").c_str());
+            } else if (t > 6500.0) {
+                if (s_vista == &all.back()) { static bool s_done = false; if (!s_done) { s_done = true; LOG::logline(">> [vista] sheet done"); } }
+                else { ++s_vista; s_vistaT0 = nowMs() - 1000.0 * kVistaFull; }
+            }
+        }
+        if (s_reveal) {
+            static const float kAt[] = { 1.2f, 2.4f, 3.4f, 5.8f, 7.6f, 8.4f, 9.2f, 10.0f, 10.8f, 11.6f, 14.0f, 40.0f };
+            static std::size_t s_k = 0;
+            if (s_k < std::size(kAt) && (nowMs() - s_vistaT0) * 0.001 >= kAt[s_k]) {
+                D3D11Present::saveNextPicture(("mge3\\vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());
+                if (++s_k == std::size(kAt)) { LOG::logline(">> [vista] sheet done"); }
+            }
+        }
+        return vistaFrame();
+    }
+
+    // Saves the running game's newest frame as a vista: mge3\\vistas\\capture.txt holds the name (tools/mwse-dev-mods/vistashot).
+    static void vistaCapture() {
+        static double s_next = 0.0;
+        static const bool s_dir = GetFileAttributesA("mge3\\vistas") != INVALID_FILE_ATTRIBUTES;
+        if (!s_dir || !g_client || nowMs() < s_next) { return; }
+        s_next = nowMs() + 500.0;
+        const char* const file = "mge3\\vistas\\capture.txt";
+        if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) { return; }
+        const IPC::RenderFrameParameters* p = g_client->lastFrame();
+        // name [eye x y z, target x y z]: with a camera the view looks from there, the horizon level.
+        char name[64] = {};
+        float cam[6] = {};
+        int got = 0;
+        if (FILE* f = std::fopen(file, "r")) { got = std::fscanf(f, "%63s %f %f %f %f %f %f", name, cam, cam + 1, cam + 2, cam + 3, cam + 4, cam + 5); std::fclose(f); }
+        if (!name[0] || !p) { return; }   // still being written
+        DeleteFileA(file);
+        Vista::View v;
+        v.name = name;
+        Vista::fromViewProj(v, p->viewProj);
+        std::memcpy(v.light, p->lighting, sizeof v.light);
+        std::memcpy(v.water, p->waterParams, sizeof v.water);
+        for (int i = 0; i < 3; ++i) { v.eye[i] = p->lighting[24 + i] + p->lighting[20 + i]; }
+        v.waterOn = p->waterEnabled;
+        v.weather = p->weather;
+        if (got == 7) { Vista::lookAt(v, cam, cam + 3); }
+        // The sky as it was drawn last; the gradient dome stays out, the host has its own sky.
+        for (std::size_t at = 0; at + sizeof(IPC::SkyDrawWire) <= g_skyScratch.size(); at += sizeof(IPC::SkyDrawWire)) {
+            Vista::View::Sky s;
+            std::memcpy(&s.draw, g_skyScratch.data() + at, sizeof(s.draw));
+            if (s.draw.skyClass == IPC::kSkyClassDome) { continue; }
+            for (const auto& ks : g_keySlot) {
+                if (ks.second.slot != s.draw.slot) { continue; }
+                const auto k = s_skyKept.find(ks.first);
+                if (k == s_skyKept.end()) { break; }
+                char file2[32];
+                std::snprintf(file2, sizeof file2, "sky_%08x.mesh", meshHash(k->second.bytes));
+                s.mesh = file2;
+                if (FILE* f = std::fopen((std::string("mge3\\vistas\\") + file2).c_str(), "wb")) {
+                    std::fwrite(&k->second.vc, 4, 1, f); std::fwrite(&k->second.ic, 4, 1, f);
+                    std::fwrite(k->second.bytes.data(), 1, k->second.bytes.size(), f);
+                    std::fclose(f);
+                }
+                break;
+            }
+            if (s.mesh.empty()) { LOG::logline("   [vista] a sky shape without its mesh (class %u)", s.draw.skyClass); continue; }
+            if (s.draw.texIndex) {
+                std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                if (s.draw.texIndex < g_slotName.size()) { s.texture = g_slotName[s.draw.texIndex]; }
+                if (s.texture.empty()) { LOG::logline("   [vista] a sky shape without a texture name (class %u, slot %u)", s.draw.skyClass, s.draw.texIndex); continue; }
+            }
+            v.sky.push_back(s);
+        }
+        Vista::append(v);
+    }
+
     void endUiFrame() {
         if (g_hostUiEnv != 1) { return; }
         g_uiReady.swap(g_uiIn);
@@ -13305,8 +13728,23 @@ namespace RenderProcess {
             g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
         }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
+        static bool s_inPlay = false;   // the last picture was play, not a menu
+        if (kicked || !g_client) {
+            auto* mwb = MWBridge::get();
+            s_inPlay = mwb && mwb->IsLoaded() && !mwb->IsMenu();
+        }
+        static bool s_everInPlay = false;
+        if (kicked) {
+            if (!s_everInPlay) { s_everInPlay = true; vistaRelease(); }
+            vistaCapture();
+        }
         static bool s_prevKicked = false;
-        if (kaKeepsBarBack()) { s_prevKicked = false; g_mwBackClear = 0; return; }   // MW's loading bar, not shown yet
+        static bool s_barWasHeld = false;   // the keep-alive thread already gave this load its 1.5 s
+        if (kicked) { s_barWasHeld = false; }
+        if (kaKeepsBarBack()) {
+            auto* mwb = MWBridge::get();
+            if (!s_barWasHeld) { LOG::logline(">> [loadscreen] a load begins in play: bar %d, load screen %d", (int)mwb->isLoadingBar(), (int)mwb->IsLoadScreen()); }
+            s_barWasHeld = true; s_prevKicked = false; g_mwBackClear = 0; return; }   // MW's loading bar, not shown yet
         const std::uint32_t mwClear = g_mwBackClear;   // this Present's frame; the next one starts uncleared
         g_mwBackClear = 0;
         {   // HUD COST report (UiCost): world frames only, HUD (no menu) and menu frames apart.
@@ -13343,8 +13781,42 @@ namespace RenderProcess {
         // A real loading screen only loses its first frame to this; the ones after it are UI-only as before.
         const bool strayAfterWorld = !kicked && s_prevKicked;
         s_prevKicked = kicked;
+        if (forgeOwnsFrame() && D3D11Present::enabled()) { LoadPicture::note(g_devHwnd, g_bbW, g_bbH); }
         if (kicked || strayAfterWorld || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
+        // OUR LOADING SCREEN instead of Morrowind's (loadpicture.h). Straight from a menu it is a save load: up at once. In play it
+        // may be a door whose old picture nothing keeps alive: that picture stands for half a second first.
+        {
+            static double s_since = 0.0;
+            static int s_quiet = 0;
+            auto* mwb = MWBridge::get();
+            // The load-screen flag is also up at the main menu, so before the first world only the bar means a load (or a
+            // moment without one, between two of its bars).
+            static double s_lastBar = -1e9;
+            const bool bar = mwb && mwb->IsLoaded() && mwb->isLoadingBar();
+            if (bar) { s_lastBar = nowMs(); }
+            const bool loading = bar || (mwb && mwb->IsLoaded() && mwb->IsLoadScreen()
+                                         && (s_everInPlay || (LoadPicture::up() && nowMs() - s_lastBar < 3000.0)));
+            if (loading && D3D11Present::enabled() && LoadPicture::ready()) {
+                s_quiet = 0;
+                if (LoadPicture::up()) { showLoadInterface(); return; }
+                if (s_since <= 0.0) { s_since = nowMs(); }
+                if (s_inPlay && !s_barWasHeld && nowMs() - s_since < 500.0) { return; }
+                // The frames from before the load go out first: one arriving later would take the loading screen down.
+                kaReclaim();
+                collectDeferredFinish(nullptr);
+                drainPendingCopy();
+                if (LoadPicture::begin(g_devHwnd, g_bbW, g_bbH)) { showLoadInterface(); return; }
+            } else {
+                s_since = 0.0;
+                // The load is over and no world came: the main menu, a video. One such Present alone may still be the load's.
+                if (LoadPicture::up()) {
+                    if (++s_quiet < 3) { return; }
+                    LoadPicture::end("no world to show");
+                }
+            }
+        }
         collectDeferredFinish(nullptr);
+        if (vistaAtMenu(s_everInPlay)) { return; }
         flushTextures();   // the UI's first-sight textures (a loading screen's splash) before the frame names them
         if (!g_uiReady.empty() && !g_uiReadyIdx.empty()) { packUiList(); }
         // D3D11 present (d3d11present.h): the host draws this frame into shared slot 0 and finishes before the RPC

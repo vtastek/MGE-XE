@@ -115,6 +115,8 @@ namespace IPC {
 		// Zero-initialised, and `valid` 0 is exactly the "interior / no weather" answer, so a client
 		// that never calls the setter ships a row the host correctly ignores.
 		WeatherWire m_weather = {};
+		float m_vista[16] = {};
+		std::int64_t m_clock[4] = {};   // the last frame: kicked, taken up by the host, replied, collected here
 
 		// Dev FSL hot-reload watcher: a child launched alongside the host and killed with it, opt-in
 		// per install via an untracked mgeXE_fslwatch.txt next to Morrowind.exe (see startWatcher —
@@ -589,6 +591,17 @@ namespace IPC {
 		// half-updated. Call clearWeather() (or ship valid = 0) in interiors and menus; the default
 		// is already that.
 		void setWeather(const WeatherWire& w) { m_weather = w; }
+		// The last finished frame, ms: until the host took it up, in the host, from its reply until collected here.
+		void lastFrameLegs(double out[3]) const {
+			LARGE_INTEGER f;
+			QueryPerformanceFrequency(&f);
+			for (int i = 0; i < 3; ++i) { out[i] = 1000.0 * (double)(m_clock[i + 1] - m_clock[i]) / (double)f.QuadPart; }
+		}
+		void setNextVista(const float v[16]) { std::memcpy(m_vista, v, sizeof m_vista); }   // the next kick only (bridge.h vista)
+		// The parameters of the last kicked world frame (a menu vista is saved from them); null before the first.
+		const RenderFrameParameters* lastFrame() const {
+			return m_lastFrameParams.size() == sizeof(RenderFrameParameters) ? reinterpret_cast<const RenderFrameParameters*>(m_lastFrameParams.data()) : nullptr;
+		}
 		void clearWeather() { m_weather = WeatherWire{}; }
 
 		WakeReason waitForCompletion(DWORD ms = MaxWait);

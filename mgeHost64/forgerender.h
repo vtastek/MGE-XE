@@ -165,6 +165,7 @@ namespace ForgeRender {
     // atmosphere.h) — the only place in the renderer where a weather index becomes physics. An
     // invalid row (interior, menu, no world) parks the medium at Clear. Call before renderScene.
     void setWeather(const IPC::WeatherWire& w);
+    void setVista(const float v[16]);   // bridge.h RenderFrameParameters::vista
     // Host-drawn UI (tasks/forge-host-ui.md P1): this frame's [UiVertexWire][uint16] list, a view into
     // IPC memory valid for the next renderScene. Null / 0 = no host UI this frame.
     void setUiList(const void* blob, unsigned vertBytes, unsigned idxBytes, unsigned rectBytes);
@@ -180,6 +181,7 @@ namespace ForgeRender {
     // built successfully in init(). False ⇒ renderScene returns false and the seam
     // falls back to the triangle. The server logs this so the buffered host stdout
     // isn't needed to know whether the scene path is live.
+    void* d3d12Device();   // the live renderer's ID3D12Device, null before init (any thread; loadscreen.h)
     bool sceneReady();
 
     // M1b: build a D3D12 VB/IB per part from a packed upload blob (model-space

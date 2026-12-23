@@ -77,6 +77,7 @@
 // the other host-owned modules because that is what it is: forgerender.cpp knows the SEAM, and
 // nothing about which backend is behind it.
 #include "upscale.h"
+#include "loadscreen.h"
 
 #include "OS/Interfaces/IOperatingSystem.h"
 #include "Utilities/Interfaces/IFileSystem.h"
@@ -2420,6 +2421,7 @@ namespace {
         }
         return s_on == 1;
     }
+    float        g_vista[16] = {};           // main menu vista (bridge.h vista); [1] != 0 = this frame is one
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
     bool         g_frameKeptUi = false;      // ...with the UI drawn into the shared RT (MGE's screenshot with UI)
@@ -34945,6 +34947,7 @@ namespace {
         if (clearBlack) {
             bind.mRenderTargets[0].mClearValue = { { ((clearRgb >> 16) & 0xFFu) / 255.0f, ((clearRgb >> 8) & 0xFFu) / 255.0f,
                                                      (clearRgb & 0xFFu) / 255.0f, 1.0f } };
+            if (clearRgb == IPC::kUiClearNothing) { bind.mRenderTargets[0].mClearValue = { { 0.0f, 0.0f, 0.0f, 0.0f } }; }
             bind.mRenderTargets[0].mOverrideClearValue = 1;
         }
         if (!haveList || !g_pUiPipeline) {   // nothing to draw: the clear alone
@@ -35015,6 +35018,33 @@ namespace {
         cmdBindRenderTargets(cmd, nullptr);
         cmdEndDebugMarker(cmd);
         g_lastUiVerts = nv; g_lastUiIdx = ni;
+    }
+
+    // MAIN MENU VISTA: the finished picture back to a pen drawing on parchment, as far as the colour has not come yet.
+    void vistaInk() {
+        if (g_vista[1] == 0.0f || g_vista[0] >= 1.0f || !g_live.pLinearDepth || !g_live.pRT || !g_live.pRT->pTexture) { return; }
+        Cmd* cmd = g_live.pCmd;
+        // Raw D3D12 inside The Forge's command list: its heaps, root signatures and set cache are put back after, as the DLSS
+        // path does (upscale_ngx.cpp restoreForgeCmdState; DescriptorHeap's first member is the heap).
+        ID3D12DescriptorHeap* heaps[2] = {};
+        for (int i = 0; i < 2; ++i) {
+            if (!cmd->mDx.pBoundHeaps[i]) { return; }
+            heaps[i] = *(ID3D12DescriptorHeap* const*)cmd->mDx.pBoundHeaps[i];
+            if (!heaps[i] || heaps[i]->GetGPUDescriptorHandleForHeapStart().ptr != cmd->mDx.mBoundHeapStartHandles[i].ptr) { return; }
+        }
+        ID3D12GraphicsCommandList* cl = cmd->mDx.pCmdList;
+        LoadScreen::InkFrame f = {};
+        f.picture = g_live.pRT->pTexture->mDx.pResource;
+        f.depth = g_live.pLinearDepth->mDx.pResource;
+        f.width = g_live.outWidth; f.height = g_live.outHeight;
+        f.depthU = (float)g_live.width / (float)g_live.pLinearDepth->mWidth;
+        f.depthV = (float)g_live.height / (float)g_live.pLinearDepth->mHeight;
+        std::memcpy(f.vista, g_vista, sizeof f.vista);
+        LoadScreen::vistaInk(g_live.pRenderer->mDx.pDevice, cl, f);
+        cl->SetDescriptorHeaps(2, heaps);
+        cl->SetGraphicsRootSignature(cmd->pRenderer->mDx.pGraphicsRootSignature);
+        cl->SetComputeRootSignature(cmd->pRenderer->mDx.pComputeRootSignature);
+        std::memset(cmd->mDx.mBoundDescriptorSets, 0, sizeof(cmd->mDx.mBoundDescriptorSets));
     }
 
     void drawHostUi() {
@@ -39691,6 +39721,7 @@ void destroyHostWindow(Renderer* R);
         return (int)rows.size();
     }
 
+    static bool startStreamWorker(Renderer* R);   // with the texture stream, far below
     bool init(unsigned width, unsigned height, unsigned sampleCount, unsigned anisoLevel,
               unsigned upscaleMode) {
         std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -40080,6 +40111,10 @@ void destroyHostWindow(Renderer* R);
         // The ReShade/overlay surface, if asked for. AFTER everything above, because it needs the
         // renderer and the present queue; non-fatal if it fails.
         createHostWindow(R);
+
+        // The background texture lane now, not at its first batch: its queue and 32 MB of staging came up in the middle of play
+        // then, a 48-61 ms picture about a second after every first load (12-23).
+        startStreamWorker(R);
 
         std::printf("[forge] live init OK\n");
         return true;
@@ -40710,6 +40745,8 @@ void destroyHostWindow(Renderer* R);
         g_pgiEmitMMCount = nm;
     }
 
+    void setVista(const float v[16]) { std::memcpy(g_vista, v, sizeof g_vista); }
+
     void setWeather(const IPC::WeatherWire& w) {
         const Atmosphere::Live prev = Atmosphere::live();
         Atmosphere::setMieOverrides(g_atmosMieW, g_atmosSpikeW, g_atmosSpikeG, g_atmosMieAngstrom);
@@ -40778,6 +40815,11 @@ void destroyHostWindow(Renderer* R);
             return false;
         }
         return true;
+    }
+
+    void* d3d12Device() {
+        const Renderer* r = g_live.pRenderer;
+        return r ? r->mDx.pDevice : nullptr;
     }
 
     bool sceneReady() {
@@ -57401,7 +57443,7 @@ void destroyHostWindow(Renderer* R);
                 }
             }
         }
-        const bool drawMarkers = g_forgeMarkers && g_markerCount > 0;
+        const bool drawMarkers = g_forgeMarkers && g_markerCount > 0 && g_vista[1] == 0.0f;
         if ((g_debugLightBoxes || g_debugRangeSpheres || pgiCages || pgiView || drawMarkers)
             && g_live.pDebugLinePipeline && g_live.pDebugLineVB) {
             struct DbgV { float p[3]; float c[4]; };
@@ -61253,6 +61295,7 @@ void destroyHostWindow(Renderer* R);
             }
             gpuPhaseBegin(kGpuPhaseHud);
             const double tHud0 = hostNowMs();
+            vistaInk();
             drawHostUi();
             g_lastHudRecMs = hostNowMs() - tHud0;
             gpuPhaseEnd(kGpuPhaseHud);
@@ -64233,6 +64276,20 @@ void destroyHostWindow(Renderer* R);
     // Parse [TexUploadWire][dds bytes]* and decode each into gTextures[slot]. slot 0 is reserved
     // (default white). Returns the number of textures successfully built. No-op if Forge/the
     // opaque path isn't live yet (textures arrive after the first scene builds the PerFrame set).
+    // [texcreate]: one slow texture create, and what it paid for (a new shared block, or the worker creating meanwhile).
+    std::atomic<bool> g_texWorkerCreating{ false };
+    void texCreateNote(const char* lane, uint32_t slot, const DdsInfo& info, uint32_t bytes, TextureCreationFlags flags, double addMs, double waitMs) {
+        if (addMs + waitMs < 4.0) { return; }
+        static std::atomic<uint64_t> s_blocks{ 0 };
+        uint64_t blockB = 0, allocB = 0;
+        calculateMemoryUse(g_live.pRenderer, &blockB, &allocB);
+        const uint64_t was = s_blocks.exchange(blockB);
+        LOG::logline("-- [texcreate] %s slot %u %ux%u fmt %u mips %u: %.1f ms (wait %.1f): %u KB %s | allocator %.0f MB, %+.0f since the last slow one, %.0f free | worker creating %d",
+                     lane, slot, info.width, info.height, (unsigned)info.fmt, info.mipLevels, addMs + waitMs, waitMs, bytes >> 10, flags ? "own memory" : "shared block",
+                     blockB / 1048576.0, ((double)blockB - (double)was) / 1048576.0, (blockB - allocB) / 1048576.0,
+                     (int)g_texWorkerCreating.load());
+    }
+
     unsigned uploadTextures(const void* blob, unsigned byteCount, unsigned count) {
         // The persistent set (which owns the bindless array) comes from the lazy opaque-path build.
         // Build it HERE when the first texture batch beats the first renderScene — which it always
@@ -64358,8 +64415,11 @@ void destroyHostWindow(Renderer* R);
             tld.pDesc = &td;
             const double tCreate0 = hostNowMs();
             addResource(&tld, nullptr);
+            const double tAdd = hostNowMs() - tCreate0;
             waitForAllResourceLoads();
-            tCreateMs += hostNowMs() - tCreate0;
+            const double tOne = hostNowMs() - tCreate0;
+            tCreateMs += tOne;
+            texCreateNote("sync", hdr.slot, info, hdr.byteLen, td.mFlags, tAdd, tOne - tAdd);
             if (!tex) {
                 LOGF(eWARNING, "[forge] tex slot %u: addResource gave no texture for %ux%u fmt=%u"
                      " mips=%u (slot stays white)", hdr.slot, info.width, info.height,
@@ -64585,8 +64645,11 @@ void destroyHostWindow(Renderer* R);
             tld.ppTexture = &tex;
             tld.pDesc = &td;
             t0 = hostNowMs();
+            g_texWorkerCreating.store(true);
             addResource(&tld, nullptr);   // pDesc only: a synchronous addTexture, no loader queue
+            g_texWorkerCreating.store(false);
             g_ts.msCreate += hostNowMs() - t0;
+            texCreateNote("worker", e.slot, info, e.len, td.mFlags, hostNowMs() - t0, 0.0);
             if (!tex) {
                 LOG::logline("!! [texstream] slot %u: addResource gave no texture for %ux%u fmt=%u mips=%u",
                              e.slot, info.width, info.height, (unsigned)info.fmt, info.mipLevels);

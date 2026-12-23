@@ -27,6 +27,8 @@ namespace D3D11Present {
     void configureHost(HANDLE sharedRt0, HANDLE sharedRt1, HANDLE hostFence, UINT renderW, UINT renderH);
     // Host frame `hostFenceValue` (0 = already finished, no wait) from slot `slot` into Morrowind's window.
     bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot);
+    void saveNextPicture(const char* bmpPath);   // tests: the next world picture as it goes to the window
+    const float* presentSplit();   // ms of the newest world picture: waiting for the lock, copy, Present
     // FRAME GRAPH: the time between presents, drawn into the window's back buffer at the present itself (DXVK's HUD draws
     // on DXVK's own present, which nobody sees in the takeover). One bar per present, newest at the right: grey = a
     // frame of Morrowind's, blue = a keep-alive frame, yellow = a loading / UI-only picture, red = more than 1.5x the
@@ -35,6 +37,13 @@ namespace D3D11Present {
     bool& frameGraph();
     enum class Kind : unsigned char { World, KeepAlive, Other };
     void nextKind(Kind k);   // what the next present shows (World unless told)
+    // A loading picture (loadpicture.h) from the host's own ring of shared textures. From any thread: every call that touches
+    // the D3D11 context takes one lock. `serial` changes when the textures do; the handles are closed once opened.
+    bool presentLoadPicture(HWND window, UINT backW, UINT backH, const HANDLE tex[5], unsigned serial, unsigned slot);
+    // Morrowind's own interface over the loading pictures: takes what the host just drew into shared slot 0 (colour x alpha).
+    // It stays until the next one; false = none (a new screen starts without).
+    void setLoadOverlay(bool on);
+    void waitLoadPictureCopy(unsigned slot);   // the host may draw into it again
     // Morrowind's own picture (B8G8R8X8 rows) into its window: the frames with no host.
     bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h);
     // Before the host may draw into a slot again: block until the copy that read it (the copy of F-2) has executed.

@@ -38,6 +38,7 @@
 #include "ipc/geomwire.h"
 #include "support/log.h"
 
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -477,6 +478,8 @@ namespace MGE::GeometryCache {
         // and far inside the time it takes a player to physically turn around. The ceiling only
         // exists so a pathological scene cannot hold the window open indefinitely.
         constexpr int kPostLoadCaptureBudget   = 256;
+        constexpr int kPostLoadCaptureBoost    = 2048;   // while nobody sees the frames (setLoadBoost)
+        std::atomic<bool> g_loadBoost{ false }, g_walkPending{ false };
         constexpr int kPostLoadWalkFramesMax   = 180;
         // Armed ONLY around the window walk (disarmed immediately after, so the sky/FP walks later
         // in the same frame are never gated). -1 = unlimited, >= 0 = captures still allowed.
@@ -1775,6 +1778,32 @@ namespace MGE::GeometryCache {
             computeEmissiveGain(e, geom);
         }
 
+        // The entry's texture names, read again from the live shape. They point into Morrowind's NiSourceTextures, which our
+        // reference on the SHAPE does not keep: a save load can give a shape that stays new textures and free the old ones, names
+        // included (12-23: AV in the grid prefetch, 13 reloads in, on a restored exterior's entry). True = something moved.
+        bool refreshTextureNames(CachedGeometry& e, NI::TriBasedGeometry* geom) {
+            auto* ps = reinterpret_cast<NI::PropertyState*>(geom->propertyState);
+            NI::TexturingProperty* tp = ps ? ps->texture : nullptr;
+            bool moved = false;
+            auto again = [&](const NI::TexturingProperty::Map* map, const char*& name, IDirect3DTexture9*& d3d) {
+                if (!name) { return; }   // the map was not captured
+                NI::Texture* tex = map ? map->texture.get() : nullptr;
+                if (!tex || !tex->isInstanceOfType(NI::RTTIStaticPtr::NiSourceTexture)) { name = nullptr; d3d = nullptr; moved = true; return; }
+                const char* now = static_cast<NI::SourceTexture*>(tex)->fileName;
+                if (now == name) { return; }
+                name = now;
+                if (IDirect3DTexture9* t = getDX9Texture(tex)) { d3d = t; }
+                registerTextureName(tex);
+                moved = true;
+            };
+            again(tp ? tp->getBaseMap() : nullptr,   e.textureName,       e.d3dTexture);
+            again(tp ? tp->getDarkMap() : nullptr,   e.darkTextureName,   e.d3dDark);
+            again(tp ? tp->getDetailMap() : nullptr, e.detailTextureName, e.d3dDetail);
+            again(tp ? tp->getGlowMap() : nullptr,   e.glowTextureName,   e.d3dGlow);
+            again(tp && tp->maps.getEndIndex() > 6u ? tp->maps.at(6) : nullptr, e.overlayTextureName, e.d3dOverlay);
+            return moved;
+        }
+
         // Per-frame refresh for e.texAnimated entries (NiFlipController flip books). Deliberately
         // NOT a full extractMaterial: that re-derives the emissive gain, which scans the whole
         // point-light snapshot and re-integrates the shape's triangle area — neither of which can
@@ -2649,6 +2678,7 @@ namespace MGE::GeometryCache {
                             hasUVAnim ? uvAnimPayload.data() : nullptr,
                             hasUVAnim ? (uint16_t)uvAnimPayload.size() : 0u, &capHash);
                         if (memoOk) memoStore(sk, capHash, data, nullptr);
+                        if (g_walkingSky) { RenderProcess::keepSkyMesh(key, scratch.data(), vertexCount, reinterpret_cast<const uint16_t*>(triList), triCount * 3u); }
                         RenderProcess::noteUpload((uint8_t)uploadCat,
                             vertexCount * (uint32_t)sizeof(IPC::GeomVertexWire)
                             + triCount * 6u + (uint32_t)uvAnimPayload.size());
@@ -5923,7 +5953,7 @@ namespace MGE::GeometryCache {
                 g_deepDisabledSkips = 0;
                 g_deepDisabledShapes = 0;
             }
-            g_windowCaptureBudget = kPostLoadCaptureBudget;
+            g_windowCaptureBudget = g_loadBoost.load() ? kPostLoadCaptureBoost : kPostLoadCaptureBudget;
             RenderProcess::setWindowCapture(true);   // [geomflush] window= provenance (measurement)
             if (g_captureInteriorCell) {
                 MGE_ZoneScopedN("GeomCache:postPurgeCapture");
@@ -6015,6 +6045,7 @@ namespace MGE::GeometryCache {
             // Hard-capped so a scene that somehow never stops deferring cannot hold it open forever.
             const bool stillCapturing = g_windowCaptureDeferred > 0
                                      && g_postLoadFramesUsed < kPostLoadWalkFramesMax;
+            g_walkPending.store(stillCapturing);
             if (!stillCapturing && --g_postPurgeCaptureFrames == 0) {
                 LOG::logline(">> [postload-walk] %s done: frames=%d/%d cache=%u->%u captures=%u "
                              "lastDeferred=%u disabledSkipped=%u/%ushapes gateR=%.0f "
@@ -7068,6 +7099,7 @@ namespace MGE::GeometryCache {
         g_postPurgeCaptureFrames = g_postLoadInterior ? kPostPurgeCaptureFrames
                                                       : kPostLoadWalkFramesExterior;
         g_postLoadFramesArmed   = g_postPurgeCaptureFrames;
+        g_walkPending.store(true);
         g_postLoadFramesUsed    = 0;
         g_postLoadCacheAtArm    = (uint32_t)g_cache.size();
         g_postLoadCapturesAtArm = g_captureTotal;
@@ -7232,7 +7264,7 @@ namespace MGE::GeometryCache {
         for (auto& kv : g_parkedGroups) g_emisGroups.emplace(kv.first, std::move(kv.second));
         g_parkedGroups.clear();
         ClimbCounters climb;
-        uint32_t restored = 0, dropped = 0;
+        uint32_t restored = 0, dropped = 0, renamed = 0;
         // Two passes: every survivor is back in g_cache BEFORE any dropped entry leaves its group,
         // because emisUngroup re-derives the group through g_cache and would otherwise discard
         // survivors that simply had not been moved back yet.
@@ -7249,6 +7281,7 @@ namespace MGE::GeometryCache {
             CachedGeometry& dst = g_cache[key];
             dst = std::move(it->second);
             dst.lastFrame = g_frame - 1;   // young, but not "seen this frame"
+            if (refreshTextureNames(dst, geom)) { ++renamed; }
             g_geomRefs[key] = std::move(rit->second);
             g_parkedRefs.erase(rit);
             updateDerivedMembership(key, dst);
@@ -7278,8 +7311,8 @@ namespace MGE::GeometryCache {
         // Re-arm so the window's cache=/captures= baseline is the restored cache. With the grid
         // already resident it captures ~nothing, and its forced sweeps rebuild the caster sets.
         armPostLoadWalk();
-        LOG::logline(">> [park] restored=%u released=%u resighted=%u (dist=%.0f vtBad=%u disabled=%u depthCap=%u)",
-                     restored, dropped, g_parkResighted, dist, climb.vtBad, climb.disabled, climb.depthCap);
+        LOG::logline(">> [park] restored=%u released=%u resighted=%u new textures=%u (dist=%.0f vtBad=%u disabled=%u depthCap=%u)",
+                     restored, dropped, g_parkResighted, renamed, dist, climb.vtBad, climb.disabled, climb.depthCap);
         g_parkResighted = 0;
         return restored;
     }
@@ -7792,6 +7825,9 @@ namespace MGE::GeometryCache {
     }
 
     void releaseAdoptedPins() { g_visiblePinsHeld.clear(); }
+
+    void setLoadBoost(bool on) { g_loadBoost.store(on); }
+    bool postLoadWalkPending() { return g_walkPending.load(); }
 
     void takeDroppedTextureNames(std::vector<const char*>& out) {
         out.clear();

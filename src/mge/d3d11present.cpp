@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace D3D11Present {
@@ -22,6 +23,10 @@ namespace {
 
     // The swapchain is B8G8R8A8: MW's back buffer (X8R8G8B8) and the host's slots (B8G8R8A8_UNORM, 87) are both it.
     constexpr DXGI_FORMAT kFmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    // The context has one user at a time: main, or the keep-alive thread for main, and the loading screen's thread beside them.
+    std::recursive_mutex& s_ctxMx = *new std::recursive_mutex;
+    using Lock = std::lock_guard<std::recursive_mutex>;
 
     int   s_enabled = -1;
     bool  s_devFailed = false, s_devReady = false;
@@ -58,6 +63,8 @@ namespace {
     bool                      s_scaleTried = false, s_scaleReady = false;
     ID3D11VertexShader*       s_vs = nullptr;
     ID3D11PixelShader*        s_ps = nullptr;
+    ID3D11PixelShader*        s_psOver = nullptr;   // keeps the alpha: drawn over with s_over
+    ID3D11BlendState*         s_over = nullptr;     // colour is already times alpha
     ID3D11SamplerState*       s_linear = nullptr;
     ID3D11Buffer*             s_cb = nullptr;
     ID3D11RenderTargetView*   s_bbRtv = nullptr;   // flip model: buffer 0 is always the current back buffer
@@ -165,7 +172,9 @@ namespace {
         "void vs(uint id : SV_VertexID, out float4 pos : SV_Position, out float2 uv : TEXCOORD0) {\n"
         "  uv = float2((id << 1) & 2, id & 2); pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
         "float4 ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
-        "  return float4(T.SampleLevel(S, clamp(uv * uvScale, uvMin, uvMax), 0).rgb, 1); }\n";
+        "  return float4(T.SampleLevel(S, clamp(uv * uvScale, uvMin, uvMax), 0).rgb, 1); }\n"
+        "float4 psOver(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  return T.SampleLevel(S, clamp(uv * uvScale, uvMin, uvMax), 0); }\n";
 
     using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
                                             UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -176,24 +185,29 @@ namespace {
         HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
         auto compile = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
         if (!compile) { logFail("loading d3dcompiler_47.dll (scaling off: render rect copied 1:1)", E_FAIL); return false; }
-        ID3DBlob* code[2] = {};
-        const char* entry[2] = { "vs", "ps" };
-        const char* target[2] = { "vs_5_0", "ps_5_0" };
-        for (int i = 0; i < 2; ++i) {
+        ID3DBlob* code[3] = {};
+        const char* entry[3] = { "vs", "ps", "psOver" };
+        const char* target[3] = { "vs_5_0", "ps_5_0", "ps_5_0" };
+        for (int i = 0; i < 3; ++i) {
             ID3DBlob* err = nullptr;
             const HRESULT hr = compile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "d3d11present_scale", nullptr, nullptr,
                                        entry[i], target[i], D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &err);
             if (FAILED(hr) || !code[i]) {
                 LOG::logline("!! [d3d11present] D3DCompile %s failed (0x%08X): %s", entry[i], (unsigned)hr,
                              err ? (const char*)err->GetBufferPointer() : "");
-                rel(err); rel(code[0]); rel(code[1]);
+                rel(err); rel(code[0]); rel(code[1]); rel(code[2]);
                 return false;
             }
             rel(err);
         }
         HRESULT hr = s_dev->CreateVertexShader(code[0]->GetBufferPointer(), code[0]->GetBufferSize(), nullptr, &s_vs);
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[1]->GetBufferPointer(), code[1]->GetBufferSize(), nullptr, &s_ps); }
-        rel(code[0]); rel(code[1]);
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[2]->GetBufferPointer(), code[2]->GetBufferSize(), nullptr, &s_psOver); }
+        rel(code[0]); rel(code[1]); rel(code[2]);
+        D3D11_BLEND_DESC od = {};
+        od.RenderTarget[0] = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
+                               D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL };
+        if (SUCCEEDED(hr)) { hr = s_dev->CreateBlendState(&od, &s_over); }
         if (FAILED(hr)) { logFail("CreateVertexShader / CreatePixelShader (scaling)", hr); return false; }
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -211,9 +225,10 @@ namespace {
     }
 
     // The slot's render rect stretched over the whole back buffer. False = not possible (caller copies 1:1).
-    bool drawScaled(ID3D11Texture2D* bb, std::uint32_t slot) {
+    // `over`: that texture instead of a slot, blended over what is there.
+    bool drawScaled(ID3D11Texture2D* bb, std::uint32_t slot, ID3D11ShaderResourceView* over = nullptr) {
         if (!buildScaler() || !s_slotW || !s_slotH) { return false; }
-        if (!s_slotSrv[slot]) {
+        if (!over && !s_slotSrv[slot]) {
             const HRESULT hr = s_dev->CreateShaderResourceView(s_rt[slot], nullptr, &s_slotSrv[slot]);
             if (FAILED(hr) || !s_slotSrv[slot]) { logFail("CreateShaderResourceView (host slot)", hr); s_scaleReady = false; return false; }
         }
@@ -228,13 +243,15 @@ namespace {
         s_ctx->IASetInputLayout(nullptr);
         s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         s_ctx->VSSetShader(s_vs, nullptr, 0);
-        s_ctx->PSSetShader(s_ps, nullptr, 0);
+        s_ctx->PSSetShader(over ? s_psOver : s_ps, nullptr, 0);
+        s_ctx->OMSetBlendState(over ? s_over : nullptr, nullptr, 0xFFFFFFFFu);
         s_ctx->PSSetConstantBuffers(0, 1, &s_cb);
         s_ctx->PSSetSamplers(0, 1, &s_linear);
-        s_ctx->PSSetShaderResources(0, 1, &s_slotSrv[slot]);
+        s_ctx->PSSetShaderResources(0, 1, over ? &over : &s_slotSrv[slot]);
         s_ctx->RSSetViewports(1, &vp);
         s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
         s_ctx->Draw(3, 0);
+        s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
         ID3D11ShaderResourceView* none = nullptr;
         s_ctx->PSSetShaderResources(0, 1, &none);
         return true;
@@ -417,7 +434,43 @@ void configureHost(HANDLE rt0, HANDLE rt1, HANDLE hostFence, UINT renderW, UINT 
     s_rw = renderW; s_rh = renderH;
 }
 
+static void saveBmp(ID3D11Texture2D* bb, const char* name) {
+    D3D11_TEXTURE2D_DESC td = {};
+    bb->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.MiscFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* st = nullptr;
+    if (FAILED(s_dev->CreateTexture2D(&td, nullptr, &st))) { return; }
+    s_ctx->CopyResource(st, bb);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (SUCCEEDED(s_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+        if (FILE* f = std::fopen(name, "wb")) {
+            BITMAPFILEHEADER fh = {}; BITMAPINFOHEADER ih = {};
+            fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + td.Width * td.Height * 4;
+            ih.biSize = sizeof ih; ih.biWidth = (LONG)td.Width; ih.biHeight = -(LONG)td.Height; ih.biPlanes = 1; ih.biBitCount = 32;
+            std::fwrite(&fh, sizeof fh, 1, f); std::fwrite(&ih, sizeof ih, 1, f);
+            for (UINT y = 0; y < td.Height; ++y) { std::fwrite((const char*)m.pData + (size_t)y * m.RowPitch, 4, td.Width, f); }
+            std::fclose(f);
+        }
+        s_ctx->Unmap(st, 0);
+    }
+    st->Release();
+}
+static char s_savePath[260] = {};
+void saveNextPicture(const char* bmpPath) { std::snprintf(s_savePath, sizeof s_savePath, "%s", bmpPath); }
+
+// Where the newest world picture's time went (the [present-gap] line).
+static float s_split[3] = {};   // lock, copy, Present
+const float* presentSplit() { return s_split; }
+static double splitNow() {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
+}
+
 bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot) {
+    const double t0 = splitNow();
+    Lock l(s_ctxMx);
+    const double t1 = splitNow();
     if (!window) { window = s_hwnd; }   // a UI-only frame before the first world kick: the window the own frames used
     if (!ensureSwapchain(window, backW, backH) || !openHost()) { return false; }
     ID3D11Texture2D* src = s_rt[slot & 1u];
@@ -430,6 +483,7 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
         D3D11_BOX box = { 0, 0, 0, std::min(s_rw, s_bbW), std::min(s_rh, s_bbH), 1 };
         s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
     }
+    if (s_savePath[0]) { saveBmp(bb, s_savePath); s_savePath[0] = 0; }
     bb->Release();
     if (s_rw != s_loggedRw || s_rh != s_loggedRh || s_bbW != s_loggedBw || s_bbH != s_loggedBh) {
         s_loggedRw = s_rw; s_loggedRh = s_rh; s_loggedBw = s_bbW; s_loggedBh = s_bbH;
@@ -440,11 +494,14 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
     s_ctx->Signal(s_copyFence, s_copyValue);
     s_rec[1] = s_rec[0];
     s_rec[0] = { hostFenceValue, s_copyValue };
+    const double t2 = splitNow();
     present();
+    s_split[0] = (float)(t1 - t0); s_split[1] = (float)(t2 - t1); s_split[2] = (float)(splitNow() - t2);
     return true;
 }
 
 bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h) {
+    Lock l(s_ctxMx);
     if (!bgrx || !ensureSwapchain(window, w, h)) { return false; }
     ID3D11Texture2D* bb = nullptr;
     if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
@@ -458,11 +515,82 @@ bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h) {
 
 void waitSlotReuse(std::uint64_t f1) {
     if (!s_copyFence) { return; }
+    Lock l(s_ctxMx);
     waitCopyValue((f1 != 0 && s_rec[0].hostFence == f1) ? s_rec[1].value : s_rec[0].value);
+}
+
+namespace {
+    ID3D11Texture2D* s_loadTex[5] = {};
+    unsigned         s_loadSerial = 0;
+    ID3D11Texture2D* s_loadUi = nullptr;           // Morrowind's interface, a copy of slot 0
+    ID3D11ShaderResourceView* s_loadUiSrv = nullptr;
+    bool             s_loadUiOn = false;
+    std::uint64_t    s_loadCopy[5] = {};   // the copy fence's value for each one's newest copy
+}
+
+// MGE_LOADSCREEN_DUMP=<n>: every nth loading picture as mge3\\loadscreens\\shot<k>.bmp, 24 at most (tests: works minimized or covered).
+static void dumpLoadPicture(ID3D11Texture2D* bb) {
+    static const int every = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_LOADSCREEN_DUMP", v, sizeof v) ? std::atoi(v) : 0; }();
+    static int s_n = 0, s_shot = 0;
+    if (every <= 0 || s_n++ % every || s_shot >= 24) { return; }
+    char name[64];
+    std::snprintf(name, sizeof name, "mge3\\loadscreens\\shot%02d.bmp", s_shot++);
+    saveBmp(bb, name);
+}
+
+bool presentLoadPicture(HWND window, UINT backW, UINT backH, const HANDLE tex[5], unsigned serial, unsigned slot) {
+    Lock l(s_ctxMx);
+    if (!window) { window = s_hwnd; }
+    if (!ensureSwapchain(window, backW, backH)) { return false; }
+    if (serial != s_loadSerial) {
+        for (int i = 0; i < 5; ++i) {
+            rel(s_loadTex[i]);
+            const HRESULT hr = s_dev->OpenSharedResource1(tex[i], __uuidof(ID3D11Texture2D), (void**)&s_loadTex[i]);
+            if (FAILED(hr) || !s_loadTex[i]) { logFail("OpenSharedResource1 (loading picture)", hr); return false; }
+        }
+        for (int i = 0; i < 5; ++i) { CloseHandle(tex[i]); }
+        s_loadSerial = serial;
+    }
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
+    s_ctx->CopyResource(bb, s_loadTex[slot]);   // same size and format; the host's GPU work on it is done
+    if (s_loadUiOn) { drawScaled(bb, 0, s_loadUiSrv); }
+    dumpLoadPicture(bb);
+    bb->Release();
+    s_ctx->Signal(s_copyFence, s_loadCopy[slot] = ++s_copyValue);
+    nextKind(Kind::Other);
+    present();
+    return true;
+}
+
+void setLoadOverlay(bool on) {
+    Lock l(s_ctxMx);
+    s_loadUiOn = false;
+    if (!on || !openHost()) { return; }
+    D3D11_TEXTURE2D_DESC td = {}, have = {};
+    s_rt[0]->GetDesc(&td);
+    if (s_loadUi) { s_loadUi->GetDesc(&have); }
+    if (have.Width != td.Width || have.Height != td.Height) {
+        rel(s_loadUiSrv); rel(s_loadUi);
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.MiscFlags = 0; td.Usage = D3D11_USAGE_DEFAULT; td.CPUAccessFlags = 0;
+        HRESULT hr = s_dev->CreateTexture2D(&td, nullptr, &s_loadUi);
+        if (SUCCEEDED(hr)) { hr = s_dev->CreateShaderResourceView(s_loadUi, nullptr, &s_loadUiSrv); }
+        if (FAILED(hr)) { logFail("the loading screen's interface texture", hr); rel(s_loadUi); return; }
+    }
+    s_ctx->CopyResource(s_loadUi, s_rt[0]);
+    s_ctx->Signal(s_copyFence, ++s_copyValue);   // waitAllCopies: the host draws into slot 0 again
+    s_loadUiOn = true;
+}
+
+void waitLoadPictureCopy(unsigned slot) {
+    std::uint64_t v;
+    { Lock l(s_ctxMx); v = s_loadCopy[slot]; if (!v || !s_copyFence || s_copyFence->GetCompletedValue() >= v) { return; } s_ctx->Flush(); }
+    for (int i = 0; i < 200 && s_copyFence->GetCompletedValue() < v; ++i) { Sleep(1); }   // (the event is main's)
 }
 
 void waitAllCopies() {
     if (!s_copyFence) { return; }
+    Lock l(s_ctxMx);
     s_ctx->Flush();
     waitCopyValue(s_copyValue);
 }
@@ -472,6 +600,7 @@ void configureKept(HANDLE kept) {
 }
 
 bool readSlot(std::uint32_t slot, std::uint64_t hostFence, UINT w, UINT h, void* dst, UINT dstPitch) {
+    Lock l(s_ctxMx);
     const bool kept = slot == 2u;
     if (!s_devReady || slot > 2u || (kept && !s_keptHandle) || !dst || !w || !h || !openHost()) {
         static std::uint32_t s_said = 0;
@@ -507,6 +636,7 @@ bool readSlot(std::uint32_t slot, std::uint64_t hostFence, UINT w, UINT h, void*
 }
 
 void releaseHost() {
+    Lock l(s_ctxMx);
     if (s_ctx) { waitAllCopies(); }
     rel(s_kept);   // the HANDLE stays: configureHost calls this on a slot change; the seam clears it (configureKept)
     rel(s_slotSrv[0]); rel(s_slotSrv[1]);
@@ -518,10 +648,13 @@ void releaseHost() {
 }
 
 void shutdown() {
+    Lock l(s_ctxMx);
     releaseHost();
+    for (int i = 0; i < 5; ++i) { rel(s_loadTex[i]); s_loadCopy[i] = 0; }
+    s_loadSerial = 0;
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
-    rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_linear); rel(s_cb);
+    rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_psOver); rel(s_over); rel(s_loadUiSrv); rel(s_loadUi); s_loadUiOn = false; rel(s_linear); rel(s_cb);
     s_scaleTried = s_scaleReady = false;
     rel(s_swap); rel(s_copyFence); rel(s_ctx); rel(s_dev); rel(s_factory);
     if (s_copyEvent) { CloseHandle(s_copyEvent); s_copyEvent = nullptr; }

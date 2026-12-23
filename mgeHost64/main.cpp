@@ -2,6 +2,7 @@
 #include "support/log.h"
 #include "mge/configuration.h"
 #include "ipc/server.h"
+#include "loadscreen.h"
 #include "forgerender.h"
 #include "terrain.h"
 #include "knobs.h"
@@ -228,6 +229,14 @@ int main(int argc, char** argv) {
 		return ForgeRender::renderDistantStaticsProbe() ? 0 : 1;
 	}
 
+	// One loading screen to a file (loadscreen.h): no Forge, no game.
+	if (argc >= 2 && std::strcmp(argv[1], "--loadscreen") == 0) {
+		return LoadScreen::offline(argc, argv);
+	}
+	if (argc >= 2 && std::strcmp(argv[1], "--loadscreen-view") == 0) {
+		return LoadScreen::viewer(argc, argv);
+	}
+
 	// Standalone interactive world viewer: a real window showing host-owned distant land + statics
 	// you fly around (WASD + arrows, ESC quit). No Morrowind/IPC — isolates Forge from integration.
 	// MUST run with cwd = morrowind64.
@@ -388,6 +397,7 @@ int main(int argc, char** argv) {
 		LOG::flush();
 		return 2;
 	}
+	LoadScreen::serve(clientProcess, ForgeRender::d3d12Device);
 	if (!server.listen()) {
 		LOG::logline("!! Server listen failed");
 		LOG::flush();

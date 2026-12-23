@@ -201,6 +201,8 @@
     <ClCompile Include="src\mge\enginecull.cpp" />
     <ClCompile Include="src\mge\exactpos.cpp" />
     <ClCompile Include="src\mge\renderdepth.cpp" />
+    <ClCompile Include="src\mge\loadpicture.cpp" />
+    <ClCompile Include="src\mge\vista.cpp" />
     <ClCompile Include="src\mge\renderprocess.cpp" />
     <ClCompile Include="src\mge\d3d11present.cpp" />
     <ClCompile Include="src\imgui\imgui.cpp" />

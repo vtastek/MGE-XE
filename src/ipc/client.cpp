@@ -616,6 +616,7 @@ namespace IPC {
 		params.renderMs = 0.0;
 		params.uiOnly = 0;
 		params.uiList = InvalidVector; params.uiVertBytes = 0; params.uiIdxBytes = 0; params.uiRectBytes = 0;
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&m_clock[0]));
 		if (!beginRpc(Command::RenderFrame)) {
 			return false;
 		}
@@ -793,10 +794,13 @@ namespace IPC {
 		// S1 atmosphere: MW's live weather as parameters (bridge.h WeatherWire). valid == 0 is the
 		// interior / no-weather row and the host reads nothing else when it sees that.
 		params.weather = m_weather;
+		std::memcpy(params.vista, m_vista, sizeof(params.vista));
+		std::memset(m_vista, 0, sizeof(m_vista));
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
 		params.frameFenceValue = 0;
 		m_lastFrameParams.assign(reinterpret_cast<const unsigned char*>(&params), reinterpret_cast<const unsigned char*>(&params + 1));
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&m_clock[0]));
 		if (!beginRpc(Command::RenderFrame)) {
 			return false;
 		}
@@ -836,6 +840,7 @@ namespace IPC {
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
 		params.frameFenceValue = 0;
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&m_clock[0]));
 		if (!beginRpc(Command::RenderFrame)) {
 			return false;
 		}
@@ -865,6 +870,8 @@ namespace IPC {
 		}
 
 		auto& params = m_ipcParameters->params.renderFrameParams;
+		m_clock[1] = params.hostClock[0]; m_clock[2] = params.hostClock[1];
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&m_clock[3]));
 		if (outRenderMs) {
 			*outRenderMs = params.renderMs;
 		}

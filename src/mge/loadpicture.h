@@ -1,0 +1,14 @@
+#pragma once
+// THE LOADING SCREEN, Morrowind's side (tasks/forge-loading-screens.md step 3; host side mgeHost64/loadscreen.h, the line between them
+// src/ipc/loadscreenlink.h). While Morrowind's main thread loads, a thread here asks the host for one picture after the other and
+// presents it. Main only says when: begin() at Morrowind's first loading picture, end() when the world is ready to be shown.
+#include <windows.h>
+
+namespace LoadPicture {
+    void note(HWND window, UINT w, UINT h);   // every Present: tells the host the window's size, so it is ready before the first load
+    bool ready();                             // the host would answer
+    bool begin(HWND window, UINT w, UINT h);  // false = not available, Morrowind's own loading screen shows
+    bool up();
+    void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it
+    double lastMs();                          // when the newest loading picture was presented (QueryPerformanceCounter ms), 0 = none
+}

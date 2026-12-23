@@ -530,6 +530,9 @@ namespace MGE::GeometryCache {
     // first rotation after a load. purgeAll() calls this itself; call it directly for a load that
     // does NOT purge — the very first evaluation, where there is no old cell to flush.
     void armPostLoadWalk();
+    // Our loading screen is up: the post-load walk captures as fast as it can instead of a little per shown frame.
+    void setLoadBoost(bool on);
+    bool postLoadWalkPending();   // the walk armed by a load has frames left (any thread)
 
     // The same window for an exterior CROSSING (the grid slid; nothing was purged). The cells the old
     // centre's 3x3 already covered are resident, so the window walks only the cells outside it

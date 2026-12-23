@@ -18,6 +18,16 @@ STRUCT(VSOutput)
     DATA(FLAT(uint), TexMode1, TEXCOORD3);
 };
 
+// kUi1Dissolve: value noise, a large one with a finer one on it.
+float uiHash(float2 p) { return frac(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f); }
+float uiNoise(float2 x)
+{
+    const float2 i = floor(x);
+    float2 f = frac(x);
+    f = f * f * (3.0f - 2.0f * f);
+    return lerp(lerp(uiHash(i), uiHash(i + float2(1.0f, 0.0f)), f.x), lerp(uiHash(i + float2(0.0f, 1.0f)), uiHash(i + float2(1.0f, 1.0f)), f.x), f.y);
+}
+
 ROOT_SIGNATURE(DefaultRootSignature)
 float4 PS_MAIN( VSOutput In )
 {
@@ -54,5 +64,12 @@ float4 PS_MAIN( VSOutput In )
         if (a * 255.0f <= (float)(mode >> 24)) { discard; }
     }
     if ((mode & (1u << 20)) != 0u) { a = 1.0f; }              // kUiOpaque: blending was off
+    if ((mode1 & (1u << 19)) != 0u)                           // kUi1Dissolve
+    {
+        const float2 at = In.Position.xy;
+        const float n = 0.60f * uiNoise(at / 230.0f) + 0.27f * uiNoise(at / 71.0f + 17.0f) + 0.13f * uiNoise(at / 19.0f + 5.0f);
+        const float gone = (float)(mode1 >> 24) / 255.0f;
+        a *= smoothstep(gone * 1.2f - 0.12f, gone * 1.2f, n);
+    }
     RETURN(float4(rgb, a));
 }

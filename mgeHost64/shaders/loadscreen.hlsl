@@ -1,0 +1,329 @@
+// The loading screens (loadscreen.cpp): creatures drawn once, shown two ways. FIG draws the lit figure and, from the same
+// geometry, the pen strokes; COMP lays both over the parchment, the front (figure space, broken up by large noise) deciding
+// which. IMG = the logo, names, text. Display-referred throughout, like the game's own splash art. Compiled at load
+// (D3DCompile, 5.1), so an edit needs no build.
+
+cbuffer Frame : register(b0) {
+    float4 gOut;        // output size in pixels, supersampling factor, parchment index
+    float4 gInk;        // ink colour rgb, strength
+    float4 gLine;       // outline radius (px at 1080), depth edge gain, normal edge gain, line wobble (px at 1080)
+    float4 gBg;         // parchment uv scale xy, offset zw
+};
+cbuffer Figure : register(b1) {
+    row_major float4x4 fClip;    // model -> clip
+    row_major float4x4 fView;    // model -> figure view space, 1 unit = the model's height; x right, y up, z to the eye
+    float4 fFront;      // front position, softness, noise amount, noise size (in model heights)
+    float4 fAxis;       // the front's direction in figure view space, seed
+    float4 fFade;       // the figure fades into the paper below: start, end (figure view y), noise amount, 0
+    float4 fHatch;      // stroke spacing (px at 1080), darkness, stroke wobble, 0
+    float4 fKey;        // light direction (figure view space), strength
+    float4 fAmb;        // ambient, contrast, specular, 3D saturation
+    float4 fPen;        // how strongly the texture's drawing shows in the ink, its fine and wide mips, brightness
+};
+cbuffer Draw : register(b2) { uint dTex; float dAlphaRef; uint dPad0, dPad1; float4 dColor; float4 dRect; };
+Texture2D gTex[] : register(t0, space1);
+SamplerState gWrap : register(s0);
+SamplerState gClamp : register(s1);
+
+float hash(float3 p) { p = frac(p * 0.3183099f + float3(0.71f, 0.113f, 0.419f)); p *= 17.0f; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(float3 x) {
+    const float3 i = floor(x); float3 f = frac(x); f = f * f * (3.0f - 2.0f * f);
+    return lerp(lerp(lerp(hash(i), hash(i + float3(1, 0, 0)), f.x), lerp(hash(i + float3(0, 1, 0)), hash(i + float3(1, 1, 0)), f.x), f.y),
+                lerp(lerp(hash(i + float3(0, 0, 1)), hash(i + float3(1, 0, 1)), f.x), lerp(hash(i + float3(0, 1, 1)), hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(float3 p) { return 0.57f * noise(p) + 0.29f * noise(p * 2.03f + 7.1f) + 0.14f * noise(p * 4.1f + 3.7f); }
+
+// ---- FIG --------------------------------------------------------------------------------------------------------------
+struct FigIn  { float3 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float3 rest : TEXCOORD1; };
+struct FigOut { float4 clip : SV_Position; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float3 rest : TEXCOORD1; float3 view : TEXCOORD2; };
+FigOut FigVS(FigIn i) {
+    FigOut o;
+    o.clip = mul(fClip, float4(i.pos, 1.0f));
+    o.view = mul(fView, float4(i.pos, 1.0f)).xyz;
+    o.nrm  = mul((float3x3)fView, i.nrm);
+    o.uv   = i.uv;
+    o.rest = i.rest;
+    return o;
+}
+
+// One family of pen strokes: lines where the plane family dot(p, axis) = n cuts the surface, so they run round the form.
+// Their spacing on screen stays put: every second line thins out before the spacing doubles. duty = how much of it is ink.
+float strokes(float s, float perPixel, float spacingPx, float duty) {
+    const float lod = log2(max(perPixel * spacingPx, 1e-9f)), base = floor(lod), k = lod - base;
+    const float x = s * exp2(-base), n = floor(x + 0.5f), d = abs(x - n);
+    const bool odd = frac(n * 0.5f) > 0.25f;
+    const float w = 0.5f * duty * (1.0f + k) * (odd ? 1.0f - k : 1.0f);   // (the kept lines take over the ink of the fading ones)
+    const float aa = max(perPixel * exp2(-base), 1e-6f);
+    return saturate((w - d) / aa + 0.5f) * saturate(w / aa * 2.0f);
+}
+
+// Any light into 0..1: straight up to kKnee, then a shoulder that never reaches 1. On the brightest channel, so a strong light
+// keeps the colour; what is far over goes to white by itself.
+float3 tone3D(float3 c) {
+    const float kKnee = 0.7f;
+    c = max(c, 0.0f);
+    const float m = max(c.r, max(c.g, c.b));
+    if (m <= kKnee) { return c; }
+    const float to = kKnee + (1.0f - kKnee) * (1.0f - exp(-(m - kKnee) / (1.0f - kKnee)));
+    return lerp(c * (to / m), to.xxx, 0.6f * saturate(1.0f - 2.0f / (m + 1.0f)));
+}
+
+struct FigPix { float4 color : SV_Target0; float4 aux : SV_Target1; float4 nrm : SV_Target2; };
+FigPix FigPS(FigOut i) {
+    const float4 tex = gTex[dTex].Sample(gWrap, i.uv);
+    if (dAlphaRef >= 0.0f && tex.a <= dAlphaRef) { discard; }
+    float3 n = normalize(i.nrm);
+    const float3 v = float3(0, 0, 1);
+    if (dot(n, v) < 0.0f) { n = -n; }
+    const float3 l = normalize(fKey.xyz);
+    // The inside of a hood or a robe: little light gets there. Told by the authored normal, the winding is not reliable.
+    const float inside = saturate(-dot(normalize(i.nrm), v) * 4.0f);
+    const float open = lerp(1.0f, 0.3f, inside), ndl = saturate(dot(n, l)) * open;
+    const float spec = pow(saturate(dot(n, normalize(l + v))), 24.0f) * fAmb.z;
+    const float light = fAmb.x * (0.75f + 0.25f * n.y) * open + fKey.w * ndl;
+    const float3 albedo = tex.rgb * dColor.rgb;
+    float3 lit = albedo * light + spec * ndl;
+    lit = lerp(dot(lit, float3(0.3f, 0.59f, 0.11f)).xxx, lit, fAmb.w);
+    lit = tone3D(lit);
+    lit = lerp(lit, lit * lit * (3.0f - 2.0f * lit), fAmb.y);   // (this curve is only one inside 0..1)
+
+    // The front: ink behind, 3D before it.
+    const float3 np = i.view / max(fFront.w, 1e-3f) + fAxis.w;
+    const float where = dot(i.view, fAxis.xyz) + (fbm(np) - 0.5f) * 2.0f * fFront.z;
+    const float t = smoothstep(fFront.x - fFront.y, fFront.x + fFront.y, where);
+    const float fade = smoothstep(fFade.y, fFade.x, i.view.y + (fbm(np * 1.7f + 11.0f) - 0.5f) * 2.0f * fFade.z);
+
+    // The pen: the tone is the light on the form with some of the texture's own drawing in it.
+    // "Its own drawing" = the texture against its surroundings, so a dark cloth is not a black blot but its folds still are lines.
+    const float3 kLuma = float3(0.3f, 0.59f, 0.11f);
+    const float lod = gTex[dTex].CalculateLevelOfDetail(gWrap, i.uv);
+    const float fine = dot(gTex[dTex].SampleLevel(gWrap, i.uv, lod + fPen.y).rgb, kLuma), wide = dot(gTex[dTex].SampleLevel(gWrap, i.uv, lod + fPen.z).rgb, kLuma);
+    const float drawn = (fine + 0.03f) / (wide + 0.03f);
+    const float tone = saturate((0.3f * open + 0.8f * ndl) * lerp(1.0f, wide * 2.2f, 0.35f) * pow(max(drawn, 1e-3f), fPen.x) + fPen.w);
+    const float px = gOut.y / 1080.0f * gOut.z;
+    const float3 a1 = normalize(float3(0.25f, 0.35f, 1.0f)), a2 = normalize(float3(0.8f, -0.55f, 0.45f)), a3 = normalize(float3(-0.5f, 0.75f, 0.35f));
+    const float3 fw = float3(length(float2(ddx(dot(i.rest, a1)), ddy(dot(i.rest, a1)))), length(float2(ddx(dot(i.rest, a2)), ddy(dot(i.rest, a2)))),
+                             length(float2(ddx(dot(i.rest, a3)), ddy(dot(i.rest, a3)))));
+    const float unit = max(fw.x, max(fw.y, fw.z));   // model units per pixel here
+    const float bend = (noise(i.rest / max(unit * 40.0f * px, 1e-6f)) - 0.5f) * fHatch.z * fHatch.x * px;
+    const float dash = 0.65f + 0.7f * noise(i.rest / max(unit * 14.0f * px, 1e-6f) + 5.0f);   // the pen lifts and presses
+    const float d = fHatch.y * dash;
+    float ink = 0.0f;
+    ink = max(ink, strokes(dot(i.rest, a1) + bend * fw.x, fw.x, fHatch.x * px, saturate((0.55f - tone) * 2.2f * d)));
+    ink = max(ink, strokes(dot(i.rest, a2) + bend * fw.y, fw.y, fHatch.x * px, saturate((0.22f - tone) * 3.0f * d)));
+    ink = max(ink, strokes(dot(i.rest, a3) + bend * fw.z, fw.z, fHatch.x * px, saturate((0.12f - tone) * 5.0f * d)));
+
+    ink = max(ink, smoothstep(0.10f, 0.02f, tone * dash));   // the darkest places are simply filled in
+
+    FigPix o;
+    o.color = float4(lit, 1.0f);
+    o.aux   = float4(t, fade, ink, i.view.z + 8.0f);
+    o.nrm   = float4(n * 0.5f + 0.5f, tone);
+    return o;
+}
+
+// ---- COMP -------------------------------------------------------------------------------------------------------------
+struct Full { float4 clip : SV_Position; float2 uv : TEXCOORD0; };
+Full FullVS(uint id : SV_VertexID) {
+    Full o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.clip = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+Texture2D<float4> gColor : register(t0, space2);
+Texture2D<float4> gAux   : register(t1, space2);
+Texture2D<float4> gNrm   : register(t2, space2);
+
+float4 CompPS(Full i) : SV_Target {
+    const int n = max(1, (int)ceil(gOut.z - 0.01f));   // samples per axis: the figures' targets are gOut.z times the picture
+    const float2 size = gOut.xy * gOut.z;
+    const int2 hi = int2(size) - 1;
+    const float px = gOut.y / 1080.0f * gOut.z;
+    const float3 paper = gTex[(uint)gOut.w].SampleLevel(gClamp, i.uv * gBg.xy + gBg.zw, 0).rgb;
+    float3 sum = 0.0f;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int2 c = min(int2((floor(i.clip.xy) + (float2(x, y) + 0.5f) / n) * gOut.z), hi);
+            // The pen's hand: the outline is read a little beside itself, by slow noise.
+            const float2 wob = (float2(noise(float3(c / (46.0f * px), 3.0f)), noise(float3(c / (46.0f * px), 9.0f))) - 0.5f) * 2.0f * gLine.w * px;
+            const int2 e = clamp(c + (int2)round(wob), 0, hi);
+            const float4 col = gColor[c], aux = gAux[c], n0 = gNrm[e], a0 = gAux[e];
+            const float in0 = gColor[e].a;
+            const float press = 0.55f + 0.9f * noise(float3(c / (30.0f * px), 17.0f));
+            const float rad = gLine.x * px * press;
+            float edge = 0.0f, fadeE = a0.y * in0, tE = a0.x * in0, any = in0;
+            [unroll] for (int k = 0; k < 8; ++k) {
+                const float2 dir = float2(cos(k * 0.7853982f), sin(k * 0.7853982f));
+                const int2 q = clamp(e + (int2)round(dir * rad), 0, hi);
+                const float inq = gColor[q].a;
+                const float4 aq = gAux[q], nq = gNrm[q];
+                float ed = abs(inq - in0);
+                if (inq > 0.5f && in0 > 0.5f) {
+                    ed = saturate((abs(aq.w - a0.w) - 0.02f) * gLine.y);
+                    ed = max(ed, saturate((1.0f - dot(nq.xyz * 2.0f - 1.0f, n0.xyz * 2.0f - 1.0f) - 0.35f) * gLine.z));
+                }
+                edge = max(edge, ed);
+                if (inq > any) { any = inq; }
+                fadeE = max(fadeE, aq.y * inq); tE = max(tE, aq.x * inq);
+            }
+            // Ink multiplies the paper. Outside the figure only the outline is left; under the 3D it goes away.
+            const float fade = col.a > 0.5f ? aux.y : fadeE, t = col.a > 0.5f ? aux.x : tE;
+            const float pen = max(edge * any, col.a * aux.z) * fade * gInk.w * (0.8f + 0.2f * noise(float3(c / (3.0f * px), 2.0f)));
+            float3 r = lerp(paper, paper * gInk.rgb, saturate(pen) * (1.0f - 0.85f * t));
+            r = lerp(r, col.rgb, col.a * aux.x * aux.y);
+            sum += r;
+        }
+    }
+    return float4(sum / (n * n), 1.0f);
+}
+
+// ---- VISTA ------------------------------------------------------------------------------------------------------------
+// The main menu's view of the land as a pen drawing: outlines and strokes from the finished picture and its depth, on the same
+// parchment. The colour comes back from the near ground to the sky, large noise breaking up its edge, a pale wash ahead of it.
+cbuffer Vista : register(b0) {   // the Frame constants, then:
+    float4 vOut, vInk, vLine, vBg;
+    float4 vDepth;      // the depth texture's used size
+    float4 vNow;        // colour 0..1, 1, seed, near plane
+    float4 vX, vY, vF;  // the view ray: vF + ndc.x * vX + ndc.y * vY, xyz; vX.w = the water level under the eye
+};
+Texture2D<float> gDepth : register(t1, space2);
+
+float vistaW(float2 uv) {   // distance along the view, 0 = sky
+    const float z = gDepth[min(int2(uv * vDepth.xy), int2(vDepth.xy) - 1)];
+    return z > 1e-9f ? vNow.w / z : 0.0f;
+}
+float3 vistaAt(float2 uv, out float w) {   // where the surface is, from the eye; the sea's surface over its bed
+    const float3 ray = vF.xyz + (uv.x * 2.0f - 1.0f) * vX.xyz + (1.0f - uv.y * 2.0f) * vY.xyz;
+    w = vistaW(uv);
+    const float sea = ray.z < -1e-5f && vX.w < 0.0f ? vX.w / ray.z : 0.0f;
+    if (sea > 0.0f && (w <= 0.0f || sea < w)) { w = sea; }
+    return ray * w;
+}
+float vistaLuma(float2 uv) { return dot(gColor.SampleLevel(gClamp, uv, 0).rgb, float3(0.3f, 0.59f, 0.11f)); }
+
+float4 VistaPS(Full i) : SV_Target {
+    const float2 px = 1.0f / vOut.xy;
+    const float k = vOut.y / 1080.0f;
+    const float2 at = i.clip.xy;
+    const float3 col = gColor[int2(at)].rgb;
+    const float3 paper = gTex[(uint)vOut.w].SampleLevel(gClamp, i.uv * vBg.xy + vBg.zw, 0).rgb;
+
+    // The colour's edge, in "how far": 0 at 400 units, 1 at the horizon, the sky last.
+    float w;
+    vistaAt(i.uv, w);
+    const float cloud = fbm(float3(at / (190.0f * k), vNow.z * 13.0f)), fine = fbm(float3(at / (28.0f * k), vNow.z * 7.0f));
+    const float up = saturate(1.0f - i.uv.y);
+    const float far = w > 0.0f ? saturate(log2(max(w, 400.0f) / 400.0f) / 9.0f) : 1.0f + 0.35f * up;
+    const float s = far + (cloud - 0.5f) * 0.9f + (fine - 0.5f) * 0.12f;
+    const float front = lerp(-0.75f, 2.0f, vNow.x);
+    const float full = smoothstep(s - 0.10f, s + 0.10f, front - 0.22f), wash = smoothstep(s - 0.06f, s + 0.06f, front);
+    if (full >= 1.0f) { return float4(col, 1.0f); }
+
+    // The pen's hand: everything is read a little beside itself, by slow noise.
+    const float2 wob = (float2(noise(float3(at / (46.0f * k), 3.0f)), noise(float3(at / (46.0f * k), 9.0f))) - 0.5f) * 2.6f * k;
+    const float2 uv = saturate(i.uv + wob * px);
+    float w0;
+    const float3 p0 = vistaAt(uv, w0);
+    const float rad = (0.8f + 0.7f * saturate(1.0f - w0 / 9000.0f) * step(1.0f, w0) + 0.7f * noise(float3(at / (30.0f * k), 17.0f))) * k;
+
+    // Outlines. 1 / distance is linear over a flat surface, so its second difference is 0 there and jumps at an edge.
+    float edge = 0.0f;
+    const float q0 = w0 > 0.0f ? 1.0f / w0 : 0.0f;
+    [unroll] for (int a = 0; a < 4; ++a) {
+        const float2 d = float2(cos(a * 0.7853982f), sin(a * 0.7853982f)) * rad * px;
+        float wa, wb;
+        vistaAt(uv + d, wa); vistaAt(uv - d, wb);
+        const float qa = wa > 0.0f ? 1.0f / wa : 0.0f, qb = wb > 0.0f ? 1.0f / wb : 0.0f;
+        const float ref = max(q0, max(qa, qb));
+        // Only the nearer side of a step gets the line: the outline belongs to the thing in front.
+        const float step2 = (2.0f * q0 - qa - qb) / max(ref, 1e-9f);
+        edge = max(edge, saturate((step2 - 0.030f) * 14.0f));
+        edge = max(edge, saturate((-step2 - 0.12f) * 6.0f) * 0.7f);
+    }
+
+    float ink = 0.0f;
+    // Its own drawing: the picture against its surroundings (a dark hill is not a black blot, its folds still are lines).
+    float wide = 0.0f, near = 0.0f;
+    [unroll] for (int b = 0; b < 8; ++b) {
+        const float2 d = float2(cos(b * 0.7853982f + 0.3f), sin(b * 0.7853982f + 0.3f));
+        wide += vistaLuma(uv + d * px * 26.0f * k) + vistaLuma(uv + d.yx * px * 11.0f * k);
+        near += vistaLuma(uv + d * px * 1.6f * k);
+    }
+    wide /= 16.0f; near /= 8.0f;
+    const float drawn = (near + 0.02f) / (wide + 0.02f);
+    if (w0 > 0.0f) {
+        float wr, wl, wu, wd;
+        const float2 e = px * 1.5f * k;
+        const float3 r = vistaAt(uv + float2(e.x, 0), wr), l = vistaAt(uv - float2(e.x, 0), wl);
+        const float3 u = vistaAt(uv - float2(0, e.y), wu), dn = vistaAt(uv + float2(0, e.y), wd);
+        const float3 dx = abs(wr - w0) < abs(wl - w0) ? r - p0 : p0 - l, dy = abs(wu - w0) < abs(wd - w0) ? u - p0 : p0 - dn;
+        float3 n = cross(dx, dy);
+        n /= max(length(n), 1e-6f);
+        if (dot(n, p0) > 0.0f) { n = -n; }
+        const bool sea = abs(p0.z - vX.w) < 1.0f && vX.w < 0.0f;
+        const float ndl = saturate(dot(n, normalize(float3(-0.5f, 0.35f, 0.65f))));
+        const float haze = saturate(log2(max(w0, 6000.0f) / 6000.0f) / 5.0f);   // far hills: fewer, paler lines
+        float tone = saturate((0.25f + 0.85f * ndl) * pow(max(drawn, 1e-3f), 1.6f));
+        if (sea) { tone = saturate(0.42f + 0.6f * (drawn - 0.75f)); }
+        tone = lerp(tone, 1.0f, 0.75f * haze);
+        const float3 a1 = sea ? float3(0, 0, 1) : normalize(float3(0.25f, 0.35f, 1.0f)), a2 = normalize(float3(0.8f, -0.55f, 0.45f)), a3 = normalize(float3(-0.5f, 0.75f, 0.35f));
+        const float3 fw = float3(length(float2(dot(dx, a1), dot(dy, a1))), length(float2(dot(dx, a2), dot(dy, a2))), length(float2(dot(dx, a3), dot(dy, a3)))) / (1.5f * k);
+        const float bend = (noise(float3(at / (38.0f * k), 21.0f)) - 0.5f) * 1.6f;
+        const float dash = 0.6f + 0.8f * noise(float3(at / (13.0f * k), 5.0f)), sp = 4.2f * k;
+        if (sea) {   // a few level lines, closer together towards the horizon by themselves
+            const float row = at.y + bend * 3.0f, c = abs(frac(row / (7.0f * k)) - 0.5f) * 7.0f * k;
+            ink = max(ink, saturate(1.1f - c) * step(0.52f, noise(float3(at.x / (60.0f * k), floor(row / (7.0f * k)) * 3.7f, 2.0f))) * saturate((0.75f - tone) * 3.0f));
+        } else {
+            // As in the game's concept art: most of the paper stays white. Short strokes only in real shade, a second set
+            // across them in the deep of it, undersides and holes solid; open ground gets a few dots.
+            const float shade = tone + (noise(float3(at / (24.0f * k), 31.0f)) - 0.5f) * 0.22f;
+            // The first set runs down the slope and round the domes: lines of equal sideways position, the direction in steps
+            // of 45 degrees so a rough surface does not scramble it.
+            const float ang = round(atan2(n.y, n.x) / 0.7853982f) * 0.7853982f;
+            const float3 across = float3(-sin(ang), cos(ang), 0.0f);
+            const float fa = length(float2(dot(dx, across), dot(dy, across))) / (1.5f * k);
+            ink = max(ink, strokes(dot(p0, across) + bend * fa, fa, sp, saturate((0.40f - shade) * 2.4f * dash)));
+            ink = max(ink, strokes(dot(p0, a3) + bend * fw.z, fw.z, sp, saturate((0.17f - shade) * 4.0f * dash)));
+            ink = max(ink, smoothstep(0.11f, 0.05f, shade));
+            const float2 cell = floor(at / (13.0f * k));
+            const float2 dot0 = (cell + 0.5f + 0.7f * (float2(hash(float3(cell, 1.3f)), hash(float3(cell, 4.9f))) - 0.5f)) * 13.0f * k;
+            const float some = step(0.86f, hash(float3(cell, 8.1f))) * step(0.5f, noise(float3(at / (120.0f * k), 6.0f)));
+            ink = max(ink, some * saturate(1.3f * k - length(at - dot0) + 0.5f) * smoothstep(0.6f, 0.85f, n.z) * (1.0f - haze));
+        }
+        ink *= 1.0f - 0.45f * haze;
+        edge *= 1.0f - 0.5f * haze;
+        // Creases, and what is drawn on the thing itself (windows, planks, cracks).
+        const float3 nr = normalize(cross(r - p0, dn - p0) + 1e-9f), nl = normalize(cross(l - p0, u - p0) + 1e-9f);
+        edge = max(edge, saturate((0.80f - abs(dot(nr, nl))) * 2.5f) * 0.8f * (1.0f - haze));
+        edge = max(edge, saturate((0.62f - drawn) * 7.0f) * 0.8f * (1.0f - 0.8f * haze));
+    } else {
+        ink = saturate((0.90f - drawn) * 3.0f) * 0.25f;   // clouds and the moons: a hint
+    }
+    const float pen = saturate(max(edge, ink)) * vInk.w * (0.78f + 0.22f * noise(float3(at / (3.0f * k), 2.0f)));
+    // The drawing trails off into the paper towards the borders.
+    const float2 mid = abs(i.uv - float2(0.5f, 0.52f)) * 2.0f;
+    const float trail = smoothstep(1.16f, 0.80f, pow(pow(mid.x, 3.0f) + pow(mid.y, 3.0f), 0.3333f) + (cloud - 0.5f) * 0.7f);
+    // Olive under a light hand, nearly black under a heavy one.
+    // Behind the menu's own words (middle, lower half) the sheet stays dark and the pen light, so they read.
+    const float2 word = (i.uv - float2(0.5f, 0.78f)) / float2(0.13f, 0.27f);
+    const float quiet = smoothstep(1.3f, 0.5f, length(word));
+    const float held = pen * trail * (1.0f - 0.55f * quiet);
+    // Pale where it is drawn on, as the pages of the art book: the sheet shows its own colour towards the borders.
+    const float grey = dot(paper, float3(0.3f, 0.59f, 0.11f));
+    const float3 sheet = lerp(paper, saturate(lerp(grey.xxx, paper, 0.55f) * 0.75f + float3(0.42f, 0.38f, 0.28f)), 0.85f * trail * (1.0f - 0.6f * quiet));
+    const float3 drawing = lerp(sheet, sheet * lerp(float3(0.36f, 0.42f, 0.14f), vInk.rgb, smoothstep(0.35f, 0.95f, held)), held);
+    // The wash: thin colour that lets the paper and the pen through.
+    const float3 thin = drawing * lerp(1.0f.xxx, saturate(col * 1.5f + 0.12f), 0.75f);
+    return float4(lerp(lerp(drawing, thin, wash), col, full), 1.0f);
+}
+
+// ---- IMG --------------------------------------------------------------------------------------------------------------
+Full ImgVS(uint id : SV_VertexID) {   // dRect = x, y, w, h in output fractions
+    Full o;
+    const float2 c = float2(id & 1, id >> 1);
+    o.uv = c;
+    const float2 p = dRect.xy + c * dRect.zw;
+    o.clip = float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float4 ImgPS(Full i) : SV_Target { return gTex[dTex].Sample(gClamp, i.uv) * dColor; }

@@ -6,6 +6,8 @@
 #include <cctype>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 
 
 namespace LOG {
@@ -103,6 +105,65 @@ namespace LOG {
 
     bool verbose() { return !quiet; }
 
+    // ── WRITTEN BY ITS OWN THREAD ────────────────────────────────────────────────────────────────
+    // A line used to go to disk on the thread that logged it, so a busy disk or a virus scanner could hold a frame for as
+    // long as it liked. A line is now appended in memory, and the writer, woken at once, puts it in the file.
+    // Lock order: fileLock, then textLock. The text is never freed: something may still log while statics are destroyed.
+    static SRWLOCK fileLock = SRWLOCK_INIT, textLock = SRWLOCK_INIT;
+    static std::string* pending = new std::string;
+    static std::string* writing = new std::string;
+    static HANDLE wake = NULL;
+
+    static double tickMs() {
+        LARGE_INTEGER t, f;
+        QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+        return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
+    }
+
+    // fileLock held.
+    static void drainLocked() {
+        AcquireSRWLockExclusive(&textLock);
+        pending->swap(*writing);
+        ReleaseSRWLockExclusive(&textLock);
+        if (!writing->empty() && handle != INVALID_HANDLE_VALUE) {
+            DWORD written;
+            const double t0 = tickMs();
+            const BOOL ok = WriteFile(handle, writing->data(), (DWORD)writing->size(), &written, NULL);
+            const double ms = tickMs() - t0;
+            if (!ok) { std::printf("LOG: write error %lu\n", GetLastError()); }
+            if (ms > 15.0) {   // what a frame would have waited for before
+                char note[128];
+                const int n = std::snprintf(note, sizeof(note), ">> [log] the disk took %.1f ms for %zu bytes\r\n", ms, writing->size());
+                WriteFile(handle, note, (DWORD)n, &written, NULL);
+            }
+        }
+        writing->clear();
+    }
+
+    // At exit the writer may have been stopped with a lock in its hands: wait a moment, then go on without.
+    static void drainAtExit() {
+        for (int i = 0; i < 100; ++i) {
+            if (TryAcquireSRWLockExclusive(&fileLock)) {
+                if (TryAcquireSRWLockExclusive(&textLock)) {
+                    ReleaseSRWLockExclusive(&textLock);
+                    drainLocked();
+                }
+                ReleaseSRWLockExclusive(&fileLock);
+                return;
+            }
+            Sleep(1);
+        }
+    }
+
+    static DWORD WINAPI writer(LPVOID) {
+        for (;;) {
+            WaitForSingleObject(wake, INFINITE);
+            AcquireSRWLockExclusive(&fileLock);
+            drainLocked();
+            ReleaseSRWLockExclusive(&fileLock);
+        }
+    }
+
 
     bool open(const char* filename) {
         close();
@@ -119,26 +180,27 @@ namespace LOG {
             fflush(stdout);
         }
 
+        if (handle != INVALID_HANDLE_VALUE && !wake) {
+            wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+            if (HANDLE t = wake ? CreateThread(NULL, 0, writer, NULL, 0, NULL) : NULL) {
+                CloseHandle(t);
+                std::atexit(drainAtExit);
+            } else if (wake) {
+                CloseHandle(wake);
+                wake = NULL;   // no thread: write() puts the lines in the file itself
+            }
+        }
+
         return handle != INVALID_HANDLE_VALUE;
     }
 
     std::size_t write(const char* str) {
-        std::size_t sz = 0;
-        DWORD written;
-
-        if (handle != INVALID_HANDLE_VALUE) {
-            if (str) {
-                sz = std::strlen(str);
-                BOOL result = WriteFile(handle, str, (DWORD)sz, &written, NULL);
-
-                if (!result) {
-                    char errormsg[512] = "\0";
-                    FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, 0, GetLastError(), 0, errormsg, sizeof(errormsg), 0);
-                    std::printf("LOG: write error: %s\n", errormsg);
-                }
-            }
-        }
-
+        if (handle == INVALID_HANDLE_VALUE || !str) { return 0; }
+        const std::size_t sz = std::strlen(str);
+        AcquireSRWLockExclusive(&textLock);
+        pending->append(str, sz);
+        ReleaseSRWLockExclusive(&textLock);
+        if (wake) { SetEvent(wake); } else { drainAtExit(); }
         return sz;
     }
 
@@ -239,11 +301,16 @@ namespace LOG {
     }
 
     void flush() {
+        if (handle == INVALID_HANDLE_VALUE) { return; }
+        AcquireSRWLockExclusive(&fileLock);
+        drainLocked();
         FlushFileBuffers(handle);
+        ReleaseSRWLockExclusive(&fileLock);
     }
 
     void close() {
         if (handle != INVALID_HANDLE_VALUE) {
+            drainAtExit();
             CloseHandle(handle);
         }
 

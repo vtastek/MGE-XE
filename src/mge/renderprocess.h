@@ -279,6 +279,7 @@ namespace RenderProcess {
     // under it, but it runs only on PRODUCED frames and no frame is produced during a load — so it
     // can never see the bar up on its own. frameSetupEarly reads the flag every frame regardless;
     // this hands it over. Sticky until the purge consumes it.
+    void kaNoteLoadPicture(double ms);
     void noteLoadingBar(bool loading);
 
     // A load happened that no produced frame has acted on yet (the latch above, unconsumed).
@@ -394,6 +395,8 @@ namespace RenderProcess {
         kUpCount
     };
     void noteUpload(std::uint8_t cat, std::uint32_t bytes);
+    // A sky shape's bytes as uploaded (GeomVertexWire): kept so a main menu vista can be saved with its sky (vista.h).
+    void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vertexCount, const std::uint16_t* indices, std::uint32_t indexCount);
 
     // Geometry dedup 1b-0 probe (MGE_GEOM_CONTENT_PROBE=1, tasks/forge-geometry-dedup.md). The cache
     // times its content-identity gate hash and its wire build per upload; the costs land in the

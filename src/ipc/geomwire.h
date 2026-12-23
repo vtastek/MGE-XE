@@ -909,6 +909,7 @@ namespace IPC {
     // (texture x colour, SRCALPHA/INVSRCALPHA) into the delivered BGRA8 image before it presents.
     // Positions are CLIP space with the D3D9 half-pixel already removed. One 1-chunk vec carries
     // [verts][uint16 indices]; indices are absolute into the shipped verts, in MW's draw order.
+    constexpr std::uint32_t kUiClearNothing = 1u;   // uiClear: a transparent background, colour x alpha, for laying over another picture (the loading screen)
     struct UiVertexWire {
         float         x, y, z, w;     // clip space
         std::uint32_t color;          // D3DCOLOR (A8R8G8B8), the lit colour + alpha
@@ -936,6 +937,7 @@ namespace IPC {
     constexpr std::uint32_t kUi1ColorMod       = 1u << 16;   // texMode1: colour *= stage-1 texture (MODULATE)
     constexpr std::uint32_t kUi1AlphaMod       = 1u << 17;   // texMode1: alpha  *= stage-1 texture
     constexpr std::uint32_t kUi1Clamp          = 1u << 18;   // texMode1: stage 1 samples CLAMP
+    constexpr std::uint32_t kUi1Dissolve       = 1u << 19;   // texMode1: goes away in noise, bits 24-31 = how much of it is gone
     // The load menu's save list is thousands of glyph quads: 18000 verts was saturated (draws dropped, the cursor last),
     // and so was the old 24000. 16-bit indices address 65536 verts at most. Shipped in kUiChunks GeomChunks (below).
     constexpr std::uint32_t kMaxUiVerts   = 65000;           // 3.12 MB at 48 B

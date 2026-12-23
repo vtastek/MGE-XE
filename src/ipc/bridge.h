@@ -804,6 +804,15 @@ namespace IPC {
         IN std::int32_t  mapTileX, mapTileY;
         OUT std::uint32_t mapTileReady;
         OUT std::uint32_t mapTileRep;
+
+        // MAIN MENU VISTA (tasks/forge-menu-vistas.md): [0] how far the colour has come over the ink drawing (0 = all ink,
+        // 1 = all colour), [1] 1 = this frame is a vista (0 = play: the rest is not read), [2] noise seed, [3] near plane,
+        // [4..6] the view ray's change per ndc x, [7] water level under the eye, [8..10] per ndc y, [12..14] forward.
+        IN float vista[16];
+
+        // Where a late frame's time went ([present-gap]): performance-counter times, the same clock in both processes. [0] the
+        // host took the request up, [1] it replied.
+        OUT std::int64_t hostClock[2];
         OUT std::uint8_t mapTilePixels[kMapTileSide * kMapTileSide * 4];
     };
 

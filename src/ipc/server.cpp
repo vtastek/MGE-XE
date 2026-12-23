@@ -690,6 +690,7 @@ namespace IPC {
 		// ever reaching fillFrameTimings, and a stale block would plot the last GOOD frame's
 		// numbers on a frame that never rendered — a lie that reads as a healthy flat line.
 		params.hostTimings = {};
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&params.hostClock[0]));
 
 		LARGE_INTEGER t0; QueryPerformanceCounter(&t0);
 		// Host idle gap: how long this process sat between finishing the previous
@@ -804,6 +805,7 @@ namespace IPC {
 			// through its own per-weather table (atmosphere.h) — this is the ONLY place a weather
 			// index crosses the wire, and the only place it becomes a medium.
 			ForgeRender::setWeather(params.weather);
+			ForgeRender::setVista(params.vista);
 			const std::uint32_t capBytes = L.bytes[kListCaptured];
 			{
 				// Host-drawn UI (P1): verts then indices; the vert count is clamped into the list.
@@ -846,6 +848,7 @@ namespace IPC {
 		// client can plot it in Tracy. Cost is 16 float stores into shared memory already being
 		// written for bytesWritten/renderMs — no extra sync, no extra RPC.
 		ForgeRender::fillFrameTimings(params.hostTimings);
+		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&params.hostClock[1]));
 		// Tier 1: the shared-fence value this frame's submit signals. MUST be read after renderScene
 		// (it increments per submit) and MUST reach the client, because it is now the only thing
 		// standing between the client's RT copy and a half-drawn frame.
