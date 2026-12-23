@@ -219,7 +219,9 @@ static double s_paceWaited = 0.0;                   // QPC ticks held here since
 static std::atomic<LONGLONG> s_paceKeepAlive{ 0 };  // QPC of the newest keep-alive picture, 0 = none since the last wait
 
 static void framePaceWait(bool picture) {
-    const int target = Configuration.FPSLimit;
+    // MGE_FPSLIMIT = a test run's own limit (0 = none), without touching the user's MGE.ini.
+    static const int s_env = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FPSLIMIT", v, sizeof v) ? std::atoi(v) : -1; }();
+    const int target = s_env >= 0 ? s_env : Configuration.FPSLimit;
 
     static LARGE_INTEGER freq = {};
     static double nextTick = 0.0;     // QPC ticks: deadline for the current present
@@ -1042,7 +1044,12 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
     QueryPerformanceCounter(&qPace0);
     {
         MGE_ZoneScopedN("framePace");
-        framePaceLimit();
+        // Nothing is shown while a new cell is held back: the sooner its frames are done, the shorter the hold.
+        // Nor while MW's loading bar is up: MW presents it from inside the load, so every wait here made the load longer
+        // (12-23: eleven bar steps x 33 ms = a 328 ms stop at one border).
+        auto* mwb = MWBridge::get();
+        const bool loading = mwb && mwb->IsLoaded() && mwb->isLoadingBar();
+        if (!loading && !RenderProcess::pictureHeld()) { framePaceLimit(); }
     }
     QueryPerformanceCounter(&qPace1);
 

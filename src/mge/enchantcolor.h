@@ -28,11 +28,11 @@
 namespace MGE::EnchantColor {
 
     // Parse MGEF records from every plugin in Morrowind.ini's [Game Files], in load order (later
-    // plugins override earlier ones — the same precedence the engine applies). Idempotent and
-    // lazy: the first colorForObject() call triggers it. Safe to call early; returns false if the
-    // ini or the Data Files directory could not be read, in which case every lookup falls back to
-    // the caller's default colour and the glow simply stays untinted.
-    bool init();
+    // plugins override earlier ones — the same precedence the engine applies), on a worker thread.
+    // Idempotent; called when the render process starts, so the first enchanted item in a new room
+    // does not wait for it. If the ini or the Data Files directory cannot be read, every lookup
+    // falls back to the caller's default colour and the glow simply stays untinted.
+    void init();
 
     // The glow colour for a TES3 object (the base object behind a reference), as linear-ish 0..1
     // RGB straight from the MGEF record. Returns false and leaves `outRGB` untouched when the

@@ -60,6 +60,7 @@ namespace IPC {
 		// host frame on the single host service thread (geom). See client.cpp.
 		bool m_frameWindowOpen;
 		bool m_frameParamsLive = false;   // the parameter block still holds the last kicked world frame (renderSceneAgain)
+		std::vector<unsigned char> m_lastFrameParams;   // ...and a copy of it, for after another RPC has used the block
 		// THE WARM HOLD (bridge.h giHold): the last completed RenderFrame's flag — the host is still building a new
 		// interior's probe GI, so the frame is not shown.
 		std::atomic<bool> m_giHold{ false };

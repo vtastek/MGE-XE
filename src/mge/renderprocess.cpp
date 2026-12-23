@@ -10,6 +10,7 @@
 #include "support/log.h"
 #include "dxvk_interop.h"
 #include "distantland.h"
+#include "enchantcolor.h"
 #include "mwbridge.h"
 #include "scenegraph_geometry_cache.h"
 #include "cachebounds.h"
@@ -8564,6 +8565,8 @@ namespace RenderProcess {
     void requestMapTile(std::uint32_t serial, int cellX, int cellY) { if (g_client) { g_client->requestMapTile(serial, cellX, cellY); } }
     const std::uint8_t* mapTileDone(std::uint32_t serial) { return g_client ? g_client->mapTileDone(serial) : nullptr; }
 
+    bool pictureHeld() { return g_loadHoldT0 || (g_client && g_initOk && g_enabled && g_client->giHold()); }
+
     bool loadHold() {
         if (!g_loadHoldT0) { return false; }
         if (!(g_client && g_initOk && g_enabled)) {
@@ -8577,7 +8580,7 @@ namespace RenderProcess {
             queued = g_texStreamQueue.size();
             flight = g_texStreamFlight.size();
         }
-        const DWORD ms = GetTickCount() - g_loadHoldT0;
+        const DWORD ms = (DWORD)std::max(0L, (long)(GetTickCount() - g_loadHoldT0));   // (T0 is odd, so it can lie 1 ms ahead)
         const bool busy = queued || flight;
         if (ms < kLoadHoldMaxMs && (g_loadHoldFrames < kLoadHoldMinFrames || busy)) {
             ++g_loadHoldFrames;
@@ -8628,6 +8631,7 @@ namespace RenderProcess {
             reattachNewDevice(device);
             return;
         }
+        MGE::EnchantColor::init();   // reads every plugin, on its own thread
         // Bring up the seam NOW, under the "...MGE XE..." loading bar (this runs inside
         // DistantLand::init()), so the shared texture is live by the main menu.
         lazyInit(device);
@@ -9638,11 +9642,12 @@ namespace RenderProcess {
         // A border crossing: the camera keeps its speed. MW counts the stop one frame late, in one step (measured 12-22:
         // 20 units a picture, then 61), and that step only uses up the camera's lead.
         bool   crossing = false, catchUp = false;
-        double owedS = 0.0;               // how far the shown camera is ahead of MW, seconds
+        double owedS = 0.0;               // the stop's time MW has still to count, seconds; 0 = it has, or it never will
+        int    owedFrames = 0;            // main's fires since that stop
         double fireMs = 0.0;              // main's last fire
-        float  leadV[3] = {};             // the speed the camera kept through the stop
-        float  speed[3] = {};             // velocity without the doubts: over the last three frames, through a turn too
-        std::vector<float> steps;         // [motion]: how far each picture moved the camera, around a stop
+        double mwEye[3] = {}, mwV[3] = {};   // MW's own camera at main's last fire, and its speed per second of MW's clock
+        double stepDir[2] = {};
+        std::vector<std::pair<float, bool>> steps;   // [motion]: how far each picture moved the camera, around a stop
         double stepEye[3] = {};
         int    stepsLeft = 0;
         double backMs        = -1.0e9;    // when MW came back from the last stop
@@ -9662,8 +9667,7 @@ namespace RenderProcess {
         double mwSim = 0.0, baseSim = 0.0;
         double clockOfs = 0.0;            // ours less MW's: the stops MW left out of its clock
         // the camera of main's fires
-        double eyeNow[3] = {};
-        double easeFrom[3] = {}, easeNow[3] = {}, easeT = 1.0e9;
+        double eyeNow[3] = {}, shownEye[3] = {};   // this fire's, and the newest one that was kicked
         unsigned baseEpoch = 0;
         // this stop
         double shownS = 0.0;              // seconds past the base frame the newest kick shows
@@ -9781,15 +9785,17 @@ namespace RenderProcess {
         return mwb && mwb->IsLoaded() && (mwb->isLoadingBar() || mwb->IsLoadScreen());
     }
 
-    // MW DROPS THE TIME IT WAS STOPPED (measured 12-22: a crossing's next frame moves its clock ~20 ms over ~75 ms real), so
-    // nothing in the game moved while the picture did. Main's first fire after a stop therefore continues where the
-    // keep-alive frames left off: the clock keeps the difference for good (only its rate matters to the host), the camera
-    // eases back to MW's over kEaseS. Everything carried is given back, so it stays short: about 30 ms' worth, slowing from
-    // the start. (12-22: 160 ms' worth sent the user level through the air off a staircase, 35-70 units ahead.) Called once per fire, before anything reads kaEye() or kaShipClock().
-    constexpr double kEaseS = 0.4;
-    constexpr double kCarryS = 0.03;
+    // MW COUNTS THE TIME IT WAS STOPPED ONE FRAME LATE (measured 12-22): its first frame back moves a normal step, the next one
+    // the whole stop, 200 ms of it at most. What stays right throughout is how far it moves per second of ITS clock. So after a
+    // stop the shown camera goes on from where the keep-alive frames left it, at that speed and by the real time, and its lead is
+    // simply the distance to MW's camera: the late step closes it by itself, and the rest is given back at a third of the
+    // player's speed at most (the picture slows a little; it never goes back). Called once per fire, before anything reads
+    // kaEye() or kaShipClock().
+    constexpr double kCarryS = 0.03, kFullS = 0.08;
     double kaTravel(double s) {
-        if (!g_ka.crossing) { return kCarryS * (1.0 - std::exp(-s / kCarryS)); }
+        // Outside the cell loader it may be a door: full speed for 80 ms only (a texture load is about that), then 30 ms' worth.
+        // (12-23: slowing from the start gave 28 21 8 72 units a picture over a 54 ms stop.)
+        if (!g_ka.crossing) { return s < kFullS ? s : kFullS + kCarryS * (1.0 - std::exp(-(s - kFullS) / kCarryS)); }
         // Full speed: MW makes the time good in its next frame. Only a stop past 0.2 s slows the camera, to 0.3 s' worth.
         return s < 0.2 ? s : 0.3 - 0.1 * std::exp(-(s - 0.2) / 0.1);
     }
@@ -9797,102 +9803,89 @@ namespace RenderProcess {
     void kaNoteStep(const double eye[3], bool keepAlive) {
         const double dx = eye[0] - g_ka.stepEye[0], dy = eye[1] - g_ka.stepEye[1];
         for (int i = 0; i < 3; ++i) { g_ka.stepEye[i] = eye[i]; }
+        // Negative = against the step before it: the picture went back.
+        const bool back = dx * g_ka.stepDir[0] + dy * g_ka.stepDir[1] < 0.0;
+        if (dx * dx + dy * dy > 1.0) { g_ka.stepDir[0] = dx; g_ka.stepDir[1] = dy; }   // (standing still has no direction)
         const float d = (float)std::sqrt(dx * dx + dy * dy);
-        g_ka.steps.push_back(keepAlive ? -1.0f - d : d);
+        g_ka.steps.push_back({ back ? -d : d, keepAlive });
         if (keepAlive) { g_ka.stepsLeft = 20; return; }
         if (!g_ka.stepsLeft) { if (g_ka.steps.size() > 4) { g_ka.steps.erase(g_ka.steps.begin()); } return; }
         if (--g_ka.stepsLeft) { return; }
         std::string s;
         char b[24];
-        for (float v : g_ka.steps) { std::snprintf(b, sizeof b, v < 0.0f ? " K%.1f" : " %.1f", v < 0.0f ? -1.0f - v : v); s += b; }
+        for (const auto& v : g_ka.steps) { std::snprintf(b, sizeof b, v.second ? " K%.1f" : " %.1f", v.first); s += b; }
         LOG::logline(">> [motion] units per picture:%s", s.c_str());
         g_ka.steps.clear();
     }
     void kaBeginFire() {
         const double* eye = MGE::ExactPos::eye();
         for (int i = 0; i < 3; ++i) { g_ka.eyeNow[i] = eye[i]; }
+        const float mw = MWBridge::get()->simulationTime();
+        const double dMw = (double)mw - g_ka.mwSim, fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
+        g_ka.mwSim = mw;
+        g_ka.fireMs = fireMs;
+        if (dMw > 0.0 && dMw < 0.002) {}   // a sliver of its clock says nothing of its speed: the last one stands
+        else if (dMw > 0.0) { for (int i = 0; i < 3; ++i) { g_ka.mwV[i] = (eye[i] - g_ka.mwEye[i]) / dMw; } }
+        else if (!(g_ka.resume ? g_ka.crossing : g_ka.catchUp && g_ka.owedS > 0.0)) { g_ka.mwV[0] = g_ka.mwV[1] = g_ka.mwV[2] = 0.0; }   // a pause
+        for (int i = 0; i < 3; ++i) { g_ka.mwEye[i] = eye[i]; }
+        const bool resume = g_ka.resume;
+        g_ka.resume = false;
         if (!kaOn()) {   // (switched off in the panel: nothing of an earlier stop may come back later)
-            g_ka.resume = g_ka.baseValid = false;
-            g_ka.easeT = 1.0e9;
-            g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0;
+            g_ka.baseValid = g_ka.catchUp = false;
             g_ka.eyes.clear();
             return;
         }
-        const float mw = MWBridge::get()->simulationTime();
-        const double dMw = (double)mw - g_ka.mwSim;
-        g_ka.mwSim = mw;
-        const double fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
-        g_ka.fireMs = fireMs;
-        if (g_ka.resume && g_ka.crossing && dMw > 0.0 && g_ka.baseEpoch == g_cellEpoch) {
-            // Back from a border crossing: the camera is `owed` ahead of MW on the same path, and stays on it.
-            g_ka.resume = false;
-            const double wall = std::max((fireMs - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
-            const double owed = std::max(0.0, kaTravel(wall) - dMw);
-            g_ka.clockOfs = std::max(0.0, g_ka.baseSim + wall - mw);
-            for (int i = 0; i < 3; ++i) {
-                g_ka.leadV[i] = g_ka.velocity[i];
-                g_ka.easeNow[i] += g_ka.velocity[i] * owed;
-                g_ka.eyeNow[i] += g_ka.easeNow[i];
-            }
-            g_ka.owedS = (g_ka.catchUp ? g_ka.owedS : 0.0) + owed;
-            g_ka.catchUp = true;
-            g_ka.easeT = 1.0e9;
-            LOG::logline(">> [keepalive] MW is back from a border: its clock moved %.1f ms over %.1f ms | %.1f ms to catch up, speed %.0f",
-                         1000.0 * dMw, 1000.0 * wall, 1000.0 * g_ka.owedS, std::sqrt(g_ka.velocity[0] * g_ka.velocity[0] + g_ka.velocity[1] * g_ka.velocity[1]));
-            return;
-        }
-        if (g_ka.catchUp && !g_ka.resume) {
-            // What MW's clock gains on the wall leaves the camera's lead and the shipped clock.
-            const double was = g_ka.owedS;
-            g_ka.owedS = std::min(std::max(was - (dMw - dFire), 0.0), 0.3);
-            if (fireMs - g_ka.backMs > 1200.0) { g_ka.owedS *= std::exp(-dFire / 0.3); }   // not made good: glide home
-            g_ka.clockOfs = std::max(0.0, g_ka.clockOfs - (was - g_ka.owedS));
-            double left = 0.0;
-            const double k = 1.0 - std::exp(-dFire / 0.1);   // the player stops or turns: the lead follows softly
-            for (int i = 0; i < 3; ++i) {
-                g_ka.easeNow[i] -= g_ka.leadV[i] * (was - g_ka.owedS);   // MW's step, at the speed the lead was built with
-                g_ka.easeNow[i] += k * (g_ka.speed[i] * g_ka.owedS - g_ka.easeNow[i]);
-                g_ka.eyeNow[i] += g_ka.easeNow[i];
-                left += g_ka.easeNow[i] * g_ka.easeNow[i];
-            }
-            if (g_ka.owedS < 0.002 && left < 0.01) { g_ka.catchUp = false; g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0; }
-            return;
-        }
-        if (g_ka.resume) {
-            g_ka.resume = g_ka.catchUp = false;
+        if (resume) {
             // Real time since the last frame MW fired, and at least a normal frame past the newest keep-alive one: MW often
             // comes back just after that was kicked, and the two would show almost the same instant.
-            const double wall = std::max((nowMs() - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
-            if (dMw > 0.0) { g_ka.clockOfs = std::max(0.0, g_ka.baseSim + wall - mw); }   // paused: MW's clock stands, so do we
-            else { g_ka.clockOfs = g_ka.baseSim + g_ka.shownS - mw; }
-            double o2 = 0.0;
+            const double wall = std::max((fireMs - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
+            const bool paused = dMw <= 0.0 && !g_ka.crossing;   // (at a border with MW's loading bar its clock stands too, and the late step follows)
+            g_ka.clockOfs = std::max(0.0, g_ka.baseSim + (paused ? g_ka.shownS : wall) - mw);
             const bool same = g_ka.baseEpoch == g_cellEpoch;   // not through a door
-            for (int i = 0; i < 3; ++i) {
-                // Only what we carried past MW's own step (plus what an earlier stop still had to give back).
-                g_ka.easeFrom[i] = same ? g_ka.easeNow[i] + g_ka.velocity[i] * std::max(0.0, kaTravel(wall) - dMw) : 0.0;
-                o2 += g_ka.easeFrom[i] * g_ka.easeFrom[i];
+            g_ka.owedS = same && !paused ? std::max(0.0, (g_ka.catchUp ? g_ka.owedS : 0.0) + wall - dMw) : 0.0;
+            g_ka.owedFrames = 0;
+            g_ka.catchUp = same;
+            double lead2 = 0.0;
+            if (same) {
+                for (int i = 0; i < 3; ++i) {
+                    g_ka.eyeNow[i] = g_ka.baseEyeAbs[i] + g_ka.velocity[i] * kaTravel(wall);
+                    lead2 += (g_ka.eyeNow[i] - eye[i]) * (g_ka.eyeNow[i] - eye[i]);
+                }
             }
-            g_ka.easeT = 0.0;
-            LOG::logline(">> [keepalive] MW is back: its clock moved %.1f ms over %.1f ms | camera eased back from %.1f units ahead%s",
-                         1000.0 * dMw, 1000.0 * wall, std::sqrt(o2), same ? "" : " (another cell: none)");
-        } else {
-            g_ka.easeT += std::min(std::max(dMw, 0.0), 0.1);
+            LOG::logline(">> [keepalive] MW is back from a %s: its clock moved %.1f ms over %.1f ms | %.1f ms to catch up, %.1f units ahead",
+                         !same ? "door" : g_ka.crossing ? "border" : paused ? "pause" : "load", 1000.0 * dMw, 1000.0 * wall,
+                         1000.0 * g_ka.owedS, std::sqrt(lead2));
+            return;
         }
-        if (g_ka.easeT < kEaseS) {
-            const double x = g_ka.easeT / kEaseS, w = 1.0 - x * x * (3.0 - 2.0 * x);
-            for (int i = 0; i < 3; ++i) { g_ka.easeNow[i] = g_ka.easeFrom[i] * w; g_ka.eyeNow[i] += g_ka.easeNow[i]; }
-        } else {
-            g_ka.easeNow[0] = g_ka.easeNow[1] = g_ka.easeNow[2] = 0.0;
+        if (!g_ka.catchUp || g_ka.baseEpoch != g_cellEpoch) { g_ka.catchUp = false; return; }
+        g_ka.clockOfs = std::max(0.0, g_ka.clockOfs - (dMw - dFire));   // the shipped clock: real time as well
+        // MW's late step is here, or four frames without it: it is not coming.
+        if (dMw - dFire > 0.3 * g_ka.owedS || ++g_ka.owedFrames >= 4) { g_ka.owedS = 0.0; }
+        double sp2 = 0.0, lead2 = 0.0, lead[3];
+        for (int i = 0; i < 3; ++i) {
+            lead[i] = g_ka.shownEye[i] + g_ka.mwV[i] * dFire - eye[i];
+            lead2 += lead[i] * lead[i];
+            sp2 += g_ka.mwV[i] * g_ka.mwV[i];
         }
+        const double sp = std::sqrt(sp2), len = std::sqrt(lead2);
+        double give = g_ka.owedS > 0.0 ? 0.0 : 1.0 - std::exp(-dFire / 0.1);
+        if (sp > 50.0 && give * len > 0.33 * sp * dFire) { give = 0.33 * sp * dFire / len; }
+        if (g_ka.owedS <= 0.0 && len < std::max(0.1, 0.002 * sp)) { g_ka.catchUp = false; return; }   // MW's own again
+        for (int i = 0; i < 3; ++i) { g_ka.eyeNow[i] = eye[i] + lead[i] * (1.0 - give); }
     }
-    const double* kaEye() { return g_ka.eyeNow; }   // the camera this fire shows: MW's, plus the easing above
+    const double* kaEye() { return g_ka.eyeNow; }   // the camera this fire shows: MW's, plus the lead above
     float kaShipClock() { return (float)(MWBridge::get()->simulationTime() + g_ka.clockOfs); }
 
     // Main has just fired a parked frame: what a keep-alive frame needs to carry on from it.
     void kaNoteFire(const float* viewProj, const float* shadeEye, std::uint32_t skyCount) {
         if (!kaOn()) { return; }
-        const double* eye = kaEye();   // the shown path: a second stop during the easing carries on from it
-        g_ka.eyes.push_back(EyeAt{ { eye[0], eye[1], eye[2] }, g_ka.mwSim + g_ka.clockOfs, g_cellEpoch });
+        const double* eye = kaEye();   // the shown path: a second stop carries on from it, lead and all
+        for (int i = 0; i < 3; ++i) { g_ka.shownEye[i] = eye[i]; }
+        // The speed is MW's own, by its own clock: right through a late step, and free of the lead.
+        if (g_ka.eyes.empty() || g_ka.mwSim - g_ka.eyes.back().sim >= 0.002 || g_ka.mwSim < g_ka.eyes.back().sim
+            || g_ka.eyes.back().epoch != g_cellEpoch) {
+            g_ka.eyes.push_back(EyeAt{ { g_ka.mwEye[0], g_ka.mwEye[1], g_ka.mwEye[2] }, g_ka.mwSim, g_cellEpoch });
+        }
         if (g_ka.eyes.size() > 10) { g_ka.eyes.erase(g_ka.eyes.begin()); }
         // Speed over the last three frames; none across a teleport, and none when the newest step disagrees with it by more
         // than half (starting, stopping, a sharp turn, a step up): better a still camera than a wrong one.
@@ -9900,8 +9893,7 @@ namespace RenderProcess {
         // level (the picture then left the staircase).
         const EyeAt& a = g_ka.eyes[g_ka.eyes.size() > 4 ? g_ka.eyes.size() - 4 : 0];
         const EyeAt& b = g_ka.eyes.back();
-        kaNoteStep(b.eye, false);
-        g_ka.speed[0] = g_ka.speed[1] = g_ka.speed[2] = 0.0f;
+        kaNoteStep(eye, false);
         float v[3] = {};
         const double ds = b.sim - a.sim;
         if (g_ka.eyes.size() >= 3 && a.epoch == b.epoch && ds > 0.001) {
@@ -9917,14 +9909,15 @@ namespace RenderProcess {
                 all2 += (double)v[i] * v[i];
             }
             v[2] = (float)((b.eye[2] - z->eye[2]) / std::max(0.001, b.sim - z->sim));
-            std::memcpy(g_ka.speed, v, sizeof v);
             if (off2 > 0.25 * all2) {
                 static unsigned s_said = 0;
                 if (all2 > 100.0 * 100.0 && s_said++ < 40) {
                     LOG::logline(">> [keepalive] speed in doubt: %.0f over 3 frames, last step off by %.0f (%.1f ms)", std::sqrt(all2), std::sqrt(off2), 1000.0 * lastDs);
                 }
             }
-            if (off2 > 0.25 * all2 || all2 > 3000.0 * 3000.0) { v[0] = v[1] = v[2] = 0.0f; }
+            // No upper limit: a jump is caught by the doubt above and by the cell epoch. (A 3000 units/s cut froze the picture at
+            // every border for a fast player: 640 K0 622 1262 units.)
+            if (off2 > 0.25 * all2) { v[0] = v[1] = v[2] = 0.0f; }
         }
         std::memcpy(g_ka.velocity, v, sizeof(v));
         std::memcpy(g_ka.baseVP, viewProj, sizeof(g_ka.baseVP));
@@ -9963,6 +9956,7 @@ namespace RenderProcess {
         }
     }
 
+    bool kaKickAgain(double shown);
     // One keep-alive frame (thread, mx held): finish the frame in flight, show it, kick the next.
     void kaStep() {
         MGE_ZoneScopedN("Keep-alive frame");
@@ -9999,8 +9993,29 @@ namespace RenderProcess {
         // What the next frame shows: its present time less the normal lag, never less than a quarter frame on.
         const double shown = std::max((now + g_ka.intervalMs - g_ka.lagMs - g_ka.baseKickMs) * 0.001,
                                       g_ka.shownS + 0.00025 * g_ka.intervalMs);
-        g_ka.shownS = shown;
         if (g_ka.frames == 1) { g_ka.crossing = MwLine::loaderMs() > 0.0; }
+        if (!kaKickAgain(shown)) {
+            LOG::logline("!! [keepalive] the last frame could not be kicked again");
+            g_client->closeFrameWindow();
+            g_ka.armed.store(false);
+        }
+    }
+
+    // Main, a frame whose own payload is void (the view changed between build and fire): the last frame once more, its camera
+    // carried on, so the picture keeps its beat. False = nothing was kicked.
+    bool kaRepeatLast(unsigned frame) {
+        if (!kaOn() || !g_ka.baseValid || g_ka.baseEpoch != g_cellEpoch || g_ka.resume || g_readbackCopy) { return false; }
+        std::lock_guard<std::mutex> l(g_ka.mx);
+        g_ka.crossing = false;
+        if (!kaKickAgain(std::max((nowMs() - g_ka.baseKickMs) * 0.001, g_ka.shownS))) { return false; }
+        g_kick.parkFired = g_kick.early = g_kick.deferFinish = true;
+        g_kick.frame = frame;
+        return true;
+    }
+
+    // The host draws the lists of the last fire again, `shown` seconds past it. mx held.
+    bool kaKickAgain(double shown) {
+        g_ka.shownS = shown;
         const double travel = kaTravel(shown);
         float d[3], step[3];
         for (int i = 0; i < 3; ++i) {
@@ -10024,14 +10039,10 @@ namespace RenderProcess {
         g_kick.rpcPending = g_client->renderSceneAgain(a);
         g_kick.keepAlive = true;
         g_kick.tKick = nowMs();
-        if (!g_kick.rpcPending) {
-            LOG::logline("!! [keepalive] the last frame could not be kicked again");
-            g_client->closeFrameWindow();
-            g_ka.armed.store(false);
-            return;
-        }
+        if (!g_kick.rpcPending) { return false; }
         MGE_TracyHostFrameBegin(g_hostZoneCtx);
         g_hostZoneOpen = true;
+        return true;
     }
 
     void kaThread() {
@@ -10363,7 +10374,7 @@ namespace RenderProcess {
         // signalling completion, so at renderSceneFinish the draw is GPU-complete and the
         // resource quiescent before our copy.
         bool ok = false;
-        kaBeginFire();   // the camera of this fire: MW's, easing back from a keep-alive stretch
+        kaBeginFire();   // the camera of this fire: MW's, plus what is left of a keep-alive stretch's lead
 
         // Ship this frame's captured geometry AFTER the build (Cut 2B): on fold frames
         // first-sight parts are captured DURING buildGeometryDrawLists (ensureLive lazy
@@ -12160,8 +12171,9 @@ namespace RenderProcess {
             // camera that no longer exists.
             g_park.valid = false;
             ++g_parkStats.dropPov;
-            LOG::logline(">> [park] drop: POV %s at frame %u (switch between build and fire)",
-                         g_park.bake3rd ? "3rd -> 1st" : "1st -> 3rd", frame);
+            const bool again = kaRepeatLast(frame);
+            LOG::logline(">> [park] drop: POV %s at frame %u (switch between build and fire)%s",
+                         g_park.bake3rd ? "3rd -> 1st" : "1st -> 3rd", frame, again ? " | the old view once more" : "");
             return;
         }
         const double parkAge = tStart - g_park.tBuildEnd;
@@ -13511,6 +13523,13 @@ namespace RenderProcess {
         // simply reports reloaded=0, which is also what a working latch prints when there was no
         // load), and two fixes have already been shipped blind on exactly that ambiguity. One line
         // per load says whether the flag was ever seen at all.
+        // A bar MW raises inside its cell loader is a fast player's border: it waits for the next cells there, and nothing is
+        // torn down. (12-22: every such border threw the whole scene away and held the picture 125-470 ms.)
+        if (loading && MwLine::inCrossing()) {
+            static unsigned s_said = 0;
+            if (s_said++ < 32) { LOG::logline(">> [loadbar] at a border: no purge"); }
+            return;
+        }
         static bool s_prev = false;
         if (loading && !s_prev) {
             LOG::logline(">> [loadbar] up — reload purge ARMED");

@@ -39,6 +39,7 @@ namespace RenderProcess {
     bool mapTileReady();
     void requestMapTile(std::uint32_t serial, int cellX, int cellY);
     const std::uint8_t* mapTileDone(std::uint32_t serial);
+    bool pictureHeld();   // either hold is on (no side effects)
     bool loadHold();   // the picture waits for a new cell's textures (g_loadHoldT0)
 
     // Drive the host + composite the Forge layer into MW's frame. Called from EndScene at the

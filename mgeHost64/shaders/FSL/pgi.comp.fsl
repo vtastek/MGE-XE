@@ -3218,6 +3218,62 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     RETURN();
 }
 
+#elif defined(PGI_WALLBOX)
+// ─── THE FLOOD IN ONE PASS (knob pgiFloodBox): the field of PGI_WALLFLOOD 0 + 1 without 25 passes over the map ──────────────
+// A centre's walk never leaves the 3 x 3 x 3 voxels round it (a cell keeps distances for its own 27 centres only), so each
+// centre is a flood in a box of 12^3 cells: one group per voxel, 144 rows of 12 bits, all 25 steps in group memory. The steps a
+// cell was reached at are kept as 5 bit planes per row and written once. The groups' boxes overlap in cells, never in bits.
+// After the seed pass (every distance 31, and 0 at the cells touching their centre).
+GroupShared(uint, g_boxF[288]);   // the reached cells, two copies (read / write), a row = y + 12 z
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(12, 12, 1)
+void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+    const int3 o = int3(GroupID) * 4 - 4;   // the box's first cell
+    const int y = int(GroupThreadID.x), z = int(GroupThreadID.y);
+    const uint row = uint(y + 12 * z);
+    uint open = 0u;
+    const int cy = o.y + y, cz = o.z + z;
+    if (cy >= 0 && cy < 128 && cz >= 0 && cz < 64) {
+        for (int x = 0; x < 12; ++x) {
+            const int cx = o.x + x;
+            if (cx >= 0 && cx < 128 && gPgiWallS.Load(int4(cx, cy, cz, 0)) == 0u) { open |= 1u << (uint)x; }
+        }
+    }
+    // The 8 cells touching the centre: 5 and 6 on every axis.
+    uint mine = (y >= 5 && y <= 6 && z >= 5 && z <= 6) ? (open & 0x60u) : 0u;
+    g_boxF[row] = mine;
+    uint P[5] = { 0u, 0u, 0u, 0u, 0u };
+    uint got = 0u;   // reached after the seed
+    for (uint s = 1u; s <= 25u; ++s) {
+        GroupMemoryBarrier();
+        const uint src = ((s & 1u) != 0u) ? 0u : 144u;
+        uint f = mine | (mine << 1u) | (mine >> 1u);
+        if (y > 0)  { f |= g_boxF[src + row - 1u]; }
+        if (y < 11) { f |= g_boxF[src + row + 1u]; }
+        if (z > 0)  { f |= g_boxF[src + row - 12u]; }
+        if (z < 11) { f |= g_boxF[src + row + 12u]; }
+        const uint fresh = f & open & ~mine;
+        mine |= fresh;
+        got |= fresh;
+        UNROLL for (uint b = 0u; b < 5u; ++b) { if (((s >> b) & 1u) != 0u) { P[b] |= fresh; } }
+        g_boxF[144u - src + row] = mine;
+    }
+    while (got != 0u) {
+        const uint x = firstbitlow(got);
+        got &= got - 1u;
+        uint D = 0u;
+        UNROLL for (uint b = 0u; b < 5u; ++b) { D |= ((P[b] >> x) & 1u) << b; }
+        // this centre as the cell numbers it: 2 - its voxel in the box, per axis
+        const uint d = (2u - (x >> 2u)) + 3u * (2u - (uint(y) >> 2u)) + 9u * (2u - (uint(z) >> 2u));
+        const uint sh = 5u * (d % 6u);
+        uint prev;
+        AtomicAnd(gPgiWallDistOut[uint3(uint(o.x) + x, uint(cy), 192u + uint(cz) * 5u + d / 6u)], ~((31u ^ D) << sh), prev);
+    }
+    RETURN();
+}
+
 #elif defined(PGI_FLOW)
 // --- THE FLOW FIELD (knob pgiFlow; tasks/forge-gi-flood.md Part F; user 2026-11-13: "fix the leaks from the flood idea ... so
 // there would be no more square artifacts at all") ---

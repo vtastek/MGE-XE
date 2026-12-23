@@ -1596,6 +1596,12 @@
 #include "pgi.comp.fsl"
 #end
 
+// 0 + 1 in one pass, a box of cells per centre (knob pgiFloodBox)
+#comp pgiwallbox.comp
+#define PGI_WALLBOX 1
+#include "pgi.comp.fsl"
+#end
+
 // THE FLOW FIELD (knob pgiFlow; tasks/forge-gi-flood.md Part F): the volume at the wall map's cells, by walk distance.
 #comp pgiflow.comp
 #define PGI_FLOW 1

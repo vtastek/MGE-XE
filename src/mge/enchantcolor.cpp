@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -21,8 +22,8 @@ namespace MGE::EnchantColor {
 
         // effectID -> 0..1 RGB, last plugin to define it wins (engine load-order precedence).
         std::unordered_map<int, std::array<float, 3>> g_effectColor;
-        bool g_initDone = false;
         bool g_initOk   = false;
+        HANDLE g_ready  = nullptr;   // set once the worker has filled the two above (null = not started)
 
         std::string trim(const std::string& s) {
             size_t a = s.find_first_not_of(" \t\r\n");
@@ -85,7 +86,8 @@ namespace MGE::EnchantColor {
         // TES3 record framing: [4cc][uint32 dataSize][uint32 header1][uint32 flags][data...]. MGEF
         // carries INDX (int32 effect id) and MEDT (school:int32, baseCost:float, flags:int32, then
         // red/green/blue as int32 — the layout MGEgui's own reader and every TES3 tool agree on).
-        // Streamed in 1 MB chunks so a 200 MB plugin never lands in memory whole.
+        // Read through a 256 KB window: most records are a few hundred bytes, and a seek + read for every header of 1.2 GB
+        // of plugins took ~500 ms (2026-12-23). A 200 MB plugin still never lands in memory whole.
         void scanPlugin(const std::string& path, unsigned& added) {
             HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                    OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -94,15 +96,25 @@ namespace MGE::EnchantColor {
             LARGE_INTEGER fsize{};
             GetFileSizeEx(h, &fsize);
             uint64_t offset = 0;
-            std::vector<uint8_t> buf;
+            std::vector<uint8_t> buf, win;
+            uint64_t winAt = 0;
 
             auto readAt = [&](uint64_t at, uint32_t len, std::vector<uint8_t>& dst) -> bool {
                 if (at + len > (uint64_t)fsize.QuadPart) return false;
-                dst.resize(len);
-                LARGE_INTEGER li; li.QuadPart = (LONGLONG)at;
-                if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return false;
-                DWORD got = 0;
-                if (!ReadFile(h, dst.data(), len, &got, nullptr) || got != len) return false;
+                if (at < winAt || at + len > winAt + win.size()) {
+                    const uint64_t want = (std::max)((uint64_t)len, (uint64_t)(256u << 10));
+                    win.resize((size_t)(std::min)(want, (uint64_t)fsize.QuadPart - at));
+                    winAt = at;
+                    LARGE_INTEGER li; li.QuadPart = (LONGLONG)at;
+                    DWORD got = 0;
+                    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)
+                        || !ReadFile(h, win.data(), (DWORD)win.size(), &got, nullptr) || got != win.size()) {
+                        win.clear();
+                        return false;
+                    }
+                }
+                const uint8_t* p = win.data() + (size_t)(at - winAt);
+                dst.assign(p, p + len);
                 return true;
             };
 
@@ -156,17 +168,13 @@ namespace MGE::EnchantColor {
             CloseHandle(h);
         }
 
-    } // namespace
-
-    bool init() {
-        if (g_initDone) return g_initOk;
-        g_initDone = true;
-
+    static bool load() {
+        const ULONGLONG t0 = GetTickCount64();
         std::vector<std::string> plugins;
         if (!readGameFiles(plugins) || plugins.empty()) {
             LOG::logline("!! [enchant] Morrowind.ini [Game Files] unreadable or empty — "
                          "enchanted-item glow will use the fallback tint");
-            return (g_initOk = false);
+            return false;
         }
 
         unsigned records = 0;
@@ -174,15 +182,25 @@ namespace MGE::EnchantColor {
             scanPlugin("Data Files\\" + p, records);
         }
 
-        g_initOk = !g_effectColor.empty();
-        LOG::logline(">> [enchant] MGEF colours: %u effects from %u plugin(s), %u record(s) read",
-                     (unsigned)g_effectColor.size(), (unsigned)plugins.size(), records);
-        return g_initOk;
+        LOG::logline(">> [enchant] MGEF colours: %u effects from %u plugin(s), %u record(s) read (%u ms, on a worker)",
+                     (unsigned)g_effectColor.size(), (unsigned)plugins.size(), records, (unsigned)(GetTickCount64() - t0));
+        return !g_effectColor.empty();
+    }
+
+    } // namespace
+
+    void init() {
+        if (g_ready) return;
+        g_ready = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+        if (!g_ready) return;
+        std::thread([] { g_initOk = load(); SetEvent(g_ready); }).detach();
     }
 
     bool colorForObject(const void* tes3Object, float outRGB[3]) {
         if (!tes3Object) return false;
-        if (!g_initDone) init();
+        init();   // started with the render process; the wait is for an item seen before the worker is done
+        if (!g_ready) return false;
+        WaitForSingleObject(g_ready, INFINITE);
         if (!g_initOk) return false;
 
         // Object::getEnchantment is VIRTUAL (vtable slot 0xD0, MWSE-documented). Taking it that way
@@ -214,7 +232,7 @@ namespace MGE::EnchantColor {
     }
 
     unsigned effectCount() {
-        return (unsigned)g_effectColor.size();
+        return (g_ready && WaitForSingleObject(g_ready, 0) == WAIT_OBJECT_0) ? (unsigned)g_effectColor.size() : 0u;
     }
 
 }

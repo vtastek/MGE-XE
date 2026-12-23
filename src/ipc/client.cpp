@@ -796,6 +796,7 @@ namespace IPC {
 		params.bytesWritten = 0;
 		params.renderMs = 0.0;
 		params.frameFenceValue = 0;
+		m_lastFrameParams.assign(reinterpret_cast<const unsigned char*>(&params), reinterpret_cast<const unsigned char*>(&params + 1));
 		if (!beginRpc(Command::RenderFrame)) {
 			return false;
 		}
@@ -809,10 +810,15 @@ namespace IPC {
 	}
 
 	bool Client::renderSceneAgain(const AgainPatch& patch) {
-		if (m_isRpcPending || !m_frameParamsLive) {
+		// (m_isRpcPending can also be a call whose completion nobody has collected yet: every kick waits for it first.)
+		if (m_frameWindowOpen ? m_isRpcPending : tryWaitForCompletion() != WakeReason::Complete) {
 			return false;
 		}
 		auto& params = m_ipcParameters->params.renderFrameParams;
+		if (!m_frameParamsLive) {
+			if (m_lastFrameParams.size() != sizeof(params)) { return false; }
+			std::memcpy(&params, m_lastFrameParams.data(), sizeof(params));
+		}
 		std::memcpy(params.viewProj, patch.viewProj, sizeof(params.viewProj));
 		for (int i = 0; i < 3; ++i) { params.lighting[20 + i] = patch.shadeEye[i]; }
 		params.lighting[32] = patch.simTime;

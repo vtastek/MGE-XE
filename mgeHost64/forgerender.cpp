@@ -7628,6 +7628,7 @@ namespace {
     float g_pgiVolFitMin  = 0.0f;     // knob pgiVolFitMin (test, convergence step 1): the fitted voxel starts at least this big (u), so a growing pool does not refit (0 = off)
     float g_pgiVolFit     = 1.0f;     // knob pgiVolFit: indoors the volume fits the pool (0 = camera-centred pgiVoxel)
     float g_pgiWall       = 1.0f;     // (default 1 2026-11-11: the wall clamp reads it) knob pgiWall (STARTUP): the wall map, the cell's statics voxelised over the field's window; read by pgiWallVis and pgiDebug 512
+    float g_pgiFloodBox   = 1.0f;     // knob pgiFloodBox: the walk distances in one pass, a box of cells per centre (0 = the 25 passes over the map, 30 ms in one frame)
     float g_pgiWallFlood  = 0.0f;     // knob pgiWallFlood (tasks/forge-gi-flood.md Part A; 0 = the straight lines + spread below): the corner mask is built from WALK distance through the wall map's open cells
     float g_pgiFloodK     = 1.5f;     // knob pgiFloodK: a centre is reached iff walk <= K x straight + S (cells, 6-neighbour steps)
     float g_pgiFloodS     = 2.0f;     // knob pgiFloodS
@@ -8027,6 +8028,8 @@ namespace {
         uint32_t ncF = 0, ncFlowAt = 0;      // the frame the near + coarse set was complete, the flow passes then (0 = not yet)
     } g_pgiWarmS;
     float g_pgiWarm      = 1.0f;     // knob pgiWarm: 1 = hold a new interior until its GI is built (0 = shown as it builds); default since 2026-11-26 (user: "warm acceptable, make it default")
+    float g_pgiWarmHold  = 1.0f;     // knob pgiWarmHold (test): 1 = the picture waits for the warm build; 0 = the same build, shown: the end is the same light, but the settling of the first 60-300 ms shows (measured 2026-12-23; user: "if we see more settling, that would be bad")
+    float g_pgiSettleLog = 0.0f;     // knob pgiSettleLog (test): log the picture's mean level for 4 s after a door; 2 = pictures at 60 / 300 / 600 / 1500 / 7900 ms too
     float g_pgiWarmMaxMs = 500.0f;   // knob pgiWarmMaxMs: the hold's cap (ms from the space's first frame; the user's budget)
     float g_pgiWarmNearR = 384.0f;   // knob pgiWarmNearR: the hold's near tier, probes within this of the eye (u)
     float g_pgiReachThreads = 0.0f;  // knob pgiReachThreads: the cut's EDT, ascent and probe reach on N threads (0 = auto, up to 8; 1 = serial)
@@ -8255,6 +8258,8 @@ namespace {
         Pipeline*      pWallDil[2] = { nullptr, nullptr };
         Shader*        sWallFlood[5] = {};    // THE FLOOD (pgi.comp.fsl PGI_WALLFLOOD): seed, relax, mask; the eye's flood: seed, relax
         Pipeline*      pWallFlood[5] = {};
+        Shader*        sWallBox = nullptr;             // the flood in one pass (knob pgiFloodBox)
+        Pipeline*      pWallBox = nullptr;
         int            floodEye[3] = { -1, -1, -1 };   // the eye's flood (view pgiWallClamp 9): the cell it was seeded at...
         uint32_t       floodEyeBuild = 0;              // ...and the wall-map build it ran over
         bool           wallFlooded = false;            // the mask of the current build came from the flood (a knob change rebuilds)
@@ -30212,6 +30217,8 @@ namespace {
             { "pgiCapFaces",         &g_pgiCapFaces         },
             { "pgiCapBudgetMs",      &g_pgiCapBudgetMs      },
             { "pgiWarm",             &g_pgiWarm             },
+            { "pgiWarmHold",         &g_pgiWarmHold         },
+            { "pgiSettleLog",        &g_pgiSettleLog        },
             { "pgiWarmMaxMs",        &g_pgiWarmMaxMs        },
             { "pgiWarmFaces",        &g_pgiWarmFaces        },
             { "pgiWarmNearR",        &g_pgiWarmNearR        },
@@ -30225,6 +30232,7 @@ namespace {
             { "pgiThreadRho",        &g_pgiThreadRho        },
             { "pgiSide",             &g_pgiSide             },
             { "pgiWallFlood",        &g_pgiWallFlood        },
+            { "pgiFloodBox",         &g_pgiFloodBox         },
             { "pgiFloodK",           &g_pgiFloodK           },
             { "pgiFloodS",           &g_pgiFloodS           },
             { "pgiFlow",             &g_pgiFlow             },
@@ -40586,9 +40594,9 @@ void destroyHostWindow(Renderer* R);
         return g_live.recSlot;
     }
 
-    // The RenderFrame reply's giHold (bridge.h): the warm hold (pgiWarm) is on for the frame just rendered.
+    // The RenderFrame reply's giHold (bridge.h): the warm build (pgiWarm) is on for the frame just rendered and the picture waits for it.
     bool giHold() {
-        return g_pgiWarmS.on;
+        return g_pgiWarmS.on && g_pgiWarmHold > 0.5f;
     }
 
     unsigned mipFeedback(unsigned short* w) {
@@ -41993,9 +42001,9 @@ void destroyHostWindow(Renderer* R);
             // THE BUILD MUST HAVE RUN (2026-11-23): the readback copies on the loader's queue, unordered with the frame's list.
             // Read the frame the build was recorded in and the copy took the PREVIOUS build's texels under this build's window:
             // cut 1 read an empty map, cut 2 the window-(-14) map labelled (-13), every probe one voxel off in x. Wait until
-            // the build's frame was submitted, then for the queue, once per build.
-            if (g_renderFrame < g_pgi.wallFrame + 2u) { return; }
-            waitQueueIdle(g_live.pQueue);
+            // the build's frame has FINISHED: a frame slot is recorded again only after its fence, so kFrameSlots + 1 frames on it
+            // has. (Was: 2 frames and an idle wait for the queue, 45 ms inside one frame at a door, 2026-12-23.)
+            if (g_renderFrame < g_pgi.wallFrame + kFrameSlots + 1u) { return; }
             g_thr.occRaw.resize((size_t)PGI_WALL_X * PGI_WALL_X * PGI_WALL_Z);
             if (!giReadLayersMem(g_pgi.wall, g_pgi.wallInSR, PGI_WALL_X, PGI_WALL_X, 1u, 0u, PGI_WALL_Z, g_thr.occRaw.data())) {
                 LOG::logline("!! [thread] wall map readback failed");
@@ -72677,6 +72685,10 @@ void destroyHostWindow(Renderer* R);
                      g_lastGpuPhaseMs[kGpuPhaseReflGeo], g_lastGpuPhaseMs[kGpuPhaseColor],
                      g_lastGpuPhaseMs[kGpuPhaseWater], g_lastGpuPhaseMs[kGpuPhaseColorAlpha],
                      g_lastGpuPhaseMs[kGpuPhaseResolve]);
+        LOG::logline(">> [gpu-slow]   pgi: compute=%.2f (relight %.2f flow %.2f balls %.2f wall %.2f vox %.2f side %.2f ddgi %.2f) captures=%.2f ms",
+                     g_lastGpuPhaseMs[kGpuPhasePgi], g_lastGpuPhaseMs[kGpuPhasePgiRelight], g_lastGpuPhaseMs[kGpuPhasePgiFlow],
+                     g_lastGpuPhaseMs[kGpuPhasePgiBalls], g_lastGpuPhaseMs[kGpuPhasePgiWall], g_lastGpuPhaseMs[kGpuPhasePgiVox],
+                     g_lastGpuPhaseMs[kGpuPhasePgiSide], g_lastGpuPhaseMs[kGpuPhaseDdgi], g_lastGpuPhaseMs[kGpuPhasePgiCap]);
         LOG::logline(">> [gpu-slow]   scene: shadowCasters=%u maskSlots=%u(dyn=%u) nearTris=%.2fM"
                      " terrain=%u/%u cells %.2fM tris | gpuCull=%u hizOccl=%u",
                      (unsigned)g_shadowCasters.size(), g_lastShadowActive, g_lastShadowDyn,
@@ -80711,6 +80723,8 @@ namespace ForgeRender {
             if (g_pgi.pWallFlood[k]) { removePipeline(R, g_pgi.pWallFlood[k]); g_pgi.pWallFlood[k] = nullptr; }
             if (g_pgi.sWallFlood[k]) { removeShader(R, g_pgi.sWallFlood[k]);   g_pgi.sWallFlood[k] = nullptr; }
         }
+        if (g_pgi.pWallBox) { removePipeline(R, g_pgi.pWallBox); g_pgi.pWallBox = nullptr; }
+        if (g_pgi.sWallBox) { removeShader(R, g_pgi.sWallBox);   g_pgi.sWallBox = nullptr; }
         g_pgi.wallLive = g_pgi.wallInSR = false;
         g_pgi.wallDistLive = g_pgi.wallDistInSR = false;
     }
@@ -80818,6 +80832,15 @@ namespace ForgeRender {
                     PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
                     pd.mComputeDesc.pShaderProgram = g_pgi.sWallFlood[k];
                     addPipeline(R, &pd, &g_pgi.pWallFlood[k]);
+                }
+            }
+            {
+                ShaderLoadDesc s2 = {}; s2.mComp.pFileName = "pgiwallbox.comp";
+                addShader(R, &s2, &g_pgi.sWallBox);
+                if (g_pgi.sWallBox) {
+                    PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                    pd.mComputeDesc.pShaderProgram = g_pgi.sWallBox;
+                    addPipeline(R, &pd, &g_pgi.pWallBox);
                 }
             }
             // THE FLOW FIELD (knob pgiFlow): the volume's 9 planes at the map's cells.
@@ -83953,6 +83976,23 @@ namespace ForgeRender {
                 endHold("a new space");
                 if (g_pgiWarm > 0.5f && !g_dlExterior && g_pgi.ballMode) { H.on = true; H.f0 = g_renderFrame; H.t0 = nowMs; }
             }
+            // THE SETTLING, as seen (knob pgiSettleLog; 2 = pictures too): the frame's mean display level and exposure per frame for
+            // 4 s after a door, with whether the picture was held then.
+            if (g_pgiSettleLog > 0.5f && !g_dlExterior && W.f0) {
+                static uint32_t s_f0 = 0; static double s_t0 = 0.0; static uint32_t s_shot = 0;
+                if (s_f0 != W.f0) { s_f0 = W.f0; s_t0 = nowMs; s_shot = 0; }
+                const double ms = nowMs - s_t0;
+                if (ms < 4000.0) {
+                    LOG::logline(">> [settle] f0 %u +%u %.0f ms | mean %.2f E %.4f held %d", s_f0, g_renderFrame - s_f0, ms,
+                                 255.0 * (0.299 * g_lastApl[0] + 0.587 * g_lastApl[1] + 0.114 * g_lastApl[2]), g_exposure, giHold() ? 1 : 0);
+                }
+                static const double kShot[5] = { 60.0, 300.0, 600.0, 1500.0, 7900.0 };
+                if (g_pgiSettleLog > 1.5f && s_shot < 5u && ms >= kShot[s_shot]) {
+                    std::snprintf(g_giCapName, sizeof(g_giCapName), "hdrdump\\settle%u_%u_%u", (unsigned)(g_pgiWarmHold > 0.5f), s_f0, (unsigned)kShot[s_shot]);
+                    ++s_shot;
+                    g_dumpLdrOnly = true; g_hdrDumpArmed = true;
+                }
+            }
             if (H.on && (g_dlExterior || g_pgiWarm <= 0.5f)) { endHold("leaving the interior or the knob"); }
             if (H.on && nowMs - H.t0 >= (double)std::max(0.0f, g_pgiWarmMaxMs)) { endHold("cap"); }
             if (W.on && g_pgi.ballMode) {
@@ -84790,12 +84830,13 @@ namespace ForgeRender {
                     ub.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
                     ub.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                     cmdResourceBarrier(cmd, 0, nullptr, 1, &ub, 0, nullptr);
-                    cmdBindPipeline(cmd, g_pgi.pWallFlood[k]);
+                    cmdBindPipeline(cmd, (k == 5) ? g_pgi.pWallBox : g_pgi.pWallFlood[k]);
                     cmdBindDescriptorSet(cmd, kPgiFloodInst, g_pgi.set);
                     cmdDispatch(cmd, PGI_WALL_X / 4u, PGI_WALL_X / 4u, PGI_WALL_Z / 4u);
                 };
                 pass(0);
-                for (int k = 0; k < 25; ++k) { pass(1); }
+                if (g_pgiFloodBox > 0.5f && g_pgi.pWallBox) { pass(5); }   // one group per voxel, the same distances
+                else { for (int k = 0; k < 25; ++k) { pass(1); } }
                 if (flood) { pass(2); }
             }
             g_pgi.wallFlooded = flood;
