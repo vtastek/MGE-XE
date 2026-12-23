@@ -53,6 +53,7 @@ namespace {
         std::string say, font = "Ash Quill";
         float x = 0, y = 0;                       // the first line's top left corner, screen fractions
         float size = 0.05f, wrap = 0.6f;          // letter height and longest line, in screen heights
+        float narrow = 1.0f, track = 0.0f;        // letters this much narrower; extra space between them, in letter heights
         float step = 0.0f, alpha = 0.92f;         // every line starts this much further right than the one above, in letter heights
         float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f;   // shadow: how dark the soft drop shadow is
     };
@@ -155,7 +156,7 @@ namespace {
                 out.imgs.push_back(m);
             } else if (line.rfind("text ", 0) == 0) {
                 TextDesc t;
-                const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "step", &t.step },
+                const struct { const char* n; float* p; } num[] = { { "x", &t.x }, { "y", &t.y }, { "size", &t.size }, { "wrap", &t.wrap }, { "step", &t.step }, { "narrow", &t.narrow }, { "track", &t.track },
                                                                     { "alpha", &t.alpha }, { "r", &t.r }, { "g", &t.g }, { "b", &t.b }, { "shadow", &t.shadow } };
                 for (const auto& kv : pairs(line.substr(5))) {
                     bool used = kv.first == "say" || kv.first == "font";
@@ -252,7 +253,16 @@ namespace {
         }
         HFONT font = CreateFontA(-letter, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                                  ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
-        const HGDIOBJ oldFont = SelectObject(dc, font);
+        HGDIOBJ oldFont = SelectObject(dc, font);
+        TEXTMETRICA tm = {};
+        if (t.narrow != 1.0f && GetTextMetricsA(dc, &tm)) {
+            HFONT slim = CreateFontA(-letter, (int)((float)tm.tmAveCharWidth * t.narrow + 0.5f), 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                     OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+            SelectObject(dc, slim);
+            DeleteObject(font);
+            font = slim;
+        }
+        SetTextCharacterExtra(dc, (int)(t.track * (float)letter));
         auto width = [&](const std::string& s) { SIZE z = {}; GetTextExtentPoint32A(dc, s.c_str(), (int)s.size(), &z); return (int)z.cx; };
         const int pad = letter / 2, pitch = letter, step = (int)(t.step * (float)letter);   // (pad: the letters' swings)
         auto broken = [&](int longest) {

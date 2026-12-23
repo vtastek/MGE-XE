@@ -853,8 +853,8 @@ namespace IPC {
 		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&params.hostClock[1]));
 		LARGE_INTEGER t2; QueryPerformanceCounter(&t2);
 		if (msBetween(t0, t2) > 45.0) {
-			LOG::logline("!! [host-late] frame %u: %.1f ms = before the scene %.1f, scene %.1f (its own clock %.1f), numbers and memory query %.1f",
-				params.frameIndex, msBetween(t0, t2), msBetween(t0, tScene), msBetween(tScene, t1), params.hostTimings.totalMs, msBetween(t1, t2));
+			LOG::logline("!! [host-late] frame %u: %.1f ms = before the scene %.1f, scene %.1f (its own clock %.1f, of it %.1f waiting for the graphics card), numbers and memory query %.1f",
+				params.frameIndex, msBetween(t0, t2), msBetween(t0, tScene), msBetween(tScene, t1), params.hostTimings.totalMs, params.hostTimings.gpuWaitMs, msBetween(t1, t2));
 		}
 		// Tier 1: the shared-fence value this frame's submit signals. MUST be read after renderScene
 		// (it increments per submit) and MUST reach the client, because it is now the only thing

@@ -44269,6 +44269,26 @@ void destroyHostWindow(Renderer* R);
 
     // Slot s's frame has retired on the GPU: free what was parked up to it, and read back what it
     // staged (only once — `pending`).
+    // The longest stretch of the last read frame no pass was running in: a card that stalls between two passes shows in no
+    // pass's own time (the 118 ms frame of 12-23 whose passes added up to 16).
+    struct GpuHole { double ms = 0.0, at = 0.0; uint32_t before = 0, after = 0; } g_gpuHole;
+    void gpuHole(std::vector<std::array<uint64_t, 3>>& spans, uint64_t frameBegin, uint64_t frameEnd) {
+        std::sort(spans.begin(), spans.end());
+        g_gpuHole = {};
+        uint64_t to = frameBegin;
+        uint32_t last = kGpuPhaseFrame;
+        auto hole = [&](uint64_t until, uint32_t next) {
+            const double ms = until > to ? (double)(until - to) / g_live.gpuTickFreq * 1000.0 : 0.0;
+            if (ms > g_gpuHole.ms) { g_gpuHole = { ms, (double)(to - frameBegin) / g_live.gpuTickFreq * 1000.0, last, next }; }
+        };
+        for (const auto& p : spans) {
+            if (p[0] < frameBegin || p[1] > frameEnd) { continue; }
+            hole(p[0], (uint32_t)p[2]);
+            if (p[1] > to) { to = p[1]; last = (uint32_t)p[2]; }
+        }
+        hole(frameEnd, kGpuPhaseFrame);
+    }
+
     void drainSlot(Renderer* R, uint32_t s) {
         FrameSlotState& ss = g_slot[s];
         if (ss.serial > g_completedSerial) { g_completedSerial = ss.serial; }
@@ -44282,6 +44302,9 @@ void destroyHostWindow(Renderer* R);
 
         // GPU per-phase breakdown: read back the timestamps (valid now the fence has signalled).
         if (g_live.pGpuQueryPool[s] && g_live.gpuTickFreq > 0.0) {
+            static std::vector<std::array<uint64_t, 3>> s_spans;
+            s_spans.clear();
+            uint64_t frameB = 0, frameE = 0;
             for (uint32_t i = 0; i < kGpuPhaseCount; ++i) {
                 // A phase that recorded nothing this frame reads 0.00, not whatever it last cost.
                 if (!ss.phaseIssued[i]) { g_lastGpuPhaseMs[i] = 0.0; continue; }
@@ -44290,8 +44313,9 @@ void destroyHostWindow(Renderer* R);
                 const uint64_t b = qd.mBeginTimestamp, e = qd.mEndTimestamp;
                 g_lastGpuPhaseMs[i] = (e > b) ? ((double)(e - b) / g_live.gpuTickFreq) * 1000.0 : 0.0;
                 if (FrameTrace::enabled() && e > b) { traceGpuPhase(i, b, e, ss.sharedFenceValue); }
-                if (i == kGpuPhaseFrame) { paceAnchor(ss.serial, b, e); }
+                if (i == kGpuPhaseFrame) { paceAnchor(ss.serial, b, e); frameB = b; frameE = e; } else if (e > b) { s_spans.push_back({ b, e, i }); }
             }
+            if (g_lastGpuPhaseMs[kGpuPhaseFrame] > 30.0) { gpuHole(s_spans, frameB, frameE); }
             if (g_live.pAlphaStatsPool[s] && g_alphaStatResolved[s]) {
                 for (uint32_t q = 0; q < 3u; ++q) {
                     QueryData sd = {};
@@ -72739,6 +72763,8 @@ void destroyHostWindow(Renderer* R);
     void dlLogGpuSlow(double gpuMs, double recMs, unsigned drawn) {
         LOG::logline(">> [gpu-slow] gpu=%.1fms record=%.1fms drawn=%u terrain=%u dl-inst=%u dl-subsets=%u",
                      gpuMs, recMs, drawn, g_lastTerrainCells, g_liveLastInst, g_liveLastSubsets);
+        LOG::logline(">> [gpu-slow]   longest stretch with no pass running: %.1f ms, %.1f ms into the frame, after pass %u (%s), before %u (%s)",
+                     g_gpuHole.ms, g_gpuHole.at, g_gpuHole.before, traceGpuPhaseName(g_gpuHole.before), g_gpuHole.after, traceGpuPhaseName(g_gpuHole.after));
         LOG::logline(">> [gpu-slow]   phases: cull=%.2f prepass=%.2f shadow=%.2f (st=%.2f dyn=%.2f sun=%.2f)"
                      " postdepth=%.2f reflect=%.2f (geo=%.2f) color=%.2f water=%.2f alpha=%.2f resolve=%.2f ms",
                      g_lastGpuPhaseMs[kGpuPhaseCull], g_lastGpuPhaseMs[kGpuPhasePrepass],

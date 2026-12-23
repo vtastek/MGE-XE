@@ -116,6 +116,7 @@ namespace IPC {
 		// that never calls the setter ships a row the host correctly ignores.
 		WeatherWire m_weather = {};
 		float m_vista[16] = {};
+		std::int64_t m_kicked = 0;      // the frame under way
 		std::int64_t m_clock[4] = {};   // the last frame: kicked, taken up by the host, replied, collected here
 
 		// Dev FSL hot-reload watcher: a child launched alongside the host and killed with it, opt-in

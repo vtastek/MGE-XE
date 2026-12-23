@@ -301,11 +301,22 @@ namespace LOG {
     }
 
     void flush() {
+        // Everything said so far is with Windows, which is what survives a crash of ours. Never FlushFileBuffers: that waits for
+        // the disk itself, and called from inside a frame (102 places in the renderer) it held one frame in 120 for 25-100 ms with
+        // the graphics card idle (tasks/forge-mw-loader.md, 12-23). Nor longer than 2 ms for the writer, should the disk be stuck.
         if (handle == INVALID_HANDLE_VALUE) { return; }
-        AcquireSRWLockExclusive(&fileLock);
-        drainLocked();
-        FlushFileBuffers(handle);
-        ReleaseSRWLockExclusive(&fileLock);
+        if (!wake) { drainAtExit(); return; }
+        SetEvent(wake);
+        for (const double t0 = tickMs(); tickMs() - t0 < 2.0;) {
+            if (TryAcquireSRWLockExclusive(&fileLock)) {
+                AcquireSRWLockExclusive(&textLock);
+                const bool done = pending->empty();
+                ReleaseSRWLockExclusive(&textLock);
+                ReleaseSRWLockExclusive(&fileLock);
+                if (done) { return; }
+            }
+            SwitchToThread();
+        }
     }
 
     void close() {
