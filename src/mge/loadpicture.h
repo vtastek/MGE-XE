@@ -10,6 +10,8 @@ namespace LoadPicture {
     bool ready();                             // the host would answer
     bool begin(HWND window, UINT w, UINT h);  // false = not available, Morrowind's own loading screen shows
     bool up();
+    bool saving();   // the game is writing a save: the bar on screen is no load
+    void noteWorldFrame();
     void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it
     const LoadScreenLink::Block* places();    // the host's block once it has the places for the menu vistas, else null
     double lastMs();                          // when the newest loading picture was presented (QueryPerformanceCounter ms), 0 = none

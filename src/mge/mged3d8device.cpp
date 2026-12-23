@@ -17,6 +17,7 @@
 #include <tlhelp32.h>
 #include "mgeversion.h"
 #include "d3d11present.h"
+#include "loadpicture.h"
 #include "configuration.h"
 #include "distantland.h"
 #include "mwbridge.h"
@@ -1068,6 +1069,8 @@ HRESULT _stdcall MGEProxyDevice::Present(const RECT* a, const RECT* b, HWND c, c
         // D3D11 present (d3d11present.h): Morrowind's process is the window's only presenter. A frame with no host
         // behind it (before the host's first frame, after it died) shows MW's own picture through it; DXVK's own
         // Present would only reach the hidden device window.
+        // F11 off during a load (or a dead host): the host's first world picture, which takes the loading screen down, never comes.
+        if (!skip && LoadPicture::up() && !RenderProcess::forgeOwnsFrame()) { LoadPicture::end("Morrowind draws its own picture"); }
         if (skip) { hr = D3D_OK; }
         else if (D3D11Present::enabled() && presentOwnFrameD3D11(realDevice)) { hr = D3D_OK; }
         else { hr = ProxyDevice::Present(a, b, c, d); }

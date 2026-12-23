@@ -22,6 +22,8 @@ namespace {
     HANDLE            s_work = nullptr, s_done = nullptr, s_go = nullptr;
     std::mutex&       s_presentMx = *new std::mutex;   // held from "still up?" through the present (never destroyed: the thread is detached)
     std::atomic<bool> s_up{ false };
+    std::atomic<bool> s_saving{ false };
+    double            s_savingMs = 0.0;
     HWND              s_window = nullptr;
     UINT              s_w = 0, s_h = 0;
     double            s_beginMs = 0.0, s_lastMs = 0.0, s_worstMs = 0.0;
@@ -134,11 +136,17 @@ void note(HWND window, UINT w, UINT h) {
 
 bool ready() { return s_block && s_block->ready; }
 bool up() { return s_up.load(); }
+bool saving() { return s_saving.load(); }
+void noteWorldFrame() {
+    // A save that failed never says it is over. (Not at once: Morrowind draws the world once more for the save's own little picture.)
+    if (s_saving.load() && nowMs() - s_savingMs > 3000.0) { s_saving.store(false); }
+}
     const Block* places() { return open() && s_block->placesReady ? s_block : nullptr; }
 double lastMs() { return s_lastMs; }
 
 bool begin(HWND window, UINT w, UINT h) {
     if (s_up.load()) { return true; }
+    if (s_saving.load()) { return false; }
     note(window, w, h);
     if (s_running.load() || !ready() || s_block->texW != (LONG)w || s_block->texH != (LONG)h) { return false; }
     if (!s_go) {
@@ -184,8 +192,15 @@ extern "C" int __cdecl MGELoadingScreens(const char* document) {
     return 1;
 }
 
+// 1 = the game is about to save: the bar that comes up now is no load and stays Morrowind's own. 0 = it has saved.
+extern "C" void __cdecl MGELoadingScreensSaving(int on) {
+    LoadPicture::s_savingMs = LoadPicture::nowMs();
+    LoadPicture::s_saving.store(on != 0);
+}
+
 // A load is about to begin and what the mod sent just now is for it: waits until the host has that screen ready, `ms` at most. 1 = it is.
 extern "C" int __cdecl MGELoadingScreensWait(int ms) {
+    LoadPicture::s_saving.store(false);
     LoadPicture::Block* b = LoadPicture::s_block;
     if (!b || LoadPicture::up()) { return 0; }   // (no host yet: the text waits on our side)
     const double until = LoadPicture::nowMs() + (double)std::clamp(ms, 0, 1000);

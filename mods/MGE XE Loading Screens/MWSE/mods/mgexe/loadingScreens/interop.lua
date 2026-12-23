@@ -123,10 +123,11 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms);")
+	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on);")
 	local lib = ffi.load("mgecore")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
-	return { wait = ok and wait or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
+	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
+	return { wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -200,6 +201,12 @@ end
 function interop.refreshForLoad()
 	interop.refresh()
 	if mgexe then mgexe.wait(400) end
+end
+
+--- The game saves from here (true) to here (false): its bar is no load.
+--- @param on boolean
+function interop.saving(on)
+	if mgexe then mgexe.saving(on and 1 or 0) end
 end
 
 --- Called by main.lua once every mod has had its `initialized` event.

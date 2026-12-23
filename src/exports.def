@@ -4,5 +4,6 @@ Direct3DCreate8=FakeDirect3DCreate
 DirectInput8Create=FakeDirectInputCreate
 MGELoadingScreens
 MGELoadingScreensWait
+MGELoadingScreensSaving
 MGEMenuVistas
 MGEMenuVistaClick

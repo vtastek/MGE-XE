@@ -9853,7 +9853,7 @@ namespace RenderProcess {
     bool kaKeepsBarBack() {
         if (g_ka.on != 1 || !g_ka.armed.load() || nowMs() - g_ka.armMs > kBarAfterMs) { return false; }
         auto* mwb = MWBridge::get();
-        return mwb && mwb->IsLoaded() && (mwb->isLoadingBar() || mwb->IsLoadScreen());
+        return mwb && mwb->IsLoaded() && !LoadPicture::saving() && (mwb->isLoadingBar() || mwb->IsLoadScreen());
     }
 
     // MW COUNTS THE TIME IT WAS STOPPED ONE FRAME LATE (measured 12-22): its first frame back moves a normal step, the next one
@@ -13859,7 +13859,10 @@ namespace RenderProcess {
         }
         static bool s_prevKicked = false;
         static bool s_barWasHeld = false;   // the keep-alive thread already gave this load its 1.5 s
-        if (kicked) { s_barWasHeld = false; }
+        if (kicked) {
+            s_barWasHeld = false;
+            LoadPicture::noteWorldFrame();
+        }
         if (kaKeepsBarBack()) {
             auto* mwb = MWBridge::get();
             if (!s_barWasHeld) { LOG::logline(">> [loadscreen] a load begins in play: bar %d, load screen %d", (int)mwb->isLoadingBar(), (int)mwb->IsLoadScreen()); }
@@ -13915,7 +13918,7 @@ namespace RenderProcess {
             if (bar) { s_lastBar = nowMs(); }
             const bool loading = bar || (mwb && mwb->IsLoaded() && mwb->IsLoadScreen()
                                          && (s_everInPlay || (LoadPicture::up() && nowMs() - s_lastBar < 3000.0)));
-            if (loading && D3D11Present::enabled() && LoadPicture::ready()) {
+            if (loading && !LoadPicture::saving() && D3D11Present::enabled() && LoadPicture::ready()) {
                 s_quiet = 0;
                 if (LoadPicture::up()) { showLoadInterface(); return; }
                 if (s_since <= 0.0) { s_since = nowMs(); }
