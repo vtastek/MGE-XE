@@ -55,7 +55,7 @@ namespace {
         float size = 0.05f, wrap = 0.6f;          // letter height and longest line, in screen heights
         float narrow = 1.0f, track = 0.0f;        // letters this much narrower; extra space between them, in letter heights
         float step = 0.0f, alpha = 0.92f;         // every line starts this much further right than the one above, in letter heights
-        float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f, spread = 1.0f;   // shadow: how dark the soft drop shadow is; spread: how far it melts out
+        float r = 0.07f, g = 0.05f, b = 0.035f, shadow = 0.0f, spread = 1.0f;   // shadow: how dark the soft drop shadow is; spread: how big its blobs are
         float glow = 0.42f;                       // the paper paler right around the letters
         float gap = 1.0f, bevel = 0.0f, lead = 1.0f, wear = 0.0f;   // the space between words; raised letters, lit from the upper right; the lines' distance in letter heights;
                                                   // wear: tone drifting in large patches over the relief, nibbled edges
@@ -349,20 +349,29 @@ namespace {
             const float em = 1.0f / (float)letter;
             if (t.wear > 0.0f) {
                 const int r = std::max(1, letter / 55);
+                // Only the thick strokes are chipped: a hairline (the joins of an m, the loop of a g) would break.
+                std::vector<float> hair = ink, thick = ink;
+                soften(hair, r, 1);
+                soften(thick, std::max(1, letter / 30), 1);
+                for (float& v : thick) { v = std::clamp((v - 0.80f) * 8.0f, 0.0f, 1.0f); }
+                soften(thick, std::max(1, letter / 22), 2);
+                for (std::size_t i = 0; i < ink.size(); ++i) {
+                    hair[i] = std::clamp(hair[i] * 2.0f - 0.25f, 0.0f, 1.0f) * (1.0f - std::clamp(thick[i] * 6.0f, 0.0f, 1.0f));
+                }
                 soften(ink, r, 1);
                 for (std::size_t i = 0; i < ink.size(); ++i) {
-                    if (ink[i] <= 0.12f) { ink[i] = 0.0f; continue; }
+                    if (ink[i] <= 0.12f) { ink[i] = hair[i]; continue; }
                     if (ink[i] >= 1.0f) { continue; }
                     const float x = (float)(i % W) * em, y = (float)(i / W) * em;
                     const float bite = 0.6f * noise(x * 16.0f, y * 16.0f, 1) + 0.4f * noise(x * 38.0f, y * 38.0f, 2) - 0.5f;
-                    ink[i] = std::clamp((ink[i] - 0.44f - 0.75f * t.wear * bite) * (float)(r + 1) + 0.5f, 0.0f, 1.0f);
+                    ink[i] = std::max(hair[i], std::clamp((ink[i] - 0.44f - 0.75f * t.wear * bite) * (float)(r + 1) + 0.5f, 0.0f, 1.0f));
                 }
             }
             // As on the Xbox help screens (Nexus 46422, measured): one soft shadow to the lower left, no edge on the other side.
             if (t.bevel > 0.0f) { high = ink; soften(high, std::max(1, letter / 40), 2); }
             if (t.shadow > 0.0f) {
                 for (int y = offY; y < H; ++y) { for (int x = 0; x < W - offX; ++x) { dark[(std::size_t)y * W + x] = ink[(std::size_t)(y - offY) * W + x + offX]; } }
-                soften(dark, std::clamp((int)((float)letter / 16.0f * t.spread), 1, letter / 6), 2);
+                soften(dark, std::clamp((int)((float)letter / 11.0f * t.spread), 1, letter / 6), 2);
             }
             const float base[3] = { t.r, t.g, t.b }, deep[3] = { 0.72f, 0.64f, 0.44f }, lit[3] = { 0.17f, 0.20f, 0.24f }, rim[3] = { 0.78f, 0.64f, 0.46f };
             for (std::size_t i = 0; i < ink.size(); ++i) {
@@ -379,10 +388,10 @@ namespace {
                     s = std::clamp(s, -1.0f, 1.0f);
                     for (int c = 0; c < 3; ++c) { rgb[c] += s > 0.0f ? s * (std::min(1.0f, base[c] * 0.9f + lit[c]) - base[c]) : -s * (deep[c] - 1.0f) * base[c]; }
                 }
-                // A soft shoulder, not a cut-off: a cut-off gives the shadow back the outline of the letters. Thicker and thinner in patches.
-                float d = dark[i] > 0.0f ? dark[i] * 3.2f : 0.0f;
-                if (d > 0.0f && t.wear > 0.0f) { d *= 1.0f + t.wear * 1.1f * (noise((float)x * em * 2.2f, (float)y * em * 2.2f, 6) - 0.5f); }
-                const float a = ink[i], s = (1.0f - std::exp(-std::max(0.0f, d))) * t.shadow * (1.0f - a),
+                // A wide blur cut low: the gaps inside and between the letters fill, so the shadow is a block behind them, not their outline.
+                float d = std::clamp((dark[i] - 0.06f) / 0.22f, 0.0f, 1.0f);
+                d = d * d * (3.0f - 2.0f * d);
+                const float a = ink[i], s = d * t.shadow * (1.0f - a),
                             g = std::min(1.0f, pale[i] * 2.5f) * t.glow * (1.0f - a - s), all = a + s + g;   // letter, shadow, rim
                 for (int c = 0; c < 3; ++c) { o.own[4 * i + c] = (std::uint8_t)(255.0f * std::min(1.0f, all > 0.0f ? (rgb[c] * a + rim[c] * g) / all : rgb[c]) + 0.5f); }
                 o.own[4 * i + 3] = (std::uint8_t)(255.0f * all + 0.5f);
