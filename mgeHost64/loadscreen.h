@@ -18,6 +18,8 @@ namespace LoadScreen {
         float depthU, depthV;          // the depth texture's used part
         float vista[16];               // bridge.h RenderFrameParameters::vista
     };
+    // The finished vista, before the menu goes on it: a load that starts now comes out of this picture (loadscreenlink.h vista).
+    void vistaKeep(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* picture, unsigned width, unsigned height);
     void vistaInk(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const InkFrame& f);
 
     // In the game (src/ipc/loadscreenlink.h): a thread of its own that draws the loading screens the client asks for. `device` is

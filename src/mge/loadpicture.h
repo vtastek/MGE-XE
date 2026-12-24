@@ -8,7 +8,7 @@
 namespace LoadPicture {
     void note(HWND window, UINT w, UINT h);   // every Present: tells the host the window's size, so it is ready before the first load
     bool ready();                             // the host would answer
-    bool begin(HWND window, UINT w, UINT h);  // false = not available, Morrowind's own loading screen shows
+    bool begin(HWND window, UINT w, UINT h, bool overVista = false);  // false = not available, Morrowind's own loading screen shows
     bool up();
     bool waits();    // it stays until the player presses a key
     bool ripe();     // the world is ready to be shown: false = the player has not said so yet (the prompt is up from here on)

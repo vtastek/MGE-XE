@@ -13455,6 +13455,7 @@ namespace RenderProcess {
     static double s_vistaMoved = 0.0;    // seconds the camera has been moving, in real time
     // A CLICK BESIDE THE MENU: this view goes and the next one comes, both faster. The timeline above runs faster meanwhile.
     static std::atomic<bool> s_vistaClick{ false };
+    static bool s_vistaSeen = false;     // the last picture was a vista, with (nearly) nothing left of the menu's own over it
     static bool s_vistaRush = false;
     constexpr double kRushAway = 6.0, kRushHere = 2.5;
     void vistaClick() { s_vistaClick = true; }
@@ -13667,6 +13668,7 @@ namespace RenderProcess {
         D3D11Present::nextKind(D3D11Present::Kind::Other);
         framePacePicture();
         D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
+        s_vistaSeen = gone < 0 || gone > 160;
         static std::uint32_t s_n = 0;
         if (s_n++ % 120 == 0) { LOG::logline(">> [vista] \"%s\" frame %u at %.1f s: host %.1f ms", v.name.c_str(), s_n, t, hostMs); }
         return true;
@@ -13860,13 +13862,16 @@ namespace RenderProcess {
         }
         static bool s_prevKicked = false;
         static bool s_barWasHeld = false;   // the keep-alive thread already gave this load its 1.5 s
+        static double s_loadSince = 0.0;    // the load in progress: its first Present without a world
         if (kicked) {
             s_barWasHeld = false;
+            s_loadSince = 0.0;
             LoadPicture::noteWorldFrame();
         }
         if (kaKeepsBarBack()) {
             auto* mwb = MWBridge::get();
             if (!s_barWasHeld) { LOG::logline(">> [loadscreen] a load begins in play: bar %d, load screen %d", (int)mwb->isLoadingBar(), (int)mwb->IsLoadScreen()); }
+            if (s_loadSince <= 0.0) { s_loadSince = nowMs(); }
             s_barWasHeld = true; s_prevKicked = false; g_mwBackClear = 0; return; }   // MW's loading bar, not shown yet
         const std::uint32_t mwClear = g_mwBackClear;   // this Present's frame; the next one starts uncleared
         g_mwBackClear = 0;
@@ -13907,9 +13912,9 @@ namespace RenderProcess {
         if (forgeOwnsFrame() && D3D11Present::enabled()) { LoadPicture::note(g_devHwnd, g_bbW, g_bbH); }
         if (kicked || strayAfterWorld || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
         // OUR LOADING SCREEN instead of Morrowind's (loadpicture.h). Straight from a menu it is a save load: up at once. In play it
-        // may be a door whose old picture nothing keeps alive: that picture stands for half a second first.
+        // may be a door whose old picture nothing keeps alive: that picture stands for half a second first. Out in the open it is a fast
+        // player's border, no load to the player: nothing before kBarAfterMs.
         {
-            static double s_since = 0.0;
             static int s_quiet = 0;
             auto* mwb = MWBridge::get();
             // The load-screen flag is also up at the main menu, so before the first world only the bar means a load (or a
@@ -13921,16 +13926,27 @@ namespace RenderProcess {
                                          && (s_everInPlay || (LoadPicture::up() && nowMs() - s_lastBar < 3000.0)));
             if (loading && !LoadPicture::saving() && D3D11Present::enabled() && LoadPicture::ready()) {
                 s_quiet = 0;
-                if (LoadPicture::up()) { showLoadInterface(); return; }
-                if (s_since <= 0.0) { s_since = nowMs(); }
-                if (s_inPlay && !s_barWasHeld && nowMs() - s_since < 500.0) { return; }
+                if (LoadPicture::up()) {
+                    // Between two of its bars Morrowind draws the main menu's words once more: not over our screen. What stands there
+                    // longer is a message that wants an answer.
+                    static double s_noBar = 0.0;
+                    if (bar || s_everInPlay) { s_noBar = 0.0; } else if (s_noBar <= 0.0) { s_noBar = nowMs(); }
+                    if (s_noBar <= 0.0 || nowMs() - s_noBar > 300.0) { showLoadInterface(); }
+                    return;
+                }
+                if (s_loadSince <= 0.0) { s_loadSince = nowMs(); }
+                const bool border = MwLine::inCrossing();
+                const double waited = nowMs() - s_loadSince;
+                const bool play = s_inPlay && s_everInPlay;   // (before the first world: the main menu, or a save the game starts with)
+                if (play && (border ? waited < kBarAfterMs : !s_barWasHeld && waited < 500.0)) { return; }
+                LOG::logline(">> [loadscreen] wanted %.0f ms into the load: %s", waited, border ? "a border" : play ? "a door" : "from a menu");
                 // The frames from before the load go out first: one arriving later would take the loading screen down.
                 kaReclaim();
                 collectDeferredFinish(nullptr);
                 drainPendingCopy();
-                if (LoadPicture::begin(g_devHwnd, g_bbW, g_bbH)) { showLoadInterface(); return; }
+                if (LoadPicture::begin(g_devHwnd, g_bbW, g_bbH, s_vistaSeen)) { s_vistaSeen = false; showLoadInterface(); return; }
             } else {
-                s_since = 0.0;
+                s_loadSince = 0.0;
                 // The load is over and no world came: the main menu, a video. One such Present alone may still be the load's.
                 if (LoadPicture::up()) {
                     if (LoadPicture::waits() || ++s_quiet < 3) { return; }
@@ -13940,6 +13956,7 @@ namespace RenderProcess {
         }
         collectDeferredFinish(nullptr);
         if (vistaAtMenu(s_everInPlay)) { return; }
+        s_vistaSeen = false;
         flushTextures();   // the UI's first-sight textures (a loading screen's splash) before the frame names them
         if (!g_uiReady.empty() && !g_uiReadyIdx.empty()) { packUiList(); }
         // D3D11 present (d3d11present.h): the host draws this frame into shared slot 0 and finishes before the RPC

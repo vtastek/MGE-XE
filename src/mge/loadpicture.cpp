@@ -155,7 +155,7 @@ void noteWorldFrame() {
     const Block* places() { return open() && s_block->placesReady ? s_block : nullptr; }
 double lastMs() { return s_lastMs; }
 
-bool begin(HWND window, UINT w, UINT h) {
+bool begin(HWND window, UINT w, UINT h, bool overVista) {
     if (s_up.load()) { return true; }
     if (s_saving.load()) { return false; }
     note(window, w, h);
@@ -171,11 +171,12 @@ bool begin(HWND window, UINT w, UINT h) {
     s_beginMs = s_lastMs = nowMs();
     s_worstMs = 0.0;
     s_pictures = 0;
+    InterlockedExchange(&s_block->vista, overVista ? 1 : 0);
     InterlockedExchange(&s_block->first, s_block->request + 1);
     InterlockedExchange(&s_block->up, 1);
     s_up.store(true);
     SetEvent(s_go);
-    LOG::logline(">> [loadscreen] up");
+    LOG::logline(">> [loadscreen] up%s", overVista ? ", out of the vista" : "");
     return true;
 }
 

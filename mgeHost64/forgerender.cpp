@@ -35020,6 +35020,12 @@ namespace {
         g_lastUiVerts = nv; g_lastUiIdx = ni;
     }
 
+    // Kept without the menu on it: the loading screen comes out of this picture.
+    void vistaKeep() {
+        if (g_vista[1] == 0.0f || !g_live.pRT || !g_live.pRT->pTexture) { return; }
+        LoadScreen::vistaKeep(g_live.pRenderer->mDx.pDevice, g_live.pCmd->mDx.pCmdList, g_live.pRT->pTexture->mDx.pResource, g_live.outWidth, g_live.outHeight);
+    }
+
     // MAIN MENU VISTA: the finished picture back to a pen drawing on parchment, as far as the colour has not come yet.
     void vistaInk() {
         if (g_vista[1] == 0.0f || g_vista[0] >= 1.0f || !g_live.pLinearDepth || !g_live.pRT || !g_live.pRT->pTexture) { return; }
@@ -61320,6 +61326,7 @@ void destroyHostWindow(Renderer* R);
             gpuPhaseBegin(kGpuPhaseHud);
             const double tHud0 = hostNowMs();
             vistaInk();
+            vistaKeep();
             drawHostUi();
             g_lastHudRecMs = hostNowMs() - tHud0;
             gpuPhaseEnd(kGpuPhaseHud);

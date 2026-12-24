@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -39,8 +40,8 @@ namespace {
         float armed = 0.0f;                       // 1 = a body's weapon and shield are shown
         float time = 0.0f;                        // seconds into the group
         // Its life: `rate` = the speed it moves at first (0 = frozen, 0.1 = slow motion). From `wake` seconds on (-1 = never) the 3D
-        // runs through the whole figure in `waking` seconds while it eases into the group `then` at normal speed.
-        // Everything is still for the first `hold` seconds, one beat as a drawing (a figure that wakes: until it wakes).
+        // runs through the whole figure in `waking` seconds; once it is all in colour it eases into the group `then`, as slowly.
+        // Everything is still for the first `hold` seconds, one beat as a drawing (a figure that wakes: until it has its colour).
         float rate = 0.0f, wake = -1.0f, waking = 3.0f, hold = 1.2f;
         float x = 0.5f, y = 0.5f, h = 0.8f;       // the figure's middle in screen fractions, its height in screen heights
         float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;   // degrees; 0 = facing the viewer
@@ -476,6 +477,7 @@ namespace {
         Vec3 centre, rootAt;
         int root = -1;                       // the skeleton's root: its travel (a walk) is the actor's to make, not ours
         float height = 1, bottom = 0;
+        float coloured = 1;                  // the part of `waking` after which the front has passed all of it
         std::vector<UINT> tex, firstIndex;   // per part
         UINT firstVertex = 0, vertices = 0;
     };
@@ -611,6 +613,7 @@ namespace {
                 }
                 if (f.root < 0) { std::printf("%s: no root bone, a walk would travel\n", d.mesh.c_str()); }
                 Vec3 lo{ 1e9f, 1e9f, 1e9f }, hi{ -1e9f, -1e9f, -1e9f };
+                std::vector<Vec3> all;
                 f.firstVertex = vertices;
                 for (const NifModel::Part& p : f.model.parts) {
                     std::vector<Vec3> pos, nrm;
@@ -619,6 +622,7 @@ namespace {
                         lo = { std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z) };
                         hi = { std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z) };
                     } }
+                    all.insert(all.end(), pos.begin(), pos.end());
                     f.firstIndex.push_back((UINT)indices.size());
                     for (std::uint16_t i : p.tris) { indices.push_back(vertices + i); }
                     vertices += (UINT)p.pos.size();
@@ -629,6 +633,15 @@ namespace {
                 f.bottom = lo.z;
                 f.centre = { (lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2 };
                 f.height = std::max(1e-3f, d.lying > 0.0f ? std::hypot(hi.x - lo.x, hi.y - lo.y) : hi.z - lo.z);
+                const M4 view = viewOf(f);
+                float last = 1e9f;   // the place the front comes to last
+                for (const Vec3& p : all) {
+                    float at = 0.0f;
+                    for (int r = 0; r < 3; ++r) { at += (r == 0 ? d.ax : r == 1 ? d.ay : d.az) * (view.m[r][0] * p.x + view.m[r][1] * p.y + view.m[r][2] * p.z + view.m[r][3]); }
+                    last = std::min(last, at);
+                }
+                last /= std::max(1e-4f, std::sqrt(d.ax * d.ax + d.ay * d.ay + d.az * d.az));
+                f.coloured = std::clamp((d.front - (last - d.soft - 0.8f * d.noise)) / std::max(1e-3f, d.front - frontEnd(d)), 0.0f, 1.0f);
                 std::printf("%s: %zu parts, %u vertices, %zu tracks, group %s %.2f-%.2f s, height %.0f\n", d.mesh.c_str(), f.model.parts.size(),
                             f.vertices, f.clip.tracks.size(), d.group.c_str(), f.start, f.stop, f.height);
                 m_figs.push_back(std::move(f));
@@ -645,6 +658,16 @@ namespace {
 
         static constexpr float kNever = -1e9f;
         void prompt(float at) { m_promptAt = at; }   // when it came up, by record()'s clock (may be before 0); kNever = it is not there
+        // The screen comes out of this picture (its used part); null = it does not. Between two pictures.
+        void from(ID3D12Resource* picture, UINT usedW, UINT usedH) {
+            m_from = picture;
+            m_late = picture ? 0.3f : 0.0f;
+            if (!picture) { return; }
+            m_dev->CreateShaderResourceView(picture, nullptr, srv(kMaxTex - 1));
+            const D3D12_RESOURCE_DESC d = picture->GetDesc();
+            m_fromW = (float)d.Width / (float)usedW; m_fromH = (float)d.Height / (float)usedH;
+        }
+        void late(float s) { m_late = s; }   // the screen's own time begins this much later: what it comes out of takes nothing from it
         void blank(float v) { m_blank = v; }         // 1 = nothing but the paper (and the prompt)
         // The tips' places get this one. Between two pictures (nothing in flight); goes out with the next flush.
         bool tip(const std::string& say) {
@@ -652,8 +675,9 @@ namespace {
             return true;
         }
 
-        // `out` is in RENDER_TARGET before and after. `clock` = seconds since the screen came up (0 = the layout's own poses).
-        bool record(ID3D12Resource* out, float clock) {
+        // `out` is in RENDER_TARGET before and after. `up` = seconds since the screen came up (0 = the layout's own poses, nothing drawn yet).
+        bool record(ID3D12Resource* out, float up) {
+            const float clock = std::max(0.0f, up - m_late);
             m_dev->CreateRenderTargetView(out, nullptr, rtv(kTargets));
             std::uint8_t* cb = nullptr;
             TRY(m_cb->Map(0, nullptr, (void**)&cb));
@@ -735,7 +759,7 @@ namespace {
                 float alpha = t.d.alpha;
                 if (t.d.prompt > 0.0f) {   // comes softly, then breathes
                     if (m_promptAt == kNever) { continue; }
-                    const float s = std::max(0.0f, clock - m_promptAt);
+                    const float s = std::max(0.0f, up - m_promptAt);
                     alpha *= std::min(1.0f, s / 0.5f) * (0.82f + 0.18f * std::cos(1.8f * s));
                 }
                 const float x = t.d.mid > 0.0f ? t.d.x - 0.5f * t.w / aspect : t.d.x - pad / aspect;
@@ -743,6 +767,13 @@ namespace {
                 m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
                 m_cl->DrawInstanced(4, 1, 0, 0);
             }
+            }
+            constexpr float kFrom = 0.45f;   // seconds; short, the load may be over soon
+            if (m_from && up < kFrom) {
+                const DrawCB d = { kMaxTex - 1, -1, {}, { up / kFrom, 0, 0, 1 }, { 0, 0, m_fromW, m_fromH } };
+                m_cl->SetPipelineState(m_psoTurn.Get());
+                m_cl->SetGraphicsRoot32BitConstants(2, sizeof(d) / 4, &d, 0);
+                m_cl->DrawInstanced(4, 1, 0, 0);
             }
             return true;
         }
@@ -943,9 +974,8 @@ namespace {
                 const float n = stop - start;
                 return n <= 0 ? start + t : start + (loops ? std::fmod(t, n) : std::min(t, n));
             };
-            const float u = awake(f.d, clock), since = f.d.wake >= 0 ? std::max(0.0f, clock - f.d.wake) : 0.0f;
-            const float mix = u * u * (3 - 2 * u), w = std::max(1e-3f, f.d.waking);
-            const float moved = std::max(0.0f, clock - (f.d.wake >= 0 ? f.d.wake : f.d.hold)), run = moved < 0.8f ? moved * moved / 1.6f : moved - 0.4f;   // from rest
+            const float moved = std::max(0.0f, clock - movesAt(f)), since = f.d.wake >= 0 ? moved : 0.0f, w = std::max(1e-3f, f.d.waking);
+            const float u = std::min(1.0f, since / w), mix = u * u * (3 - 2 * u), run = moved < 0.8f ? moved * moved / 1.6f : moved - 0.4f;   // from rest
             // Both keep moving through the blend: the held pose at its own rate, the new one speeding up with the blend.
             const float held = inGroup(f.start, f.stop, f.loops, f.d.time + f.d.rate * run);
             const float eased = since < w ? w * (u * u * u - 0.5f * u * u * u * u) : since - 0.5f * w;
@@ -964,17 +994,35 @@ namespace {
                 }
             }
         }
-        static float awake(const FigDesc& d, float clock) {   // 0 = as the layout has it, 1 = alive
+        static float awake(const FigDesc& d, float clock) {   // 0 = as the layout has it, 1 = all in colour
             return d.wake < 0 ? 0.0f : std::clamp((clock - d.wake) / std::max(1e-3f, d.waking), 0.0f, 1.0f);
         }
-        void fill(const Figure& f, float clock, float aspect, std::uint8_t* at) const {
+        static float frontEnd(const FigDesc& d) { return std::min(d.front, -(0.9f + d.noise + d.soft)); }
+        // The pen: the figures in ink in kPen seconds, the left ones a little earlier; what has colour from the start gets it from kTint on.
+        static constexpr float kPen = 1.5f, kTint = 0.68f, kTinting = 1.35f, kPenAhead = 0.16f;
+        static float drawn(const FigDesc& d, float clock, float from, float takes) {
+            const float s = clock - 0.1f * d.x - from;
+            return s <= 0.0f ? 0.0f : std::min(1.0f, kPenAhead + s / takes);
+        }
+        // Nothing moves before its colour is there (the dark stage has no ink: at once).
+        float movesAt(const Figure& f) const {
+            const FigDesc& d = f.d;
+            if (m_desc.dark > 0.0f) { return d.wake >= 0 ? d.wake : d.hold; }
+            return std::max(d.wake >= 0 ? d.wake + d.waking * f.coloured : d.hold, 0.1f * d.x + kTint + (1.0f - kPenAhead) * kTinting);
+        }
+        static M4 viewOf(const Figure& f) {
             const FigDesc& d = f.d;
             const float k = 1.0f / f.height;
             M4 base;   // the model faces +y with z up; the figure's view has x right, y up, z to the eye
             base.m[0][0] = -k; base.m[1][2] = k; base.m[2][1] = k; base.m[3][3] = 1;
             base.m[0][3] = k * f.centre.x; base.m[1][3] = -k * f.centre.z; base.m[2][3] = -k * f.centre.y;
+            return mul(rot(2, d.roll), mul(rot(0, d.pitch), mul(rot(1, d.yaw), base)));
+        }
+        void fill(const Figure& f, float clock, float aspect, std::uint8_t* at) const {
+            const FigDesc& d = f.d;
+            const float k = 1.0f / f.height;
             FigureCB c = {};
-            c.view = mul(rot(2, d.roll), mul(rot(0, d.pitch), mul(rot(1, d.yaw), base)));
+            c.view = viewOf(f);
             const float eye = 3.4f, n = 0.3f, fr = eye + 6.0f, a = fr / (fr - n), b = -n * fr / (fr - n);
             M4 p;   // w = eye - z
             p.m[0][0] = 2 * d.h * eye / aspect; p.m[1][1] = 2 * d.h * eye;
@@ -985,7 +1033,7 @@ namespace {
             c.clip = mul(p, c.view);
             const float al = std::max(1e-4f, std::sqrt(d.ax * d.ax + d.ay * d.ay + d.az * d.az));
             // The front runs from where the layout has it to behind the whole figure.
-            const float front = d.front + awake(d, clock) * std::min(0.0f, -(0.9f + d.noise + d.soft) - d.front);
+            const float front = d.front + awake(d, clock) * (frontEnd(d) - d.front);
             // The dark stage's first light: from the side to its place, unsteady like a flame.
             const float lit = std::clamp((clock - d.dawn) / std::max(1e-3f, d.dawning), 0.0f, 1.0f), up = lit * lit * (3 - 2 * lit), side = d.lx < 0 ? -1.0f : 1.0f;
             const float flame = (0.7f + 0.3f * up) * (1.0f + 0.035f * std::sin(clock * 7.3f) * std::sin(clock * 3.1f + 1.0f) + 0.02f * std::sin(clock * 13.7f + 2.0f));
@@ -993,7 +1041,7 @@ namespace {
             // Whoever lies has ground under them: its plane in the figure's view space, and how a place on the screen becomes a ray to it.
             const float un = 1.0f / k, nx = un * c.view.m[0][2], ny = un * c.view.m[1][2], nz = un * c.view.m[2][2], at0 = k * (f.bottom - f.centre.z);
             const float v[12][4] = { { front, std::max(1e-3f, d.soft), d.noise, d.noiseSize }, { d.ax / al, d.ay / al, d.az / al, d.seed * 13.7f },
-                                    { d.fade0, d.fade1, d.fadeNoise, 0 }, { d.hatch, d.dark, d.wobble, 0 }, { key[0], key[1], key[2], d.light },
+                                    { d.fade0, d.fade1, d.fadeNoise, drawn(d, clock, 0.0f, kPen) }, { d.hatch, d.dark, d.wobble, drawn(d, clock, kTint, kTinting) }, { key[0], key[1], key[2], d.light },
                                     { d.ambient, d.contrast, d.spec, d.sat }, { d.pen, d.fine, d.wide, d.bright },
                                     { d.lr * flame, d.lg * flame, d.lb * flame, m_desc.dark }, { d.sx, d.sy, d.sz, 1.0f / (float)kShadow },
                                     { d.sr * d.second, d.sg * d.second, d.sb * d.second, d.lying },
@@ -1058,7 +1106,7 @@ namespace {
             return true;
         }
         bool texture(const std::string& name, const Image& im, UINT at = ~0u) {   // `at` = in the place of an earlier one
-            if (at == ~0u && m_tex.size() >= kMaxTex) { error = "too many textures"; return false; }
+            if (at == ~0u && m_tex.size() >= kMaxTex - 1) { error = "too many textures"; return false; }
             ComPtr<ID3D12Resource> t, up;
             D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
             D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, im.w, im.h, 1, (UINT16)im.mips, im.fmt, { 1, 0 } };
@@ -1108,9 +1156,9 @@ namespace {
                 if (FAILED(hr)) { error = std::string(entry) + ": " + (msg ? (const char*)msg->GetBufferPointer() : "compile failed"); }
                 return SUCCEEDED(hr);
             };
-            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, vistaV, vistaP, coverP, shadowV, shadowP;
+            ComPtr<ID3DBlob> figV, figP, fullV, compV, compP, imgV, imgP, turnP, vistaV, vistaP, coverP, shadowV, shadowP;
             if (!shader("FigVS", "vs_5_1", figV) || !shader("FigPS", "ps_5_1", figP) || !shader("FullVS", "vs_5_1", fullV)
-                || !shader("CompVS", "vs_5_1", compV) || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP)
+                || !shader("CompVS", "vs_5_1", compV) || !shader("CompPS", "ps_5_1", compP) || !shader("ImgVS", "vs_5_1", imgV) || !shader("ImgPS", "ps_5_1", imgP) || !shader("TurnPS", "ps_5_1", turnP)
                 || !shader("VistaVS", "vs_5_1", vistaV) || !shader("VistaPS", "ps_5_1", vistaP) || !shader("CoverPS", "ps_5_1", coverP)
                 || !shader("ShadowVS", "vs_5_1", shadowV) || !shader("ShadowPS", "ps_5_1", shadowP)) { return false; }
 
@@ -1190,6 +1238,8 @@ namespace {
             bl.SrcBlend = D3D12_BLEND_SRC_ALPHA; bl.DestBlend = D3D12_BLEND_INV_SRC_ALPHA; bl.BlendOp = D3D12_BLEND_OP_ADD;
             bl.SrcBlendAlpha = D3D12_BLEND_ZERO; bl.DestBlendAlpha = D3D12_BLEND_ONE; bl.BlendOpAlpha = D3D12_BLEND_OP_ADD;
             TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoImg)));
+            d.PS = { turnP->GetBufferPointer(), turnP->GetBufferSize() };
+            TRY(m_dev->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&m_psoTurn)));
             return true;
         }
 
@@ -1209,6 +1259,8 @@ namespace {
         std::vector<Img> m_imgs;
         float m_promptAt = kNever, m_blank = 0.0f;
         UINT m_sheet = 0;
+        ID3D12Resource* m_from = nullptr;
+        float m_fromW = 1.0f, m_fromH = 1.0f, m_late = 0.0f;
         std::vector<Txt> m_texts;
         std::vector<ComPtr<ID3D12Resource>> m_tex, m_staging;
         std::vector<std::string> m_texNames;
@@ -1219,7 +1271,7 @@ namespace {
         ComPtr<ID3D12DescriptorHeap> m_srv, m_rtv, m_dsv;
         ComPtr<ID3D12Resource> m_rt[kTargets], m_cover, m_depth, m_shadow, m_cb, m_vb, m_ib;
         ComPtr<ID3D12RootSignature> m_root;
-        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoVista, m_psoCover, m_psoShadow;
+        ComPtr<ID3D12PipelineState> m_psoFig, m_psoComp, m_psoImg, m_psoTurn, m_psoVista, m_psoCover, m_psoShadow;
         ComPtr<ID3D12Resource> m_copy;       // the vista: the picture it is drawn from
         ID3D12Resource* m_vistaDepth = nullptr;
         UINT64 m_vistaN = 0;
@@ -1494,6 +1546,37 @@ namespace LoadScreen {
         return 0;
     }
 
+    // ---- the main menu's last picture ----------------------------------------------------------------------------------
+    // Written by the renderer's queue, read by the loading screen's: simultaneous access, so neither needs barriers. The menu waits for
+    // each of its pictures, so by the time a load begins the last one is there.
+    namespace {
+        struct Kept { ComPtr<ID3D12Resource> tex; UINT w = 0, h = 0; };
+        std::mutex g_keptMx;
+        Kept g_kept;
+    }
+    void vistaKeep(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* picture, unsigned width, unsigned height) {
+        std::lock_guard<std::mutex> l(g_keptMx);
+        const D3D12_RESOURCE_DESC pd = picture->GetDesc();
+        if (g_kept.tex && (g_kept.tex->GetDesc().Width != pd.Width || g_kept.tex->GetDesc().Height != pd.Height)) {
+            static std::vector<ComPtr<ID3D12Resource>> s_old;   // (the last pictures may still be writing it; a menu's window hardly ever changes)
+            s_old.push_back(g_kept.tex);
+            g_kept.tex.Reset();
+        }
+        if (!g_kept.tex) {
+            D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, pd.Width, pd.Height, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                                       D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS };
+            if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_kept.tex)))) { return; }
+        }
+        g_kept.w = width; g_kept.h = height;
+        D3D12_RESOURCE_BARRIER b = {};
+        b.Transition = { picture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE };
+        cl->ResourceBarrier(1, &b);
+        cl->CopyResource(g_kept.tex.Get(), picture);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        cl->ResourceBarrier(1, &b);
+    }
+
     // ---- the main menu's vista -----------------------------------------------------------------------------------------
     void vistaInk(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, const InkFrame& f) {
         static Renderer* s_r = nullptr;   // lives as long as the program: a pipeline and one parchment
@@ -1628,6 +1711,7 @@ namespace LoadScreen {
             QueryPerformanceFrequency(&freq);
             double worst = 0.0, sum = 0.0;
             unsigned pictures = 0;
+            Kept from;                             // the vista this load came out of
             bool prompted = false;
             double leave = 1e9;                    // when it goes
             for (;;) {
@@ -1680,6 +1764,9 @@ namespace LoadScreen {
                         LOG::logline(">> [loadscreen] %u pictures, %.2f ms each, worst %.2f", pictures, sum / pictures, worst);
                         pictures = 0; sum = worst = 0.0;
                         r.dropTargets();
+                        r.from(nullptr, 1, 1);
+                        from = Kept();
+                        { std::lock_guard<std::mutex> l(g_keptMx); g_kept = Kept(); }
                         r.prompt(Renderer::kNever); r.blank(0.0f); prompted = false; since = 0.0;
                         if (doc.screens.size() > 1) { InterlockedExchange(&b->ready, 0); nextScreen(); } else { nextOrder(); nextHint(); }
                     }
@@ -1689,6 +1776,12 @@ namespace LoadScreen {
                 const LONG want = ++last;
                 QueryPerformanceCounter(&now);
                 const double clock = 0.001 * kBeatMs * (double)std::max(0L, want - b->first);
+                if (!pictures && b->vista) {
+                    std::lock_guard<std::mutex> l(g_keptMx);
+                    from = std::move(g_kept);              // (ours now: it goes when the load is over)
+                    g_kept = Kept();
+                    if (from.tex) { r.from(from.tex.Get(), from.w, from.h); }
+                }
                 if (b->prompt && !prompted) {
                     prompted = true;
                     promptAt = clock;
@@ -1710,6 +1803,7 @@ namespace LoadScreen {
                     LOG::logline(">> [loadscreen] nobody there: on to %s (%.0f ms)", lastScreen.c_str(), 1000.0 * (double)(z.QuadPart - a.QuadPart) / (double)freq.QuadPart);
                     if (!loaded) { InterlockedExchange(&b->ready, 0); SetEvent(evDone); return; }
                     since = clock;
+                    r.late(0.3f);
                     leave = clock + kStay;
                     r.prompt((float)(promptAt - since));
                 }

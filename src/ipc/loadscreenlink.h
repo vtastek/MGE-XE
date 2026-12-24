@@ -9,7 +9,7 @@
 #include <cstdio>
 
 namespace LoadScreenLink {
-    constexpr std::uint32_t kVersion = 7;
+    constexpr std::uint32_t kVersion = 8;
     constexpr LONG kDocument = 256 * 1024;
     constexpr LONG kPictures = 5;
     constexpr LONG kAhead = 3;                 // drawn ahead: what a load may hold the host up without a gap
@@ -24,6 +24,7 @@ namespace LoadScreenLink {
         volatile LONG request;                 // the newest picture wanted; 0 = none yet
         volatile LONG up;                      // 1 = pictures are being asked for; 0 = the host may let its targets go
         volatile LONG prompt;                  // 1 = the world is ready behind the screen; it waits for the player's key
+        volatile LONG vista;                   // 1 = this load came out of a main menu vista: the screen comes out of that picture
         volatile LONG docSerial;               // odd while `document` is being written
         char document[kDocument];              // the screens and hints, from the MWSE mod (readDocument in loadscreen.cpp); "" = no screens
         // host -> client

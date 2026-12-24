@@ -16,8 +16,8 @@ cbuffer Figure : register(b1) {
     row_major float4x4 fView;    // model -> figure view space, 1 unit = the model's height; x right, y up, z to the eye
     float4 fFront;      // front position, softness, noise amount, noise size (in model heights)
     float4 fAxis;       // the front's direction in figure view space, seed
-    float4 fFade;       // the figure fades into the paper below: start, end (figure view y), noise amount, 0
-    float4 fHatch;      // stroke spacing (px at 1080), darkness, stroke wobble, 0
+    float4 fFade;       // the figure fades into the paper below: start, end (figure view y), noise amount, how far it is drawn (0..1)
+    float4 fHatch;      // stroke spacing (px at 1080), darkness, stroke wobble, how far it is coloured
     float4 fKey;        // light direction (figure view space), strength
     float4 fAmb;        // ambient, contrast, specular, 3D saturation
     float4 fPen;        // how strongly the texture's drawing shows in the ink, its fine and wide mips, brightness
@@ -129,6 +129,17 @@ float3 stage(FigOut i, float3 n, float3 albedo) {
     return tone3D(sum);
 }
 
+// The drawing comes the way a hand shades: slanted strokes side by side, one up, the next one down, several on their way at once,
+// each a thin line that fills out. 1 = the pen has been here.
+float penWasHere(float2 at, float progress) {
+    const float2 p = at + (noise(float3(at * 5.0f, 31.0f)) - 0.5f) * 0.06f;
+    const float across = saturate(dot(p, float2(0.64f, -0.77f)) / 1.8f + 0.5f) * 20.0f, row = floor(across);
+    float along = saturate(dot(p, float2(0.77f, 0.64f)) / 1.8f + 0.5f);
+    if (frac(row * 0.5f) > 0.25f) { along = 1.0f - along; }
+    const float when = 0.6f * row / 20.0f + 0.4f * along + 0.12f * abs(frac(across) * 2.0f - 1.0f);
+    return smoothstep(when, when + 0.08f, progress * 1.25f);
+}
+
 struct FigPix { float4 color : SV_Target0; float4 aux : SV_Target1; float4 nrm : SV_Target2; };
 FigPix FigPS(FigOut i) {
     const float4 tex = gTex[dTex].Sample(gWrap, i.uv);
@@ -158,8 +169,8 @@ FigPix FigPS(FigOut i) {
     // The front: ink behind, 3D before it.
     const float3 np = i.view / max(fFront.w, 1e-3f) + fAxis.w;
     const float where = dot(i.view, fAxis.xyz) + (fbm(np) - 0.5f) * 2.0f * fFront.z;
-    const float t = smoothstep(fFront.x - fFront.y, fFront.x + fFront.y, where);
-    const float fade = smoothstep(fFade.y, fFade.x, i.view.y + (fbm(np * 1.7f + 11.0f) - 0.5f) * 2.0f * fFade.z);
+    const float t = smoothstep(fFront.x - fFront.y, fFront.x + fFront.y, where) * penWasHere(i.view.xy, fHatch.w);
+    const float fade = penWasHere(i.view.xy, fFade.w) * smoothstep(fFade.y, fFade.x, i.view.y + (fbm(np * 1.7f + 11.0f) - 0.5f) * 2.0f * fFade.z);
 
     // The pen: the tone is the light on the form with some of the texture's own drawing in it.
     // "Its own drawing" = the texture against its surroundings, so a dark cloth is not a black blot but its folds still are lines.
@@ -477,3 +488,10 @@ Full ImgVS(uint id : SV_VertexID) {   // dRect = x, y, w, h in output fractions
     return o;
 }
 float4 ImgPS(Full i) : SV_Target { return gTex[dTex].Sample(gClamp, i.uv) * dColor; }
+// The menu's vista over the loading screen's first pictures, going away (dColor.r = 0..1) in large noise, the dark a little before the bright.
+float4 TurnPS(Full i) : SV_Target {
+    const float3 c = gTex[dTex].Sample(gClamp, i.uv).rgb;
+    const float n = saturate((fbm(float3(i.clip.xy / gOut.y * 4.0f, 23.0f)) - 0.25f) * 2.0f);
+    const float when = 0.6f * lerp(n, saturate(dot(c, float3(0.3f, 0.59f, 0.11f)) * 1.4f), 0.35f);
+    return float4(c, 1.0f - smoothstep(when, when + 0.4f, dColor.r));
+}

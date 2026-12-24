@@ -69,6 +69,7 @@ import json, sys
 il, save, az, delay, target, seed, far, settle, mode, hops, dwell, interior, thirdp = sys.argv[1:14]
 with open(il) as f: cfg = json.load(f)
 cfg["continue"] = False          # else the mod loads the NEWEST save, not ours
+cfg["enabled"] = True            # (the player may have it off; put back on exit)
 cfg["overrideFile"] = save
 with open(il, "w") as f: json.dump(cfg, f, indent=2)
 with open(az, "w") as f:
