@@ -23,6 +23,7 @@ namespace MapTiles {
     // and teleports keep MW's own. MGE_MAPTILES=0: MW draws them all; =compare: MW draws, the host as well, and both go
     // to F:\maptiles (nothing is written back).
     bool tileBound();       // MW bound its tile target, its map camera set: true = leave this one undrawn
+    bool willSkip(int gx, int gy);   // before MW starts on a cell's tile: tileBound() is going to leave it undrawn
     void fillCopy(IDirect3DSurface9* dst);   // MW copies the tile left undrawn: hand it what the tile showed before
     void afterLoader();     // MW's crossing step returned
     void frame();           // once a frame, main thread: take a finished tile, ask for the next

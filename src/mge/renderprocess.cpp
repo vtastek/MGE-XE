@@ -10083,7 +10083,7 @@ namespace RenderProcess {
         return true;
     }
     bool kaHighStep(const double* eye, bool resume, double dMw) {
-        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_HIGHCAM", v, sizeof v) || v[0] != '0'; }();
+        static const bool s_on = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_HIGHCAM", v, sizeof v) && v[0] == '1'; }();   // off since 12-25: see kaNoteSpeed
         auto& h = g_ka.high;
         // Not known for a moment after a load or a move of the grid: the last one stands meanwhile, or the camera changed hands twice.
         static float s_top = FLT_MAX;
@@ -10156,11 +10156,13 @@ namespace RenderProcess {
         g_ka.owedS = 0.0;
         return true;
     }
+    // Now 1000, i.e. walking and doors only (user 12-25, same flight at 5000 with and without the cover: "instead of small hitches, I am
+    // getting stutter"): 200 one-picture stops, each ~100 units of lead to give back, read worse than MW's own small stops.
     // PAST THIS SPEED THE STOPS ARE MW'S AGAIN, loading bars and all (user 12-24: "loading bars are MW, but the jerk will be seen as
     // ours"). At 25000 units/s a border comes every 0.3 s, the next cells are not ready, and a camera that goes on through that ends
     // up on another curve than MW's: 20000 units apart in a figure 8. At 3000 and 5000 it stays within 600. MGE_KAFAST=<units/s>.
     void kaNoteSpeed() {
-        static const double s_top = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_KAFAST", v, sizeof v) ? std::atof(v) : 6000.0; }();
+        static const double s_top = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_KAFAST", v, sizeof v) ? std::atof(v) : 1000.0; }();
         const double sp = std::sqrt(g_ka.mwV[0] * g_ka.mwV[0] + g_ka.mwV[1] * g_ka.mwV[1] + g_ka.mwV[2] * g_ka.mwV[2]);
         const bool now = sp > s_top * (g_ka.fast ? 0.8 : 1.0);
         g_ka.fastFrames = now != g_ka.fast ? g_ka.fastFrames + 1 : 0;

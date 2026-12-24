@@ -8,6 +8,7 @@
 namespace MwLine {
     bool on();
     bool inCrossing();
+    bool mapSceneAway();   // MW is making map tiles without its scene in the map (mwstall.cpp, hkMapTile): they must not be drawn
     double loaderMs();   // how long MW's cell loader has been running (any thread); 0 = not in it. An ordinary call takes 0.3 ms                              // MW is inside its border-crossing loader
     void begin();                                   // Present returned to MW
     void target(IDirect3DSurface9* rt, bool back);  // SetRenderTarget

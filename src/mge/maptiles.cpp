@@ -131,6 +131,20 @@ namespace {
         std::snprintf(f, sizeof f, "F:\\maptiles\\%s_%d_%d.raw", who, gx, gy);
         if (FILE* o = std::fopen(f, "wb")) { std::fwrite(p, 1, kTileBytes, o); std::fclose(o); }
     }
+    // Inside a crossing, the host draws all but one: MW paints the world map from the tile of the cell being entered. That cell came
+    // in with an earlier crossing, so its picture is here; if not (faster than the host's queue), MW draws it.
+    bool hostTakes(int gx, int gy, bool hasTile) {
+        if (!MwLine::inCrossing() || !RenderProcess::mapTileReady()) { return false; }
+        MWBridge* const mw = MWBridge::get();
+        return !((int)std::floor(mw->PlayerPositionX() / 8192.0f) == gx && (int)std::floor(mw->PlayerPositionY() / 8192.0f) == gy
+            && (!hasTile || std::find(s_queue.begin(), s_queue.end(), std::pair<int, int>{ gx, gy }) != s_queue.end()));
+    }
+}
+
+bool willSkip(int gx, int gy) {
+    void* dh = MGE::SceneGraph::getDataHandler();
+    Tile t;
+    return mode() == Mode::On && dh && !MGE::DataHandlerView::currentInteriorCell(dh) && hostTakes(gx, gy, find(gx, gy, t));
 }
 
 bool tileBound() {
@@ -141,21 +155,20 @@ bool tileBound() {
     if (!cam || !dh || MGE::DataHandlerView::currentInteriorCell(dh)) { return false; }
     const auto& p = cam->worldTransform.translation;   // over the middle of the cell
     const int gx = (int)std::floor(p.x / 8192.0f), gy = (int)std::floor(p.y / 8192.0f);
-    if (!MwLine::inCrossing() || !RenderProcess::mapTileReady()) {
+    const bool away = MwLine::mapSceneAway();   // promised by willSkip: nothing there for MW to draw
+    if (!away && (!MwLine::inCrossing() || !RenderProcess::mapTileReady())) {
         s_fromHost.erase({ gx, gy });   // MW draws this one
         return false;
     }
     Want w{ gx, gy, {} };
     Tile t;
     if (find(gx, gy, t)) { w.old.assign(t.pixels, t.pixels + kTileBytes); }
-    // MW paints the world map from the tile of the cell being entered, inside this crossing. That cell came in with an
-    // earlier one, so its picture is here; if not (faster than the host's queue), MW draws it.
-    const std::pair<int, int> c{ gx, gy };
-    MWBridge* const mw = MWBridge::get();
-    if ((int)std::floor(mw->PlayerPositionX() / 8192.0f) == gx && (int)std::floor(mw->PlayerPositionY() / 8192.0f) == gy
-        && (w.old.empty() || std::find(s_queue.begin(), s_queue.end(), c) != s_queue.end())) {
-        LOG::logline(">> [maptile] (%d, %d) entered before its picture: MW draws it", gx, gy);
-        return false;
+    if (!hostTakes(gx, gy, !w.old.empty())) {
+        if (!away) {
+            LOG::logline(">> [maptile] (%d, %d) entered before its picture: MW draws it", gx, gy);
+            return false;
+        }
+        LOG::logline("!! [maptile] (%d, %d): the map has no scene for MW to draw", gx, gy);
     }
     s_skipped.push_back(std::move(w));
     return mode() == Mode::On;

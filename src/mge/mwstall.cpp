@@ -201,6 +201,51 @@ namespace {
         return s_out;
     }
 
+    // MW MOVES ITS SCENE INTO THE MAP AND BACK at every border (9 ms on foot in Narsis for the way back alone), to draw tiles that the
+    // host draws (maptiles.cpp). So it goes in at the first tile that MW does draw, and back only if it went. The call sites and the
+    // idea are StormAtronach's (MWSE 0ab61b83c3), there for crossings without a new tile. Indoors stays as it was. MGE_MAPSCENE=1 = always.
+    using Tile = void*(__fastcall*)(void*, void*, int, int, void*, float, float, float, float, void*);
+    This0 s_sceneIn, s_sceneBack; Tile s_mapTile;
+    void* s_mapCtl = nullptr;   // a scene still to go in
+    unsigned s_moves = 0, s_spared = 0;
+    void sceneIn() {
+        if (!s_mapCtl) { return; }
+        MarkScope m("mapSceneIn");
+        s_sceneIn(s_mapCtl, nullptr);
+        s_mapCtl = nullptr;
+        ++s_moves;
+    }
+    void __fastcall hkSceneIn(void* t, void*) { s_mapCtl = t; }
+    void __fastcall hkSceneBack(void* t, void* d) {
+        if (s_mapCtl) { s_mapCtl = nullptr; ++s_spared; } else { MarkScope m("mapSceneBack"); s_sceneBack(t, d); }
+        static unsigned s_said = 0;
+        if (s_said++ < 32) { LOG::logline(">> [mapscene] border %u: moved %u, spared %u", s_said, s_moves, s_spared); }
+    }
+    void* __fastcall hkMapTile(void* t, void* d, int y, int x, void* cell, float px, float py, float pz, float north, void* acc) {
+        if (s_mapCtl && cell && !MapTiles::willSkip(MGE::DataHandlerView::cellExteriorGridX(cell), MGE::DataHandlerView::cellExteriorGridY(cell))) { sceneIn(); }
+        MarkScope m("mapTileMade");
+        return s_mapTile(t, d, y, x, cell, px, py, pz, north, acc);
+    }
+    void hookMapScene() {
+        char v[4] = {};
+        if (GetEnvironmentVariableA("MGE_MAPSCENE", v, sizeof v) && v[0] == '1') { return; }
+        struct Site { uintptr_t at, to; const void* fn; };
+        const void* const tile = (const void*)&hkMapTile;
+        const Site sites[] = { { 0x486B09, 0x420DB0, (const void*)&hkSceneIn }, { 0x486F0F, 0x421100, (const void*)&hkSceneBack },
+            { 0x486B7B, 0x41FEA0, tile }, { 0x486BF6, 0x41FEA0, tile }, { 0x486C8A, 0x41FEA0, tile }, { 0x486D06, 0x41FEA0, tile },
+            { 0x486D8A, 0x41FEA0, tile }, { 0x486DE9, 0x41FEA0, tile }, { 0x486E5F, 0x41FEA0, tile }, { 0x486EBE, 0x41FEA0, tile } };
+        for (const Site& s : sites) {   // all of them as documented, or none (an MWSE that does this itself has its own calls here)
+            int32_t rel; std::memcpy(&rel, reinterpret_cast<const void*>(s.at + 1), 4);
+            if (*reinterpret_cast<const unsigned char*>(s.at) != 0xE8 || s.at + 5 + rel != s.to) {
+                LOG::logline(">> [mapscene] off: another call at 0x%X", (unsigned)s.at);
+                return;
+            }
+        }
+        s_sceneIn = (This0)0x420DB0; s_sceneBack = (This0)0x421100; s_mapTile = (Tile)0x41FEA0;
+        for (const Site& s : sites) { retarget(s.at, s.fn); }
+        LOG::logline(">> [mapscene] MW's scene goes into the map only for a tile MW draws");
+    }
+
     int __fastcall hkLoader(void* t, void* d, void* p) {
         p = const_cast<float*>(aheadOf(t, static_cast<const float*>(p)));
         { MarkScope m("mapTile"); MapTiles::frame(); }
@@ -249,6 +294,7 @@ void hookSteps() {
     s_loader  = (Loader)retarget(0x41B771, (void*)&hkLoader);
     s_mapUi   = (C0)retarget(0x420415, (void*)&hkMapUi);
     LOG::logline(">> [mwline] map rebuild after a crossing: %s", s_mapLater ? "7 frames later" : "at once");
+    hookMapScene();
     if (!on()) { return; }
     s_relight = (This0)retarget(0x486FBE, (void*)&hkRelight);
     s_props   = (This0)retarget(0x420089, (void*)&hkProps);
@@ -258,6 +304,7 @@ void hookSteps() {
 }
 
 bool inCrossing() { return s_inLoader; }
+bool mapSceneAway() { return s_mapCtl != nullptr; }
 double loaderMs() { const int64_t t = s_loaderT0.load(); return t ? ms(now() - t) : 0.0; }
 
 void begin() {
