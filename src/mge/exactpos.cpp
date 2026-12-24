@@ -379,7 +379,11 @@ namespace MGE::ExactPos {
         logWindow();
     }
 
-    const double* eye() {
+    void placeNode(void* node, const float pos[3]) {
+    auto& t = static_cast<NI::AVObject*>(node)->localTranslate;
+    t.x = pos[0]; t.y = pos[1]; t.z = pos[2];
+}
+const double* eye() {
         return t_latched ? g_eyeLatch : g_eyeShip;
     }
 

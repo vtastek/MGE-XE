@@ -4415,6 +4415,13 @@ namespace MGE::GeometryCache {
         g_device = device;
     }
 
+    static float g_skyRootAt[3] = {};
+    static bool  g_skyRootKnown = false;
+    bool skyRootAt(float out[3]) {
+        for (int i = 0; i < 3; ++i) { out[i] = g_skyRootAt[i]; }
+        return g_skyRootKnown;
+    }
+
     // ---- SK0: sky-takeover diagnostic (scene-graph inspect, NO capture) ----------
     // The sky is a proper NiNode subtree "skyRoot" — a sibling of worldRoot under the
     // World Scene Graph Root (the node that parents the cell roots + the camera root).
@@ -6097,7 +6104,9 @@ namespace MGE::GeometryCache {
             updateSkyUnblend();
             g_walkingSky = true;
             g_skyVisitCounter = 0;   // SK2: restart back-to-front ordering each sky walk
-            walk(findSkyRoot(dataHandler));
+            NI::Node* sky = findSkyRoot(dataHandler);
+            if (sky) { const auto& t = sky->worldTransform.translation; g_skyRootAt[0] = t.x; g_skyRootAt[1] = t.y; g_skyRootAt[2] = t.z; g_skyRootKnown = true; }
+            walk(sky);
             g_walkingSky = false;
         }
         const double tSky = gcNowMs();

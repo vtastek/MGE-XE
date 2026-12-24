@@ -1,5 +1,6 @@
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <mmsystem.h>
 #include "support/log.h"
 #include "mgedinput.h"
+#include "mousetap.h"
 #include "configuration.h"
 #include "mgeversion.h"
 #include "mmefunctiondefs.h"
@@ -579,6 +581,13 @@ public:
     }
 
     double intervalMs() const { return interval; }
+    bool look(long long s[2], long long g[2]) {
+        Lock l(&cs);
+        pollLocked();
+        if (!acquired || dead || pendingErr != DI_OK) { return false; }
+        s[0] = cumX; s[1] = cumY; g[0] = emittedX; g[1] = emittedY;
+        return true;
+    }
 
 private:
     struct Report {
@@ -725,15 +734,88 @@ private:
     }
 };
 
+// MGE_MOUSE_SYN=1 (tests): a hand that speeds up, slows down and turns back, by real time, on top of the real mouse. tools/motion/hand.py
+// has the same curve.
+static bool synthetic() {
+    static const bool s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_MOUSE_SYN", v, sizeof v) && v[0] == '1'; }();
+    return s_on;
+}
+static HRESULT readDevice(IDirectInputDevice8* dev, DIMOUSESTATE2* st) {
+    HRESULT hr = dev->GetDeviceState(sizeof(DIMOUSESTATE2), st);
+    if (!synthetic()) { return hr; }
+    if (hr != DI_OK) { std::memset(st, 0, sizeof *st); }
+    static long long s_last = 0;
+    static bool s_first = true;
+    const double t = qpcMs() * 0.001 * 6.283185307179586;
+    const long long at = (long long)std::floor(400.0 * std::sin(0.35 * t) + 120.0 * std::sin(0.9 * t) + 0.5);
+    if (!s_first) { st->lX += LONG(at - s_last); }
+    s_first = false;
+    s_last = at;
+    return DI_OK;
+}
+
+// Without smoothing: Morrowind's read, and looks at the mouse in between, whose counts wait here for that read.
+class MouseHeld {
+public:
+    explicit MouseHeld(IDirectInputDevice8* dev) : dev(dev) { InitializeCriticalSection(&cs); }
+    HRESULT read(DIMOUSESTATE2* st) {
+        MouseSmoother::Lock l(&cs);
+        HRESULT hr = readDevice(dev, st);
+        if (hr != DI_OK) { return hr; }
+        seen[0] += st->lX; seen[1] += st->lY;
+        st->lX += held.lX; st->lY += held.lY; st->lZ += held.lZ;
+        for (int i = 0; i < 8; ++i) { st->rgbButtons[i] |= held.rgbButtons[i]; }   // a click between two reads
+        held = {};
+        given[0] = seen[0]; given[1] = seen[1];
+        return hr;
+    }
+    bool look(long long s[2], long long g[2]) {
+        MouseSmoother::Lock l(&cs);
+        if (gone) { return false; }
+        DIMOUSESTATE2 st = {};
+        if (readDevice(dev, &st) != DI_OK) { return false; }
+        seen[0] += st.lX; seen[1] += st.lY;
+        held.lX += st.lX; held.lY += st.lY; held.lZ += st.lZ;
+        for (int i = 0; i < 8; ++i) { held.rgbButtons[i] |= st.rgbButtons[i]; }
+        for (int i = 0; i < 2; ++i) { s[i] = seen[i]; g[i] = given[i]; }
+        return true;
+    }
+    CRITICAL_SECTION cs;
+    bool gone = false;
+private:
+    IDirectInputDevice8* dev;
+    DIMOUSESTATE2 held = {};
+    long long seen[2] = {}, given[2] = {};
+};
+static std::atomic<MouseHeld*> g_held{ nullptr };        // never freed: another thread may be looking
+static std::atomic<MouseSmoother*> g_smoother{ nullptr };
+bool MouseTap::look(long long seen[2], long long given[2]) {
+    if (MouseSmoother* s = g_smoother) { return s->look(seen, given); }
+    MouseHeld* h = g_held;
+    return h && h->look(seen, given);
+}
+
+// Tests in the background, where Morrowind reads no mouse: AutoWalk (spin < 0) reads it in its place and turns the player by it.
+extern "C" __declspec(dllexport) int __cdecl MGETestMouseRead() {
+    MouseHeld* h = g_held;
+    DIMOUSESTATE2 st = {};
+    return synthetic() && h && h->read(&st) == DI_OK ? (int)st.lX : 0;
+}
+
 // MGEProxyMouse: Maps mouse buttons to macro trigger inputs
 class MGEProxyMouse : public ProxyInputDevice {
 public:
     DWORD deviceType;
     MouseSmoother* smoother = nullptr;
+    MouseHeld* held = nullptr;
 
     MGEProxyMouse(IDirectInputDevice8* device) : ProxyInputDevice(device) {
         if (Configuration.Input.MouseSmoothing) {
             smoother = new MouseSmoother(device);
+            g_smoother = smoother;
+        } else {
+            held = new MouseHeld(device);
+            g_held = held;
         }
         LOG::logline("-- Mouse smoothing %s", smoother ? "on" : "off");
     }
@@ -772,7 +854,10 @@ public:
 
     ULONG _stdcall Release() {
         if (!smoother) {
-            return realDevice->Release();
+            MouseSmoother::Lock l(&held->cs);
+            const ULONG r = realDevice->Release();
+            if (r == 0) { held->gone = true; }
+            return r;
         }
         MouseSmoother::Lock l(smoother->lock());
         ULONG r = realDevice->Release();
@@ -808,7 +893,7 @@ public:
             MouseSmoother::Lock l(smoother->lock());
             hr = realDevice->GetDeviceState(sizeof(DIMOUSESTATE2), mouseState);
         } else {
-            hr = realDevice->GetDeviceState(sizeof(DIMOUSESTATE2), mouseState);
+            hr = held->read(mouseState);
         }
         if (FILE* f = mouseTraceFile()) {
             std::fprintf(f, "%.3f,%ld,%ld,0x%lx\n", qpcMs(), hr == DI_OK ? mouseState->lX : 0L,

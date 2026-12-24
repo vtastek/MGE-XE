@@ -274,6 +274,7 @@
     <ClInclude Include="src\mge\mwstall.h" />
     <ClInclude Include="src\mge\maptiles.h" />
     <ClInclude Include="src\mge\mgedinput.h" />
+    <ClInclude Include="src\mge\mousetap.h" />
     <ClInclude Include="src\mge\mgedirect3d8.h" />
     <ClInclude Include="src\mge\mgeversion.h" />
     <ClInclude Include="src\mge\mmefunctiondefs.h" />

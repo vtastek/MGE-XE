@@ -1,11 +1,15 @@
 #include "mwstall.h"
 #include "maptiles.h"
+#include "datahandler_view.h"
 #include "support/log.h"
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <intrin.h>
 #include <string>
 #include <vector>
 
@@ -50,6 +54,115 @@ namespace {
     void __fastcall hkFx(void* t, void* d)      { MarkScope m("tileFx"); s_fx(t, d); }
     void __fastcall hkUpdate(void* t, void* d, float f, int a, int b) { MarkScope m("tileLandUpdate"); s_update(t, d, f, a, b); }
     std::atomic<int64_t> s_loaderT0{ 0 };
+
+    // MGE_MWPROF=1: where MW's main thread is during a border crossing, once a millisecond, into mge3\\mwprof.txt (tools/motion/mwprof.py).
+    // Addresses only: the names come from MWSE's sources.
+    namespace Prof {
+        constexpr int kMost = 1200, kStack = 1024;                 // samples of one crossing; stack words of one sample
+        struct Sample { int64_t t; DWORD ip; int n; DWORD w[kStack]; };
+        Sample* s_samples = nullptr;
+        std::atomic<int> s_n{ 0 };
+        std::atomic<bool> s_go{ false }, s_idle{ true };
+        HANDLE s_thread = nullptr;
+        DWORD  s_top = 0;                                           // the main thread's stack ends here
+        ULONG64 s_cycles = 0;
+        IO_COUNTERS s_io = {};
+        FILE*  s_out = nullptr;
+        bool on() {
+            static const bool s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_MWPROF", v, sizeof v) && v[0] == '1'; }();
+            return s_on;
+        }
+        DWORD WINAPI run(void*) {
+            HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS);
+            for (;;) {
+                if (!s_go) { s_idle = true; Sleep(1); continue; }
+                s_idle = false;
+                const int k = s_n;
+                if (s_go && k < kMost && SuspendThread(s_thread) != (DWORD)-1) {   // nothing here may allocate or lock until it runs again
+                    CONTEXT c;
+                    c.ContextFlags = CONTEXT_CONTROL;
+                    Sample& s = s_samples[k];
+                    s.n = 0;
+                    if (GetThreadContext(s_thread, &c)) {
+                        s.t = now();
+                        s.ip = c.Eip;
+                        s.n = c.Esp < s_top ? (int)std::min<DWORD>(kStack, (s_top - c.Esp) / 4) : 0;
+                        std::memcpy(s.w, (const void*)c.Esp, s.n * 4);
+                    }
+                    ResumeThread(s_thread);
+                    s_n = k + 1;
+                }
+                LARGE_INTEGER due; due.QuadPart = -10000;
+                if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, 20); } else { Sleep(1); }
+            }
+        }
+        void begin() {
+            if (!on()) { return; }
+            if (!s_thread) {
+                DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+                s_top = (DWORD)(uintptr_t)reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase;
+                s_samples = new Sample[kMost];
+                s_out = std::fopen("mge3\\mwprof.txt", "w");
+                HANDLE h = CreateThread(nullptr, 0, run, nullptr, 0, nullptr);
+                SetThreadPriority(h, THREAD_PRIORITY_HIGHEST);
+            }
+            s_n = 0;
+            GetProcessIoCounters(GetCurrentProcess(), &s_io);
+            QueryThreadCycleTime(GetCurrentThread(), &s_cycles);
+            s_go = true;
+        }
+        void end(int64_t t0) {
+            if (!on()) { return; }
+            ULONG64 cy = 0;
+            QueryThreadCycleTime(GetCurrentThread(), &cy);
+            const double wall = ms(now() - t0);
+            s_go = false;
+            while (!s_idle) { Sleep(0); }
+            if (wall < 5.0 || !s_out) { return; }
+            IO_COUNTERS io = {};
+            GetProcessIoCounters(GetCurrentProcess(), &io);
+            static const double s_perMs = [] { const unsigned __int64 a = __rdtsc(); const int64_t q = now(); while (ms(now() - q) < 5.0) {} return double(__rdtsc() - a) / ms(now() - q); }();
+            std::fprintf(s_out, "C %.1f %.1f %llu %llu %llu\n", wall, double(cy - s_cycles) / s_perMs, io.ReadOperationCount - s_io.ReadOperationCount,
+                         io.ReadTransferCount - s_io.ReadTransferCount, io.OtherOperationCount - s_io.OtherOperationCount);
+            auto put = [](DWORD a, bool code) {
+                HMODULE m = nullptr;
+                char f[MAX_PATH] = {};
+                if (a < 0x10000 || !GetModuleHandleExA(6 /*from address, no reference*/, (LPCSTR)(uintptr_t)a, &m) || !m) { if (code) { std::fprintf(s_out, " ?+0"); } return; }
+                static HMODULE s_mod[64]; static char s_name[64][40]; static int s_count = 0;
+                int i = 0;
+                while (i < s_count && s_mod[i] != m) { ++i; }
+                if (i == s_count && s_count < 64) {
+                    GetModuleFileNameA(m, f, sizeof f);
+                    const char* b = std::strrchr(f, '\\');
+                    std::snprintf(s_name[i], sizeof s_name[i], "%s", b ? b + 1 : f);
+                    for (char* c = s_name[i]; *c; ++c) { if (*c == ' ') { *c = '_'; } }
+                    s_mod[s_count++] = m;
+                }
+                std::fprintf(s_out, " %s+%X", i < 64 ? s_name[i] : "more", (unsigned)(a - (DWORD)(uintptr_t)m));
+            };
+            for (int k = 0; k < s_n; ++k) {
+                const Sample& s = s_samples[k];
+                std::fprintf(s_out, "S %.2f", ms(s.t - t0));
+                put(s.ip, true);
+                int put_ = 0;
+                for (int i = 0; i < s.n && put_ < 60; ++i) {
+                    MEMORY_BASIC_INFORMATION mb;
+                    const DWORD a = s.w[i];
+                    if (a < 0x401000 || (a >= 0x7C0000 && a < 0x10000000)) { continue; }
+                    static DWORD s_lo = 1, s_hi = 0; static bool s_code = false;
+                    if (a < s_lo || a >= s_hi) {
+                        if (!VirtualQuery((LPCVOID)(uintptr_t)a, &mb, sizeof mb)) { continue; }
+                        s_lo = (DWORD)(uintptr_t)mb.BaseAddress; s_hi = s_lo + (DWORD)mb.RegionSize;
+                        s_code = mb.State == MEM_COMMIT && mb.Type == MEM_IMAGE && (mb.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_EXECUTE));
+                    }
+                    if (s_code) { put(a, false); ++put_; }
+                }
+                std::fputc('\n', s_out);
+            }
+            std::fflush(s_out);
+        }
+    }
+
     bool s_inLoader = false; int s_mapUiIn = 0;   // frames until the map menu's rebuild put off from a crossing
     // MW rebuilds the map menu from its current state (it does the same whenever the map opens), so late is only late.
     // Doors, teleports and loads reach it by other paths and stay as they were.
@@ -58,13 +171,47 @@ namespace {
         GetEnvironmentVariableA("MGE_MAPLATER", v, sizeof v);
         return v[0] != '0';
     }();
+    // MW starts loading the next row in the background only when the player nears the border, and stops for it (loading bar) when it
+    // is not ready in time. It judges by the position it is given: give it the one LEAD seconds ahead, kept inside the grid's middle
+    // cell, so that the row is asked for earlier and no border is crossed earlier. MGE_LOADAHEAD=0 = the player's own position.
+    const float* aheadOf(void* dh, const float* p) {
+        static const bool s_on = [] { char v[4] = {}; return !GetEnvironmentVariableA("MGE_LOADAHEAD", v, sizeof v) || v[0] != '0'; }();
+        constexpr float kLead = 1.5f, kCell = 8192.0f, kInside = 64.0f;
+        static float s_at[2], s_vel[2], s_out[3];
+        static int64_t s_t = 0;
+        const int64_t t = now();
+        const double dt = ms(t - s_t) / 1000.0;
+        const float dx = p[0] - s_at[0], dy = p[1] - s_at[1];
+        if (s_t && dt < 0.004) { return p; }                        // called twice in one frame
+        const bool steady = s_t && dt < 0.5 && std::fabs(dx) + std::fabs(dy) < kCell / 2;   // not a load, a door or a teleport
+        for (int i = 0; i < 2; ++i) {
+            const float v = steady ? float((p[i] - s_at[i]) / dt) : 0.0f;
+            s_vel[i] = steady ? s_vel[i] + (v - s_vel[i]) * 0.2f : 0.0f;
+            s_at[i] = p[i];
+        }
+        s_t = t;
+        if (!s_on || !steady || MGE::DataHandlerView::currentInteriorCell(dh)) { return p; }
+        const int grid[2] = { MGE::DataHandlerView::centralGridX(dh), MGE::DataHandlerView::centralGridY(dh) };
+        for (int i = 0; i < 2; ++i) {
+            const float lo = grid[i] * kCell, hi = lo + kCell;
+            if (p[i] < lo || p[i] >= hi) { return p; }              // a border is being crossed: MW's own business
+            s_out[i] = std::min(std::max(p[i] + s_vel[i] * kLead, std::min(p[i], lo + kInside)), std::max(p[i], hi - kInside));
+        }
+        s_out[2] = p[2];
+        return s_out;
+    }
+
     int __fastcall hkLoader(void* t, void* d, void* p) {
+        p = const_cast<float*>(aheadOf(t, static_cast<const float*>(p)));
         { MarkScope m("mapTile"); MapTiles::frame(); }
         if (s_mapUiIn > 0 && --s_mapUiIn == 0) { MarkScope m("mapUi(later)"); s_mapUi(); }
         MarkScope m("CROSSING");
         s_inLoader = true;
-        s_loaderT0.store(now());
+        const int64_t t0 = now();
+        s_loaderT0.store(t0);
+        Prof::begin();
         const int r = s_loader(t, d, p);
+        Prof::end(t0);
         s_loaderT0.store(0);
         s_inLoader = false;
         MapTiles::afterLoader();

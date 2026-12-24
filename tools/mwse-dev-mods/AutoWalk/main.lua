@@ -83,6 +83,7 @@ local lastZ = 0.0
 local nextMark = 0.0
 local wroteBad = 0
 local crossings = 0
+local landV   -- cfg.land: the speed left
 local legAt, legEnd, walkedBase = 1, 0.0, 0.0   -- cfg.route: next waypoint, where this leg ends, where it began
 
 local function gridOf(x, y)
@@ -103,6 +104,8 @@ local function groundZ(x, y)
 end
 
 local onSimulate
+local spinT = nil
+local handDll, handYaw = nil, 0.0
 
 local function finish()
     if not walking then return end
@@ -160,6 +163,23 @@ onSimulate = function(e)
     local x = startPos.x + dirX * (walked - walkedBase)
     local y = startPos.y + dirY * (walked - walkedBase)
     local z = groundZ(x, y)
+    if cfg.land then   -- fly on from wherever the player IS (the high camera moves them), down to cfg.land above the ground, there stop at once, as MW does
+        local p = landV and tes3.player.position or startPos   -- (lifted to its height first)
+        landV = landV or cfg.speed
+        if p.z - groundZ(p.x, p.y) < cfg.land then landV = math.max(0, landV - cfg.speed * e.delta / 0.02) end
+        local d = landV * e.delta
+        if cfg.eight and cfg.eight > 0 then   -- a level figure 8 first: a circle of this radius to the right, one to the left; then the dive
+            local round = walked / (2 * math.pi * cfg.eight)
+            local dive = round >= 2
+            if not dive then heading = heading + (round < 1 and 1 or -1) * d / cfg.eight end
+            local p1 = dive and math.rad(cfg.pitch) or 0.0
+            dirX, dirY, dirZ = math.sin(heading) * math.cos(p1), math.cos(heading) * math.cos(p1), -math.sin(p1)
+            tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading)
+        end
+        tes3.player.position = tes3vector3.new(p.x + dirX * d, p.y + dirY * d, p.z + dirZ * d)
+        if walked >= cfg.distance then finish() end
+        return
+    end
     if cfg.fly then
         local fz = startPos.z + dirZ * walked
         if fz < z + 1000.0 then
@@ -167,8 +187,17 @@ onSimulate = function(e)
             cfg.distance = walked
         end
         z = math.max(fz, z + 1000.0)
-        if cfg.pitch then
-            tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading)
+        if cfg.spin and cfg.spin < 0 then   -- the test hand of mgedinput.cpp (MGE_MOUSE_SYN=1), read as MW reads the mouse
+            if not handDll then
+                local ffi = require("ffi")
+                ffi.cdef("int MGETestMouseRead();")
+                handDll = ffi.load("mgecore.dll")
+            end
+            handYaw = handYaw + 0.0025 * handDll.MGETestMouseRead()
+            tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading + handYaw)
+        elseif cfg.pitch then
+            spinT = spinT or os.clock()   -- real time: the mouse goes on while MW is stopped
+            tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading + math.rad((cfg.spin or 0) * (os.clock() - spinT)))
         end
     end
     if cfg.holdZ then z = cfg.route and (startPos.z + dirZ * (walked - walkedBase)) or startPos.z end

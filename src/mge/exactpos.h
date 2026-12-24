@@ -66,6 +66,7 @@ namespace MGE::ExactPos {
     // The eye every camera-relative subtraction uses this frame: the exact eye under kEye, else
     // the view-inverse eye widened to double (so mode 0 reproduces the float path bit for bit).
     const double* eye();
+    void placeNode(void* node, const float pos[3]);   // a scene node's own position, seen from its next update on
 
     // The produce worker's eye. latchEye (main, at the kick, before the worker is signalled)
     // copies this frame's eye; a thread that called useLatchedEye then gets that copy from eye()

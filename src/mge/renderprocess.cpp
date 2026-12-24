@@ -2,6 +2,7 @@
 #include "framepace.h"
 #include "mwstall.h"
 #include "loadpicture.h"
+#include "mousetap.h"
 #include "vista.h"
 #include "d3d11present.h"
 #include "configuration.h"
@@ -56,6 +57,9 @@ extern unsigned g_testHostBurn;   // TEST ONLY: MGE_STALL_TEST's host GPU burn (
 namespace RenderProcess {
     void kaReclaim();       // KEEP-ALIVE FRAMES: take the frame pipeline back, at every point that settles a frame
     bool kaPresenting();    // ...the caller is the keep-alive thread, showing a frame of its own
+    void kaFilm();
+    double kaTakeDue();     // ...when the frame that is to be shown now was meant to be (0 = whenever it is ready)
+    void kaHoldUntil(double due, double readyMs);
     void kaNotePresent();   // ...and a world frame reached the window (both defined after drainPendingCopy)
     void dropPendingCopy();   // 1.5-ahead parked copy (defined with g_pendingCopy); used by lazyInit
 }
@@ -1314,9 +1318,21 @@ namespace {
     std::uint32_t g_keepUiReqFrame = 0;
     // A world kick since MW's last Present (P3.5): a Present without one is a frame with no world behind it.
     std::atomic<bool> g_worldKickSincePresent{ false };
+    // A Present with MW's loading bar and no world: its UI is the bar alone. The HUD from before it waits here, and goes out with
+    // the next world frame instead (that one showed the bar over the world for one picture).
+    bool g_uiIsBar = false;
+    std::atomic<bool> g_afterBar{ false };   // tests: the picture on its way is the first one after a bar (MGE_FILM=2)
+    std::vector<IPC::UiVertexWire> g_uiHud;
+    decltype(g_uiReadyIdx)         g_uiHudIdx;
+    decltype(g_uiReadyRects)       g_uiHudRects;
     // At the kick: the UI MW drew last frame goes out with this frame's world.
     void shipUiList() {
         g_worldKickSincePresent.store(true, std::memory_order_release);
+        if (g_uiIsBar) {
+            g_uiIsBar = false;
+            g_afterBar = true;
+            g_uiReady.swap(g_uiHud); g_uiReadyIdx.swap(g_uiHudIdx); g_uiReadyRects.swap(g_uiHudRects);
+        }
         if (g_hostUiEnv != 1 || !g_uiVec || g_uiReady.empty() || g_uiReadyIdx.empty() || !g_client) { return; }
         packUiList();
     }
@@ -3190,6 +3206,7 @@ namespace {
         // G-Sync prototype (d3d11present.h): Morrowind's process presents the host's finished frame through D3D11
         // instead of copying it into DXVK's back buffer (probe bits 1|2 skip the blit and MW's own Present).
         if (D3D11Present::enabled() && !g_readbackCopy) {
+            const double due = RenderProcess::kaTakeDue();
             // The holds (GI warm hold, load hold): here, not at MW's Present. In the takeover MW's own Present is always
             // skipped (probe bit 4), so a hold tested there never ran; the host's frame reaches the screen only here.
             // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
@@ -3204,6 +3221,8 @@ namespace {
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             if (RenderProcess::kaPresenting()) { D3D11Present::nextKind(D3D11Present::Kind::KeepAlive); }
             else { framePacePicture(); }
+            RenderProcess::kaHoldUntil(due, g_pictureReadyMs);
+            RenderProcess::kaFilm();
             g_picturePacedMs = nowMs();
             const bool shown = D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, hostFenceValue, rtSlot);
             if (shown) { RenderProcess::kaNotePresent(); }
@@ -4722,6 +4741,7 @@ namespace {
     constexpr std::size_t   kLoadBoostPrefetchMB      = 64;
     constexpr double        kLoadBoostPrefetchMs      = 60.0;
     std::atomic<bool>       g_loadBoost{ false };       // main sets it (loadHold), the produce side reads it
+    std::atomic<float>      g_gridLandTop{ FLT_MAX };   // the highest land of the cells around (the prefetch scan); FLT_MAX = indoors, or not known
     std::atomic<bool>       g_gridWorkLeft{ false };    // the produce side: names not scanned or textures not uploaded yet
     bool                    g_gridScanDue = false;      // produce side: the cache grew since the last scan
     void prefetchGridTextures() {
@@ -4782,6 +4802,7 @@ namespace {
             const float lowest = !interiorCell && s_skipBelow ? eyeZ - DistantLand::nearViewRange - kGridPrefetchBelowMargin : -FLT_MAX;
             static std::unordered_map<const char*, std::uint8_t> s_ptrs;
             s_ptrs.clear();
+            float landTop = -FLT_MAX;
             for (const auto& kv : cacheMap) {
                 const MGE::GeometryCache::CachedGeometry& e = kv.second;
                 if (e.isSky || e.texAnimated) { continue; }
@@ -4795,6 +4816,7 @@ namespace {
                 const float* w = e.worldTransformD3D;
                 const float top = e.boundsCenter[0] * w[2] + e.boundsCenter[1] * w[6] + e.boundsCenter[2] * w[10] + w[14]
                                 + e.boundsRadius * std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                if (e.isLandscape) { landTop = std::max(landTop, top); }
                 const std::uint8_t part = fresh | (top < lowest ? 0 : kInReach);   // (a NaN counts as in reach)
                 if (e.textureName) {
                     s_ptrs[e.textureName] |= part | (!e.isSkinned && !e.isFP ? kBase : 0);
@@ -4804,6 +4826,7 @@ namespace {
                 if (e.detailTextureName) { s_ptrs[e.detailTextureName] |= part; }
                 if (e.glowTextureName)   { s_ptrs[e.glowTextureName]   |= part; }
             }
+            g_gridLandTop.store(interiorCell || landTop == -FLT_MAX ? FLT_MAX : landTop);
             std::vector<GridTexJob> jobs;
             std::unordered_set<std::string> names;
             std::size_t below = 0;
@@ -7796,6 +7819,21 @@ namespace {
             }
         }
 
+        // From the sky's own root, not from the eye: MW moves the sky to the camera at a moment of its own, and in the frame where
+        // it counts a stop the two are a whole late step apart (thousands of units for a fast player: the clouds jumped for a picture).
+        float skyAt[3];
+        static const bool s_skyOwn = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_SKYOWN", v, sizeof v) || v[0] != '0'; }();
+        const bool skyKnown = MGE::GeometryCache::skyRootAt(skyAt), skyOwn = s_skyOwn && skyKnown;
+        if (skyKnown) {
+            static unsigned s_n = 0, s_far = 0;
+            const double* e = MGE::ExactPos::eye();
+            const double o[3] = { skyAt[0] - e[0], skyAt[1] - e[1], skyAt[2] - e[2] };
+            ++s_n;
+            if (o[0] * o[0] + o[1] * o[1] + o[2] * o[2] > 4.0 && s_far++ < 60) {
+                LOG::logline(">> [skyroot] build %u: the sky stands (%.1f %.1f %.1f) from the eye, %u builds so far", s_n, o[0], o[1], o[2], s_far);
+            }
+        }
+
         IPC::SkyDrawWire item;
         std::uint32_t count = 0;
         // The first cloud layer's texture + scroll offset (see the same-texture rule below).
@@ -7899,7 +7937,8 @@ namespace {
             // translation-free viewProj (see buildDrawList) and keep vertex math near the origin.
             // Same eye as the park pre-cancel in flushAssignAndKick (ExactPos::eye), so the two
             // cancel exactly.
-            MGE::ExactPos::rel(&item.world[12], &item.world[12], nullptr, false);
+            if (skyOwn) { for (int i = 0; i < 3; ++i) { item.world[12 + i] = (float)((double)item.world[12 + i] - (double)skyAt[i]); } }
+            else { MGE::ExactPos::rel(&item.world[12], &item.world[12], nullptr, false); }
             const std::size_t at = g_skyScratch.size();
             g_skyScratch.resize(at + sizeof(item));
             memcpy(g_skyScratch.data() + at, &item, sizeof(item));
@@ -9728,6 +9767,9 @@ namespace RenderProcess {
         struct Step { float shown; bool keepAlive; float mw; };
         std::vector<Step> steps;          // [motion]: how far each picture moved the camera, around a stop
         double mwStepEye[3] = {}, mwStepDir[2] = {};
+        double mwRaw[3] = {}, pend[3] = {};  // MW's camera as it came; a move of the player (kaMovePlayer) it does not show yet
+        int    pendFrames = 0;
+        bool   fast = false; int fastFrames = 0;   // the player outruns MW (kaNoteSpeed)
         double stepEye[3] = {};
         int    stepsLeft = 0;
         double backMs        = -1.0e9;    // when MW came back from the last stop
@@ -9749,6 +9791,19 @@ namespace RenderProcess {
         // the camera of main's fires
         double eyeNow[3] = {}, shownEye[3] = {};   // this fire's, and the newest one that was kicked
         unsigned baseEpoch = 0;
+        // high above the ground: the camera is ours (kaHighStep)
+        struct High { bool on = false; double pos[3] = {}, vel[3] = {}, corr[3] = {}, T = 0.0, base = 0.0, own = 0.0, worst = 0.0, hand = 0.0, moved = 0.0; int stuck = 0; bool afterKa = false; } high;
+        // which way the camera looks (yaw, pitch; radians)
+        struct Hand {                        // how MW turns the mouse's counts into it, learned from its own frames
+            double xy[2] = {}, xx[2] = {}, yy = 0.0;   // with this frame's counts, with the last one's
+            double k = 0.0; int late = 0; bool sure = false;
+        } hand[2];
+        double look[2] = {}, baseLook[2] = {};   // of the newest frame kicked; of main's last
+        double mwLook[2] = {};               // MW's own at main's last fire,
+        long long mwGiven[2][3] = {};        // and the counts it had been given: then, one fire and two fires before
+        bool   lookKnown = false;
+        std::vector<double> due;          // when the frames in flight are to be shown, oldest first
+        const char* whyNot = nullptr;     // why the last Present did not arm the thread
         // this stop
         double shownS = 0.0;              // seconds past the base frame the newest kick shows
         float  moved[3] = {};
@@ -9831,6 +9886,70 @@ namespace RenderProcess {
 
     bool kaPresenting() { return g_ka.inStep; }
 
+    // MGE_MOTIONLOG=1: every world picture's camera, when it was asked for and when it was shown. The eye sees a camera move evenly
+    // when its place follows the time it is SHOWN at; equal steps mean nothing by themselves. Read by tools/motion/lag.py.
+    struct MotionLog { bool on = false; struct P { double eye[3], fire; bool ka; double yaw; }; std::vector<P> wait; P now = {}; bool has = false; std::string text; unsigned n = 0; };
+    MotionLog& motionLog() {
+        static MotionLog* m = [] { auto* p = new MotionLog; char v[8] = {}; p->on = GetEnvironmentVariableA("MGE_MOTIONLOG", v, sizeof v) && v[0] == '1'; return p; }();
+        return *m;
+    }
+    // MGE_FILM=1 (tests): 40 pictures in a row from high up; 2 = the three after each of MW's bars. mge3\\film\\NN.bmp.
+    void kaFilm() {
+        static const char s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_FILM", v, sizeof v) && v[0] != '0' ? v[0] : (char)0; }();
+        static int s_n = -60;   // under way first
+        static int s_after = 0;
+        if (s_on == '2') {
+            if (g_afterBar.exchange(false)) { s_after = 3; }
+            if (s_after <= 0) { return; }
+            --s_after;
+            s_n = std::max(s_n, 0);
+        }
+        if (!s_on || !g_ka.high.on || s_n >= 40 || ++s_n <= 0) { return; }
+        char path[64];
+        std::snprintf(path, sizeof path, "mge3\\film\\%02d%c.bmp", s_n, g_ka.inStep ? 'K' : 'M');
+        D3D11Present::saveNextPicture(path);
+    }
+    double kaTakeDue() {
+        if (auto& m = motionLog(); m.on) { m.has = !m.wait.empty(); if (m.has) { m.now = m.wait.front(); m.wait.erase(m.wait.begin()); } }
+        if (g_ka.due.empty()) { return 0.0; }
+        const double t = g_ka.due.front();
+        g_ka.due.erase(g_ka.due.begin());
+        return t;
+    }
+    void kaHoldUntil(double due, double readyMs) {
+        auto& h = g_ka.high;
+        if (!h.on) { return; }
+        // What a frame takes by itself, from one picture to the next being ready: the beat follows it.
+        const double own = readyMs - g_ka.lastPresentMs;
+        if (!g_ka.inStep && !h.afterKa && own > 1.0 && own < 60.0) { h.own += 0.1 * (own - h.own); }
+        h.afterKa = g_ka.inStep;
+        const double until = std::min(due, readyMs + 25.0);
+        for (double left = until - nowMs(); left > 0.0; left = until - nowMs()) {
+            if (left > 2.0) { Sleep((DWORD)(left - 1.0)); } else { YieldProcessor(); }
+        }
+    }
+    // When the next frame is to be shown: one beat after the last one, and a third of what that one came late.
+    double kaNextDue() {
+        const auto& h = g_ka.high;
+        return h.T + h.own + 1.0 + 0.35 * std::clamp(g_ka.lastPresentMs - h.T, 0.0, 200.0);
+    }
+    void motionFired(const double eye[3], bool keepAlive) {
+        auto& m = motionLog();
+        if (!m.on) { return; }
+        if (m.wait.size() > 3) { m.wait.clear(); }   // (frames that were never shown)
+        m.wait.push_back({ { eye[0], eye[1], eye[2] }, nowMs(), keepAlive, g_ka.look[0] * 57.29577951 });
+    }
+    void motionShown() {
+        auto& m = motionLog();
+        if (!m.on || !m.has) { return; }
+        const MotionLog::P p = m.now;
+        m.has = false;
+        char b[120];
+        std::snprintf(b, sizeof b, " %c,%.2f,%.2f,%.1f,%.1f,%.1f,%.3f", p.ka ? 'K' : 'M', p.fire, nowMs(), p.eye[0], p.eye[1], p.eye[2], p.yaw);
+        m.text += b;
+        if (++m.n % 8 == 0) { LOG::logline(">> [motionlog]%s", m.text.c_str()); m.text.clear(); }
+    }
+
     // Every world frame that reaches the window (copyHostRtToDst). Logs a gap between pictures above two normal frames:
     // the measure of the whole step, with the knob on or off.
     void kaNotePresent() {
@@ -9838,6 +9957,7 @@ namespace RenderProcess {
         const double gap = g_ka.lastPresentMs > 0.0 ? now - g_ka.lastPresentMs : 0.0;
         const double before = g_ka.lastPresentMs;
         g_ka.lastPresentMs = now;
+        motionShown();
         if (gap <= 0.0) { return; }
         if (g_ka.intervalMs > 0.0 && gap > 2.0 * g_ka.intervalMs) {
             double legs[3] = {};
@@ -9885,6 +10005,7 @@ namespace RenderProcess {
     // kaEye() or kaShipClock().
     constexpr double kCarryS = 0.03, kFullS = 0.08;
     double kaTravel(double s) {
+        if (g_ka.high.on) { return s; }
         // Outside the cell loader it may be a door: full speed for 80 ms only (a texture load is about that), then 30 ms' worth.
         // (12-23: slowing from the start gave 28 21 8 72 units a picture over a 54 ms stop.)
         if (!g_ka.crossing) { return s < kFullS ? s : kFullS + kCarryS * (1.0 - std::exp(-(s - kFullS) / kCarryS)); }
@@ -9893,6 +10014,9 @@ namespace RenderProcess {
     }
     // [motion]: one more picture, at `eye`. Four main ones before a stop to ten after it.
     void kaNoteStep(const double eye[3], bool keepAlive) {
+        motionFired(eye, keepAlive);
+        if (g_ka.due.size() > 2) { g_ka.due.clear(); }   // (frames that were never shown)
+        g_ka.due.push_back(g_ka.high.on ? g_ka.high.T : 0.0);
         const double dx = eye[0] - g_ka.stepEye[0], dy = eye[1] - g_ka.stepEye[1];
         for (int i = 0; i < 3; ++i) { g_ka.stepEye[i] = eye[i]; }
         const float d = (float)std::sqrt(dx * dx + dy * dy);
@@ -9921,24 +10045,164 @@ namespace RenderProcess {
         LOG::logline(">> [motion] units per picture (MW's own):%s", s.c_str());
         g_ka.steps.clear();
     }
+    // HIGH ABOVE THE GROUND THE CAMERA IS OURS (user 12-24: "at that height, we can be the truth. hide the loading bars, the jerk all
+    // behind. sync point is landing margin"). Everything in sight is distant land, which the host has. Following MW's own steps, its
+    // stops and its late clock made the picture's step change by 25 % from one to the next (a flight at ~17000 units/s). Here the
+    // camera moves at the player's speed by REAL time, straight through every stop, and only leans towards where MW has the
+    // player: hardly up high, firmly on the way down. A frame is drawn for the moment it will be SHOWN at (kaNextDue) and held
+    // until then: placed at the time it was asked for it was 6 ms off, as every frame takes its own time (measured, tools/motion). At the sync height it is MW's again, the rest given back as after a stop.
+    constexpr double kHighFull = kGridPrefetchBelowMargin, kHighSync = 500.0;   // above the land, past MW's view distance
+    // THE PLAYER GOES WHERE THE PICTURE IS. The camera above runs 800-3000 units ahead of MW's (it shows the moment to come, and MW's
+    // clock loses part of every stop). Giving that back at the sync height pulled the picture backwards when the player slowed down
+    // to land (user 12-24: "closing into land, the camera jerks back"). So MW's player is moved on by `d` instead, from its next
+    // frame on, never over a cell border (MW crosses those itself; the rest follows after). MGE_HIGHMOVE=0 = off.
+    bool kaMovePlayer(double d[3]) {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_HIGHMOVE", v, sizeof v) || v[0] != '0'; }();
+        const DWORD macp = s_on ? MWBridge::get()->getPlayerMACP() : 0;
+        char* ref = macp ? *reinterpret_cast<char**>(macp + 0x14) : nullptr;       // MWSE: MobileObject::reference
+        char* node = ref ? *reinterpret_cast<char**>(ref + 0x10) : nullptr;        // MWSE: PhysicalObject::sceneNode
+        if (!node) { return false; }
+        float* pos = reinterpret_cast<float*>(ref + 0x38);                         // MWSE: Reference::position
+        for (int i = 0; i < 3; ++i) {
+            double p = pos[i] + d[i];
+            if (i < 2) {
+                const double lo = std::floor(pos[i] / 8192.0) * 8192.0;
+                p = std::clamp(p, std::min((double)pos[i], lo + 16.0), std::max((double)pos[i], lo + 8176.0));
+            }
+            d[i] = p - pos[i];
+            pos[i] = (float)p;
+        }
+        MGE::ExactPos::placeNode(node, pos);
+        g_ka.pendFrames = 1;
+        for (int i = 0; i < 3; ++i) {   // no speed of MW's
+            g_ka.pend[i] = d[i];
+            g_ka.mwEye[i] += d[i];
+            g_ka.mwStepEye[i] += d[i];
+            for (auto& e : g_ka.eyes) { e.eye[i] += d[i]; }
+        }
+        return true;
+    }
+    bool kaHighStep(const double* eye, bool resume, double dMw) {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_HIGHCAM", v, sizeof v) || v[0] != '0'; }();
+        auto& h = g_ka.high;
+        // Not known for a moment after a load or a move of the grid: the last one stands meanwhile, or the camera changed hands twice.
+        static float s_top = FLT_MAX;
+        const float top = g_gridLandTop.load();
+        if (top != FLT_MAX || !h.on) { s_top = top; }
+        const double clear = eye[2] - (double)s_top - DistantLand::nearViewRange;
+        double err[3], err2 = 0.0;
+        for (int i = 0; i < 3; ++i) { err[i] = eye[i] - g_ka.shownEye[i]; err2 += err[i] * err[i]; }
+        const bool same = g_ka.baseValid && g_ka.baseEpoch == g_cellEpoch;
+        // Nothing of ours is on screen (a loading screen, a hold after a load): no picture times to go by, and no jump to hide.
+        // (Kept on through a loading screen the beat ran far ahead of the clock: every picture then waited, the camera fell behind.)
+        if (LoadPicture::up() || g_loadHoldT0 || (g_client && g_client->giHold())) {
+            if (h.on) { h.on = false; g_ka.catchUp = false; g_ka.owedS = 0.0; }
+            return false;
+        }
+        if (!s_on || !same || g_ka.fast || !(clear > (h.on ? kHighSync : kHighFull)) || err2 > 15000.0 * 15000.0) {
+            if (h.on) {
+                h.on = false;
+                g_ka.catchUp = same;
+                g_ka.owedS = 0.0;
+                LOG::logline(">> [highcam] MW's camera again, %.0f units over the sync height: %.0f units apart (at most %.0f on the way)%s", clear - kHighSync, std::sqrt(err2), h.worst, h.stuck >= 10 ? ", the player could not be moved" : "");
+            }
+            return false;
+        }
+        const bool paused = dMw <= 0.0 && MWBridge::get()->IsMenu();   // (only a menu is one: MW's clock stands at some borders as well)
+        if (!h.on) {
+            h = KeepAliveState::High{};
+            h.on = true;
+            for (int i = 0; i < 3; ++i) { h.pos[i] = g_ka.shownEye[i]; h.vel[i] = resume ? g_ka.velocity[i] : g_ka.mwV[i]; }
+            h.T = h.base = g_ka.lastPresentMs;
+            h.own = std::max(1.0, g_ka.intervalMs);
+            LOG::logline(">> [highcam] our camera: %.0f units above the land", clear + DistantLand::nearViewRange);
+        }
+        if (const double ahead = h.T - nowMs(); ahead > 100.0) { h.T -= ahead; h.base -= ahead; }
+        h.T = kaNextDue();
+        const double dt = (h.T - h.base) * 0.001;   // since main's last frame, whatever the keep-alive thread drew in between
+        h.base = h.T;
+        g_ka.clockOfs = std::max(0.0, g_ka.baseSim + (paused ? g_ka.shownS : dt) - (double)g_ka.mwSim);
+        double sp2 = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            h.pos[i] += (h.vel[i] + h.corr[i]) * dt;
+            const double to = paused ? 0.0 : g_ka.mwV[i];
+            h.vel[i] += (to - h.vel[i]) * (1.0 - std::exp(-std::min(dt, 0.05) / 0.1));
+            err[i] = eye[i] - h.pos[i];
+            sp2 += h.vel[i] * h.vel[i];
+        }
+        // 1 = up high, 0 = at the sync height
+        const double far = std::clamp((clear - kHighSync) / (kHighFull - kHighSync), 0.0, 1.0), sp = std::sqrt(sp2);
+        double len = std::sqrt(err[0] * err[0] + err[1] * err[1] + err[2] * err[2]);
+        h.worst = std::max(h.worst, len);
+        // (a gap that stays although the player was moved: something else holds them, and the camera leans to MW's as before)
+        if (!g_ka.pendFrames) { h.stuck = h.moved > 200.0 && len > 0.8 * h.moved ? h.stuck + 1 : std::max(0, h.stuck - 1); h.moved = 0.0; }
+        if (!paused && dMw > 0.0 && h.stuck < 10 && !g_ka.pendFrames) {   // (one move at a time)
+            double d[3] = { -err[0], -err[1], -err[2] };
+            if (kaMovePlayer(d)) {
+                h.moved = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                for (int i = 0; i < 3; ++i) { err[i] = 0.0; }
+                len = 0.0;
+            }
+        }
+        const double most = sp * (0.5 - 0.42 * far * std::min(1.0, 2500.0 / std::max(1.0, len))) + 500.0 * (1.0 - far);   // standing still up high, a gap shows nowhere: it stays
+        const double rate = std::min(1.0 / (0.3 + 0.9 * far), most / std::max(1.0, len));
+        for (int i = 0; i < 3; ++i) {
+            h.corr[i] += (err[i] * rate - h.corr[i]) * (1.0 - std::exp(-std::min(dt, 0.05) / (0.1 + 0.2 * far)));
+            g_ka.eyeNow[i] = h.pos[i];
+        }
+        // how much of the mouse goes straight into the view (kaLookNow): in over 0.3 s, out again towards the sync height
+        h.hand = std::min(h.hand + dt / 0.3, std::clamp((clear - kHighSync) / 2000.0, 0.0, 1.0));
+        g_ka.catchUp = false;
+        g_ka.owedS = 0.0;
+        return true;
+    }
+    // PAST THIS SPEED THE STOPS ARE MW'S AGAIN, loading bars and all (user 12-24: "loading bars are MW, but the jerk will be seen as
+    // ours"). At 25000 units/s a border comes every 0.3 s, the next cells are not ready, and a camera that goes on through that ends
+    // up on another curve than MW's: 20000 units apart in a figure 8. At 3000 and 5000 it stays within 600. MGE_KAFAST=<units/s>.
+    void kaNoteSpeed() {
+        static const double s_top = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_KAFAST", v, sizeof v) ? std::atof(v) : 6000.0; }();
+        const double sp = std::sqrt(g_ka.mwV[0] * g_ka.mwV[0] + g_ka.mwV[1] * g_ka.mwV[1] + g_ka.mwV[2] * g_ka.mwV[2]);
+        const bool now = sp > s_top * (g_ka.fast ? 0.8 : 1.0);
+        g_ka.fastFrames = now != g_ka.fast ? g_ka.fastFrames + 1 : 0;
+        if (g_ka.fastFrames < 3) { return; }   // (a teleport is one frame of it)
+        g_ka.fast = now;
+        g_ka.fastFrames = 0;
+        static unsigned s_said = 0;
+        if (s_said++ < 40) { LOG::logline(">> [keepalive] %.0f units a second: %s", sp, now ? "the stops are MW's" : "the stops are covered"); }
+    }
     void kaBeginFire() {
-        const double* eye = MGE::ExactPos::eye();
-        for (int i = 0; i < 3; ++i) { g_ka.eyeNow[i] = eye[i]; }
+        const double* raw = MGE::ExactPos::eye();
         const float mw = MWBridge::get()->simulationTime();
-        const double dMw = (double)mw - g_ka.mwSim, fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
+        const double dMw = (double)mw - g_ka.mwSim;
+        if (g_ka.pendFrames) {   // the player was moved: does this camera show it? (a frame or two later)
+            double with = 0.0, without = 0.0;
+            for (int i = 0; i < 3; ++i) {
+                const double s = raw[i] - g_ka.mwRaw[i] - g_ka.mwV[i] * std::max(0.0, dMw);
+                with += (s - g_ka.pend[i]) * (s - g_ka.pend[i]);
+                without += s * s;
+            }
+            if (with < without || ++g_ka.pendFrames > 5 || g_ka.baseEpoch != g_cellEpoch) { g_ka.pendFrames = 0; g_ka.pend[0] = g_ka.pend[1] = g_ka.pend[2] = 0.0; }
+        }
+        double eye[3];
+        for (int i = 0; i < 3; ++i) { g_ka.mwRaw[i] = raw[i]; g_ka.eyeNow[i] = eye[i] = raw[i] + g_ka.pend[i]; }
+        const double fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
         g_ka.mwSim = mw;
         g_ka.fireMs = fireMs;
         if (dMw > 0.0 && dMw < 0.002) {}   // a sliver of its clock says nothing of its speed: the last one stands
         else if (dMw > 0.0) { for (int i = 0; i < 3; ++i) { g_ka.mwV[i] = (eye[i] - g_ka.mwEye[i]) / dMw; } }
+        else if (g_ka.high.on && !MWBridge::get()->IsMenu()) {}   // its clock stands at some borders too: no pause
         else if (!(g_ka.resume ? g_ka.crossing : g_ka.catchUp && g_ka.owedS > 0.0)) { g_ka.mwV[0] = g_ka.mwV[1] = g_ka.mwV[2] = 0.0; }   // a pause
+        kaNoteSpeed();
         for (int i = 0; i < 3; ++i) { g_ka.mwEye[i] = eye[i]; }
         const bool resume = g_ka.resume;
         g_ka.resume = false;
         if (!kaOn()) {   // (switched off in the panel: nothing of an earlier stop may come back later)
             g_ka.baseValid = g_ka.catchUp = false;
             g_ka.eyes.clear();
+            g_ka.high.on = false;
             return;
         }
+        if (kaHighStep(eye, resume, dMw)) { return; }
         if (resume) {
             // Real time since the last frame MW fired, and at least a normal frame past the newest keep-alive one: MW often
             // comes back just after that was kicked, and the two would show almost the same instant.
@@ -9979,6 +10243,78 @@ namespace RenderProcess {
     }
     const double* kaEye() { return g_ka.eyeNow; }   // the camera this fire shows: MW's, plus the lead above
     float kaShipClock() { return (float)(MWBridge::get()->simulationTime() + g_ka.clockOfs); }
+
+    // The rows of a camera looking this way: right, up, forward (world: x east, y north, z up; yaw from north to east).
+    void lookBasis(const double a[2], double m[9]) {
+        const double sy = std::sin(a[0]), cy = std::cos(a[0]), sp = std::sin(a[1]), cp = std::cos(a[1]);
+        const double r[9] = { cy, -sy, 0.0,  -sy * sp, -cy * sp, cp,  sy * cp, cy * cp, sp };
+        std::memcpy(m, r, sizeof r);
+    }
+    // THE VIEW FOLLOWS THE MOUSE, NOT MW'S LAST READ OF IT (high up, 1st person). A keep-alive frame has no newer look from MW, and
+    // MW's own is up to a stop old: the view stood still and jumped at every border. Carrying the turn on by its last speed was
+    // smooth for a steady one and dragged behind a hand (user 12-24: "laggy as hell"). So every frame looks at the mouse as it is
+    // kicked and adds the counts MW's look does not have yet. Radians a count: learned from MW's own frames; not sure = MW's look.
+    bool kaTurns() {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_HIGHTURN", v, sizeof v) || v[0] != '0'; }();
+        return s_on && g_ka.high.on && !MWBridge::get()->IsMenu() && !MWBridge::get()->is3rdPerson();   // (there the camera goes round the body)
+    }
+    void kaLookNow() {   // MW's look and what the mouse has done since
+        for (int i = 0; i < 2; ++i) { g_ka.look[i] = g_ka.mwLook[i]; }
+        long long seen[2], given[2];
+        if (!kaTurns() || !g_ka.lookKnown || !MouseTap::look(seen, given)) { return; }
+        for (int i = 0; i < 2; ++i) {
+            const auto& h = g_ka.hand[i];
+            const double more = h.sure ? h.k * (double)(seen[i] - g_ka.mwGiven[i][h.late]) : 0.0;
+            if (std::fabs(more) < 0.8) { g_ka.look[i] += more * g_ka.high.hand; }
+        }
+        g_ka.look[1] = std::clamp(g_ka.look[1], std::min(g_ka.mwLook[1], -1.55), std::max(g_ka.mwLook[1], 1.55));
+    }
+    // R of p -> p * R: what is seen looking `to` lands where it would be looking `from`.
+    void lookTurn(const double from[2], const double to[2], double r[9]) {
+        double was[9], now[9];
+        lookBasis(from, was); lookBasis(to, now);
+        for (int i = 0; i < 3; ++i) { for (int k = 0; k < 3; ++k) { r[i * 3 + k] = now[i] * was[k] + now[3 + i] * was[3 + k] + now[6 + i] * was[6 + k]; } }
+    }
+    // Main's fire: MW's view in, the shown one out (its rotation only; the caller sets the translation after).
+    void kaTurnMain(D3DXMATRIX& v) {
+        const double f[3] = { v._13, v._23, v._33 };
+        const double mw[2] = { std::atan2(f[0], f[1]), std::asin(std::clamp(f[2], -1.0, 1.0)) };
+        long long seen[2], given[2];
+        if (!MouseTap::look(seen, given)) { g_ka.lookKnown = false; }
+        else {
+            for (int i = 0; i < 2; ++i) {
+                auto& g = g_ka.mwGiven[i];
+                const long long before[3] = { g[0], g[1], g[2] };
+                g[2] = g[1]; g[1] = g[0]; g[0] = given[i];
+                if (!g_ka.lookKnown) { g[1] = g[2] = g[0]; continue; }
+                auto& h = g_ka.hand[i];
+                const double turned = std::remainder(mw[i] - g_ka.mwLook[i], 6.283185307179586);
+                const double c[2] = { (double)(g[0] - before[0]), (double)(before[0] - before[1]) };
+                if (std::fabs(turned) > 1.0 || (turned == 0.0 && c[0] == 0.0 && c[1] == 0.0)) { continue; }   // a script's turn; nothing to learn
+                for (int l = 0; l < 2; ++l) { h.xy[l] = 0.96 * h.xy[l] + turned * c[l]; h.xx[l] = 0.96 * h.xx[l] + c[l] * c[l]; }
+                h.yy = 0.96 * h.yy + turned * turned;
+                double left[2];   // the part of the turning the counts do not explain
+                for (int l = 0; l < 2; ++l) { left[l] = h.yy > 0.0 && h.xx[l] > 0.0 ? 1.0 - h.xy[l] * h.xy[l] / (h.xx[l] * h.yy) : 1.0; }
+                const int l = left[1] < left[0] ? 1 : 0;
+                const bool sure = left[l] < (h.sure ? 0.1 : 0.03) && h.xx[l] > 100.0;
+                if (sure != h.sure || (sure && l != h.late)) {
+                    static unsigned s_said = 0;
+                    if (s_said++ < 40) { LOG::logline(">> [hand] %s: %s, %.6f rad a count, %d frames late, %.1f %% unexplained", i ? "pitch" : "yaw", sure ? "known" : "not sure", h.xy[l] / std::max(1.0, h.xx[l]), l, 100.0 * left[l]); }
+                }
+                h.sure = sure;
+                if (sure) { h.late = l; h.k = h.xy[l] / h.xx[l]; }
+            }
+            g_ka.lookKnown = true;
+        }
+        for (int i = 0; i < 2; ++i) { g_ka.mwLook[i] = mw[i]; }
+        kaLookNow();
+        for (int i = 0; i < 2; ++i) { g_ka.baseLook[i] = g_ka.look[i]; }
+        if (g_ka.look[0] == mw[0] && g_ka.look[1] == mw[1]) { return; }
+        double r[9];
+        lookTurn(mw, g_ka.look, r);
+        const D3DXMATRIX m = v;
+        for (int i = 0; i < 3; ++i) { for (int c = 0; c < 3; ++c) { v.m[i][c] = (float)(r[i * 3] * m.m[0][c] + r[i * 3 + 1] * m.m[1][c] + r[i * 3 + 2] * m.m[2][c]); } }
+    }
 
     // Main has just fired a parked frame: what a keep-alive frame needs to carry on from it.
     void kaNoteFire(const float* viewProj, const float* shadeEye, std::uint32_t skyCount) {
@@ -10023,6 +10359,7 @@ namespace RenderProcess {
             // every border for a fast player: 640 K0 622 1262 units.)
             if (off2 > 0.25 * all2) { v[0] = v[1] = v[2] = 0.0f; }
         }
+        if (g_ka.high.on) { for (int i = 0; i < 3; ++i) { v[i] = (float)(g_ka.high.vel[i] + g_ka.high.corr[i]); } }
         std::memcpy(g_ka.velocity, v, sizeof(v));
         std::memcpy(g_ka.baseVP, viewProj, sizeof(g_ka.baseVP));
         std::memcpy(g_ka.baseEye, shadeEye, sizeof(g_ka.baseEye));
@@ -10132,6 +10469,7 @@ namespace RenderProcess {
 
     // The host draws the lists of the last fire again, `shown` seconds past it. mx held.
     bool kaKickAgain(double shown) {
+        if (g_ka.high.on) { g_ka.high.T = kaNextDue(); shown = (g_ka.high.T - g_ka.high.base) * 0.001; }
         g_ka.shownS = shown;
         const double travel = kaTravel(shown);
         float d[3], step[3];
@@ -10141,11 +10479,23 @@ namespace RenderProcess {
             g_ka.moved[i] = d[i];
         }
         const double shownEye[3] = { g_ka.baseEyeAbs[0] + d[0], g_ka.baseEyeAbs[1] + d[1], g_ka.baseEyeAbs[2] + d[2] };
+        const bool turns = kaTurns();
+        if (turns) { kaLookNow(); }
         kaNoteStep(shownEye, true);
         if (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f) { kaMoveAttached(step); }
 
         IPC::Client::AgainPatch a = {};
         std::memcpy(a.viewProj, g_ka.baseVP, sizeof(a.viewProj));
+        if (turns) {   // p -> (p - e) * R + e about main's eye e; d follows below
+            double r[9];
+            lookTurn(g_ka.baseLook, g_ka.look, r);
+            const float* e = g_ka.baseSky;
+            const float* b = g_ka.baseVP;
+            for (int c = 0; c < 4; ++c) {
+                for (int i = 0; i < 3; ++i) { a.viewProj[i * 4 + c] = (float)(r[i * 3] * b[c] + r[i * 3 + 1] * b[4 + c] + r[i * 3 + 2] * b[8 + c]); }
+                a.viewProj[12 + c] = b[12 + c] + e[0] * (b[c] - a.viewProj[c]) + e[1] * (b[4 + c] - a.viewProj[4 + c]) + e[2] * (b[8 + c] - a.viewProj[8 + c]);
+            }
+        }
         for (int c = 0; c < 4; ++c) {   // translate(-d) * viewProj (row vectors)
             a.viewProj[12 + c] -= d[0] * a.viewProj[0 + c] + d[1] * a.viewProj[4 + c] + d[2] * a.viewProj[8 + c];
         }
@@ -10173,7 +10523,7 @@ namespace RenderProcess {
                 g_ka.cv.wait(l, [] { return g_ka.armed.load(); });
                 // Half a frame of grace before the first one: MW's ordinary unevenness is not a stop. None when MW is
                 // inside its cell loader for longer than an ordinary call: that is a stop, and the picture stays on the beat.
-                const double beat = (g_ka.frames ? g_ka.lastStepMs : g_ka.lastPresentMs) + g_ka.intervalMs;
+                const double beat = (g_ka.frames ? g_ka.lastStepMs : g_ka.lastPresentMs) + (g_ka.high.on ? g_ka.high.own : g_ka.intervalMs);
                 // Just after a stop the frames carry the new cells' work: a late one is likely, so only 2 ms of grace.
                 const double grace = (g_ka.frames || MwLine::loaderMs() > 3.0) ? 0.0
                                    : nowMs() - g_ka.backMs < 300.0 ? 2.0 : 0.5 * g_ka.intervalMs;
@@ -10199,6 +10549,10 @@ namespace RenderProcess {
     void kaReclaim() {
         if (!g_ka.started) { return; }
         const double t0 = nowMs();
+        if (!g_ka.armed.load() && g_ka.whyNot && t0 - g_ka.lastPresentMs > 60.0) {
+            LOG::logline(">> [keepalive] %.0f ms without cover: %s", t0 - g_ka.lastPresentMs, g_ka.whyNot);
+            g_ka.whyNot = nullptr;
+        }
         g_ka.armed.store(false);
         std::lock_guard<std::mutex> l(g_ka.mx);
         if (g_ka.frames) {
@@ -10222,12 +10576,16 @@ namespace RenderProcess {
         kaNoteCadence(!mwb || !mwb->IsLoaded() || mwb->isLoadingBar() || mwb->IsLoadScreen());
         if (!kaOn()) { return; }
         if (g_produceMode != 3 || !D3D11Present::enabled() || !(g_seamProbe & 4u) || !g_initOk || !g_enabled || !g_client
-            || !g_ka.baseValid || g_ka.intervalMs <= 0.0 || g_ka.lagMs <= 0.0
+            || g_ka.fast || !g_ka.baseValid || g_ka.intervalMs <= 0.0 || g_ka.lagMs <= 0.0
             || !g_kick.rpcPending || !g_kick.parkFired || g_pendingCopy.valid || g_keepUiWant || g_readbackCopy
             || g_client->giHold() || g_loadHoldT0   // the picture is being held back on purpose
-            || !mwb || !mwb->IsLoaded() || mwb->IsMenu() || mwb->isLoadingBar() || mwb->IsLoadScreen()) {
+            || !mwb || !mwb->IsLoaded() || (!MwLine::inCrossing() && (mwb->IsMenu() || mwb->isLoadingBar() || mwb->IsLoadScreen()))) {   // (at a border MW raises its bar, and with it these flags, with a world frame in flight)
+            g_ka.whyNot = g_ka.fast ? "too fast a player" : !g_ka.baseValid ? "no frame to go on from" : !g_kick.rpcPending ? "no frame in flight" : !g_kick.parkFired ? "not a parked frame"
+                        : g_pendingCopy.valid ? "a copy still waits" : g_keepUiWant ? "the UI is kept" : g_client && g_client->giHold() ? "the GI hold" : g_loadHoldT0 ? "the load hold"
+                        : mwb && mwb->IsLoaded() && mwb->isLoadingBar() ? "MW's loading bar" : mwb && mwb->IsLoaded() && mwb->IsMenu() ? "a menu" : "something else";
             return;
         }
+        g_ka.whyNot = nullptr;
         std::lock_guard<std::mutex> l(g_ka.mx);
         if (!g_ka.started) { g_ka.started = true; std::thread(kaThread).detach(); }
         g_ka.armMs = nowMs();
@@ -10869,6 +11227,7 @@ namespace RenderProcess {
         // bakeEye throughout (statics/multimap/alpha/lights/captures). Keeps the vertex pipeline
         // near the origin (no float32 large-world stretching) in every mode.
         D3DXMATRIX viewRel = DistantLand::mwView;
+        if (parkFired) { kaTurnMain(viewRel); }
         {
             const double* eyeNow = kaEye();
             const float dx = static_cast<float>(bakeEye[0] - eyeNow[0]);
@@ -13852,6 +14211,17 @@ namespace RenderProcess {
 
     void endUiFrame() {
         if (g_hostUiEnv != 1) { return; }
+        static bool s_inPlay = false;   // the last picture was play, not a menu
+        {
+            auto* mwb = MWBridge::get();
+            const bool bar = !g_ka.fast && mwb && mwb->IsLoaded() && mwb->isLoadingBar() && !LoadPicture::saving()
+                          && !g_worldKickSincePresent.load(std::memory_order_acquire);
+            if (bar && !g_uiIsBar) {
+                g_uiHud.swap(g_uiReady); g_uiHudIdx.swap(g_uiReadyIdx); g_uiHudRects.swap(g_uiReadyRects);
+                if (!s_inPlay) { g_uiHud.clear(); g_uiHudIdx.clear(); g_uiHudRects.clear(); }   // a menu's is not wanted back
+            }
+            g_uiIsBar = bar;
+        }
         g_uiReady.swap(g_uiIn);
         g_uiReadyIdx.swap(g_uiInIdx);
         g_uiReadyRects.swap(g_uiInRects);
@@ -13870,7 +14240,6 @@ namespace RenderProcess {
             g_keepFrameWant.store(menu || (++s_keepTick % 8u) == 0u, std::memory_order_relaxed);
         }
         const bool kicked = g_worldKickSincePresent.exchange(false, std::memory_order_acq_rel);
-        static bool s_inPlay = false;   // the last picture was play, not a menu
         if (kicked || !g_client) {
             auto* mwb = MWBridge::get();
             s_inPlay = mwb && mwb->IsLoaded() && !mwb->IsMenu();
@@ -13994,6 +14363,12 @@ namespace RenderProcess {
             s_lastBg = mwClear;
         }
         const bool ok = g_client->renderUiOnlyBlocking(mwClear);
+        if (s_inPlay) {
+            static unsigned s_n = 0;
+            auto* mwb = MWBridge::get();
+            if (s_n++ < 64) { LOG::logline(">> [hostui] a picture without a world, in play: bar %d, load screen %d, at a border %d, %zu UI vertices",
+                                           (int)(mwb && mwb->isLoadingBar()), (int)(mwb && mwb->IsLoadScreen()), (int)MwLine::inCrossing(), g_uiReady.size()); }
+        }
         if (ok && d3d11) {
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             D3D11Present::nextKind(D3D11Present::Kind::Other);

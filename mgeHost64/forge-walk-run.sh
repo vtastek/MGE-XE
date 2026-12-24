@@ -6,7 +6,8 @@
 #                          [hostKnobs="name=v,name=v"]   (MGE_HOST_KNOBS, as forge-perf-run.sh) [fly]
 #
 # fly: non-empty = glide along the camera, keeping the save's camera (AutoWalk `fly`); or
-#      "z,pitch" (e.g. 2500,5) = start at that altitude, look `pitch` degrees down along `heading`.
+#      "z,pitch" (e.g. 2500,5) = start at that altitude, look `pitch` degrees down along `heading`;
+#      "z,pitch,spin" = turn `spin` degrees per real second while flying (as a mouse does).
 #
 # heading: degrees, 0 = north, 90 = east; negative = the save's own facing. distance 24576 = three
 # cells, so at least two border crossings whatever the start position. settle defaults past the
@@ -38,7 +39,7 @@ ROUTE="${12:-}"   # "x,y;x,y": waypoints walked in turn, in place of heading and
 # activate=N: every N s after `delay`, activate the door the player faces (else the nearest non-load door within 400 u) — a
 # door swings while parked (the voxel cache's carving check).
 INTERIOR="${13:-}"
-CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_KEEPALIVE MGE_MWLINE MGE_MAPLATER MGE_MAPTILES MGE_PACEPICTURE MGE_FPSLIMIT MGE_LOADSCREEN MGE_VISTA MGE_LOADSCREEN_DUMP MGE_BARAFTER MGE_TEX_PREFETCH_BELOW"
+CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_KEEPALIVE MGE_MWLINE MGE_MAPLATER MGE_MAPTILES MGE_PACEPICTURE MGE_FPSLIMIT MGE_LOADSCREEN MGE_VISTA MGE_LOADSCREEN_DUMP MGE_BARAFTER MGE_TEX_PREFETCH_BELOW MGE_HIGHCAM MGE_FILM MGE_SKYOWN MGE_HIGHTURN MGE_MWPROF MGE_LOADAHEAD MGE_HIGHMOVE MGE_KAFAST MGE_MOUSE_SYN MGE_MOTIONLOG"
 
 MW="/mnt/c/mgem/morrowind64"
 XELOG="$MW/mgeXE.log"
@@ -86,7 +87,7 @@ with open(aw, "w") as f:
                    "levelView": iv.get("level", "0") != "0",
                    "levelPitch": float(iv.get("level", "0")) if iv.get("level", "0") not in ("0", "1") else 0.0, "activate": float(iv.get("activate", 0))} if iv is not None else {}),
                **({"route": [[float(v) for v in p.split(",")] for p in route.split(";")]} if route else {}),
-               **({"z": float(fly.split(",")[0]), "pitch": float(fly.split(",")[1])} if "," in fly else {})}, f, indent=2)
+               **({"z": float(fly.split(",")[0]), "pitch": float(fly.split(",")[1]), "spin": float((fly.split(",") + ["0"])[2]), **({"land": float(fly.split(",")[3]), "eight": float((fly.split(",") + ["0"])[4])} if fly.count(",") > 2 else {})} if "," in fly else {})}, f, indent=2)
 PY
 echo "[walk] pinned save=$SAVE | delay=${DELAY}s speed=$SPEED distance=$DISTANCE heading=$HEADING settle=${SETTLE}s"
 

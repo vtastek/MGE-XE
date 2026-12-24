@@ -826,6 +826,8 @@ namespace MGE::GeometryCache {
     // engine's own "is this moon up" oracle) or has no drawable shape; else the shape
     // count, shadow-cutout first. The VB/IB are owned by an internal per-NiGeometry
     // cache (created once, vertex data refreshed each call).
+    // Where the sky stood when its shapes were last captured (its own root, not the camera). False = never walked.
+    bool skyRootAt(float out[3]);
     int buildMoonDrawList(void* moonRoot, MoonShapeDraw out[2]);
 
     // MOONLIGHT P1 (tasks/forge-moonlight.md). Reads one TES3::Moon (MWBridge::moonObject) as MW
