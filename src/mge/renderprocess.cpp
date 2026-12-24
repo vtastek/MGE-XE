@@ -1524,6 +1524,36 @@ namespace {
         bool     deferred = false; // the full file streams later (data = placeholder, or null)
         bool     found = false;    // false = a miss (the slot goes white)
     };
+    // The small end of a DDS (compressed, whole mip chain) as a DDS of its own, malloc'd: what a texture without a distant-land
+    // copy shows until its full file has streamed. False = small already, or not a file this can cut.
+    constexpr std::uint32_t kTexTailWidth = 512;
+    bool cutTexTail(const void* dds, unsigned size, void** outData, unsigned* outSize) {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_TEX_TAIL", v, sizeof v) || v[0] != '0'; }();   // 0 = full files at first sight, as before
+        if (!s_on || !dds || size <= 128) { return false; }
+        const auto* b = static_cast<const std::uint8_t*>(dds);
+        auto rd = [&](unsigned off) { std::uint32_t v; std::memcpy(&v, b + off, 4); return v; };
+        constexpr std::uint32_t kDxt1 = 0x31545844u, kDxt3 = 0x33545844u, kDxt5 = 0x35545844u;
+        const std::uint32_t cc = rd(84), mips = rd(28);
+        std::uint32_t h = rd(12), w = rd(16), drop = 0;
+        if (rd(0) != 0x20534444u || !(rd(80) & 0x4u) || (cc != kDxt1 && cc != kDxt3 && cc != kDxt5) || (rd(112) & 0x200u /*cube*/)) { return false; }
+        std::uint64_t off = 128;
+        while (std::max(w, h) > kTexTailWidth) {
+            off += (std::uint64_t)((w + 3) / 4) * ((h + 3) / 4) * (cc == kDxt1 ? 8u : 16u);
+            w = std::max(w / 2, 1u); h = std::max(h / 2, 1u);
+            ++drop;
+        }
+        if (drop == 0 || drop >= mips || off >= size) { return false; }
+        const unsigned rest = size - (unsigned)off;
+        auto* out = static_cast<std::uint8_t*>(std::malloc(128 + rest));
+        if (!out) { return false; }
+        std::memcpy(out, b, 128);
+        std::memcpy(out + 128, b + off, rest);
+        const std::uint32_t pitch = ((w + 3) / 4) * ((h + 3) / 4) * (cc == kDxt1 ? 8u : 16u), left = mips - drop;
+        std::memcpy(out + 12, &h, 4); std::memcpy(out + 16, &w, 4); std::memcpy(out + 20, &pitch, 4); std::memcpy(out + 28, &left, 4);
+        *outData = out;
+        *outSize = 128 + rest;
+        return true;
+    }
     // resolveTextureSlotEx's first-sight read, factored out so it can run on any thread: the
     // placeholder decision (deferAllowed) is made by the caller under the residency lock and carried.
     FirstSightBytes readFirstSight(const std::string& name, bool dataTexture, bool deferAllowed) {
@@ -1546,6 +1576,14 @@ namespace {
         // downscaled-LOD copies (they blur near geometry) — resolve loose Data Files -> BSA.
         if (BSA::loadFileBytes(name.c_str(), &r.data, &r.size, true) && r.data && r.size > 0) {
             r.found = true;
+            void* tail = nullptr;
+            unsigned tailSize = 0;
+            if (deferAllowed && cutTexTail(r.data, r.size, &tail, &tailSize)) {
+                std::free(r.data);   // the stream lane reads it again (the file cache has it)
+                r.data = tail;
+                r.size = tailSize;
+                r.deferred = true;
+            }
         } else {
             if (r.data) { std::free(r.data); }
             r.data = nullptr;
@@ -1698,6 +1736,8 @@ namespace {
         std::string   name;
         bool          data;   // a _paramh: upload with kTexUploadData
         TexIoHandle   io;     // its full-file read, once the stream lane has asked for it (P1)
+        std::uint32_t born = 0;       // g_frame of the first sight
+        double        seenMs = 0.0;   // a picture has used its small stand-in since then (0 = not yet)
     };
     std::deque<TexStreamJob>                  g_texStreamQueue;
     // Mip streaming meter (tasks/forge-mip-streaming.md): the top-mip width and mip count of every texture whose FULL
@@ -1780,6 +1820,7 @@ namespace {
         std::string   name;
         std::uint32_t size;
         bool          data;
+        double        seenMs;    // TexStreamJob's
     };
     bool                                      g_texStreamAsync = true;   // MGE_TEX_STREAM_ASYNC
     std::optional<IPC::VecView<IPC::GeomChunk>> g_texStreamVec;         // the stream lane's window
@@ -3860,9 +3901,16 @@ namespace {
         // Assign a slot: reuse one eviction released, else grow while the range has room, else
         // recycle the least-recently-used slot.
         std::uint32_t slot;
-        if (!g_texFreeSlots.empty()) {
-            slot = g_texFreeSlots.back();
-            g_texFreeSlots.pop_back();
+        // A COLD one first, then a fresh one: a slot released a moment ago makes the host wait for the frames in flight
+        // (a quarter of its time on slow batches, user's flight 12-25).
+        std::size_t freeAt = g_texFreeSlots.size();
+        for (std::size_t k = g_texFreeSlots.size(); k-- > 0;) {
+            if (slotIsCold(g_texFreeSlots[k])) { freeAt = k; break; }
+        }
+        if (freeAt == g_texFreeSlots.size() && g_nextTexSlot >= cap && freeAt != 0) { freeAt = 0; }
+        if (freeAt < g_texFreeSlots.size()) {
+            slot = g_texFreeSlots[freeAt];
+            g_texFreeSlots.erase(g_texFreeSlots.begin() + (std::ptrdiff_t)freeAt);
         } else if (g_nextTexSlot < cap) {
             slot = g_nextTexSlot++;
         } else {
@@ -3922,7 +3970,7 @@ namespace {
         }
         std::free(data);
         if (staged && deferred) {
-            g_texStreamQueue.push_back(TexStreamJob{ slot, name, dataTexture });
+            g_texStreamQueue.push_back(TexStreamJob{ slot, name, dataTexture, {}, g_frame });
             if (havePlaceholder) { ++g_texPlaceholders; } else { ++g_texDeferredData; }
         }
         if (!staged) {
@@ -4515,6 +4563,8 @@ namespace {
             return;   // nothing has resolved yet, so nothing can be queued or in flight
         }
         retireStreamedPlaceholders();
+        static std::uint32_t s_seenN = 0;      // stand-ins that were in a picture, and for how long (for the log)
+        static double s_seenMax = 0.0, s_seenSum = 0.0;
 
         // --- 1. The receipt ---
         if (completed) {
@@ -4541,6 +4591,7 @@ namespace {
                         g_texRetireSlots.push_back(TexSlotRetire{ f.oldSlot, g_frame });
                         s_moved.emplace_back(f.oldSlot, f.newSlot);
                         ++confirmed;
+                        if (f.seenMs != 0.0) { s_seenN++; s_seenMax = std::max(s_seenMax, nowMs() - f.seenMs); s_seenSum += nowMs() - f.seenMs; }
                         ++g_texFreshStreams;
                         ++g_texStreamed;
                         g_texStreamedBytes += f.size;
@@ -4564,6 +4615,19 @@ namespace {
             g_texStreamFlight.clear();
         }
 
+        // --- What the picture uses goes first: the rest was asked for ahead of time (prefetchGridTextures). ---
+        std::size_t waiting = 0;
+        for (TexStreamJob& job : g_texStreamQueue) {
+            if (job.seenMs == 0.0 && job.slot < g_slotLastUsed.size() && g_slotName[job.slot] == job.name
+                && g_slotLastUsed[job.slot] > job.born) { job.seenMs = nowMs(); }
+            if (job.seenMs != 0.0) { ++waiting; }
+        }
+        if (waiting != 0 && waiting < g_texStreamQueue.size()) {
+            std::stable_partition(g_texStreamQueue.begin(), g_texStreamQueue.end(), [](const TexStreamJob& j) { return j.seenMs != 0.0; });
+        }
+
+        const std::size_t batchBudget = waiting != 0 ? std::max(budget, windowBytes) : budget;   // seen ones: all the window takes
+
         // --- Read-ahead (P1): the head of the queue reads on the I/O thread while a batch is in flight
         // or the window is busy, so the stage below finds finished reads instead of doing them. ---
         if (g_texIo.on()) {
@@ -4581,7 +4645,7 @@ namespace {
             const std::uint32_t cap = IPC::kMaxTextures - IPC::kDlReserve;
             std::size_t windowUsed = 0;
             while (!g_texStreamQueue.empty() && g_texStreamFlight.size() < IPC::kMaxStreamBatch
-                   && (shipped + inPlace == 0 || (staged < budget && !g_vramFull))) {
+                   && (shipped + inPlace == 0 || (staged < batchBudget && !g_vramFull))) {
                 TexStreamJob& head = g_texStreamQueue.front();
                 if (head.slot >= g_slotName.size() || g_slotName[head.slot] != head.name) {
                     g_texStreamQueue.pop_front();   // drops its read too (abandoned if not started)
@@ -4654,7 +4718,7 @@ namespace {
                 noteSlotW(slot, data, size);
                 s_entries.push_back(BatchEntry{ hdr, job.io });
                 g_slotLastUsed[slot] = 0xFFFFFFFFu;   // RESERVED: no name, out of the free list and the LRU
-                g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data });
+                g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data, job.seenMs });
                 windowUsed += entryBytes;
                 staged += size;
                 ++shipped;
@@ -4707,6 +4771,11 @@ namespace {
         if (confirmed || failed || stale || shipped || dropped || inPlace) {
             static std::uint32_t s_logThrottle = 0;
             if ((s_logThrottle++ % 30) == 0 || (queued == 0 && !kicked) || failed || stale) {
+                if (s_seenN) {
+                    LOG::logline("-- [tex-small] %u textures were in the picture before their full file: %.0f ms on average, longest %.0f",
+                                 s_seenN, s_seenSum / s_seenN, s_seenMax);
+                    s_seenN = 0; s_seenMax = s_seenSum = 0.0;
+                }
                 LOG::logline("-- [tex-stream] async: confirmed %u, failed %u, stale %u | kicked %u (%.1f MB), %u in place,"
                              " %u dropped, %zu queued | session: %llu batches, %llu confirmed, %llu failed, %llu stale"
                              " | io %s: %llu reads %.0f MB %.0f ms, %llu abandoned, held peak %.0f MB",
@@ -13305,6 +13374,29 @@ namespace RenderProcess {
                 if (buildUiDds(tex, dds)) {
                     std::lock_guard<std::mutex> lk(g_texResidencyMx);
                     if (u.slot < g_slotName.size() && g_slotName[u.slot] == u.name) {
+                        // Into a COLD slot when one is free, and the old one retires: over its own slot the host waits for the
+                        // frames in flight (the local map at a border: 15-35 ms, 12-25). Few at a time: in a video g_frame
+                        // stands still, nothing retires, and its tiles then stay in their slots.
+                        if (!slotIsCold(u.slot) && g_texRetireSlots.size() < 32) {
+                            for (std::size_t k = g_texFreeSlots.size(); k-- > 0;) {
+                                const std::uint32_t to = g_texFreeSlots[k];
+                                if (!slotIsCold(to)) { continue; }
+                                const IPC::TexUploadWire mv{ to | IPC::kTexUploadData | IPC::kTexUploadCold, (std::uint32_t)dds.size(), 0u };
+                                if (!stageTexUpload(mv, dds.data(), (unsigned)dds.size())) { break; }
+                                g_texFreeSlots.erase(g_texFreeSlots.begin() + (std::ptrdiff_t)k);
+                                g_texSlot[u.name] = to;
+                                g_slotName[to] = u.name;
+                                g_slotLastUsed[to] = g_frame;
+                                g_slotBytes[to] = (std::uint32_t)dds.size();
+                                noteSlotW(to, dds.data(), dds.size());
+                                g_slotName[u.slot].clear();
+                                g_slotLastUsed[u.slot] = 0xFFFFFFFFu;   // pinned out of the LRU until it retires
+                                g_texRetireSlots.push_back(TexSlotRetire{ u.slot, g_frame });
+                                it->second.slot = to;
+                                it->second.serial = proxyTexWriteSerial(tex);
+                                return to;
+                            }
+                        }
                         const IPC::TexUploadWire hdr{ u.slot | IPC::kTexUploadData | coldBit(u.slot),
                                                       (std::uint32_t)dds.size(), 0u };
                         if (stageTexUpload(hdr, dds.data(), (unsigned)dds.size())) {

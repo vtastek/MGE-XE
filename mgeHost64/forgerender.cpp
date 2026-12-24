@@ -11368,11 +11368,11 @@ namespace {
     // copies the old buffer, so the staged updates must have LANDED before it reads it.
     // arenaGpuWait=0 (MGE_HOST_KNOBS) = the CPU wait, for the A/B.
     bool g_arenaGpuWait = true;
-    void flushArenaUploads(Renderer* R) {
+    void flushUploadsGpuWait(Renderer* R, bool gpuWait) {
         FlushResourceUpdateDesc fd = {};
         flushResourceUpdates(&fd);
         Semaphore* s = fd.pOutSubmittedSemaphore;
-        if (!g_arenaGpuWait || !s || !g_live.pQueue || !g_live.pQueue->mDx.pQueue) {
+        if (!gpuWait || !s || !g_live.pQueue || !g_live.pQueue->mDx.pQueue) {
             if (fd.pOutFence) {
                 waitForFences(R, 1, &fd.pOutFence);
             }
@@ -11381,6 +11381,10 @@ namespace {
         // Read the value the flush's submit just signalled (queueSubmit pre-increments it).
         g_live.pQueue->mDx.pQueue->Wait(s->mDx.pFence, s->mDx.mFenceValue);
     }
+    void flushArenaUploads(Renderer* R) { flushUploadsGpuWait(R, g_arenaGpuWait); }
+    // The client's texture batches likewise (12-25): the CPU wait was 40-65% of their time, up to 40 ms behind a busy frame. Every
+    // reader of gTextures is on g_live.pQueue or a compute submit chained behind it. texGpuWait=0 = the CPU wait, for the A/B.
+    bool g_texGpuWait = true;
 
     // Little-endian 32-bit read (DDS header fields). Defined here (ahead of the water loader AND
     // parseDds, both of which use it).
@@ -30793,6 +30797,7 @@ namespace {
             { "aplSkipSky",         &g_aplSkipSky         },
             { "aplRejectAir",       &g_aplRejectAir       },   // S3.4: fogged-past-half samples absent
             { "arenaGpuWait",       &g_arenaGpuWait       },
+            { "texGpuWait",         &g_texGpuWait         },
             { "sunny16",            &g_sunny16            },
             { "skyAOStatics",       &g_skyAOStatics       },
             { "skyAOBlur",          &g_skyAOBlur          },
@@ -64440,7 +64445,9 @@ void destroyHostWindow(Renderer* R);
             td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
             td.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
             td.pName = dataTex ? "mwParamTexture" : "mwTexture";
-            td.mFlags = streamedTexFlags(hdr.byteLen);
+            // This path blocks the client, and the driver now and then takes 25-60 ms for one with its own memory (12-25): only
+            // the big ones here. What the client sends first now is at most a 512x512 stand-in, gone again in a few frames.
+            td.mFlags = hdr.byteLen >= (512u << 10) ? streamedTexFlags(hdr.byteLen) : TEXTURE_CREATION_FLAG_NONE;
             TextureLoadDesc tld = {};
             tld.ppTexture = &tex;
             tld.pDesc = &td;
@@ -64519,7 +64526,7 @@ void destroyHostWindow(Renderer* R);
         // One upload-engine flush for the whole batch (else textures stay black). Replaces the
         // former per-texture fence — the batch is window-bounded so this is a single short wait.
         const double tFlush0 = hostNowMs();
-        if (built) { flushTextureUploads(R); }
+        if (built) { flushUploadsGpuWait(R, g_texGpuWait); }
         const double tFlushMs = hostNowMs() - tFlush0;
         // ...and only THEN rebind the slots (P2, tasks/forge-pipeline-depth.md). The rebind used to
         // sit inside the loop, BEFORE the flush: the bindless table named a texture whose upload had

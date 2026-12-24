@@ -56,7 +56,7 @@ namespace {
     std::atomic<int64_t> s_loaderT0{ 0 };
 
     // MGE_MWPROF=1: where MW's main thread is during a border crossing, once a millisecond, into mge3\\mwprof.txt (tools/motion/mwprof.py).
-    // Addresses only: the names come from MWSE's sources.
+    // =2: every frame instead, kept when it took over 60 ms. Addresses only: the names come from MWSE's sources.
     namespace Prof {
         constexpr int kMost = 1200, kStack = 1024;                 // samples of one crossing; stack words of one sample
         struct Sample { int64_t t; DWORD ip; int n; DWORD w[kStack]; };
@@ -68,9 +68,9 @@ namespace {
         ULONG64 s_cycles = 0;
         IO_COUNTERS s_io = {};
         FILE*  s_out = nullptr;
-        bool on() {
-            static const bool s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_MWPROF", v, sizeof v) && v[0] == '1'; }();
-            return s_on;
+        int mode() {
+            static const int s_m = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_MWPROF", v, sizeof v) ? std::atoi(v) : 0; }();
+            return s_m;
         }
         DWORD WINAPI run(void*) {
             HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS);
@@ -96,8 +96,8 @@ namespace {
                 if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, 20); } else { Sleep(1); }
             }
         }
-        void begin() {
-            if (!on()) { return; }
+        void begin(int which) {
+            if (mode() != which) { return; }
             if (!s_thread) {
                 DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
                 s_top = (DWORD)(uintptr_t)reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase;
@@ -111,14 +111,14 @@ namespace {
             QueryThreadCycleTime(GetCurrentThread(), &s_cycles);
             s_go = true;
         }
-        void end(int64_t t0) {
-            if (!on()) { return; }
+        void end(int which, int64_t t0) {
+            if (mode() != which) { return; }
             ULONG64 cy = 0;
             QueryThreadCycleTime(GetCurrentThread(), &cy);
             const double wall = ms(now() - t0);
             s_go = false;
             while (!s_idle) { Sleep(0); }
-            if (wall < 5.0 || !s_out) { return; }
+            if (wall < (which == 2 ? 60.0 : 5.0) || !s_out) { return; }
             IO_COUNTERS io = {};
             GetProcessIoCounters(GetCurrentProcess(), &io);
             static const double s_perMs = [] { const unsigned __int64 a = __rdtsc(); const int64_t q = now(); while (ms(now() - q) < 5.0) {} return double(__rdtsc() - a) / ms(now() - q); }();
@@ -254,9 +254,9 @@ namespace {
         s_inLoader = true;
         const int64_t t0 = now();
         s_loaderT0.store(t0);
-        Prof::begin();
+        Prof::begin(1);
         const int r = s_loader(t, d, p);
-        Prof::end(t0);
+        Prof::end(1, t0);
         s_loaderT0.store(0);
         s_inLoader = false;
         MapTiles::afterLoader();
@@ -308,6 +308,10 @@ bool mapSceneAway() { return s_mapCtl != nullptr; }
 double loaderMs() { const int64_t t = s_loaderT0.load(); return t ? ms(now() - t) : 0.0; }
 
 void begin() {
+    static int64_t s_frame = 0;
+    if (s_frame) { Prof::end(2, s_frame); }
+    s_frame = now();
+    Prof::begin(2);
     if (!on()) { return; }
     s_main = GetCurrentThreadId();
     s_spans.clear();
