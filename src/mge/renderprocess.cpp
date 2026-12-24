@@ -4710,6 +4710,12 @@ namespace {
     constexpr std::uint64_t kGridPrefetchFreshFrames  = 600;  // entries visited this recently only
     constexpr std::uint32_t kGridPrefetchSlotHeadroom = 256;  // never prefetch into an LRU recycle
     constexpr double        kGridPrefetchMaxMs        = 2.0;  // disk reads, per frame
+    // FAR ABOVE THE GROUND (user 12-24). Morrowind loads the 3x3 cells whatever the height, but the near path draws nothing past its
+    // view distance: from higher up the distant land has the picture, with its own textures. A part this much farther below than
+    // that is neither prefetched nor pinned; the scan runs again with every kGridPrefetchRescanZ of height, so on the way down its
+    // textures are there before it can be drawn (the margin: 1.6 s at 3000 units/s, and the view's corners reach farther).
+    constexpr float         kGridPrefetchBelowMargin  = 5000.0f;
+    constexpr float         kGridPrefetchRescanZ      = 1024.0f;
     // THE REST OF THE LOAD BEHIND OUR LOADING SCREEN (12-23). The walk that brings the whole grid in and the uploads of its textures
     // were spread over the first ~80 frames of play: 1600 textures, 312 MB, 6 ms of every frame, and each driver pause among them a
     // late picture. While the screen is up nobody sees the frames: both run at full speed and the hold waits for them.
@@ -4736,10 +4742,14 @@ namespace {
         static std::uint32_t s_scanFrame = 0;
         const auto& cacheMap = MGE::GeometryCache::cache();
         const bool gridMoved = interiorCell != s_cell || gx != s_gx || gy != s_gy || g_cellEpoch != s_epoch;
+        static float s_scanZ = 0.0f;
+        const float eyeZ = DistantLand::eyePos.z;
+        const bool heightMoved = !interiorCell && std::fabs(eyeZ - s_scanZ) > kGridPrefetchRescanZ;
         const bool cacheGrew = cacheMap.size() != s_cacheSize && g_frame - s_scanFrame >= (boost ? 2u : kGridPrefetchRescanFrames);
         g_gridScanDue = cacheMap.size() != s_cacheSize && !gridMoved && !cacheGrew;
-        if (dh && (gridMoved || cacheGrew)) {
+        if (dh && (gridMoved || cacheGrew || heightMoved)) {
             MGE_ZoneScopedN("tex:prefetch scan");
+            s_scanZ = eyeZ;
             // A CROSSING (user, 2026-09-30: "we can predict and load textures early in a relaxed way
             // during cell crossing"). An exterior grid slide loads a new row of cells, but under the
             // seam the cache fills only from what the camera sees, so the new row's names would reach
@@ -4767,7 +4777,9 @@ namespace {
             static std::unordered_map<const char*, std::string> s_ptrName;
             static std::uint32_t s_ptrEpoch = 0xFFFFFFFFu;
             if (s_ptrEpoch != g_cellEpoch) { s_ptrName.clear(); s_ptrEpoch = g_cellEpoch; }
-            constexpr std::uint8_t kFresh = 1, kBase = 2;   // kBase: gets a param-companion probe
+            constexpr std::uint8_t kFresh = 1, kBase = 2, kInReach = 4;   // kBase: gets a param-companion probe
+            static const bool s_skipBelow = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_TEX_PREFETCH_BELOW", v, sizeof v) || v[0] != '1'; }();   // 1 = whatever the height (A/B)
+            const float lowest = !interiorCell && s_skipBelow ? eyeZ - DistantLand::nearViewRange - kGridPrefetchBelowMargin : -FLT_MAX;
             static std::unordered_map<const char*, std::uint8_t> s_ptrs;
             s_ptrs.clear();
             for (const auto& kv : cacheMap) {
@@ -4780,16 +4792,21 @@ namespace {
                     if (std::abs(cx - gx) > 1 || std::abs(cy - gy) > 1) { continue; }
                 }
                 const std::uint8_t fresh = cacheFrame - e.lastFrame <= kGridPrefetchFreshFrames ? kFresh : 0;
+                const float* w = e.worldTransformD3D;
+                const float top = e.boundsCenter[0] * w[2] + e.boundsCenter[1] * w[6] + e.boundsCenter[2] * w[10] + w[14]
+                                + e.boundsRadius * std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                const std::uint8_t part = fresh | (top < lowest ? 0 : kInReach);   // (a NaN counts as in reach)
                 if (e.textureName) {
-                    s_ptrs[e.textureName] |= fresh | (!e.isSkinned && !e.isFP ? kBase : 0);
+                    s_ptrs[e.textureName] |= part | (!e.isSkinned && !e.isFP ? kBase : 0);
                 }
-                if (e.isLandscape && e.d3dOverlay && e.overlayTextureName) { s_ptrs[e.overlayTextureName] |= fresh; }
-                if (e.darkTextureName)   { s_ptrs[e.darkTextureName]   |= fresh; }
-                if (e.detailTextureName) { s_ptrs[e.detailTextureName] |= fresh; }
-                if (e.glowTextureName)   { s_ptrs[e.glowTextureName]   |= fresh; }
+                if (e.isLandscape && e.d3dOverlay && e.overlayTextureName) { s_ptrs[e.overlayTextureName] |= part; }
+                if (e.darkTextureName)   { s_ptrs[e.darkTextureName]   |= part; }
+                if (e.detailTextureName) { s_ptrs[e.detailTextureName] |= part; }
+                if (e.glowTextureName)   { s_ptrs[e.glowTextureName]   |= part; }
             }
             std::vector<GridTexJob> jobs;
             std::unordered_set<std::string> names;
+            std::size_t below = 0;
             for (const auto& pf : s_ptrs) {
                 std::string n;
                 if (pf.second & kFresh) {
@@ -4801,6 +4818,7 @@ namespace {
                     n = known->second;
                 }
                 if (n.empty()) { continue; }
+                if (!(pf.second & kInReach)) { ++below; continue; }   // (its name is known now, for the way down)
                 if (pf.second & kBase) {
                     std::string stem = n;
                     const std::size_t dot = stem.find_last_of('.');
@@ -4816,7 +4834,7 @@ namespace {
             std::size_t queued = 0, resident = 0;
             {
                 std::lock_guard<std::mutex> lk(g_texResidencyMx);
-                if (gridMoved) {
+                if (gridMoved || heightMoved) {
                     g_gridTexPins.swap(names);   // the old grid's textures age out normally
                 } else {
                     g_gridTexPins.insert(names.begin(), names.end());
@@ -4838,10 +4856,12 @@ namespace {
                     ++queued;
                 }
             }
-            if (queued) {
-                LOG::logline("-- [tex-prefetch] grid (%d,%d)%s: %zu textures, %zu resident, %zu queued"
+            static bool s_wasBelow = false;
+            if (queued || (below != 0) != s_wasBelow) {
+                s_wasBelow = below != 0;
+                LOG::logline("-- [tex-prefetch] grid (%d,%d)%s: %zu textures, %zu too far below, %zu resident, %zu queued"
                              " (%zu entries)", gx, gy, interiorCell ? " interior" : "",
-                             s_ptrs.size(), resident, queued, cacheMap.size());
+                             s_ptrs.size(), below, resident, queued, cacheMap.size());
             }
         }
         if (g_gridTexQueue.empty()) {
@@ -5266,7 +5286,7 @@ namespace {
             }
         }
         static std::uint32_t s_logged = 0;
-        if (nFull && (g_frame - s_logged >= 300)) {
+        if (nFull && (g_frame - s_logged >= 300 || nLow)) {   // (something blurred on the screen: said at once)
             s_logged = g_frame;
             LOG::logline(">> [mip-need] %u full-file textures named by parts: %.0f MB at full, %.0f MB at their needed"
                          " level (-%.0f MB) | needs mip 0:%u 1:%u 2:%u 3:%u 4+:%u",
