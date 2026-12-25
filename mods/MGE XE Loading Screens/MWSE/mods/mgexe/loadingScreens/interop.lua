@@ -126,12 +126,14 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on);")
+	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
 	local lib = ffi.load("mgecore")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
 	local holds, hold = pcall(function() return lib.MGELoadingScreensHold end)
-	return { hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
+	local flies, fly = pcall(function() return lib.MGEFlyAim and lib.MGEFlyLight and lib.MGEFlyTo end)
+	local sails = pcall(function() return lib.MGENewGame and lib.MGEFlyShipPart and lib.MGEFlyVoyage and lib.MGEFlyVoyageStep end)
+	return { sails = sails and { part = lib.MGEFlyShipPart, start = lib.MGEFlyVoyage, step = lib.MGEFlyVoyageStep, begin = lib.MGENewGame, struck = ffi.new("int[1]") }, fly = flies and fly or nil, light = flies and lib.MGEFlyLight or nil, flight = flies and lib.MGEFlyState or nil, aim = flies and lib.MGEFlyAim or nil, flightOut = ffi.new("float[7]"), room = ffi.new("float[6]"), hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -222,6 +224,39 @@ function interop.setPrompt(say) prompt = say end
 --- @return boolean waits
 function interop.hold(on)
 	return mgexe and mgexe.hold(on == nil and -1 or on and 1 or 0) == 1 or false
+end
+
+--- A save is about to be loaded from the main menu and its player stands there: true = the vista flies to them.
+--- @param place table x, y, z, yaw; hour, days and weather (0-9), when known: the vista's own change to these first.
+function interop.fly(place)
+	if mgexe and mgexe.light and place.hour and place.days and (place.weather or 10) < 10 then mgexe.light(place.hour, place.weather, place.days) end
+	return mgexe and mgexe.fly and mgexe.fly(place.x, place.y, place.z, place.yaw) == 1 or false
+end
+
+--- A new game's way to the ship (newgame.lua).
+function interop.canSail() return mgexe and mgexe.sails and true or false end
+function interop.shipPart(v, vertices, index, indices, texture, alphaRef, coloured)
+	mgexe.sails.part(require("ffi").cast("const float*", v), vertices, index, indices, texture, alphaRef, coloured and 1 or 0)
+end
+function interop.voyage(stern, high) return mgexe.sails.start(stern, high) == 1 end
+function interop.newGame() if interop.canSail() then mgexe.sails.begin() end end   -- the vista goes
+--- @return integer part 0 = over, 5 = Morrowind may load now, the rest is drawn meanwhile
+--- @return integer strikes
+function interop.voyageStep(skip) return mgexe.sails.step(skip and 1 or 0, mgexe.sails.struck), mgexe.sails.struck[0] end
+
+--- @return integer state 0 = no flight, 1 = under way, 2 = the world gets ready, 3 = the world shows, 4 = there.
+function interop.flight() return mgexe and mgexe.flight and mgexe.flight(mgexe.flightOut) or 0 end
+
+--- Every world frame of a flight: where the player's own view is, and how much room there is behind them at each of interop.slopes.
+--- @return integer state
+--- @return table camera x, y, z, yaw, pitch; done = 0..1 of the way down; away = its distance from the player
+interop.slopes = { 0.17, 0.40, 0.63, 0.86, 1.09, 1.32 }   -- radians over level (flyby.h)
+function interop.flyAim(eye, yaw, pitch, open)
+	if not (mgexe and mgexe.aim) then return 0, {} end
+	local v, room = mgexe.flightOut, mgexe.room
+	for i = 1, 6 do room[i - 1] = open[i] end
+	local state = mgexe.aim(eye.x, eye.y, eye.z, yaw, pitch, room, v)
+	return state, { x = v[0], y = v[1], z = v[2], yaw = v[3], pitch = v[4], done = v[5], away = v[6] }
 end
 
 --- Called by main.lua once every mod has had its `initialized` event.

@@ -36,6 +36,7 @@ namespace {
     // ---- layout ------------------------------------------------------------------------------------------------------
     // One [screen] per section. "fig key=value ..." and "img key=value ..." lines; the values below are the defaults.
     struct FigDesc {
+        std::string weapon;                       // a mesh in the right hand of a creature that has one (its poses with a weapon need it)
         std::string mesh, anim, group = "idle", then = "idle";   // no mesh: the screen's `body`
         float armed = 0.0f;                       // 1 = a body's weapon and shield are shown
         float time = 0.0f;                        // seconds into the group
@@ -55,6 +56,53 @@ namespace {
         // the start; the first begins a third weaker, from the side, and comes round onto the figure at `dawn`, taking `dawning`.
         float lr = 1.0f, lg = 0.62f, lb = 0.3f, sx = 0.9f, sy = 0.15f, sz = -0.1f, sr = 0.15f, sg = 0.5f, sb = 0.8f, second = 1.6f, lying = 0.0f /* 1 = h is the length of the body, not its height */, dawn = 0.1f, dawning = 1.1f;
     };
+    // THE PEN AND ITS TIMES, the same for every screen: made to be tuned by eye (--loadscreen-tune), kept in <game>\\mge3\\loadscreens\\pen.txt.
+    struct Tune { const char* label; const char* key; float lo, hi, v; };
+    // (The fly-by's are the client's: src/mge/flyby.h; the world's fade d3d11present.cpp's.)
+    enum { tInk, tHead, tColourAt, tColour, tWakeAt, tWaking, tHold, tRate, tHands, tTurns, tSlant, tFill, tThick, tSoft, tShaky, tApart, tFade, tFlyNear, tFlyFar, tFlySpeed, tFlyHeight, tFlyBack, tFlyDown, tFlyFade, tFlySky, tFlyStart, tCount };
+    Tune g_tune[tCount] = {
+        { "Drawing takes, seconds", "ink", 0.3f, 6.0f, 1.5f },
+        { "Already drawn at the start", "head", 0.0f, 0.5f, 0.05f },
+        { "Colour starts, seconds", "colourat", 0.0f, 6.0f, 0.68f },
+        { "Colour takes, seconds", "colour", 0.3f, 6.0f, 1.35f },
+        { "Coming alive: later by, seconds", "wakeat", -2.0f, 5.0f, 0.0f },
+        { "Coming alive: takes x", "waking", 0.2f, 4.0f, 1.0f },
+        { "Stands still first x", "hold", 0.0f, 4.0f, 1.0f },
+        { "Movement speed x", "rate", 0.0f, 3.0f, 1.0f },
+        { "Pen: hands at work", "hands", 1.0f, 8.0f, 1.0f },
+        { "Pen: swings", "turns", 4.0f, 60.0f, 26.0f },
+        { "Pen: slant, degrees", "slant", -90.0f, 90.0f, 20.0f },
+        { "Pen: gaps fill after, swings", "fill", 0.0f, 80.0f, 34.0f },
+        { "Pen: line thickness", "thick", 0.02f, 0.6f, 0.15f },
+        { "Pen: softness", "soft", 0.02f, 3.0f, 0.8f },
+        { "Pen: unsteady hand", "shaky", 0.0f, 0.4f, 0.16f },
+        { "Pen: hands start apart", "apart", 0.0f, 1.0f, 0.1f },
+        { "In game: fade into the world, seconds", "worldfade", 0.2f, 4.0f, 1.2f },
+        { "Fly-by: from this far, cells", "flynear", 0.0f, 10.0f, 1.5f },
+        { "Fly-by: up to this far, cells (0 = never)", "flyfar", 0.0f, 40.0f, 14.0f },
+        { "Fly-by: speed x", "flyspeed", 0.3f, 3.0f, 1.0f },
+        { "Fly-by: circles this high above you", "flyheight", 500.0f, 6000.0f, 2200.0f },
+        { "Fly-by: circles this far from you", "flyback", 300.0f, 6000.0f, 1500.0f },
+        { "Fly-by: down into your head, seconds", "flydown", 0.5f, 12.0f, 5.5f },
+        { "Fly-by: fade into the world, seconds", "flyfade", 0.1f, 4.0f, 0.8f },
+        { "Fly-by: first to your hour and weather, seconds", "flysky", 0.0f, 10.0f, 3.5f },
+        { "Fly-by: from rest to full speed, seconds", "flystart", 0.3f, 10.0f, 3.0f },
+    };
+    float tune(int i) { return g_tune[i].v; }
+    void readTune(const std::string& path) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "r") || !f) { return; }
+        char key[32];
+        float v;
+        while (fscanf_s(f, "%31s %f", key, (unsigned)sizeof key, &v) == 2) { for (Tune& t : g_tune) { if (std::strcmp(t.key, key) == 0) { t.v = std::clamp(v, t.lo, t.hi); } } }
+        std::fclose(f);
+    }
+    bool writeTune(const std::string& path) {
+        FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "w") || !f) { return false; }
+        for (const Tune& t : g_tune) { std::fprintf(f, "%s %.3f\n", t.key, t.v); }
+        return std::fclose(f) == 0;
+    }
     struct ImgDesc { std::string file; float x = 0, y = 0, w = 0.2f, alpha = 1.0f, h = 0.0f; };   // h = 0: as the picture is; else stretched to this much of the screen
     // Handwriting: a name, or (no `say`) one of the hints, another one each time the screen comes up.
     struct TextDesc {
@@ -93,6 +141,7 @@ namespace {
         };
         for (const auto& e : num) { if (k == e.n) { *e.p = (float)std::atof(v.c_str()); return true; } }
         if (k == "mesh") { f.mesh = v; return true; }
+        if (k == "weapon") { f.weapon = v; return true; }
         if (k == "anim") { f.anim = v; return true; }
         if (k == "group") { f.group = v; return true; }
         if (k == "then") { f.then = v; return true; }
@@ -465,7 +514,7 @@ namespace {
     struct Vertex { float pos[3], nrm[3], uv[2], rest[3]; };
     struct FrameCB { float out[4], ink[4], line[4], bg[4]; };
     struct PaperCB { FrameCB fr; float dodge[4], mist[4]; };
-    struct FigureCB { M4 clip, view; float front[4], axis[4], fade[4], hatch[4], key[4], amb[4], pen[4], keyColor[4], second[4], secondColor[4], ground[4], ray[4]; };
+    struct FigureCB { M4 clip, view; float front[4], axis[4], fade[4], hatch[4], key[4], amb[4], pen[4], keyColor[4], second[4], secondColor[4], ground[4], ray[4], stroke[8]; };
     struct DrawCB { UINT tex; float alphaRef; UINT pad[2]; float color[4], rect[4]; };
 
     struct Figure {
@@ -596,6 +645,10 @@ namespace {
                 } else {
                     if (!files.read("meshes\\" + d.mesh, b)) { error = "no mesh " + d.mesh; return false; }
                     if (!NifModel::parseMesh(b, f.model, why)) { error = d.mesh + ": " + why; return false; }
+                    NifModel::Model held;
+                    if (!d.weapon.empty() && !(files.read("meshes\\" + d.weapon, b) && NifModel::parseMesh(b, held, why) && NifModel::wear(f.model, 25, held))) {
+                        std::printf("!! %s cannot hold %s\n", d.mesh.c_str(), d.weapon.c_str());
+                    }
                 }
                 if (kf.empty()) {   // r\bonelord.nif -> r\xbonelord.kf, as the game does
                     const std::size_t at = d.mesh.find_last_of("\\/") + 1;
@@ -974,10 +1027,10 @@ namespace {
                 const float n = stop - start;
                 return n <= 0 ? start + t : start + (loops ? std::fmod(t, n) : std::min(t, n));
             };
-            const float moved = std::max(0.0f, clock - movesAt(f)), since = f.d.wake >= 0 ? moved : 0.0f, w = std::max(1e-3f, f.d.waking);
+            const float moved = std::max(0.0f, clock - movesAt(f)), since = f.d.wake >= 0 ? moved : 0.0f, w = std::max(1e-3f, f.d.waking * tune(tWaking));
             const float u = std::min(1.0f, since / w), mix = u * u * (3 - 2 * u), run = moved < 0.8f ? moved * moved / 1.6f : moved - 0.4f;   // from rest
             // Both keep moving through the blend: the held pose at its own rate, the new one speeding up with the blend.
-            const float held = inGroup(f.start, f.stop, f.loops, f.d.time + f.d.rate * run);
+            const float held = inGroup(f.start, f.stop, f.loops, f.d.time + f.d.rate * tune(tRate) * run);
             const float eased = since < w ? w * (u * u * u - 0.5f * u * u * u * u) : since - 0.5f * w;
             std::vector<NifModel::Xform> world;
             f.model.pose(f.clip, held, world, inGroup(f.thenStart, f.thenStop, f.thenLoops, eased), f.thenStop > f.thenStart ? mix : 0.0f);
@@ -994,21 +1047,21 @@ namespace {
                 }
             }
         }
+        static float wakes(const FigDesc& d) { return std::max(0.0f, d.wake + tune(tWakeAt)); }
         static float awake(const FigDesc& d, float clock) {   // 0 = as the layout has it, 1 = all in colour
-            return d.wake < 0 ? 0.0f : std::clamp((clock - d.wake) / std::max(1e-3f, d.waking), 0.0f, 1.0f);
+            return d.wake < 0 ? 0.0f : std::clamp((clock - wakes(d)) / std::max(1e-3f, d.waking * tune(tWaking)), 0.0f, 1.0f);
         }
         static float frontEnd(const FigDesc& d) { return std::min(d.front, -(0.9f + d.noise + d.soft)); }
-        // The pen: the figures in ink in kPen seconds, the left ones a little earlier; what has colour from the start gets it from kTint on.
-        static constexpr float kPen = 1.5f, kTint = 0.68f, kTinting = 1.35f, kPenAhead = 0.16f;
+        // The pen: the figures in ink in tInk seconds, the left ones a little earlier; what has colour from the start gets it from tColourAt on.
         static float drawn(const FigDesc& d, float clock, float from, float takes) {
             const float s = clock - 0.1f * d.x - from;
-            return s <= 0.0f ? 0.0f : std::min(1.0f, kPenAhead + s / takes);
+            return s <= 0.0f ? 0.0f : std::min(1.0f, tune(tHead) + s / takes);
         }
         // Nothing moves before its colour is there (the dark stage has no ink: at once).
         float movesAt(const Figure& f) const {
             const FigDesc& d = f.d;
-            if (m_desc.dark > 0.0f) { return d.wake >= 0 ? d.wake : d.hold; }
-            return std::max(d.wake >= 0 ? d.wake + d.waking * f.coloured : d.hold, 0.1f * d.x + kTint + (1.0f - kPenAhead) * kTinting);
+            if (m_desc.dark > 0.0f) { return d.wake >= 0 ? wakes(d) : d.hold * tune(tHold); }
+            return std::max(d.wake >= 0 ? wakes(d) + d.waking * tune(tWaking) * f.coloured : d.hold * tune(tHold), 0.1f * d.x + tune(tColourAt) + (1.0f - tune(tHead)) * tune(tColour));
         }
         static M4 viewOf(const Figure& f) {
             const FigDesc& d = f.d;
@@ -1041,12 +1094,14 @@ namespace {
             // Whoever lies has ground under them: its plane in the figure's view space, and how a place on the screen becomes a ray to it.
             const float un = 1.0f / k, nx = un * c.view.m[0][2], ny = un * c.view.m[1][2], nz = un * c.view.m[2][2], at0 = k * (f.bottom - f.centre.z);
             const float v[12][4] = { { front, std::max(1e-3f, d.soft), d.noise, d.noiseSize }, { d.ax / al, d.ay / al, d.az / al, d.seed * 13.7f },
-                                    { d.fade0, d.fade1, d.fadeNoise, drawn(d, clock, 0.0f, kPen) }, { d.hatch, d.dark, d.wobble, drawn(d, clock, kTint, kTinting) }, { key[0], key[1], key[2], d.light },
+                                    { d.fade0, d.fade1, d.fadeNoise, drawn(d, clock, 0.0f, tune(tInk)) }, { d.hatch, d.dark, d.wobble, drawn(d, clock, tune(tColourAt), tune(tColour)) }, { key[0], key[1], key[2], d.light },
                                     { d.ambient, d.contrast, d.spec, d.sat }, { d.pen, d.fine, d.wide, d.bright },
                                     { d.lr * flame, d.lg * flame, d.lb * flame, m_desc.dark }, { d.sx, d.sy, d.sz, 1.0f / (float)kShadow },
                                     { d.sr * d.second, d.sg * d.second, d.sb * d.second, d.lying },
                                     { nx, ny, nz, at0 }, { 1.0f / p.m[0][0], 1.0f / p.m[1][1], 2 * d.x - 1, 1 - 2 * d.y } };
             std::memcpy(c.front, v, sizeof(v));
+            const float pen[8] = { std::round(tune(tHands)), tune(tTurns), tune(tSlant) * 0.01745329f, tune(tFill), tune(tThick), tune(tSoft), tune(tShaky), tune(tApart) };
+            std::memcpy(c.stroke, pen, sizeof(pen));
             static_assert(sizeof(FigureCB) <= kCbStride, "one figure per constant slot");
             std::memcpy(at, &c, sizeof(c));
         }
@@ -1282,9 +1337,10 @@ namespace LoadScreen {
     int offline(int argc, char** argv) {
         if (argc < 7) { std::printf("--loadscreen <game dir> <shader> <layout> <screen> <out.tga> [w h] [key=value ...]\n"); return 2; }
         const std::string game = argv[2], shader = argv[3], layout = argv[4], screen = argv[5], outPath = argv[6];
+        readTune(game + "\\mge3\\loadscreens\\pen.txt");
         UINT w = 1920, h = 1080;
-        int next = 8;
-        if (argc > 9 && !std::strchr(argv[8], '=')) { w = (UINT)std::atoi(argv[8]); h = (UINT)std::atoi(argv[9]); next = 10; }
+        int next = 7;
+        if (argc > 8 && !std::strchr(argv[7], '=')) { w = (UINT)std::atoi(argv[7]); h = (UINT)std::atoi(argv[8]); next = 9; }
         ScreenDesc s;
         std::string error;
         std::vector<std::string> fonts;
@@ -1303,6 +1359,7 @@ namespace LoadScreen {
                 if (kv.first == "prompt") { prompt = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "blank") { blank = (float)std::atof(kv.second.c_str()); continue; }
                 if (kv.first == "debug") { debug = kv.second != "0"; continue; }
+                if (kv.first.rfind("pen.", 0) == 0) { for (Tune& t : g_tune) { if (kv.first.substr(4) == t.key) { t.v = (float)std::atof(kv.second.c_str()); } } continue; }
                 bool used = set(s, kv.first, kv.second);
                 for (FigDesc& f : s.figs) { used |= set(f, kv.first, kv.second); }
                 if (!used) { std::printf("!! unknown key %s\n", kv.first.c_str()); return 2; }
@@ -1411,12 +1468,15 @@ namespace LoadScreen {
             { "Time (0 = stop, 1 = as in the game)", "speed", 0.0f, 1.0f, 1.0f, Slider::Set },
         };
         constexpr int kSliderSteps = 1000;
-        bool g_quit = false, g_reload = false, g_save = false;
+        std::vector<Slider> g_shown;   // the look of a screen, or (--loadscreen-tune) the pen and its times
+        enum { bReplay = 1, bNext, bSave, bDefault };
+        bool g_quit = false, g_reload = false, g_save = false, g_replay = false, g_next = false, g_default = false;
 
         LRESULT CALLBACK viewProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             if (m == WM_CLOSE) { g_quit = true; return 0; }
             if (m == WM_HSCROLL) {
-                for (Slider& s : g_sliders) {
+                if (LOWORD(wp) == TB_ENDTRACK) { g_replay = true; }
+                for (Slider& s : g_shown) {
                     if (s.bar != (HWND)lp) { continue; }
                     s.v = s.lo + (s.hi - s.lo) * (float)SendMessageA(s.bar, TBM_GETPOS, 0, 0) / kSliderSteps;
                     char b[96];
@@ -1425,10 +1485,19 @@ namespace LoadScreen {
                 }
                 return 0;
             }
+            if (m == WM_COMMAND && HIWORD(wp) == BN_CLICKED) {
+                if (LOWORD(wp) == bReplay) { g_replay = true; }
+                if (LOWORD(wp) == bNext) { g_next = true; }
+                if (LOWORD(wp) == bSave) { g_save = true; }
+                if (LOWORD(wp) == bDefault) { g_default = true; }
+                SetFocus(GetWindow(w, GW_OWNER));   // (or the space bar would press the button again)
+                return 0;
+            }
             return DefWindowProcA(w, m, wp, lp);
         }
-        void apply(ScreenDesc& s) {
-            for (const Slider& k : g_sliders) {
+        void apply(ScreenDesc& s, bool tuning) {
+            if (tuning) { for (std::size_t i = 0; i < tCount; ++i) { g_tune[i].v = g_shown[i].v; } return; }
+            for (const Slider& k : g_shown) {
                 const std::string key = k.key, val = std::to_string(k.v);
                 if (key == "front") { for (FigDesc& f : s.figs) { f.front += k.v; } }
                 else if (key == "soft") { for (FigDesc& f : s.figs) { f.soft *= k.v; } }
@@ -1440,24 +1509,55 @@ namespace LoadScreen {
     }
 
     int viewer(int argc, char** argv) {
-        if (argc < 6) { std::printf("--loadscreen-view <game dir> <shader> <layout> <screen>\n"); return 2; }
-        const std::string game = argv[2], shader = argv[3], layout = argv[4], screen = argv[5];
+        const bool tuning = std::strcmp(argv[1], "--loadscreen-tune") == 0;
+        if (argc < (tuning ? 5 : 6)) { std::printf("--loadscreen-view <game dir> <shader> <layout> <screen>\n--loadscreen-tune <game dir> <shader> <layout> [screen]\n"); return 2; }
+        const std::string game = argv[2], shader = argv[3], layout = argv[4], penFile = game + "\\mge3\\loadscreens\\pen.txt";
+        std::vector<std::string> ids;   // the drawn ones (the dark stage has no pen)
+        FILE* list = nullptr;
+        if (!fopen_s(&list, layout.c_str(), "r") && list) {
+            static char row[65536];
+            while (std::fgets(row, sizeof row, list)) {
+                std::string line = row;
+                while (!line.empty() && std::strchr("\r\n ", line.back())) { line.pop_back(); }
+                if (line.size() > 2 && line[0] == '[' && line.back() == ']') { ids.push_back(line.substr(1, line.size() - 2)); }
+                if (!ids.empty() && line.rfind("screen ", 0) == 0 && line.find("dark=1") != std::string::npos) { ids.pop_back(); }
+            }
+            std::fclose(list);
+        }
+        std::string screen = argc > 5 ? argv[5] : ids.empty() ? "" : ids[0];
+        const std::vector<Tune> defaults(std::begin(g_tune), std::end(g_tune));
+        if (tuning) {
+            readTune(penFile);
+            for (const Tune& t : g_tune) { g_shown.push_back({ t.label, t.key, t.lo, t.hi, t.v, Slider::Set }); }
+            g_shown.push_back({ "Watch it slower (1 = as in the game)", "speed", 0.0f, 1.0f, 1.0f, Slider::Set });
+        } else { g_shown.assign(std::begin(g_sliders), std::end(g_sliders)); }
         SetProcessDPIAware();
         InitCommonControls();
         WNDCLASSA wc = {};
         wc.lpfnWndProc = viewProc; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "MGELoadScreen";
         wc.hCursor = LoadCursorA(nullptr, (LPCSTR)IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
         RegisterClassA(&wc);
-        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN), barW = 340;
+        const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN), barW = tuning ? 420 : 340;
         UINT w = (UINT)std::max(640, std::min(sw - barW - 40, (sh - 120) * 16 / 9)) & ~7u, h = w * 9 / 16;
         RECT rc = { 0, 0, (LONG)w, (LONG)h };
         AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE);
-        HWND win = CreateWindowA("MGELoadScreen", "Loading screen    Space: from the start    R: read files again    S: save sliders    Esc: close", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        const DWORD seen = GetEnvironmentVariableA("MGE_TUNE_HIDDEN", nullptr, 0) ? 0 : WS_VISIBLE;   // (tests)
+        const int rowH = std::min(46, (sh - 200) / (int)g_shown.size());
+        HWND win = CreateWindowA("MGELoadScreen", "Loading screen    Space: from the start    R: read files again    S: save sliders    Esc: close", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen,
                                  0, 0, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
-        HWND bars = CreateWindowA("MGELoadScreen", "Look", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, rc.right - rc.left, 0, barW,
-                                  (int)std::size(g_sliders) * 46 + 50, win, nullptr, wc.hInstance, nullptr);
+        HWND bars = CreateWindowA("MGELoadScreen", "Look", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen, rc.right - rc.left, 0, barW,
+                                  (int)g_shown.size() * rowH + (tuning ? 96 : 50), win, nullptr, wc.hInstance, nullptr);
         int y = 4;
-        for (Slider& s : g_sliders) {
+        if (tuning) {
+            SetWindowTextA(win, "Loading screen    Space: replay    N: next screen    S: save    Esc: close");
+            SetWindowTextA(bars, "The pen and its times");
+            const char* const names[] = { "Replay", "Next screen", "Save", "Defaults" };
+            for (int i = 0; i < 4; ++i) {
+                CreateWindowA("BUTTON", names[i], WS_CHILD | WS_VISIBLE, 8 + i * 98, y, 94, 34, bars, (HMENU)(INT_PTR)(bReplay + i), wc.hInstance, nullptr);
+            }
+            y += 42;
+        }
+        for (Slider& s : g_shown) {
             s.text = CreateWindowA("STATIC", "", WS_CHILD | WS_VISIBLE, 10, y, barW - 30, 18, bars, nullptr, wc.hInstance, nullptr);
             s.bar = CreateWindowA(TRACKBAR_CLASSA, "", WS_CHILD | WS_VISIBLE | TBS_NOTICKS, 4, y + 18, barW - 24, 24, bars, nullptr, wc.hInstance, nullptr);
             SendMessageA(s.bar, TBM_SETRANGE, FALSE, MAKELPARAM(0, kSliderSteps));
@@ -1465,7 +1565,7 @@ namespace LoadScreen {
             const float v = s.v;
             SendMessageA(bars, WM_HSCROLL, 0, (LPARAM)s.bar);
             s.v = v;
-            y += 46;
+            y += rowH;
         }
 
         HMODULE dll = LoadLibraryA("d3d12.dll"), dx = LoadLibraryA("dxgi.dll");
@@ -1511,27 +1611,52 @@ namespace LoadScreen {
                     if (m.wParam == VK_ESCAPE) { g_quit = true; }
                     if (m.wParam == 'R') { g_reload = true; }
                     if (m.wParam == 'S') { g_save = true; }
-                    if (m.wParam == VK_SPACE) { clock = 0.0f; }
+                    if (m.wParam == VK_SPACE) { g_replay = true; }
+                    if (m.wParam == 'N') { g_next = true; }
                 }
                 TranslateMessage(&m);
                 DispatchMessageA(&m);
             }
+            if (g_next && !ids.empty()) {   // one that cannot be shown is passed over
+                const auto at = std::find(ids.begin(), ids.end(), screen);
+                std::size_t i = at == ids.end() ? 0 : (std::size_t)(at - ids.begin()) + 1;
+                screen = ids[i % ids.size()];
+                g_reload = g_replay = true;
+            }
+            g_next = false;
+            if (g_default && tuning) {
+                for (std::size_t i = 0; i < tCount; ++i) {
+                    Slider& s = g_shown[i];
+                    SendMessageA(s.bar, TBM_SETPOS, TRUE, (LPARAM)((defaults[i].v - s.lo) / (s.hi - s.lo) * kSliderSteps + 0.5f));
+                    SendMessageA(bars, WM_HSCROLL, 0, (LPARAM)s.bar);
+                    s.v = defaults[i].v;
+                }
+                g_replay = true;
+            }
+            g_default = false;
             if (g_reload) { g_reload = false; if (!open() && !chain) { return 1; } }
+            if (g_replay && tuning) { clock = 0.0f; last = GetTickCount64(); }
+            if (g_replay && !tuning) { clock = GetFocus() == win ? 0.0f : clock; }
+            g_replay = false;
+            if (g_save && tuning) {
+                g_save = false;
+                SetWindowTextA(bars, writeTune(penFile) ? "The pen and its times (saved)" : "NOT SAVED: cannot write pen.txt");
+            }
             if (g_save) {
                 g_save = false;
                 const std::string path = layout.substr(0, layout.find_last_of("\\/") + 1) + "sliders.txt";
                 FILE* f = nullptr;
                 if (!fopen_s(&f, path.c_str(), "w") && f) {
-                    for (const Slider& s : g_sliders) { std::fprintf(f, "%s %s %.3f\n", s.how == Slider::Set ? "set" : s.how == Slider::Add ? "add" : "scale", s.key, s.v); }
+                    for (const Slider& s : g_shown) { std::fprintf(f, "%s %s %.3f\n", s.how == Slider::Set ? "set" : s.how == Slider::Add ? "add" : "scale", s.key, s.v); }
                     std::fclose(f);
                     SetWindowTextA(bars, "Look (saved)");
                 }
             }
             const ULONGLONG now = GetTickCount64();
-            clock += (float)(now - last) * 0.001f * std::end(g_sliders)[-1].v;
+            clock += (float)(now - last) * 0.001f * g_shown.back().v;
             last = now;
             ScreenDesc s = base;
-            apply(s);
+            apply(s, tuning);
             r->look(s);
             ComPtr<ID3D12Resource> back;
             chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
@@ -1624,6 +1749,7 @@ namespace LoadScreen {
             NifModel::Files files(game);
             Renderer r;
             const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
+            readTune(home + "pen.txt");
             if (!r.init(dev, home + "loadscreen.hlsl", fmt) || !r.flush()) {
                 LOG::logline("!! [loadscreen] off: %s", r.error.c_str());
                 return;   // `ready` stays 0: Morrowind's own loading screen shows
@@ -1655,6 +1781,7 @@ namespace LoadScreen {
             };
             std::size_t screenIs = 0;              // the loaded one
             auto nextScreen = [&] {
+                readTune(home + "pen.txt");   // (tuned while the game runs)
                 loaded = false;
                 for (std::size_t tries = 0; tries < doc.screens.size() && !loaded; ++tries) {
                     screenIs = screenAt++ % doc.screens.size();
@@ -1726,7 +1853,7 @@ namespace LoadScreen {
                     constexpr int half = LoadScreenLink::kLandSpan / 2;
                     for (int y = -half; y < half; ++y) for (int x = -half; x < half; ++x) {
                         const int bit = (y + half) * LoadScreenLink::kLandSpan + x + half;
-                        if (Terrain::cellAt(x, y)) { b->land[bit >> 3] |= (std::uint8_t)(1 << (bit & 7)); }
+                        if (const auto* c = Terrain::cellAt(x, y)) { b->land[bit >> 3] |= (std::uint8_t)(1 << (bit & 7)); b->top[bit] = c->maxHeight; }
                     }
                     InterlockedExchange(&b->placesReady, 1);
                 }

@@ -26,6 +26,8 @@ cbuffer Figure : register(b1) {
     float4 fSecondColor; // w: 1 = the figure lies on the ground
     float4 fGround;     // that ground: its normal, distance from the figure's middle (figure view space)
     float4 fRay;        // place on the screen -> direction from the eye, at (0, 0, kEye): scale, middle
+    float4 fStroke;     // the pen's way (penWasHere): how many hands, turns from top to bottom, slant (radians), how long the gaps take to fill
+    float4 fStroke2;    // the line's thickness (in turns), its softness, how unsteady, how far the hands are apart in time
 };
 cbuffer Draw : register(b2) { uint dTex; float dAlphaRef; uint dPad0, dPad1; float4 dColor; float4 dRect; };
 Texture2D gTex[] : register(t0, space1);
@@ -129,15 +131,29 @@ float3 stage(FigOut i, float3 n, float3 albedo) {
     return tone3D(sum);
 }
 
-// The drawing comes the way a hand shades: slanted strokes side by side, one up, the next one down, several on their way at once,
-// each a thin line that fills out. 1 = the pen has been here.
+// The drawing comes the way a hand scribbles: one line that never lifts, swinging from side to side in S after S on its way down, round
+// at the turns; a few hands next to each other, each with its own lane. The line is there first, the gaps between its swings fill
+// after it. 1 = the pen has been here.
 float penWasHere(float2 at, float progress) {
-    const float2 p = at + (noise(float3(at * 5.0f, 31.0f)) - 0.5f) * 0.06f;
-    const float across = saturate(dot(p, float2(0.64f, -0.77f)) / 1.8f + 0.5f) * 20.0f, row = floor(across);
-    float along = saturate(dot(p, float2(0.77f, 0.64f)) / 1.8f + 0.5f);
-    if (frac(row * 0.5f) > 0.25f) { along = 1.0f - along; }
-    const float when = 0.6f * row / 20.0f + 0.4f * along + 0.12f * abs(frac(across) * 2.0f - 1.0f);
-    return smoothstep(when, when + 0.08f, progress * 1.25f);
+    const float2 bend = float2(noise(float3(at * 4.0f, 31.0f + fAxis.w)), noise(float3(at * 4.0f, 47.0f + fAxis.w))) - 0.5f;
+    const float2 p = at + bend * fStroke2.z, side = float2(cos(fStroke.z), sin(fStroke.z));
+    const float lanes = max(1.0f, fStroke.x), turns = max(1.0f, fStroke.y);
+    const float down = saturate(dot(p, float2(side.y, -side.x)) / 1.35f + 0.5f) * turns, across = clamp(dot(p, side) / 1.35f + 0.5f, 0.0f, 0.9999f) * lanes;
+    const float last = turns * (1.0f + fStroke2.w) + fStroke.w * max(0.0f, 0.8f - fStroke2.x) + 1.0f + fStroke2.y;   // (at the turns the swings lie up to 1.6 apart)
+    float first = 1e9f;
+    [unroll] for (int l = 0; l < 2; ++l) {   // this lane's hand and the nearer neighbour's: they reach a little over
+        const float lane = floor(across) + (l ? (frac(across) < 0.5f ? -1.0f : 1.0f) : 0.0f);
+        if (lane < 0.0f || lane >= lanes) { continue; }
+        const float v = (across - lane - 0.5f) * 2.0f / 1.25f, over = max(0.0f, abs(v) - 1.0f);
+        const float swing = asin(clamp(v, -1.0f, 1.0f)) / 3.1415927f, own = hash(float3(lane, 5.0f, fAxis.w));
+        const float at0 = floor(down - own);
+        [unroll] for (int k = -1; k <= 2; ++k) {   // the line passes here once in every swing: x = sin(pi * way)
+            const float n = at0 + k, way = n + own + (frac(n * 0.5f) > 0.25f ? -swing : swing);
+            const float away = max(0.0f, abs(down - way) + over * 2.0f - fStroke2.x);
+            first = min(first, max(way, 0.0f) + turns * fStroke2.w * hash(float3(lane, 9.0f, fAxis.w)) + fStroke.w * away);
+        }
+    }
+    return smoothstep(first, first + max(fStroke2.y, 1e-3f), progress * last);
 }
 
 struct FigPix { float4 color : SV_Target0; float4 aux : SV_Target1; float4 nrm : SV_Target2; };

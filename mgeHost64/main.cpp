@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
 	if (argc >= 2 && std::strcmp(argv[1], "--loadscreen") == 0) {
 		return LoadScreen::offline(argc, argv);
 	}
-	if (argc >= 2 && std::strcmp(argv[1], "--loadscreen-view") == 0) {
+	if (argc >= 2 && (std::strcmp(argv[1], "--loadscreen-view") == 0 || std::strcmp(argv[1], "--loadscreen-tune") == 0)) {
 		return LoadScreen::viewer(argc, argv);
 	}
 

@@ -28,7 +28,12 @@ if exists(dir .. "MENULOAD") then
         if os.clock() - t0 < tonumber(wait) then return end
         local file = name; name = nil
         mwse.log("[vistashot] loading %s from the menu", file)
-        tes3.loadGame(file)
+        if file == "NEWGAME" then
+            local menu = tes3ui.findMenu("MenuOptions")
+            local button = menu and menu:findChild("MenuOptions_New_container")
+            mwse.log("[vistashot] New: %s", button and "pressed" or "no button")
+            if button then button:triggerEvent(tes3.uiEvent.mouseClick) end
+        else tes3.loadGame(file) end
     end)
     event.register("loaded", function() mwse.log("[vistashot] loaded") end)
 end

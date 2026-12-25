@@ -17,6 +17,7 @@ extern float g_displayGamma[4];   // proxydx/d3d8device.cpp: MW's gamma slider i
 // and clobber the shared Parameters union mid-frame — a silent desync that surfaces
 // as a 60s IPC timeout frames later. Fail LOUD instead: refuse the RPC and log.
 #define WAIT_FOR_PREVIOUS_COMMAND { \
+	passGate(); \
 	if (m_frameWindowOpen) { \
 		++m_windowRefusals; \
 		LOG::logline("!! IPC RPC attempted inside the async RenderFrame window (would clobber the pending frame)"); \
@@ -28,6 +29,8 @@ extern float g_displayGamma[4];   // proxydx/d3d8device.cpp: MW's gamma slider i
 }
 
 namespace IPC {
+	std::atomic<void (*)()> Client::s_gate{ nullptr };
+	std::atomic<DWORD> Client::s_gateOwner{ 0 };
 	Client::Client() :
 		m_process(INVALID_HANDLE_VALUE),
 		m_sharedMem(INVALID_HANDLE_VALUE),
@@ -940,6 +943,7 @@ namespace IPC {
 		// It CAN however queue behind an async RenderFrame (single host service thread) —
 		// a mid-window upload silently blocks until the whole host frame completes,
 		// defeating the overlap. The async window must be IPC-free on BOTH channels.
+		passGate();
 		if (m_frameWindowOpen) {
 			++m_windowRefusals;
 			LOG::logline("!! IPC geom upload attempted inside the async RenderFrame window (would serialize behind the host frame)");

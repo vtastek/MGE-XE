@@ -2421,6 +2421,8 @@ namespace {
         }
         return s_on == 1;
     }
+    float        g_boltAmb = 0.6f, g_boltSky = 1.6f;   // ... its share in the ambient; the sky's own
+    float        g_boltKey = 5.0f;            // a flight's lightning: its light times the exposure
     float        g_vista[16] = {};           // main menu vista (bridge.h vista); [1] != 0 = this frame is one
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
@@ -23546,9 +23548,9 @@ namespace {
     // the indices, and each instance takes the coarsest level whose budget projects under staticsLodErrPx pixels at ITS
     // view's scale (the mirror's 1024^2 takes coarser levels than the main view). LOAD-time: staticsLodLevels > 0 builds
     // the chain in place of the single level (a restart applies it); 0 = today. errPx is live.
-    float    g_staticsLodLevels = 0.0f;   // knob staticsLodLevels: chain length (0 = off; <= 6)
+    float    g_staticsLodLevels = 4.0f;   // knob staticsLodLevels: chain length (0 = off; <= 6)
     float    g_staticsLodErr0   = 0.01f;  // knob staticsLodErr0: level 1's budget, fraction of the mesh extent
-    float    g_staticsLodErrPx  = 1.0f;   // knob staticsLodErrPx: the on-screen error a level may reach, pixels
+    float    g_staticsLodErrPx  = 2.0f;   // knob staticsLodErrPx: the on-screen error a level may reach, pixels
     // knob staticsLodAttrW: the chain simplifies with the vertex ATTRIBUTES in its error (normal, MW's vertex colour =
     // baked shading, UV), x this weight (LOAD-time). By position alone (first chain cut, 12-14) whole roofs and rocks
     // changed 20%+ at a 1 px budget in the aerial docks frame: collapses that kept the silhouette dragged UVs and the
@@ -23813,7 +23815,7 @@ namespace {
     // cullSubsetCount (~10,910) indirect commands where the compacted CPU ring issues a few hundred,
     // and this host's own note calls that "THE INDIRECT-COMMAND WALL … already paid seven times
     // over". Whether an eighth is free is a measurement, not a deduction.
-    bool     g_reflGpuCull = false;
+    bool     g_reflGpuCull = true;
     // ...and the VERIFY arm, which is a different thing and needs its own switch. With `reflGpuCull`
     // ON the CPU cell-walk is skipped, so there is NO CPU number left to compare the lane against —
     // the parity claim would be checking the lane against itself. `reflCullVerify` runs the GPU lane
@@ -27397,6 +27399,7 @@ namespace {
     // (the smear is 2*alpha*L/(L+d), and pReflectDepth already holds L+d), not this number.
     // Three reports, three model defects, zero look calls: [[feedback_model_class_not_knobs]].
     float g_waterReflBlurGain = 1.0f;
+    bool  g_waterLobe = true;   // knob waterLobe: the reflection's roughness as one tap set (water.frag reflectLobe); 0 = smear + facet taps
     // W4b: the tap BUDGET along the lobe ellipse's MAJOR axis — the vertical smear the minor-axis LOD
     // leaves out. A maxAnisotropy, not a count: the shader asks for ceil(1/cosI) taps and clamps to
     // this, so steep water spends 1-2 and only the grazing band spends the budget.
@@ -28598,7 +28601,9 @@ namespace {
         if (g_waterFlatProbe)       { f |= 1048576u; }
         // bit 21: reflection NaN view — which mip of gReflectMips first carries a NaN at this pixel.
         if (g_waterReflNanView)     { f |= 2097152u; }
-        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 4194303.
+        // bit 22: ONE LOBE — the whole reflection lobe in one tap set (reflectLobe).
+        if (g_waterLobe)            { f |= 4194304u; }
+        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 8388607.
         return (float)f;
     }
     // Is any of the water debug VIEWS on? Those are the bits water.frag (the shipped variant) compiles
@@ -30687,6 +30692,7 @@ namespace {
             { "sunActorCasters",     &g_sunActorCasters     },
             { "weatherSurface",      &g_weatherSurface      },
             { "waterBodies",         &g_waterBodies         },
+            { "waterLobe",           &g_waterLobe           },
             { "waterSim",            &g_waterSim            },
             { "sunBlurFused",        &g_sunBlurFused        },
             { "preLinSkip",          &g_preLinSkip          },
@@ -43275,6 +43281,7 @@ void destroyHostWindow(Renderer* R);
             return;   // E is published as 1.0 in this case; leave the state where it is
         }
         // Absolute E knobs are stated in TRUE E; the servo runs on E' = E/P (see g_preExpStops).
+        if (g_vista[1] != 0.0f && g_vista[11] > 0.0f) { return; }   // exposureVista has it
         const double invP = 1.0 / (double)preExpP();
         if (g_expFixed > 0.0f) { g_exposure = (double)g_expFixed * invP; g_expLastMs = hostNowMs(); return; }
         // ⚠⚠ A DEBUG VIEW IS NOT A SCENE, AND THE SERVO CANNOT TELL. mbDebug REPLACES the frame
@@ -43545,6 +43552,18 @@ void destroyHostWindow(Renderer* R);
     // Called on EVERY frame from the lighting block, right where the frame's exterior flag is
     // latched and before the resolve publishes E — so a placement here is what the first frame
     // through the door is exposed with. See g_expMem.
+    // A flight that looks at nothing but sky (vista[11] = the TRUE E it wants, 0 = the servo's own): the meter leaves the sky
+    // out, so the servo stands still there and a night reached that way stays black.
+    void exposureVista() {
+        static double s_last = 0.0;
+        const double now = hostNowMs(), dt = std::min(0.1, (now - s_last) * 0.001);
+        s_last = now;
+        if (g_vista[1] == 0.0f || !(g_vista[11] > 0.0f) || !g_expEnable || !g_live.sceneReferred) { return; }
+        const double L = std::log2(std::max(g_exposure, 1.0e-12)), want = std::log2((double)g_vista[11] / (double)preExpP());
+        g_exposure = std::exp2(L + (want - L) * (1.0 - std::exp(-dt / 0.45)));
+        g_expLastMs = now;
+    }
+
     void exposureDoorPredict(bool ext) {
         static bool s_have = false, s_ext = false;
         if (!s_have) { s_have = true; s_ext = ext; return; }
@@ -50427,6 +50446,7 @@ void destroyHostWindow(Renderer* R);
             // ABSOLUTE coords, so the live DL cull/build shifts it by -realEye. lodEye -> gFrameData[56..59].
             dlSetFrameEye(lighting[24], lighting[25], lighting[26], lighting[27] != 0.0f);
             exposureDoorPredict(lighting[27] != 0.0f);   // P3: the door's adaptation, from this frame on
+            exposureVista();
             // lodEye = the ABSOLUTE camera eye, consumed EVERY frame by water/reflection/Hi-Z/AO
             // to camera-relativize their absolute anchors. dlCullAndBuild also writes fd[56..58],
             // but it early-returns in interiors (g_dlExterior=false), so interiors would keep a
@@ -50616,6 +50636,10 @@ void destroyHostWindow(Renderer* R);
                 if (tl > 1.0e-30f) { fd[16] = -t[0] / tl; fd[17] = -t[1] / tl; fd[18] = -t[2] / tl; }
                 g_litSinEl = std::max(0.0f, -fd[18]);
             }
+            // LIGHTNING over a flight (vista[4..6]) stands in the sun's place, so that everything is lit and throws shadows.
+            const float bolt = (g_vista[1] != 0.0f && g_vista[0] >= 2.0f)
+                             ? std::sqrt(g_vista[4] * g_vista[4] + g_vista[5] * g_vista[5] + g_vista[6] * g_vista[6]) : 0.0f;
+            if (bolt > 0.0f) { for (int c = 0; c < 3; ++c) { fd[16 + c] = -g_vista[4 + c] / bolt; } g_litSinEl = -fd[18]; }
             // SKY-AO GROUND TRUTH (dev tool): for K frames the SHADOW sun is swung through the sky. Here,
             // after the last writer of fd[16..18], so the sun cull, the caster and the receivers all
             // read the one sampled direction — they take it from this lane and nowhere else. The colour
@@ -50751,6 +50775,24 @@ void destroyHostWindow(Renderer* R);
                 const float ls = moonNight ? 1.0f : nightAmbScaleNow();
                 if (ls != 1.0f) {
                     for (int c = 0; c < 3; ++c) { fd[24 + c] *= ls; }
+                }
+                if (bolt > 0.0f && g_vista[11] > 0.0f) {   // as bright as the held exposure can take
+                    static const float kBolt[3] = { 0.80f, 0.90f, 1.10f };
+                    const float k = g_boltKey * bolt / g_vista[11];
+                    for (int c = 0; c < 3; ++c) { fd[20 + c] += k * kBolt[c]; fd[24 + c] += g_boltAmb * k * kBolt[c]; }
+                    // The whole sky lights up, blue like a day's: the sky haze (skyradiance.h.fsl) laid over it as one bright sheet,
+                    // so the clouds, the fog and the water's mirror have it too. (The scale lifts the haze's own ceiling.)
+                    const float sheet = g_boltSky * bolt / g_vista[11], was = g_skyPhys.cloudScene;
+                    g_skyPhys.sceneScale *= 1.0f + 100.0f * bolt;
+                    fd[68] = g_fogHazeScale = g_fogHazeScale * (1.0f + 100.0f * bolt);
+                    g_skyPhys.cloudScene = was + 1.2f * sheet;
+                    g_skyPhys.hazeLevel  = sheet / std::max(1.0e-12f, g_skyPhys.cloudScene);
+                    g_skyPhys.hazeTauZ   = 6.0f * bolt;
+                    g_skyPhys.hazeH      = 1.0e6f;
+                    g_skyPhys.hazeHueMix = 1.0f;
+                    g_skyPhys.hazeHue[0] = 0.66f; g_skyPhys.hazeHue[1] = 1.01f; g_skyPhys.hazeHue[2] = 1.90f;
+                    static int s_said = 0;
+                    if (s_said++ < 2) { LOG::logline(">> [bolt] key %.4g over sun %.4g amb %.4g", (double)k, (double)fd[20], (double)fd[24]); }
                 }
                 // The pair as the frame is actually lit, for the servo's night floor (g_expNightBase).
                 g_litSunL = SceneCal::luma709(fd + 20);
@@ -70000,8 +70042,6 @@ void destroyHostWindow(Renderer* R);
                 else              { f = s | ((e + 112u) << 23) | (m << 13); }
                 float out; std::memcpy(&out, &f, 4); return out;
             };
-            std::vector<float>    pos, attr;
-            std::vector<uint32_t> src, dst;
             // Attributes per vertex (chain only): normal xyz (UBYTE4N, bytes 8-10), vertex colour rgb (BGRA, 12-14), UV
             // (half2, 16-19). Weights relative to position (meshopt normalises positions by the extent): a UV is in tile
             // units, a colour / normal in [0,1] / [-1,1].
@@ -70010,16 +70050,21 @@ void destroyHostWindow(Renderer* R);
             const float attrW[8] = { 0.5f * aw, 0.5f * aw, 0.5f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw, 1.0f * aw };
             uint64_t trisIn = 0, trisOut = 0;
             uint32_t reduced = 0;
-            for (uint32_t lv = 1; lv <= L; ++lv) {
-            const float lvRatio = lodLevels > 0 ? std::ldexp(1.0f, -(int)lv) : g_staticsLodRatio;
-            const float lvError = lodLevels > 0 ? g_staticsLodErr0 * std::ldexp(1.0f, (int)lv - 1) : g_staticsLodError;
-            uint64_t lvTris = 0;
-            uint32_t lvReduced = 0;
-            for (uint32_t sid = 0; sid < N; ++sid) {
-                StaticsSubsetGPU lod = g_staticsSubsets[sid];
+            // The simplifier is the cost (~50M triangles in over the chain) and every subset is its own job, so the jobs run
+            // on half the machine's threads and only the append below is in order: the same library as one thread builds.
+            const auto lodT0 = std::chrono::steady_clock::now();
+            std::vector<std::vector<uint16_t>> lodIdx((size_t)N * L);   // empty = not reduced
+            std::atomic<uint32_t> nextJob{ 0 };
+            auto lodWorker = [&]() {
+            std::vector<float>    pos, attr;
+            std::vector<uint32_t> src, dst;
+            for (uint32_t job; (job = nextJob.fetch_add(1)) < N * L; ) {
+                const uint32_t sid = job % N, lv = job / N + 1;
+                const float lvRatio = lodLevels > 0 ? std::ldexp(1.0f, -(int)lv) : g_staticsLodRatio;
+                const float lvError = lodLevels > 0 ? g_staticsLodErr0 * std::ldexp(1.0f, (int)lv - 1) : g_staticsLodError;
+                const StaticsSubsetGPU& lod = g_staticsSubsets[sid];
                 const uint32_t vc = subsetVerts[sid];
                 const uint32_t ic = lod.indexCount;
-                if (lv == 1) { trisIn += ic / 3; }
                 if (vc >= 8 && ic >= 3 * 32) {
                     pos.resize((size_t)vc * 3);
                     const uint8_t* vb = megaVB.data() + (size_t)lod.vbBase * 20;
@@ -70055,14 +70100,36 @@ void destroyHostWindow(Renderer* R);
                                            target, std::clamp(lvError, 0.0f, 1.0f),
                                            meshopt_SimplifyLockBorder, &err);
                     if (n >= 3 && n * 10 <= (size_t)ic * 9) {
-                        lod.ibBase     = (uint32_t)(megaIB.size() / 2);
-                        lod.indexCount = (uint32_t)n;
-                        for (size_t i = 0; i < n; ++i) {
-                            const uint16_t x = (uint16_t)dst[i];
-                            megaIB.insert(megaIB.end(), (const uint8_t*)&x, (const uint8_t*)&x + 2);
-                        }
-                        ++reduced; ++lvReduced;
+                        std::vector<uint16_t>& o = lodIdx[job];
+                        o.resize(n);
+                        for (size_t i = 0; i < n; ++i) { o[i] = (uint16_t)dst[i]; }
                     }
+                }
+            }
+            };
+            {
+                const uint32_t nThreads = std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 12u);
+                std::vector<std::thread> pool;
+                for (uint32_t i = 1; i < nThreads; ++i) { pool.emplace_back(lodWorker); }
+                lodWorker();
+                for (std::thread& t : pool) { t.join(); }
+            }
+            LOG::logline(">> [forge][dl] statics LOD: simplified in %.2f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - lodT0).count());
+            for (uint32_t lv = 1; lv <= L; ++lv) {
+            const float lvRatio = lodLevels > 0 ? std::ldexp(1.0f, -(int)lv) : g_staticsLodRatio;
+            const float lvError = lodLevels > 0 ? g_staticsLodErr0 * std::ldexp(1.0f, (int)lv - 1) : g_staticsLodError;
+            uint64_t lvTris = 0;
+            uint32_t lvReduced = 0;
+            for (uint32_t sid = 0; sid < N; ++sid) {
+                StaticsSubsetGPU lod = g_staticsSubsets[sid];
+                const uint32_t ic = lod.indexCount;
+                if (lv == 1) { trisIn += ic / 3; }
+                const std::vector<uint16_t>& o = lodIdx[(size_t)(lv - 1) * N + sid];
+                if (!o.empty()) {
+                    lod.ibBase     = (uint32_t)(megaIB.size() / 2);
+                    lod.indexCount = (uint32_t)o.size();
+                    megaIB.insert(megaIB.end(), (const uint8_t*)o.data(), (const uint8_t*)(o.data() + o.size()));
+                    ++reduced; ++lvReduced;
                 }
                 lvTris += lod.indexCount / 3;
                 g_staticsSubsets.push_back(lod);

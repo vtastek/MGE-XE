@@ -360,6 +360,68 @@ float4 sampleReflectSmear(float2 uv, float lod, float2 stepUV, uint taps)
     return acc / wsum;
 }
 
+// ─── ONE LOBE (2026-12-25) ───────────────────────────────────────────────────────────────────────
+// User: "they look soft and sharp (hard edges) at the same time", "smear doesn't look good either, clearly
+// repeated". The smear above plus the two facet taps were three defects:
+//   - tap centres 2 mip texels apart, read with a tent 1 texel wide: gaps, so every edge came back as copies;
+//   - the Gaussian cut at t = 1, where it still weighs 37%: the smear itself ended in an edge;
+//   - one blur width per pixel, from ONE point-sampled mirror depth at the undistorted uv: at a mirrored
+//     silhouette the width jumped, a ruler-straight line that did not move with the waves.
+// This is the whole lobe in one tap set, in the plane of incidence. A facet tilted by t mirrors the ray to
+// elevation |g + 2t|, which the mirror holds at the screen point of the sea direction at that depression.
+//   weight = slope Gaussian (std 2 sigma, out to 2.5 std) x the facet's visible area x its Fresnel.
+//   EVERY TAP USES ITS OWN HIT DISTANCE: what sits at D spreads by 2 sigma (1 - dist/D), so a waterline stays
+//   sharp and a mast top spreads, whichever side of the outline this pixel is on (scatter read as gather).
+//   Taps are packed at the centre and widen outward by kLobeRatio, each read at the mip whose texel is its
+//   own spacing: no gaps, and fine detail near the contact without paying for it over the whole lobe.
+// Returns premultiplied, like the mirror; what falls off the image's top / bottom goes to the hole fill.
+#define kLobeSide  5
+#define kLobeRatio 1.8f
+#define kLobeLodMax 5.0f
+float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, float dist, float alpha,
+                   float uvPerRad, float reflSize)
+{
+    const float g     = asin(saturate(-EyeVec.z));
+    const float cosI  = saturate(-EyeVec.z);
+    const float std2  = max(2.0f * atan(alpha * 0.70710678f), 1.0e-4f);    // elevation spread, radians
+    const float texel = 1.0f / max(uvPerRad * reflSize, 1.0f);              // one mirror texel, radians
+    const float eta   = 1.0f / kWaterIOR;
+    const float2 hz   = EyeVec.xy * rsqrt(max(dot(EyeVec.xy, EyeVec.xy), 1.0e-12f));
+    // offsets: step * (r^i - 1) / (r - 1), the last one at 2.5 std
+    const float rN    = pow(kLobeRatio, (float)kLobeSide);
+    const float step0 = 2.5f * std2 * (kLobeRatio - 1.0f) / (rN - 1.0f);
+
+    float4 acc = f4(0.0f);
+    float  sum = 0.0f;
+    for (int i = -kLobeSide; i <= kLobeSide; ++i)
+    {
+        const float ri    = pow(kLobeRatio, (float)abs(i));
+        const float th    = (i < 0 ? -1.0f : 1.0f) * step0 * (ri - 1.0f) / (kLobeRatio - 1.0f);
+        const float cell  = (i == 0) ? step0 : step0 * ri * 0.5f * (1.0f + 1.0f / kLobeRatio);   // angle this tap stands for
+        const float facet = sin(g + 0.5f * th);
+        if (!(facet > 0.0f)) { continue; }                                   // a facet facing away
+        const float elev  = abs(g + th);
+        const float4 c    = mul(gFrameData.viewProj, float4(float3(hz * cos(elev), -sin(elev)), 0.0f));
+        const bool  front = c.w > 0.0f;
+        const float2 n    = c.xy / max(c.w, 1.0e-6f);
+        // The centre tap is the pixel itself; the projection only supplies the others.
+        const float2 uv   = (i == 0) ? base + wave : float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) + wave;
+        const float2 uvc  = saturate(front ? uv : base + wave);
+        const float devZ  = SampleLvlTex2D(gReflectDepth, gSamplerPointClamp, uvc, 0.0f).r;
+        const float D     = (devZ > 0.0f) ? length(reconstructWorld(invVP, uvc, devZ)) : 1.0e9f;
+        const float h     = saturate(1.0f - dist / max(D, dist + 1.0e-3f));
+        // Never narrower than the cell it stands for: a tap cannot carry more than all of what it shows.
+        const float s     = max(std2 * h, 0.4f * cell);
+        const float w     = cell / s * exp(-0.5f * th * th / (s * s)) * facet * fresnelDielectric(saturate(facet), eta);
+        const float wide  = max(cell, std2 * h * cosI);                      // across the plane the lobe is cosI narrower
+        const float lod   = clamp(log2(max(wide / texel, 1.0f)), 0.0f, kLobeLodMax);
+        const float edge  = front ? saturate(min(uv.y, 1.0f - uv.y) * reflSize / exp2(lod)) : 0.0f;
+        acc += (w * edge) * SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
+        sum += w;
+    }
+    return acc / max(sum, 1.0e-9f);
+}
+
 ROOT_SIGNATURE(DefaultRootSignature)
 // FOAM noise (scene-walk-v2 XE Mod Water.fx, verbatim maths): value noise and a RIDGED 4-octave fbm
 // (1 - |2v-1| folds the rounded noise into filaments; lacunarity 2.07 breaks axis tiling; ~[0,0.94]).
@@ -2347,7 +2409,15 @@ float4 PS_MAIN( VSOutput In )
     float  reflOccl = sceneOcclusionAt(invVP, reflBase + reflOff, texToVp, dist,
                                        gFrameData.lodParams.w);
     float2 reflUV   = reflBase + (1.0f - reflOccl) * reflOff;
-    float4 reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
+    const bool oneLobe = (waterFlags & 4194304u) != 0u && EyeVec.z < 0.0f && alpha > 1.0e-3f;   // knob waterLobe
+    float4 reflSample = f4(0.0f);
+    if (oneLobe) {
+        reflSample = reflectLobe(invVP, EyeVec, reflBase, reflUV - reflBase, dist, alpha,
+                                 length(smearPx * invScreen), reflSize);
+        reflSkyMix = 0.0f;   // the lobe already reaches what it stands for
+    } else {
+        reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
+    }
     // Bit 21: WHERE does a NaN in the reflection come from. Point-samples each mip at reflUV and colours
     // the FIRST level holding a NaN (red 0, orange 1, yellow 2, green 3); magenta = the smeared sample
     // is NaN but no point tap is (a neighbour texel / smear tap); otherwise a dim grey.
@@ -2381,7 +2451,7 @@ float4 PS_MAIN( VSOutput In )
     // variance (the map's waves below the pixel) AND alphaBase (the wind's capillary slope, never drawn).
     {
         const float unres = alpha;
-        if (unres > 1.0e-3f && EyeVec.z < 0.0f) {
+        if (!oneLobe && unres > 1.0e-3f && EyeVec.z < 0.0f) {
             float3 fw, fcos, felev;
             seaFacetNodes(asin(saturate(-EyeVec.z)), atan(unres * 0.70710678f), fw, fcos, felev);
             const float  eta = 1.0f / kWaterIOR;

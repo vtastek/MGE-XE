@@ -3,6 +3,9 @@
 #include "mwstall.h"
 #include "loadpicture.h"
 #include "mousetap.h"
+#include "flyby.h"
+#include "flysky.h"
+#include "voyage.h"
 #include "vista.h"
 #include "d3d11present.h"
 #include "configuration.h"
@@ -55,6 +58,9 @@ bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput k
 extern unsigned g_testHostBurn;   // TEST ONLY: MGE_STALL_TEST's host GPU burn (mged3d8device.cpp)
 
 namespace RenderProcess {
+    bool flyCovers();       // the fly-by's last picture stands until the world is shown
+    void flyWorldShows();
+    void flyFilm();
     void kaReclaim();       // KEEP-ALIVE FRAMES: take the frame pipeline back, at every point that settles a frame
     bool kaPresenting();    // ...the caller is the keep-alive thread, showing a frame of its own
     void kaFilm();
@@ -3258,6 +3264,8 @@ namespace {
                 D3D11Present::fadeLoadPicture();
                 RenderProcess::kaNoteLoadPicture(LoadPicture::lastMs());   // the gap to the first world picture is measured from it
             }
+            RenderProcess::flyWorldShows();
+            RenderProcess::flyFilm();
             g_pictureReadyMs = nowMs();
             D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
             if (RenderProcess::kaPresenting()) { D3D11Present::nextKind(D3D11Present::Kind::KeepAlive); }
@@ -8763,11 +8771,12 @@ namespace RenderProcess {
         g_loadHoldLastMs = now;
         g_loadHoldQuick = dt < kLoadHoldQuickMs ? g_loadHoldQuick + 1 : 0;
         // Behind our loading screen the whole grid comes in first (g_loadBoost), then the frames settle.
-        const bool boost = g_loadHoldSettle && LoadPicture::up();
+        const bool covered = LoadPicture::up() || flyCovers();
+        const bool boost = g_loadHoldSettle && covered;
         setLoadBoost(boost);
         const bool rest = boost && (MGE::GeometryCache::postLoadWalkPending() || g_gridWorkLeft.load());
         const bool busy = rest || queued || flight || (g_loadHoldSettle && g_loadHoldQuick < kLoadHoldQuickFrames);
-        const DWORD limit = !g_loadHoldSettle ? kLoadHoldMaxMs : LoadPicture::up() ? kLoadScreenHoldMaxMs : kSaveLoadHoldMaxMs;
+        const DWORD limit = !g_loadHoldSettle ? kLoadHoldMaxMs : covered ? kLoadScreenHoldMaxMs : kSaveLoadHoldMaxMs;
         if (ms < limit && (g_loadHoldFrames < kLoadHoldMinFrames || busy)) {
             ++g_loadHoldFrames;
             return true;
@@ -13952,6 +13961,7 @@ namespace RenderProcess {
         return h;
     }
     static const Vista::View* s_vista = nullptr;
+    static bool s_newGame = false, s_newGameBlack = false;   // New was pressed: no vista any more; ... after the voyage: black until the film
     static double s_vistaT0 = 0.0;
     // Seconds after it came up: it warms up unseen under the menu's own picture, which dissolves into the drawing; the colour
     // comes over the drawing from near to far; then it moves.
@@ -13969,6 +13979,8 @@ namespace RenderProcess {
     static std::atomic<bool> s_vistaClick{ false };
     static bool s_vistaSeen = false;     // the last picture was a vista, with (nearly) nothing left of the menu's own over it
     static bool s_vistaRush = false;
+    static double s_vistaAlive = 0.0;    // as the last picture had them
+    static float s_vistaInkNow = -1.0f;
     constexpr double kRushAway = 6.0, kRushHere = 2.5;
     void vistaClick() { s_vistaClick = true; }
     static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw; }
@@ -14020,6 +14032,17 @@ namespace RenderProcess {
         s_vista = nullptr;
     }
 
+    static void vistaSkyNow(IPC::SkyDrawWire& d, const Vista::View& v, double alive) {
+        if (d.skyClass == IPC::kSkyClassCloud) { d.uvOffset[1] += (float)(alive * 0.003 * v.weather.cloudsSpeed); }
+        if (!d.isSunDisc) { return; }
+        const float* axis[3] = { v.right, v.up, v.fwd };   // faces the camera
+        for (int a = 0; a < 3; ++a) {
+            float* m = d.world + 4 * a;
+            const float len = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) * (a == 2 ? -1.0f : 1.0f);
+            for (int i = 0; i < 3; ++i) { m[i] = axis[a][i] * len; }
+        }
+    }
+
     // Morrowind's sky as saved, for this frame's camera; clouds drift on. Returns the item count, the list is in g_skyVec.
     static std::uint32_t vistaSky(const Vista::View& v, double alive) {
         static std::vector<IPC::SkyDrawWire> s_items;
@@ -14029,15 +14052,7 @@ namespace RenderProcess {
             d.slot = vistaMeshSlot(s.mesh);
             if (d.slot == 0xFFFFFFFFu) { continue; }
             d.texIndex = s.texture.empty() ? 0u : resolveTextureSlot(s.texture.c_str());
-            if (d.skyClass == IPC::kSkyClassCloud) { d.uvOffset[1] += (float)(alive * 0.003 * v.weather.cloudsSpeed); }
-            if (d.isSunDisc) {   // faces the camera
-                const float* axis[3] = { v.right, v.up, v.fwd };
-                for (int a = 0; a < 3; ++a) {
-                    float* m = d.world + 4 * a;
-                    const float len = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) * (a == 2 ? -1.0f : 1.0f);
-                    for (int i = 0; i < 3; ++i) { m[i] = axis[a][i] * len; }
-                }
-            }
+            vistaSkyNow(d, v, alive);
             s_items.push_back(d);
         }
         flushGeometry();
@@ -14101,6 +14116,36 @@ namespace RenderProcess {
         s_vistaT0 = nowMs() - 1000.0 * (kVistaFull + s_vistaStay + back);
     }
 
+    // One frame of distant land alone, finished on return. The sky list is in g_skyVec.
+    static bool vistaKick(const Vista::View& v, const float vp[16], std::uint32_t skyCount, double* hostMs, std::uint64_t* fence, std::uint32_t* slot,
+                          std::uint32_t draws = 0, std::uint32_t lights = 0) {   // (already in g_drawVec and g_lightVec)
+        const float still[3] = { 0.0f, 0.0f, 0.0f };
+        // A near set that is on (the centre cell) but reaches nothing: the distant land draws everything itself.
+        // With objects of our own the set lies out of the world and reaches everywhere, or the host cuts them off where it ends.
+        const std::int32_t off = draws ? 4096 : 0;
+        g_client->setNextNearCells((std::int32_t)std::floor(v.eye[0] / 8192.0f) + off, (std::int32_t)std::floor(v.eye[1] / 8192.0f) + off,
+                                   1u << 4, draws ? 1.0e6f : 1.0f, 0u, v.fwd);
+        g_client->setNextFogMaps(0, nullptr);
+        g_client->setNextPgiEmitters(IPC::InvalidVector, 0, 0, IPC::InvalidVector, 0, 0);
+        g_client->setSkyParkEyeDelta(still[0], still[1], still[2]);
+        g_client->setPlayerCrush(0.0f, 0.0f, 0.0f, false);
+        g_client->setWeather(v.weather);
+        g_client->setNextKeepFrame(0u);
+        const auto none = IPC::InvalidVector;
+        // The (empty) sky list makes it a world frame for the host.
+        if (!g_client->renderSceneKickoff(g_frame, vp, v.light, draws ? g_drawVec->id() : none, draws, draws * (std::uint32_t)sizeof(IPC::DrawItemWire), none, 0, 0, none, 0, 0,
+                                                       lights ? g_lightVec->id() : none, lights, lights * (std::uint32_t)sizeof(IPC::PointLightWire),
+                                                       g_skyVec->id(), skyCount, skyCount * (std::uint32_t)sizeof(IPC::SkyDrawWire),
+                                                       none, 0, 0, none, 0, 0, 0, nullptr, v.water, v.waterOn)) { return false; }
+        IPC::HostFrameTimings ht{};
+        double ms = 0.0;
+        if (!g_client->renderSceneFinish(hostMs ? hostMs : &ms, &ht, fence, slot)) { return false; }
+        g_lastFinishedFence.store(*fence);
+        D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
+        D3D11Present::nextKind(D3D11Present::Kind::Other);
+        return true;
+    }
+
     static bool vistaFrame() {
         static double s_then = 0.0;
         const double now = nowMs(), dt = std::clamp((now - s_then) * 0.001, 0.0, 0.25);
@@ -14155,32 +14200,15 @@ namespace RenderProcess {
         v.light[27] = 1.0f;
         v.light[31] = v.light[33] = v.light[34] = 0.0f;
         v.light[32] = (float)alive;
-        const float still[3] = { 0.0f, 0.0f, 0.0f };
-        // A near set that is on (the centre cell) but reaches nothing: the distant land draws everything itself.
-        g_client->setNextNearCells((std::int32_t)std::floor(v.eye[0] / 8192.0f), (std::int32_t)std::floor(v.eye[1] / 8192.0f),
-                                   1u << 4, 1.0f, 0u, v.fwd);
-        g_client->setNextFogMaps(0, nullptr);
-        g_client->setNextPgiEmitters(IPC::InvalidVector, 0, 0, IPC::InvalidVector, 0, 0);
-        g_client->setSkyParkEyeDelta(still[0], still[1], still[2]);
-        g_client->setPlayerCrush(0.0f, 0.0f, 0.0f, false);
-        g_client->setWeather(v.weather);
-        g_client->setNextKeepFrame(0u);
-        const auto none = IPC::InvalidVector;
-        // The (empty) sky list makes it a world frame for the host.
-        if (!g_client->renderSceneKickoff(g_frame, vp, v.light, none, 0, 0, none, 0, 0, none, 0, 0, none, 0, 0,
-                                                       g_skyVec->id(), skyCount, skyCount * (std::uint32_t)sizeof(IPC::SkyDrawWire),
-                                                       none, 0, 0, none, 0, 0, 0, nullptr, v.water, v.waterOn)) { return false; }
         double hostMs = 0.0;
-        IPC::HostFrameTimings ht{};
         std::uint64_t fence = 0;
         std::uint32_t slot = 0;
-        if (!g_client->renderSceneFinish(&hostMs, &ht, &fence, &slot)) { return false; }
-        g_lastFinishedFence.store(fence);
-        D3D11Present::configureHost(g_hostHandle[0], g_hostHandle[1], g_fenceHandle, g_rw, g_rh);
-        D3D11Present::nextKind(D3D11Present::Kind::Other);
+        if (!vistaKick(v, vp, skyCount, &hostMs, &fence, &slot)) { return false; }
         framePacePicture();
         D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
         s_vistaSeen = gone < 0 || gone > 160;
+        s_vistaAlive = alive;
+        s_vistaInkNow = gone >= 0 ? -1.0f : (float)std::min(std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0), std::clamp(1.0 - (t - kVistaFull - s_vistaStay) / kVistaUncolour, 0.0, 1.0));
         static std::uint32_t s_n = 0;
         if (s_n++ % 120 == 0) { LOG::logline(">> [vista] \"%s\" frame %u at %.1f s: host %.1f ms", v.name.c_str(), s_n, t, hostMs); }
         return true;
@@ -14203,6 +14231,7 @@ namespace RenderProcess {
         }
         auto* mwb = MWBridge::get();
         if (!s_on || !mwb) { return false; }
+        if (s_newGame) { vistaRelease(); return false; }
         static unsigned s_rev = 0;   // the mod named other folders (or none): the view on screen is gone
         if (s_rev != Vista::revision()) { s_rev = Vista::revision(); vistaRelease(); }
         const bool loaded = mwb->IsLoaded(), busy = loaded && mwb->isLoadingBar();
@@ -14284,6 +14313,630 @@ namespace RenderProcess {
             return vistaAtMenu(inPlayOnce);
         }
         return vistaFrame();
+    }
+
+    // ═══ THE FLY-BY (flyby.h) ═══════════════════════════════════════════════════════════════════════════════════════════
+    // Morrowind loads the save on its main thread; meanwhile a thread of our own draws the vista's distant land from a camera on its way
+    // to the player. It has the line to the host to itself: whoever else wants it (IPC::Client::s_gate) ends the flight first. At the
+    // first world frame main waits until the camera is with the player; that picture stands while the world gets ready behind it
+    // (the load hold, seen from further along the way: presentKept), the world comes in over it, and Morrowind's own camera goes the rest.
+    // Too long a load: our loading screen takes over, out of the flight's picture as out of a vista.
+    struct Flight {
+        std::mutex mx;                       // one step of the thread
+        std::atomic<int> asking{ 0 };        // who waits for it: see FlyLock
+        std::atomic<bool> on{ false }, ready{ false }, rest{ false }, cover{ false };   // cover: ours is on screen, the kept picture too
+        std::mutex wayMx;                    // `way`: the thread's until the world shows, then main's
+        std::atomic<int> state{ 0 };
+        Vista::View view;
+        std::vector<IPC::SkyDrawWire> sky;
+        FlyBy::Sky dawn;                     // the vista's hour and weather on their way to the save's
+        std::vector<FlyBy::Sky::Shape> shapes;
+        float saved[3] = {};                 // hour, weather, days passed
+        bool told = false;
+        // A new game (voyage.h): the ship, the storm that follows on `dawn`.
+        struct Part { std::uint32_t slot; IPC::DrawItemWire item; std::string texture; SlotInfo info; };
+        std::vector<Part> ship;
+        std::atomic<bool> sails{ false };
+        bool keysUp = false;
+        FlyBy::Voyage voyage;
+        FlyBy::Sky storm;
+        std::vector<FlyBy::Sky::Shape> stormShapes;
+        FlyBy::Way way;
+        FlyBy::Settings set;
+        float scale0 = 1, scale1 = 1, ink = 1;
+        double stepMs = 0, alive = 0, seconds = 5, t0 = 0, thenMs = 0, restMs = 0, worstMs = 0;
+        unsigned frames = 0;
+    };
+    Flight& g_fly = *new Flight;   // (never destroyed: its thread is detached)
+    // Everybody but the flight's thread takes the lock with this, and the thread lets them. A picture that takes longer than a beat
+    // leaves it no pause, and it had the lock back before main woke up: the flight stood over the town for good (12-25).
+    struct FlyLock {
+        FlyLock() { g_fly.asking.fetch_add(1); g_fly.mx.lock(); g_fly.asking.fetch_sub(1); }
+        ~FlyLock() { g_fly.mx.unlock(); }
+        FlyLock(const FlyLock&) = delete;
+    };
+
+    bool flyCovers() { return g_fly.cover.load(); }
+
+    // MGE_FLY_FILM=<ms>: a picture that often as mge3\\film\\fly<k>.bmp, from the start of a flight to five seconds into the world.
+    void flyFilm() {
+        static const int every = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FLY_FILM", v, sizeof v) ? std::atoi(v) : 0; }();
+        static const double seconds = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FLY_FILM_S", v, sizeof v) ? std::atof(v) : 5.0; }();
+        static double s_next = 0.0, s_shown = 0.0;
+        static int s_n = 0;
+        const double now = nowMs();
+        if (g_fly.state.load() < 3) { s_shown = now; }
+        if (every <= 0 || g_fly.state.load() == 0 || now < s_next || now - s_shown > 1000.0 * seconds || s_n >= 90) { return; }
+        s_next = now + every;
+        D3D11Present::saveNextPicture(("mge3\\film\\fly" + std::to_string(100 + s_n++) + ".bmp").c_str());
+    }
+
+    static D3D11Present::Eye flyEye(const Vista::View& v) {
+        D3D11Present::Eye e;
+        std::memcpy(e.at, v.eye, 12); std::memcpy(e.right, v.right, 12); std::memcpy(e.up, v.up, 12); std::memcpy(e.fwd, v.fwd, 12);
+        e.scaleY = v.scaleY;
+        e.scaleX = v.scaleY * (float)std::max(1u, (unsigned)g_rh) / (float)g_rw;
+        return e;
+    }
+    // The camera, dt further on its way.
+    static void flyCamera(Vista::View& v, double dt) {
+        Flight& f = g_fly;
+        std::lock_guard<std::mutex> l(f.wayMx);
+        f.way.step((float)dt, (float)f.seconds, f.ready.load());
+        std::memcpy(v.eye, f.way.eye, sizeof v.eye);
+        const float sy = std::sin(f.way.yaw), cy = std::cos(f.way.yaw), sp = std::sin(f.way.pitch), cp = std::cos(f.way.pitch);
+        const float right[3] = { cy, -sy, 0.0f }, up[3] = { -sy * sp, -cy * sp, cp }, fwd[3] = { sy * cp, cy * cp, sp };
+        std::memcpy(v.right, right, 12); std::memcpy(v.up, up, 12); std::memcpy(v.fwd, fwd, 12);
+        v.scaleY = f.scale0 + (f.scale1 - f.scale0) * f.way.landing;
+    }
+    // last = the one that stays while the world gets ready: not shown, and wider than the screen, for what comes in at its edges.
+    static bool flyFrame(double dt, bool last = false) {
+        Flight& f = g_fly;
+        f.alive += dt;
+        f.ink = std::min(1.0f, f.ink + (float)dt / 1.2f);
+        Vista::View v = f.view;
+        flyCamera(v, dt);
+        if (last) { v.scaleY *= 0.75f; }
+        const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
+        float vp[16];
+        Vista::at(v, 0.0, aspect, v, vp);
+        std::vector<IPC::SkyDrawWire> sky;
+        if (f.dawn.on) {
+            f.dawn.gone += (float)dt;
+            f.dawn.light(v);
+            for (const FlyBy::Sky::Shape& s : f.shapes) { IPC::SkyDrawWire d; if (f.dawn.shape(s, d)) { sky.push_back(d); } }
+        } else { sky = f.sky; }
+        for (IPC::SkyDrawWire& d : sky) { vistaSkyNow(d, v, f.alive); }
+        if (!sky.empty()) { g_skyVec->assign_bytes(sky.data(), (std::uint32_t)(sky.size() * sizeof(IPC::SkyDrawWire))); }
+        float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], 0.0f };
+        for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
+        g_client->setNextVista(w);
+        waitCopyForSlotReuse();
+        v.light[27] = 1.0f;
+        v.light[31] = v.light[33] = v.light[34] = 0.0f;
+        v.light[32] = (float)f.alive;
+        double hostMs = 0.0;
+        std::uint64_t fence = 0;
+        std::uint32_t slot = 0;
+        if (!vistaKick(v, vp, (std::uint32_t)sky.size(), &hostMs, &fence, &slot)) { return false; }
+        if (!last) { flyFilm(); }
+        D3D11Present::keepNextPicture(flyEye(v), f.way.centre[2] + 100.0f, last);
+        D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
+        if (last) { return true; }
+        const double now = nowMs();
+        if (f.frames++) {
+            if (now - f.thenMs > 34.0) { LOG::logline(">> [fly] %.1f ms between pictures, %.1f s in: %.1f for the host", now - f.thenMs, (now - f.t0) * 0.001, hostMs); }
+            f.worstMs = std::max(f.worstMs, now - f.thenMs);
+        }
+        f.thenMs = now;
+        if (f.way.near() && !f.rest.load()) {
+            f.restMs = now;
+            f.rest.store(true);
+            LOG::logline(">> [fly] around the player after %.1f s, %u pictures, longest gap %.1f ms", (now - f.t0) * 0.001, f.frames, f.worstMs);
+        }
+        return true;
+    }
+
+    static constexpr float kVoyageThin = 0.22f;    // what is left of the fair night's clouds before the moons
+    static constexpr float kVoyageStars = 5.0f;
+    // One picture of a new game's way to the ship.
+    static bool voyageFrame(double dt) {
+        Flight& f = g_fly;
+        FlyBy::Voyage& y = f.voyage;
+        f.alive += dt;
+        f.ink = std::min(1.0f, f.ink + (float)dt / 1.2f);
+        // A key or a click ends it, once all are up again (New itself was one).
+        bool down = false;
+        if (GetForegroundWindow() == g_devHwnd) { for (int k : { VK_LBUTTON, VK_RBUTTON, VK_ESCAPE, VK_SPACE, VK_RETURN, (int)'E' }) { down |= (GetAsyncKeyState(k) & 0x8000) != 0; } }
+        if (down && f.keysUp) { y.skip = true; }
+        f.keysUp = !down;
+        y.step((float)dt);
+        Vista::View v = f.view;
+        const bool stormy = y.t >= FlyBy::Voyage::storm();
+        FlyBy::Sky& sky = stormy ? f.storm : f.dawn;
+        if (stormy && !f.storm.on) {
+            f.dawn.gone = f.dawn.seconds;
+            f.dawn.light(v);
+            f.storm.begin(v, FlyBy::Voyage::kLater, 5, FlyBy::Voyage::kDays, FlyBy::Voyage::kStorm);
+            f.storm.seconds = FlyBy::Voyage::kStorm;
+            f.storm.settled = true;
+            f.storm.thin = kVoyageThin;
+            f.storm.stars = kVoyageStars;
+        }
+        sky.gone += (float)dt;
+        sky.light(v);
+        if (stormy && sky.weathered() > 0.9f) { v.weather.masser[3] = v.weather.secunda[3] = -1.0f; }   // or their glow shines on through the closed clouds
+        if (stormy) { v.water[12] = 450.0f * sky.part(); }   // rings on the water
+        std::memcpy(v.eye, y.eye, sizeof v.eye);
+        const float sy = std::sin(y.yaw), cy = std::cos(y.yaw), sp = std::sin(y.pitch), cp = std::cos(y.pitch);
+        const float right[3] = { cy, -sy, 0.0f }, up[3] = { -sy * sp, -cy * sp, cp }, fwd[3] = { sy * cp, cy * cp, sp };
+        std::memcpy(v.right, right, 12); std::memcpy(v.up, up, 12); std::memcpy(v.fwd, fwd, 12);
+        const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
+        float vp[16];
+        Vista::at(v, 0.0, aspect, v, vp);
+        std::vector<IPC::SkyDrawWire> list;
+        for (const FlyBy::Sky::Shape& s : stormy ? f.stormShapes : f.shapes) { IPC::SkyDrawWire d; if (sky.shape(s, d)) { list.push_back(d); } }
+        for (IPC::SkyDrawWire& d : list) { vistaSkyNow(d, v, f.alive * (stormy ? 6.0 : 1.0)); }
+        if (!list.empty()) { g_skyVec->assign_bytes(list.data(), (std::uint32_t)(list.size() * sizeof(IPC::SkyDrawWire))); }
+        // The ship, and the lantern over her stern.
+        std::uint32_t draws = 0, lights = 0;
+        if (y.t >= FlyBy::Voyage::dive() && !f.ship.empty() && g_drawVec) {
+            std::vector<IPC::DrawItemWire> items;
+            for (const Flight::Part& p : f.ship) {
+                items.push_back(p.item);
+                std::memcpy(items.back().world, y.ship, sizeof y.ship);
+                for (int i = 0; i < 3; ++i) { items.back().world[12 + i] -= v.eye[i]; }
+            }
+            if (g_drawVec->assign_bytes(items.data(), (std::uint32_t)(items.size() * sizeof items[0]))) { draws = (std::uint32_t)items.size(); }
+            const float local[2][3] = { { 0.0f, y.stern + 40.0f, y.high + 260.0f }, { 0.0f, -0.2f * y.stern, y.high + 260.0f } };
+            IPC::PointLightWire lamp[2] = {};
+            for (int k = 0; k < 2; ++k) {
+                for (int i = 0; i < 3; ++i) { lamp[k].posRadius[i] = local[k][0] * y.ship[i] + local[k][1] * y.ship[4 + i] + local[k][2] * y.ship[8 + i] + y.ship[12 + i] - v.eye[i]; }
+                lamp[k].posRadius[3] = 900.0f;
+                const float lit = y.lantern();
+                lamp[k].color[0] = lit; lamp[k].color[1] = 0.62f * lit; lamp[k].color[2] = 0.28f * lit;
+                lamp[k].color[3] = IPC::packLightIdFlags(0x00F10A00u + (unsigned)k, IPC::kLightFlagFixture | IPC::kLightFlagMoved);
+                lamp[k].falloff[0] = 0.33f; lamp[k].falloff[2] = 1.2e-5f;
+            }
+            if (g_lightVec && g_lightVec->assign_bytes(lamp, sizeof lamp)) { lights = 2; }
+        }
+        float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], 0.0f };
+        for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
+        // Its own exposure while there is only sky to see (exposureVista): a night with its stars, then a grey morning.
+        if (stormy || f.dawn.part() > 0.6f) { w[11] = stormy ? 30.0f * std::pow(0.3f, sky.weathered()) : 30.0f; }   // (and all the way down: or it would close at the lightning)
+        if (stormy && y.flash() > 0.01f) { w[0] = 2.0f; y.flashFrom(w + 4); for (int i = 4; i < 7; ++i) { w[i] *= y.flash(); } }
+        g_client->setNextVista(w);
+        waitCopyForSlotReuse();
+        v.light[27] = 1.0f;
+        v.light[31] = v.light[33] = v.light[34] = 0.0f;
+        v.light[32] = (float)f.alive;
+        double hostMs = 0.0;
+        std::uint64_t fence = 0;
+        std::uint32_t slot = 0;
+        const float flash = stormy ? y.flash() : 0.0f, rain = stormy ? FlyBy::ease((y.t - FlyBy::Voyage::storm() - 1.0f) / 1.4f) : 0.0f;
+        if (!vistaKick(v, vp, (std::uint32_t)list.size(), &hostMs, &fence, &slot, draws, lights)) { return false; }
+        flyFilm();
+        float at[2];
+        y.where(at[0], at[1]);
+        D3D11Present::grade(1.0f - y.black, rain, y.t, 0.4f * flash, at[0], at[1]);
+        D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
+        const double now = nowMs();
+        if (f.frames++) {
+            if (now - f.thenMs > 34.0) { LOG::logline(">> [voyage] %.1f ms between pictures, %.1f s in: %.1f for the host", now - f.thenMs, y.t, hostMs); }
+            f.worstMs = std::max(f.worstMs, now - f.thenMs);
+        }
+        f.thenMs = now;
+        return true;
+    }
+
+    static void flyOver() {   // mx held
+        g_fly.on.store(false);
+        IPC::Client::s_gate.store(nullptr);
+    }
+    // The loading screen goes on from the flight's last picture.
+    static void flyToScreen(const char* why) {   // mx held
+        if (!g_fly.on.load()) { return; }
+        flyOver();
+        g_fly.cover.store(false);
+        g_fly.state.store(0);
+        const bool up = LoadPicture::begin(g_devHwnd, g_bbW, g_bbH, true);
+        LOG::logline(">> [fly] %s: %s", why, up ? "on to the loading screen" : "and no loading screen is ready");
+    }
+    // Somebody else is about to use the line to the host.
+    static void flyGate() {
+        FlyLock l;
+        if (!g_fly.on.load()) { return; }
+        LOG::logline("!! [fly] cut short %.1f s in: another call to the host", (nowMs() - g_fly.t0) * 0.001);
+        flyOver();
+        g_fly.state.store(2);
+    }
+
+    static void flyRun() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        IPC::Client::s_gateOwner.store(GetCurrentThreadId());
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+        constexpr double kBeat = 1000.0 / 90.0;
+        double beat = nowMs(), then = beat;
+        for (;;) {
+            while (g_fly.asking.load()) { Sleep(1); }
+            {
+                std::lock_guard<std::mutex> l(g_fly.mx);
+                const double now = nowMs(), dt = std::clamp((now - then) * 0.001, 0.0, 0.05);
+                then = now;
+                if (!g_fly.on.load()) {   // the world has the host: the last picture goes on
+                    if (!g_fly.cover.load() || g_fly.state.load() != 2) { break; }
+                    Vista::View v = g_fly.view;
+                    flyCamera(v, dt);
+                    flyFilm();
+                    if (!D3D11Present::presentKept(g_devHwnd, g_bbW, g_bbH, flyEye(v))) { break; }
+                    g_fly.worstMs = std::max(g_fly.worstMs, nowMs() - g_fly.thenMs);
+                    g_fly.thenMs = nowMs();
+                    goto wait;
+                }
+                if (g_fly.sails.load()) {
+                    const bool drawn = voyageFrame(dt);
+                    if (drawn && g_fly.voyage.part() != 0) { goto wait; }
+                    LOG::logline(">> [voyage] %s after %.1f s: %u pictures, longest gap %.1f ms", drawn ? "all is black" : "!! a picture could not be drawn,", g_fly.voyage.t, g_fly.frames, g_fly.worstMs);
+                    flyOver();
+                    g_fly.cover.store(false);
+                    g_fly.sails.store(false);
+                    g_fly.state.store(0);
+                    D3D11Present::grade(1.0f, 0.0f, 0.0f);
+                    break;
+                }
+                const bool ok = flyFrame(dt);
+                if (!ok) { flyToScreen("a picture could not be drawn"); break; }
+                if (g_fly.rest.load() && !g_fly.ready.load() && now - g_fly.restMs > 4000.0) { flyToScreen("a long load"); break; }
+            }
+        wait:
+            beat = std::max(beat + kBeat, nowMs() - kBeat);
+            const double wait = beat - nowMs();
+            LARGE_INTEGER rel;
+            rel.QuadPart = -(LONGLONG)(std::clamp(wait, 0.0, 50.0) * 10000.0);
+            if (wait > 0.3 && timer && SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, 100); }
+            else { Sleep(0); }
+        }
+        if (timer) { CloseHandle(timer); }
+    }
+
+    // What the save says about its sky; the next flyTo takes it.
+    void flyLight(float hour, int weather, float days) {
+        g_fly.saved[0] = hour; g_fly.saved[1] = (float)weather; g_fly.saved[2] = days;
+        g_fly.told = true;
+    }
+    // The shapes for every hour on the way: the vista's own, and what its sky did not have (stars, the save's moons and clouds).
+    static void flyShapes(const Vista::View& own) {
+        using S = FlyBy::Sky;
+        Flight& f = g_fly;
+        std::vector<S::Shape> by[4];   // stars; sun and anything else; moons; clouds
+        const auto take = [&](const Vista::View::Sky& s, S::Kind kind, const std::string& texture, int layer) {
+            S::Shape o;
+            o.draw = s.draw; o.kind = kind;
+            o.draw.slot = vistaMeshSlot(s.mesh);
+            if (o.draw.slot == 0xFFFFFFFFu) { return false; }
+            o.draw.texIndex = texture.empty() ? 0u : resolveTextureSlot(texture.c_str());
+            if (!texture.empty() && !o.draw.texIndex) { return false; }   // (white otherwise)
+            by[layer].push_back(o);
+            return true;
+        };
+        const auto lower = [](std::string s) { for (char& c : s) { c = (char)std::tolower((unsigned char)c); } return s; };
+        bool stars = false;
+        for (const Vista::View::Sky& s : own.sky) {
+            switch (s.draw.skyClass) {
+            case IPC::kSkyClassStars: stars |= take(s, S::kStar, s.texture, 0); break;
+            case IPC::kSkyClassSun: take(s, S::kSunDisc, s.texture, 1); break;
+            case IPC::kSkyClassMoon: case IPC::kSkyClassMoonShadow: take(s, S::kMoonWas, s.texture, 2); break;
+            case IPC::kSkyClassCloud: {
+                if (f.dawn.was == f.dawn.will) { take(s, S::kAsIs, s.texture, 3); break; }
+                std::string next = lower(S::clouds(f.dawn.will));
+                next = next.substr(next.find_last_of("\\/") + 1);
+                if (next.size() > 4) { next.replace(next.size() - 4, 4, ".dds"); }
+                const std::size_t before = by[3].size();
+                if (take(s, S::kCloudWill, next, 3)) { take(s, S::kCloudWas, s.texture, 3); }
+                else { by[3].resize(before); take(s, S::kAsIs, s.texture, 3); LOG::logline("!! [fly] no clouds \"%s\"", next.c_str()); }
+                break;
+            }
+            default: take(s, S::kAsIs, s.texture, 1); break;
+            }
+        }
+        const float end = f.dawn.hour0 + f.dawn.hours, hour = end < 0.0f ? end + 24.0f : end >= 24.0f ? end - 24.0f : end;
+        bool moon[2] = {};
+        for (const Vista::View& v : Vista::views()) {
+            for (const Vista::View::Sky& s : v.sky) { if (!stars && s.draw.skyClass == IPC::kSkyClassStars) { take(s, S::kStar, s.texture, 0); } }
+            stars = !by[0].empty();
+            for (int k = 0; k < 2; ++k) {   // the save's: the disc in its phase, and what is dark of it
+                const float* from = k ? v.weather.masser : v.weather.secunda;
+                float dir[3], shown;
+                int phase;
+                S::moon(k, f.dawn.day, hour, dir, shown, phase);
+                if (moon[k] || from[3] < 0.0f || shown <= 0.0f) { continue; }
+                const std::string name = k ? "tx_masser_" : "tx_secunda_", full = k ? "full_m" : "full_s";
+                const std::size_t before = by[2].size();
+                for (const Vista::View::Sky& s : v.sky) {
+                    const bool disc = s.draw.skyClass == IPC::kSkyClassMoon && s.texture.find(name) != std::string::npos;
+                    if (!disc && !(s.draw.skyClass == IPC::kSkyClassMoonShadow && s.texture.find(full) != std::string::npos)) { continue; }
+                    if (!take(s, S::kMoonOf, disc ? name + S::phaseName(phase) + ".dds" : s.texture, 2)) { continue; }
+                    by[2].back().which = k;
+                    std::memcpy(by[2].back().from, from, 12);
+                }
+                moon[k] = by[2].size() > before;
+            }
+        }
+        f.shapes.clear();
+        for (const auto& layer : by) { f.shapes.insert(f.shapes.end(), layer.begin(), layer.end()); }
+        flushGeometry();
+        LOG::logline(">> [fly] the hour goes from %.2f to %.2f, the weather from %d to %d, in %.1f s; %zu shapes in the sky (%zu star, %zu moon, %zu cloud)", f.dawn.hour0, hour,
+                     f.dawn.was, f.dawn.will, f.dawn.seconds, f.shapes.size(), by[0].size(), by[2].size(), by[3].size());
+    }
+
+    bool flyTo(const float player[3], float yaw) {
+        Flight& f = g_fly;
+        f.state.store(0);
+        f.cover.store(false);
+        if (!s_vista || !s_vistaSeen || s_vistaInkNow < 0.0f || !g_client || !g_skyVec || !D3D11Present::enabled() || f.on.load()) {
+            LOG::logline(">> [fly] no: %s", !s_vista ? "no vista" : !s_vistaSeen || s_vistaInkNow < 0.0f ? "the vista is not there yet" : "not now");
+            return false;
+        }
+        f.set = FlyBy::Settings();
+        f.set.read();
+        const float dx = player[0] - s_vista->eye[0], dy = player[1] - s_vista->eye[1], cells = std::sqrt(dx * dx + dy * dy) / 8192.0f;
+        if (cells < f.set.nearest || cells > f.set.farthest) {
+            LOG::logline(">> [fly] no: \"%s\" is %.1f cells away, wanted %.1f to %.1f", s_vista->name.c_str(), cells, f.set.nearest, f.set.farthest);
+            return false;
+        }
+        collectDeferredFinish(nullptr);
+        const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
+        float vp[16];
+        Vista::at(*s_vista, s_vistaAlive, aspect, f.view, vp);
+        f.alive = s_vistaAlive;
+        f.ink = s_vistaInkNow;
+        f.scale0 = f.scale1 = f.view.scaleY;
+        if (Configuration.ScreenFOV > 0) { f.scale1 = aspect / std::tan(Configuration.ScreenFOV * 0.0087266463f); }
+        f.sky.clear();
+        for (const Vista::View::Sky& s : s_vista->sky) {
+            IPC::SkyDrawWire d = s.draw;
+            d.slot = vistaMeshSlot(s.mesh);
+            if (d.slot == 0xFFFFFFFFu) { continue; }
+            d.texIndex = s.texture.empty() ? 0u : resolveTextureSlot(s.texture.c_str());
+            f.sky.push_back(d);
+        }
+        f.way.build(f.view.eye, f.view.right, f.view.fwd, player, yaw, f.set, LoadPicture::places());
+        f.dawn.on = false;
+        if (f.told && f.dawn.begin(f.view, f.saved[0], (int)f.saved[1], f.saved[2], f.set.sky)) {
+            flyShapes(*s_vista);
+            f.way.path.wait = 0.55f * f.dawn.seconds;   // the light first, then off
+        }
+        f.told = false;
+        f.seconds = 5.0;
+        if (FILE* t = std::fopen("mge3\\lastload.txt", "r")) { double s = 0.0; if (std::fscanf(t, "%lf", &s) == 1) { f.seconds = std::clamp(s, 3.0, 12.0); } std::fclose(t); }
+        f.seconds = std::max(f.seconds, 2.5 + 0.35 * cells);   // (a quick load waits for a long way)
+        f.seconds /= std::clamp((double)f.set.speed, 0.1, 10.0);
+        f.t0 = f.thenMs = nowMs();
+        f.frames = 0; f.worstMs = 0.0;
+        f.ready.store(false); f.rest.store(false);
+        f.cover.store(true);
+        f.state.store(1);
+        f.on.store(true);
+        IPC::Client::s_gateOwner.store(0);
+        IPC::Client::s_gate.store(&flyGate);
+        LOG::logline(">> [fly] from \"%s\" %.1f cells, in about %.1f s", s_vista->name.c_str(), cells, f.seconds);
+        std::thread(flyRun).detach();
+        return true;
+    }
+
+    // A new game: one shape of the ship, before voyageStart. Nine numbers per vertex: place, normal, texture place, colour (its bits).
+    void voyagePart(const float* v, int nv, const unsigned short* idx, int ni, const char* texture, float alphaRef, bool coloured) {
+        Flight& f = g_fly;
+        if (f.on.load() || !v || !idx || nv < 3 || nv > 65535 || ni < 3 || ni > 399999) { return; }
+        static_assert(sizeof(IPC::GeomVertexWire) == 36, "MGEFlyShipPart ships GeomVertexWire");
+        Flight::Part p = {};
+        p.slot = g_nextSlot++;
+        p.texture = texture ? texture : "";
+        IPC::GeomPartWire hdr = {};
+        hdr.slot = p.slot; hdr.revisionID = 1; hdr.vertexCount = (std::uint32_t)nv; hdr.indexCount = (std::uint32_t)ni;
+        const std::size_t at = g_pendingBlob.size(), vb = (std::size_t)nv * sizeof(IPC::GeomVertexWire), ib = (std::size_t)ni * 2u;
+        g_pendingBlob.resize(at + sizeof hdr + vb + ib);
+        std::memcpy(g_pendingBlob.data() + at, &hdr, sizeof hdr);
+        std::memcpy(g_pendingBlob.data() + at + sizeof hdr, v, vb);
+        std::memcpy(g_pendingBlob.data() + at + sizeof hdr + vb, idx, ib);
+        ++g_pendingParts;
+        IPC::DrawItemWire& i = p.item;
+        i.slot = p.slot;
+        i.texIndex = p.texture.empty() ? 0u : resolveTextureSlot(p.texture.c_str());
+        i.paramTexIndex = i.texIndex ? resolveParamSlot(p.texture.c_str(), i.texIndex, p.info) : 0u;
+        i.alphaRef = alphaRef;
+        i.clampMode = IPC::kTexWrapSWrapT;
+        for (int c = 0; c < 3; ++c) { i.matDiffuse[c] = i.matAmbient[c] = 1.0f; i.emissiveGain[c] = 1.0f; }
+        i.vColSource = coloured ? 2u : 0u;
+        i.casterFlags = IPC::kDrawCasterLive | IPC::kDrawCasterAnimated;
+        f.ship.push_back(std::move(p));
+    }
+    // Off, from the vista behind the menu. stern, high: where the ship is entered (her model's +y, and over the water).
+    bool voyageStart(float stern, float high) {
+        Flight& f = g_fly;
+        const auto let = [&f] { for (const Flight::Part& p : f.ship) { g_pendingReleaseSlots.push_back(p.slot); } f.ship.clear(); };
+        f.state.store(0);
+        f.cover.store(false);
+        if (!s_vista || !s_vistaSeen || s_vistaInkNow < 0.0f || !g_client || !g_skyVec || !D3D11Present::enabled() || f.on.load() || f.ship.empty()) {
+            LOG::logline(">> [voyage] no: %s", f.ship.empty() ? "no ship" : !s_vista ? "no vista" : "not now");
+            let();
+            return false;
+        }
+        collectDeferredFinish(nullptr);
+        const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
+        float vp[16];
+        Vista::at(*s_vista, s_vistaAlive, aspect, f.view, vp);
+        f.alive = s_vistaAlive;
+        f.ink = s_vistaInkNow;
+        using Y = FlyBy::Voyage;
+        using S = FlyBy::Sky;
+        f.storm.on = false;
+        if (!f.dawn.begin(f.view, Y::kHour, 0, Y::kDays, Y::kLook)) { LOG::logline(">> [voyage] no: no weather"); let(); return false; }
+        f.dawn.seconds = 0.72f * Y::kLook;   // night before the moons are in sight
+        f.dawn.stars = kVoyageStars;
+        f.dawn.thin = kVoyageThin;
+        flyShapes(*s_vista);
+        // The storm's sky: the same, under other clouds.
+        f.stormShapes.clear();
+        std::string deck = S::clouds(5);
+        deck = deck.substr(deck.find_last_of("\\/") + 1);
+        if (deck.size() > 4) { deck.replace(deck.size() - 4, 4, ".dds"); }
+        const std::uint32_t dark = resolveTextureSlot(deck.c_str());
+        for (S::Shape s : f.shapes) {
+            if (s.kind == S::kMoonWas || s.kind == S::kCloudWas || s.kind == S::kSunDisc) { continue; }
+            const bool cloud = s.draw.skyClass == IPC::kSkyClassCloud;
+            if (cloud && dark) {
+                S::Shape under = s;
+                under.kind = S::kCloudWill; under.draw.texIndex = dark;
+                for (under.which = 0; under.which < 3; ++under.which) { f.stormShapes.push_back(under); }
+                s.kind = S::kCloudWas;
+            }
+            f.stormShapes.push_back(s);
+        }
+        flushGeometry();
+        flushTextures();
+        float moons[2][3], shown;
+        int phase;
+        for (int k = 0; k < 2; ++k) { S::moon(k, Y::kDays, Y::kHour, moons[k], shown, phase); }
+        f.voyage.stern = stern; f.voyage.high = high;
+        f.voyage.begin(f.view.eye, f.view.right, f.view.fwd, moons[1], moons[0]);
+        f.t0 = f.thenMs = nowMs();
+        f.frames = 0; f.worstMs = 0.0;
+        f.keysUp = false;
+        s_newGameBlack = true;
+        f.ready.store(false); f.rest.store(false);
+        f.cover.store(true);
+        f.sails.store(true);
+        s_newGame = true;
+        f.state.store(1);
+        f.on.store(true);
+        IPC::Client::s_gateOwner.store(0);
+        IPC::Client::s_gate.store(&flyGate);
+        LOG::logline(">> [voyage] a new game out of \"%s\": %zu shapes of the ship, her stern %.0f behind her middle", s_vista->name.c_str(), f.ship.size(), stern);
+        std::thread(flyRun).detach();
+        return true;
+    }
+    static void voyageOver() {   // main; mx held
+        MSG m;
+        while (PeekMessageA(&m, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {}   // (the key that ended it is not the film's)
+        while (PeekMessageA(&m, nullptr, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) {}
+        for (const Flight::Part& p : g_fly.ship) { g_pendingReleaseSlots.push_back(p.slot); }
+        g_fly.ship.clear();
+    }
+    // Main waits here, a little at a time: 0 = over, 5 = go and load, the rest is drawn meanwhile, else what is on (voyage.h part) and how many lightnings there were. skip = no more.
+    int voyageStep(bool skip, int* strikes) {
+        Flight& f = g_fly;
+        MSG m;
+        PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);   // (or Windows takes the game for hung and shows a still picture of it)
+        Sleep(8);
+        FlyLock l;
+        if (!f.sails.load()) { voyageOver(); return 0; }
+        // The full textures (no other frame hands them over): while the camera rests, each takes a picture's time or two.
+        if (!g_texStreamQueue.empty() && f.voyage.t > FlyBy::Voyage::kLook - 0.3f && f.voyage.t < FlyBy::Voyage::dive()) { streamPendingTextures(); flushTextures(); }
+        if (skip) { f.voyage.skip = true; }
+        if (strikes) { *strikes = f.voyage.strikes(); }
+        return !f.voyage.skip && f.voyage.t > FlyBy::Voyage::in() - FlyBy::Voyage::kLoad ? 5 : std::max(1, f.voyage.part());
+    }
+    void newGame() { s_newGame = true; s_newGameBlack = false; }
+
+    int flyState(float out[7]) {
+        if (out) {
+            std::lock_guard<std::mutex> l(g_fly.wayMx);
+            const FlyBy::Way& w = g_fly.way;
+            const float v[7] = { w.eye[0], w.eye[1], w.eye[2], w.yaw, w.pitch, std::max(0.0f, w.x), w.away };
+            std::memcpy(out, v, sizeof v);
+        }
+        return g_fly.state.load();
+    }
+    // Every world frame of the way down: where the player's own view is now, and the room behind them.
+    void flyAim(const float eye[3], float yaw, float pitch, const float open[6]) {
+        Flight& f = g_fly;
+        const double now = nowMs();
+        std::lock_guard<std::mutex> l(f.wayMx);
+        std::memcpy(f.way.aim, eye, sizeof f.way.aim);
+        f.way.aimYaw = yaw; f.way.aimPitch = pitch;
+        f.way.setRoom(open);
+        if (f.state.load() == 3) {
+            f.way.step((float)std::clamp((now - f.stepMs) * 0.001, 0.0, 0.05), (float)f.seconds, true);
+            if (f.way.x >= 1.0f) { f.state.store(4); }
+        }
+        f.stepMs = now;
+    }
+
+    // Main, at the top of a world frame.
+    void flyWorldFrame() {
+        Flight& f = g_fly;
+        if (!f.on.load()) { return; }
+        const double t0 = nowMs();
+        f.ready.store(true);
+        while (f.on.load() && !f.rest.load() && nowMs() - t0 < 25000.0) {
+            MSG m;
+            PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);   // (or Windows takes the game for hung and shows a still picture of it)
+            Sleep(4);
+        }
+        FlyLock l;
+        if (!f.on.load()) { return; }
+        flyOver();
+        flyFrame(0.0, true);
+        f.worstMs = 0.0;
+        f.thenMs = nowMs();
+        f.state.store(2);
+        const double load = (t0 - f.t0) * 0.001;
+        LOG::logline(">> [fly] the world is loaded after %.1f s; it waited %.1f s for the camera", load, (nowMs() - t0) * 0.001);
+        if (FILE* t = std::fopen("mge3\\lastload.txt", "w")) { std::fprintf(t, "%.2f\n", load); std::fclose(t); }
+    }
+
+    // The first world picture on its way to the window.
+    void flyWorldShows() {
+        if (g_fly.state.load() < 2) { return; }
+        if (g_fly.cover.load()) {
+            FlyLock l;
+            g_fly.cover.store(false);
+            { std::lock_guard<std::mutex> w(g_fly.wayMx); g_fly.way.x = 0.0f; g_fly.stepMs = nowMs(); }
+            g_fly.state.store(3);
+            D3D11Present::fadeKeptPicture(g_fly.set.fade);
+            kaNoteLoadPicture(g_fly.thenMs);
+            LOG::logline(">> [fly] the world shows, %.0f ms after the last picture of the flight; longest gap while it got ready %.1f ms", nowMs() - g_fly.thenMs, g_fly.worstMs);
+        }
+        if (const IPC::RenderFrameParameters* p = g_client ? g_client->lastFrame() : nullptr) {   // from where this picture is seen
+            Vista::View v;
+            Vista::fromViewProj(v, p->viewProj);
+            for (int i = 0; i < 3; ++i) { v.eye[i] = p->lighting[24 + i] + p->lighting[20 + i]; }
+            D3D11Present::keptEye(flyEye(v));
+        }
+    }
+
+    // A Present inside the load: nothing of it is shown. A message that wants an answer is: the loading screen carries it.
+    static bool flyKeepsPresent() {
+        if (s_newGameBlack) {
+            // The load goes on under the last of the voyage, and in the dark after it. What comes then without its bar is the film.
+            static int s_free = 0;
+            static double s_bar = 0.0;
+            auto* mwb = MWBridge::get();
+            if (mwb && mwb->IsLoaded() && mwb->isLoadingBar()) { s_free = 0; s_bar = nowMs(); return true; }
+            if (++s_free < 3 || nowMs() - s_bar < 60.0) { return true; }
+            const double t0 = nowMs();
+            while (g_fly.sails.load() && nowMs() - t0 < 12000.0) {
+                MSG m;
+                PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);
+                Sleep(4);
+            }
+            s_free = 0;
+            s_newGameBlack = false;
+            FlyLock l;
+            LOG::logline(">> [voyage] the film: %.0f ms after the load's last bar, it waited %.0f ms for the voyage", nowMs() - s_bar, nowMs() - t0);
+            voyageOver();
+        }
+        if (!g_fly.on.load()) { return false; }
+        if (g_fly.sails.load()) { return true; }
+        static double s_noBar = 0.0, s_flight = 0.0;
+        auto* mwb = MWBridge::get();
+        if (s_flight != g_fly.t0 || (mwb && mwb->IsLoaded() && mwb->isLoadingBar())) { s_flight = g_fly.t0; s_noBar = nowMs(); }
+        if (nowMs() - s_noBar > 700.0 && !g_uiReady.empty()) {
+            FlyLock l;
+            flyToScreen("Morrowind has something to say");
+        }
+        return true;
     }
 
     // Saves the running game's newest frame as a vista: mge3\\vistas\\capture.txt holds the name (tools/mwse-dev-mods/vistashot).
@@ -14380,6 +15033,7 @@ namespace RenderProcess {
         static bool s_everInPlay = false;
         if (kicked) {
             if (!s_everInPlay) { s_everInPlay = true; vistaRelease(); }
+            s_newGame = s_newGameBlack = false;
             vistaCapture();
         }
         static bool s_prevKicked = false;
@@ -14433,6 +15087,7 @@ namespace RenderProcess {
         s_prevKicked = kicked;
         if (forgeOwnsFrame() && D3D11Present::enabled()) { LoadPicture::note(g_devHwnd, g_bbW, g_bbH); }
         if (kicked || strayAfterWorld || !forgeOwnsFrame() || !g_uiVec || !g_client || !(g_seamProbe & 4u)) { return; }
+        if (flyKeepsPresent()) { return; }
         // OUR LOADING SCREEN instead of Morrowind's (loadpicture.h). Straight from a menu it is a save load: up at once. In play it
         // may be a door whose old picture nothing keeps alive: that picture stands for half a second first. Out in the open it is a fast
         // player's border, no load to the player: nothing before kBarAfterMs.

@@ -194,21 +194,46 @@ namespace {
         "  float s = 0.45 * luma / (luma + 0.25) + (fbm(pos.xy / (190 * k)) - 0.5) * 1.7 + (fbm(pos.xy / (28 * k) + 40) - 0.5) * 0.15;\n"
         "  float a = 1 - smoothstep(s - 0.16, s + 0.16, front);\n"
         "  return float4(T.SampleLevel(S, uv, 0).rgb * a, a); }\n"
-        "float4 psFlat(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(uvScale, uvMax); }\n";
+        // The fly-by's last picture (T) from another place: what lies under the horizon is on level ground, the rest is far away.
+        "cbuffer K : register(b1) { float4 nR, nU, nF, oR, oU, oF, shift; };\n"
+        "float4 psKept(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  float2 n = uv * float2(2, -2) + float2(-1, 1);\n"
+        "  float3 d = nF.xyz + nR.xyz * n.x + nU.xyz * n.y;\n"
+        "  float3 p = d + shift.xyz * max(0, -d.z) * shift.w;\n"
+        "  float3 q = float3(dot(p, oR.xyz), dot(p, oU.xyz), max(0.01, dot(p, oF.xyz)));\n"
+        "  return float4(T.SampleLevel(S, q.xy / q.z * float2(0.5, -0.5) + 0.5, 0).rgb * nF.w, nF.w); }\n"
+        "float4 psFlat(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(uvScale, uvMax); }\n"
+        // Lightning: brighter around one place, little further off. K = how much, width over height, the place.
+        "float4 psGlow(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  float2 d = (uv - uvMax) * float2(uvScale.y, 1); return float4((uvScale.x * (0.15 + 0.85 * exp(-3.5 * dot(d, d)))).xxx, 0); }\n"
+        // Rain over the whole picture: three depths of falling streaks. K = how much, seconds, width over height, how light it is.
+        "float4 psRain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
+        "  float a = 0;\n"
+        "  [unroll] for (int i = 0; i < 3; ++i) {\n"
+        "    float s = 1 + i * 0.8, x = (uv.x * uvMax.x + uv.y * (0.10 + 0.03 * i)) * 70 * s, c = floor(x), h = hash(float2(c, i * 7.0));\n"
+        "    float y = uv.y * (1.6 + i * 0.7) - uvScale.y * (3.6 + h) + h * 19, r = floor(y), g = hash(float2(c + 3.1, r + i));\n"
+        "    float along = frac(y), across = abs(frac(x) - 0.5);\n"
+        "    a += (g < 0.35 ? 1 : 0) * smoothstep(0.10, 0, across) * smoothstep(0, 0.25, along) * smoothstep(0.32, 0.27, along) / s; }\n"
+        "  a *= uvScale.x; return float4(float3(0.75, 0.82, 0.9) * uvMax.y * a, a * 0.5); }\n";
 
     using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
                                             UINT, UINT, ID3DBlob**, ID3DBlob**);
 
+    ID3D11PixelShader* s_psKept = nullptr;
+    ID3D11PixelShader* s_psRain = nullptr;
+    ID3D11PixelShader* s_psGlow = nullptr;
+    ID3D11BlendState*  s_brighter = nullptr;   // what is there x (1 + the shader's)
+    ID3D11Buffer*      s_keptCb = nullptr;
     bool buildScaler() {
         if (s_scaleTried) { return s_scaleReady; }
         s_scaleTried = true;
         HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
         auto compile = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
         if (!compile) { logFail("loading d3dcompiler_47.dll (scaling off: render rect copied 1:1)", E_FAIL); return false; }
-        ID3DBlob* code[5] = {};
-        const char* entry[5] = { "vs", "ps", "psOver", "psFade", "psFlat" };
-        const char* target[5] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
-        for (int i = 0; i < 5; ++i) {
+        ID3DBlob* code[8] = {};
+        const char* entry[8] = { "vs", "ps", "psOver", "psFade", "psFlat", "psKept", "psRain", "psGlow" };
+        const char* target[8] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
+        for (int i = 0; i < 8; ++i) {
             ID3DBlob* err = nullptr;
             const HRESULT hr = compile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "d3d11present_scale", nullptr, nullptr,
                                        entry[i], target[i], D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &err);
@@ -225,11 +250,16 @@ namespace {
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[2]->GetBufferPointer(), code[2]->GetBufferSize(), nullptr, &s_psOver); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[3]->GetBufferPointer(), code[3]->GetBufferSize(), nullptr, &s_psFade); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[4]->GetBufferPointer(), code[4]->GetBufferSize(), nullptr, &s_psFlat); }
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[5]->GetBufferPointer(), code[5]->GetBufferSize(), nullptr, &s_psKept); }
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[6]->GetBufferPointer(), code[6]->GetBufferSize(), nullptr, &s_psRain); }
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[7]->GetBufferPointer(), code[7]->GetBufferSize(), nullptr, &s_psGlow); }
         for (ID3DBlob*& c : code) { rel(c); }
         D3D11_BLEND_DESC od = {};
         od.RenderTarget[0] = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
                                D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL };
         if (SUCCEEDED(hr)) { hr = s_dev->CreateBlendState(&od, &s_over); }
+        od.RenderTarget[0].SrcBlend = D3D11_BLEND_DEST_COLOR; od.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+        if (SUCCEEDED(hr)) { hr = s_dev->CreateBlendState(&od, &s_brighter); }
         if (FAILED(hr)) { logFail("CreateVertexShader / CreatePixelShader (scaling)", hr); return false; }
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -241,6 +271,9 @@ namespace {
         bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         hr = s_dev->CreateBuffer(&bd, nullptr, &s_cb);
         if (FAILED(hr)) { logFail("CreateBuffer (scaling constants)", hr); return false; }
+        bd.ByteWidth = 112;
+        hr = s_dev->CreateBuffer(&bd, nullptr, &s_keptCb);
+        if (FAILED(hr)) { logFail("CreateBuffer (the kept picture's constants)", hr); return false; }
         s_scaleReady = true;
         LOG::logline(">> [d3d11present] scaler ready (fullscreen triangle, bilinear clamp)");
         return true;
@@ -511,6 +544,36 @@ static double splitNow() {
 }
 
 static void drawLoadFade(ID3D11Texture2D* bb, std::uint32_t slot);
+static float s_grade[6] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f };   // brightness, rain, seconds, lightning, its place
+void grade(float brightness, float rain, float seconds, float flash, float x, float y) {
+    Lock l(s_ctxMx);
+    const float g[6] = { brightness, rain, seconds, flash, x, y };
+    std::memcpy(s_grade, g, sizeof g);
+}
+static void drawGrade(ID3D11Texture2D* bb) {
+    if ((s_grade[0] == 1.0f && s_grade[1] <= 0.0f && s_grade[3] <= 0.0f) || !buildScaler()) { return; }
+    if (!s_bbRtv && (FAILED(s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv)) || !s_bbRtv)) { return; }
+    const D3D11_VIEWPORT vp = { 0.f, 0.f, (float)s_bbW, (float)s_bbH, 0.f, 1.f };
+    s_ctx->IASetInputLayout(nullptr);
+    s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    s_ctx->VSSetShader(s_vs, nullptr, 0);
+    s_ctx->PSSetConstantBuffers(0, 1, &s_cb);
+    s_ctx->RSSetViewports(1, &vp);
+    s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
+    const auto layer = [](ID3D11PixelShader* ps, ID3D11BlendState* how, float a, float b, float c, float d) {
+        const float k[8] = { a, b, c, d };
+        s_ctx->UpdateSubresource(s_cb, 0, nullptr, k, 0, 0);
+        s_ctx->PSSetShader(ps, nullptr, 0);
+        s_ctx->OMSetBlendState(how, nullptr, 0xFFFFFFFFu);
+        s_ctx->Draw(3, 0);
+    };
+    if (s_grade[3] > 0.0f) { layer(s_psGlow, s_brighter, std::min(1.0f, s_grade[3]), (float)s_bbW / (float)std::max(1u, s_bbH), s_grade[4], s_grade[5]); }   // (twice as bright at most)
+    if (s_grade[1] > 0.0f) { layer(s_psRain, s_over, s_grade[1], s_grade[2], (float)s_bbW / (float)std::max(1u, s_bbH), 0.30f + 0.20f * s_grade[3]); }
+    if (s_grade[0] < 1.0f) { layer(s_psFlat, s_over, 0.0f, 0.0f, 0.0f, 1.0f - s_grade[0]); }
+    s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+}
+static bool s_keepNext = false, s_keepOnly = false;
+static bool fadeCopy(ID3D11Texture2D* from);
 
 bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot) {
     const double t0 = splitNow();
@@ -529,6 +592,21 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
         s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
     }
     drawLoadFade(bb, slot & 1u);
+    drawGrade(bb);
+    if (s_keepNext) {
+        s_keepNext = false;
+        fadeCopy(bb);
+        if (s_keepOnly) {
+            s_keepOnly = false;
+            bb->Release();
+            ++s_copyValue;
+            s_ctx->Signal(s_copyFence, s_copyValue);
+            s_ctx->Flush();
+            s_rec[1] = s_rec[0];
+            s_rec[0] = { hostFenceValue, s_copyValue };
+            return true;
+        }
+    }
     if (s_savePath[0]) { drawFrameGraph(); s_graphDrawn = true; saveBmp(bb, s_savePath); s_savePath[0] = 0; }
     bb->Release();
     if (s_rw != s_loggedRw || s_rh != s_loggedRh || s_bbW != s_loggedBw || s_bbH != s_loggedBh) {
@@ -607,27 +685,100 @@ namespace {
     ID3D11Texture2D* s_fadeTex = nullptr;           // ours: the last one, while the world comes through it
     ID3D11ShaderResourceView* s_fadeSrv = nullptr;
     double           s_fadeAt = -1.0, s_fadeThen = 0.0;   // ms into the fade; < 0 = none
-    constexpr double kLoadFadeMs = 1200.0;
+    double           s_loadFadeMs = 1200.0;         // worldfade in mge3\\loadscreens\\pen.txt
 }
 
-void fadeLoadPicture() {
-    Lock l(s_ctxMx);
-    s_fadeAt = -1.0;
-    if (s_loadLast < 0 || !s_loadTex[s_loadLast]) { return; }
+static bool fadeCopy(ID3D11Texture2D* from) {
     D3D11_TEXTURE2D_DESC td = {}, have = {};
-    s_loadTex[s_loadLast]->GetDesc(&td);
+    from->GetDesc(&td);
     if (s_fadeTex) { s_fadeTex->GetDesc(&have); }
     if (have.Width != td.Width || have.Height != td.Height) {
         rel(s_fadeSrv); rel(s_fadeTex);
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.MiscFlags = 0; td.Usage = D3D11_USAGE_DEFAULT; td.CPUAccessFlags = 0;
         HRESULT hr = s_dev->CreateTexture2D(&td, nullptr, &s_fadeTex);
         if (SUCCEEDED(hr)) { hr = s_dev->CreateShaderResourceView(s_fadeTex, nullptr, &s_fadeSrv); }
-        if (FAILED(hr)) { logFail("the texture of the last loading picture", hr); rel(s_fadeTex); return; }
+        if (FAILED(hr)) { logFail("the texture of the last loading picture", hr); rel(s_fadeTex); return false; }
     }
-    s_ctx->CopyResource(s_fadeTex, s_loadTex[s_loadLast]);
-    s_ctx->Signal(s_copyFence, s_loadCopy[s_loadLast] = ++s_copyValue);
+    s_ctx->CopyResource(s_fadeTex, from);
+    return true;
+}
+static bool s_keptFade = false;   // the fade is the fly-by's, not a loading picture's
+static void fadeStart() {
+    s_loadFadeMs = 1200.0;
+    if (FILE* f = std::fopen("mge3\\loadscreens\\pen.txt", "r")) {
+        char key[32];
+        float v;
+        while (std::fscanf(f, "%31s %f", key, &v) == 2) { if (!std::strcmp(key, "worldfade")) { s_loadFadeMs = 1000.0 * std::clamp(v, 0.05f, 10.0f); } }
+        std::fclose(f);
+    }
     s_fadeAt = 0.0;
     s_fadeThen = splitNow();
+    s_keptFade = false;
+}
+void fadeLoadPicture() {
+    Lock l(s_ctxMx);
+    s_fadeAt = -1.0;
+    if (s_loadLast < 0 || !s_loadTex[s_loadLast] || !fadeCopy(s_loadTex[s_loadLast])) { return; }
+    s_ctx->Signal(s_copyFence, s_loadCopy[s_loadLast] = ++s_copyValue);
+    fadeStart();
+}
+static Eye s_keptFrom = {}, s_keptNow = {};
+static float s_keptGround = 0.0f;
+void keepNextPicture(const Eye& from, float groundZ, bool only) {
+    Lock l(s_ctxMx);
+    s_fadeAt = -1.0;
+    s_keepNext = true; s_keepOnly = only;
+    s_keptFrom = s_keptNow = from; s_keptGround = groundZ;
+}
+void keptEye(const Eye& now) { Lock l(s_ctxMx); s_keptNow = now; }
+void fadeKeptPicture(double seconds) {
+    Lock l(s_ctxMx);
+    if (s_fadeTex && s_fadeSrv && !s_keepNext) { fadeStart(); s_loadFadeMs = 1000.0 * std::clamp(seconds, 0.05, 10.0); s_keptFade = true; }
+    s_keepNext = s_keepOnly = false;
+}
+static bool drawKept(ID3D11Texture2D* bb, float alpha) {
+    if (!s_fadeSrv || !buildScaler()) { return false; }
+    if (!s_bbRtv && (FAILED(s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv)) || !s_bbRtv)) { return false; }
+    const Eye &n = s_keptNow, &o = s_keptFrom;
+    const float over = n.at[2] - s_keptGround;
+    float c[7][4] = {};
+    for (int i = 0; i < 3; ++i) {
+        c[0][i] = n.right[i] / n.scaleX; c[1][i] = n.up[i] / n.scaleY; c[2][i] = n.fwd[i];
+        c[3][i] = o.right[i] * o.scaleX; c[4][i] = o.up[i] * o.scaleY; c[5][i] = o.fwd[i];
+        c[6][i] = n.at[i] - o.at[i];
+    }
+    c[2][3] = alpha;
+    c[6][3] = over > 50.0f ? 1.0f / over : 0.0f;
+    s_ctx->UpdateSubresource(s_keptCb, 0, nullptr, c, 0, 0);
+    const D3D11_VIEWPORT vp = { 0.f, 0.f, (float)s_bbW, (float)s_bbH, 0.f, 1.f };
+    s_ctx->IASetInputLayout(nullptr);
+    s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    s_ctx->VSSetShader(s_vs, nullptr, 0);
+    s_ctx->PSSetShader(s_psKept, nullptr, 0);
+    s_ctx->OMSetBlendState(s_over, nullptr, 0xFFFFFFFFu);
+    s_ctx->PSSetConstantBuffers(1, 1, &s_keptCb);
+    s_ctx->PSSetSamplers(0, 1, &s_linear);
+    s_ctx->PSSetShaderResources(0, 1, &s_fadeSrv);
+    s_ctx->RSSetViewports(1, &vp);
+    s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
+    s_ctx->Draw(3, 0);
+    s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    ID3D11ShaderResourceView* const none = nullptr;
+    s_ctx->PSSetShaderResources(0, 1, &none);
+    return true;
+}
+bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now) {
+    Lock l(s_ctxMx);
+    if (!window) { window = s_hwnd; }
+    if (!ensureSwapchain(window, backW, backH)) { return false; }
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
+    s_keptNow = now;
+    const bool ok = drawKept(bb, 1.0f);
+    if (ok && s_savePath[0]) { saveBmp(bb, s_savePath); s_savePath[0] = 0; }
+    bb->Release();
+    if (ok) { s_nextKind = Kind::Other; present(); }
+    return ok;
 }
 
 // MGE_LOADSCREEN_DUMP=<n>: every nth loading picture as mge3\\loadscreens\\shot<k>.bmp, 24 at most (tests: works minimized or covered).
@@ -646,9 +797,10 @@ static void drawLoadFade(ID3D11Texture2D* bb, std::uint32_t slot) {
     const double now = splitNow();
     s_fadeAt += std::min(50.0, now - s_fadeThen);
     s_fadeThen = now;
-    const float x = (float)std::min(1.0, s_fadeAt / kLoadFadeMs), front = -0.32f + 1.32f * x;
-    if (x >= 1.0f || !drawScaled(bb, slot, s_fadeSrv, &front)) {
+    const float x = (float)std::min(1.0, s_fadeAt / s_loadFadeMs), front = -0.32f + 1.32f * x;
+    if (x >= 1.0f || !(s_keptFade ? drawKept(bb, 1.0f - x * x * (3.0f - 2.0f * x)) : drawScaled(bb, slot, s_fadeSrv, &front))) {
         s_fadeAt = -1.0;
+        s_keptFade = false;
         rel(s_fadeSrv); rel(s_fadeTex);
         LOG::logline(">> [loadscreen] faded into the world");
         return;
@@ -781,7 +933,7 @@ void shutdown() {
     releaseHost();
     for (int i = 0; i < 5; ++i) { rel(s_loadTex[i]); s_loadCopy[i] = 0; }
     s_loadSerial = 0; s_loadLast = -1; s_fadeAt = -1.0;
-    rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade);
+    rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade); rel(s_psKept); rel(s_psRain); rel(s_psGlow); rel(s_brighter); rel(s_keptCb);
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
     rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_psOver); rel(s_psFlat); rel(s_over); rel(s_loadUiSrv); rel(s_loadUi); s_loadUiOn = false; rel(s_linear); rel(s_cb);

@@ -243,4 +243,23 @@ extern "C" int __cdecl MGEMenuVistas(const char* folders) {
     return 1;
 }
 
+// For the same mod: a save is about to be loaded and its player stands there (feet), facing yaw. 1 = the vista flies to them.
+extern "C" void __cdecl MGEFlyLight(float hour, int weather, float days) { RenderProcess::flyLight(hour, weather, days); }
+extern "C" void __cdecl MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured) {
+    RenderProcess::voyagePart(v, vertices, index, indices, texture, alphaRef, coloured != 0);
+}
+extern "C" void __cdecl MGENewGame() { RenderProcess::newGame(); }
+extern "C" int __cdecl MGEFlyVoyage(float stern, float high) { return RenderProcess::voyageStart(stern, high) ? 1 : 0; }
+extern "C" int __cdecl MGEFlyVoyageStep(int skip, int* strikes) { return RenderProcess::voyageStep(skip != 0, strikes); }
+extern "C" int __cdecl MGEFlyTo(float x, float y, float z, float yaw) {
+    const float eye[3] = { x, y, z + 120.0f };
+    return RenderProcess::flyTo(eye, yaw) ? 1 : 0;
+}
+extern "C" int __cdecl MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out) {
+    const float eye[3] = { x, y, z };
+    RenderProcess::flyAim(eye, yaw, pitch, open);
+    return RenderProcess::flyState(out);
+}
+extern "C" int __cdecl MGEFlyState(float* out) { return RenderProcess::flyState(out); }
+
 extern "C" int __cdecl MGEMenuVistaClick() { RenderProcess::vistaClick(); return 1; }

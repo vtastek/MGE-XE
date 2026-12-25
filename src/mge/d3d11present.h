@@ -44,6 +44,15 @@ namespace D3D11Present {
     // It stays until the next one; false = none (a new screen starts without).
     void setLoadOverlay(bool on);
     void fadeLoadPicture();   // the world is ready: its next pictures come through the last loading picture, for a second
+    // THE FLY-BY's last picture (flyby.h) goes on moving while the world behind it is not ready: seen from another place, as if all it
+    // shows lay on level ground at groundZ. The world then comes in over it, from the same place, in `seconds`.
+    struct Eye { float at[3], right[3], up[3], fwd[3], scaleX, scaleY; };
+    void keepNextPicture(const Eye& from, float groundZ, bool only);   // the next host picture stays with us; only = it is not shown
+    bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now);
+    void fadeKeptPicture(double seconds);
+    void keptEye(const Eye& now);    // of the world picture that is presented next; nothing without a fade
+    // Every host picture from now on, until (1, 0, 0): this bright (0 = black), with this much rain over it, and lightning (0..1) around a place in it.
+    void grade(float brightness, float rain, float seconds, float flash = 0.0f, float x = 0.5f, float y = 0.5f);
     void waitLoadPictureCopy(unsigned slot);   // the host may draw into it again
     // Morrowind's own picture (B8G8R8X8 rows) into its window: the frames with no host.
     bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h);

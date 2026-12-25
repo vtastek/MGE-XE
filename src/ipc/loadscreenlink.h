@@ -9,7 +9,7 @@
 #include <cstdio>
 
 namespace LoadScreenLink {
-    constexpr std::uint32_t kVersion = 8;
+    constexpr std::uint32_t kVersion = 9;
     constexpr LONG kDocument = 256 * 1024;
     constexpr LONG kPictures = 5;
     constexpr LONG kAhead = 3;                 // drawn ahead: what a load may hold the host up without a gap
@@ -39,6 +39,7 @@ namespace LoadScreenLink {
         LONG placeCount;
         Place places[kPlaces];                 // best first
         std::uint8_t land[kLandSpan * kLandSpan / 8];   // a bit for every cell that has land; cell (0, 0) in the middle
+        std::int16_t top[kLandSpan * kLandSpan];        // and the highest point of its land, in 8 units
     };
     inline void names(DWORD clientPid, char (&block)[64], char (&work)[64], char (&done)[64]) {
         std::snprintf(block, sizeof block, "Local\\MGELoadScreen-%lu", clientPid);

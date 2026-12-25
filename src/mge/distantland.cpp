@@ -211,6 +211,7 @@ void DistantLand::frameSetupEarly() {
     if (!ready || !device || !Configuration.UseSharedMemory) return;
 
     auto mwBridge = MWBridge::get();
+    RenderProcess::flyWorldFrame();
 
     // selectDistantCell issues the blocking setWorldSpace RPC + cell-change
     // scan; running it here overlaps it with sky too. setView/adjustFog are

@@ -55,14 +55,17 @@ event.register(tes3.event.initialized, function()
 end)
 
 local continue = require("mgexe.loadingScreens.continue")
+local flyby = require("mgexe.loadingScreens.flyby")
 event.register(tes3.event.initialized, function()
 	continue.update()
 	interop.start()
 end, { priority = -1000 })   -- after every other mod's own
 event.register(tes3.event.load, function(e)
 	if e.block then return end
-	local known, killed
-	if not e.newGame and e.filename then known, killed = require("mgexe.loadingScreens.savefile").people("Saves\\" .. e.filename .. ".ess") end
+	local known, killed, place
+	if not e.newGame and e.filename then known, killed, place = require("mgexe.loadingScreens.savefile").people("Saves\\" .. e.filename .. ".ess") end
+	flyby.start(place)
+	if e.newGame then require("mgexe.loadingScreens.newgame").start() end
 	local met = require("mgexe.loadingScreens.met")
 	continue.update()   -- (the key may have been changed)
 	met.of({ met = known or {}, killed = killed or {} })

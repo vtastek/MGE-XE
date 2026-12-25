@@ -7,4 +7,12 @@ MGELoadingScreensWait
 MGELoadingScreensSaving
 MGELoadingScreensHold
 MGEMenuVistas
+MGENewGame
+MGEFlyShipPart
+MGEFlyVoyage
+MGEFlyVoyageStep
+MGEFlyLight
+MGEFlyTo
+MGEFlyState
+MGEFlyAim
 MGEMenuVistaClick

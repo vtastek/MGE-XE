@@ -59,9 +59,9 @@ return {
 		figure("siltstrider", "idle2", 8, 0.56, 0.79, 0.36, 85, 0.5, 1.9),
 		figure("siltstrider", "idle", 15, 0.87, 0.79, 0.36, 0, 0.5, 2.9),
 	}),
-	screen("skeleton", "lowLeft", { { "skeleton", 0.45, 0.10 } }, {
+	screen("skeleton", "lowLeft", { { "skeleton", 0.495, 0.10 } }, {
 		figure("skeleton", "runforward", 0.4, 0.13, 0.20, 0.34, 60, 0.4, 0.9, person),
-		figure("skeleton", "idle2c", 1, 0.52, 0.60, 0.62, 25, 0.2, 1.9, person),
+		figure("skeleton", "idle2c", 1, 0.52, 0.60, 0.62, 25, 0.2, 1.9, { anim = person.anim, weapon = "w\\w_iron_claymore.nif" }),
 		figure("skeleton", "idlesneak", 1, 0.82, 0.86, 1.50, -35, 0.05, 2.9, person),
 	}),
 	screen("sphereCenturion", "left", { { "sphereCenturion", 0.45, 0.05, 0.35 } }, {

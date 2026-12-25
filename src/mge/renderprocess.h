@@ -396,6 +396,16 @@ namespace RenderProcess {
     };
     void noteUpload(std::uint8_t cat, std::uint32_t bytes);
     // A sky shape's bytes as uploaded (GeomVertexWire): kept so a main menu vista can be saved with its sky (vista.h).
+    // The fly-by (flyby.h): a save load from the menu, out of the vista to where the player will stand. Main thread, before the load.
+    void flyLight(float hour, int weather, float days);   // before flyTo: the save's own
+    bool flyTo(const float player[3], float yaw);
+    void voyagePart(const float* v, int nv, const unsigned short* idx, int ni, const char* texture, float alphaRef, bool coloured);   // a new game
+    void newGame();   // New was pressed: no vista behind what follows
+    bool voyageStart(float stern, float high);
+    int voyageStep(bool skip, int* strikes);
+    int flyState(float out[7]);   // 0 none, 1 under way, 2 the world gets ready, 3 the world shows, 4 there; out: the camera now, yaw, pitch, 0..1 of the way down, distance from the player
+    void flyAim(const float eye[3], float yaw, float pitch, const float open[6]);   // every world frame: the player's own view, the room behind them (FlyBy::Way::open)
+    void flyWorldFrame();         // a world frame begins: the flight ends first
     void vistaClick();   // the mouse was clicked at the main menu: beside it, the next vista comes
     void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vertexCount, const std::uint16_t* indices, std::uint32_t indexCount);
 

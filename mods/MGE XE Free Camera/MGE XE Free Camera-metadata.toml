@@ -1,0 +1,10 @@
+[package]
+name = "MGE XE Free Camera"
+description = "Leave your body and fly the camera anywhere. MGE XE draws the land wherever it goes."
+version = "1.0.0"
+
+[tools.mwse]
+lua-mod = "mgexe.freeCamera"
+
+[dependencies.mge-xe]
+version = ">=0.20.4"

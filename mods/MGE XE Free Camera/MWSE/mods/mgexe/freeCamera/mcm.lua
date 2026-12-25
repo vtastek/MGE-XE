@@ -1,0 +1,15 @@
+local config = require("mgexe.freeCamera.config")
+local i18n = mwse.loadTranslations("mgexe.freeCamera")
+
+local template = mwse.mcm.createTemplate({ name = i18n("name"), config = config })
+template:saveOnClose("MGE XE Free Camera", config)
+template:register()
+
+local page = template:createSideBarPage({ label = i18n("settings"), description = i18n("about") })
+page:createKeyBinder({ label = i18n("key"), description = i18n("keyText"), configKey = "key", allowCombinations = true })
+page:createSlider({ label = i18n("speed"), description = i18n("speedText"), min = 50, max = 5000, step = 50, jump = 500, configKey = "speed" })
+page:createSlider({ label = i18n("fast"), description = i18n("fastText"), min = 2, max = 20, step = 1, jump = 5, configKey = "fast" })
+page:createSlider({ label = i18n("sensitivity"), description = i18n("sensitivityText"), min = 10, max = 300, step = 5, jump = 25, configKey = "sensitivity" })
+page:createSlider({ label = i18n("smooth"), description = i18n("smoothText"), min = 0, max = 200, step = 5, jump = 25, configKey = "smooth" })
+page:createYesNoButton({ label = i18n("hideMenus"), description = i18n("hideMenusText"), configKey = "hideMenus" })
+page:createYesNoButton({ label = i18n("showBody"), description = i18n("showBodyText"), configKey = "showBody" })

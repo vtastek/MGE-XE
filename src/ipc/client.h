@@ -161,6 +161,10 @@ namespace IPC {
 		void stopWatcher();
 
 	public:
+		// While another thread draws with this client alone (renderprocess.cpp, the fly-by): called before anyone else's RPC, returns once the line is free.
+		static std::atomic<void (*)()> s_gate;
+		static std::atomic<DWORD> s_gateOwner;
+		static void passGate() { if (auto g = s_gate.load(); g && GetCurrentThreadId() != s_gateOwner.load()) { g(); } }
 		Client();
 		~Client();
 		Client(const Client&) = delete;
