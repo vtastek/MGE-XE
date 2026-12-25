@@ -4253,6 +4253,10 @@ namespace {
         // The lean twins of the six colour PSOs below, same order as alphaLeanIndex():
         // 0 over/none 1 over/back 2 over/backMirror 3 add/none 4 add/back 5 add/backMirror.
         Pipeline*      pAlphaLean[6] = {};
+        // ...and the particles' twins, lit per vertex (alpha_vl.vert + alpha_vl.frag; knob alphaVL), same order.
+        Shader*        pAlphaVLShader = nullptr;
+        Shader*        pAlphaVLGrpShader = nullptr;
+        Pipeline*      pAlphaVL[6] = {};
         Pipeline*      pAlphaPipeline = nullptr;           // SRCALPHA/INVSRCALPHA, cull NONE, depth no-write
         Pipeline*      pAlphaPipelineBack = nullptr;       // as above, cull BACK (single-sided, MW default)
         Pipeline*      pAlphaPipelineBackMirror = nullptr; // as Back, FRONT_FACE_CW (mirrored winding)
@@ -7806,6 +7810,7 @@ namespace {
     // tile, so the GI does not see it; nothing recursive (a capture draws albedo). 350 u ~ 5 m.
     float g_pgiNearAct    = 350.0f;
     float g_pgiNearShare  = 4.0f;     // knob pgiNearShare: near shots' share of the captures while the pool has work, 1 in N (1 = always ahead of it)
+    float g_lightTrace    = 0.0f;     // knob lightTrace: test, lighttrace.csv, one line a frame
     float g_ambLane       = 1.0f;     // knob ambLane: test, gFrameData.ambCol scaled after the blend (1 = off)
     float g_pgiActEvery   = 8.0f;
     // knob pgiCapRefl (1 = on; 0 = off, the A/B): ONE level of recursion — in a probe-GI capture a PBR surface keeps
@@ -16838,6 +16843,15 @@ namespace {
             auDesc.mFrag.pFileName = "alpha_unlit.frag";
             addShader(R, &auDesc, &g_live.pAlphaUnlitShader);
             if (!g_live.pAlphaUnlitShader) { std::printf("[forge] addShader(alpha_unlit) failed -> full variant only\n"); }
+            {   // particles, lit per vertex. Non-fatal: missing = per pixel, as before
+                ShaderLoadDesc vd = {};
+                vd.mVert.pFileName = "alpha_vl.vert";
+                vd.mFrag.pFileName = "alpha_vl.frag";
+                addShader(R, &vd, &g_live.pAlphaVLShader);
+                vd.mFrag.pFileName = "alpha_vl_grp.frag";
+                addShader(R, &vd, &g_live.pAlphaVLGrpShader);
+                if (!g_live.pAlphaVLShader || !g_live.pAlphaVLGrpShader) { std::printf("[forge] addShader(alpha_vl) failed -> per pixel\n"); }
+            }
             // The additive group buffer's twins (addGroupTwinAdd). Non-fatal: missing = knob addGroup stays off.
             {
                 ShaderLoadDesc gd = {};
@@ -16944,23 +16958,26 @@ namespace {
                 std::printf("[forge] addPipeline(alpha x6) FAILED\n");
                 return false;
             }
-            if (g_live.pAlphaUnlitShader) {
-                ag.pShaderProgram = g_live.pAlphaUnlitShader;
+            for (int kind = 0; kind < 2; ++kind) {   // 0 the lean twins, 1 the particles'
+                Shader* const sh    = kind ? g_live.pAlphaVLShader : g_live.pAlphaUnlitShader;
+                Shader* const shGrp = kind ? g_live.pAlphaVLGrpShader : g_live.pAlphaUnlitGrpShader;
+                Pipeline** const to = kind ? g_live.pAlphaVL : g_live.pAlphaLean;
+                if (!sh) { continue; }
+                ag.pShaderProgram = sh;
                 const BlendStateDesc*      lb[6] = { &alphaBlend, &alphaBlend, &alphaBlend, &alphaBlendAdd, &alphaBlendAdd, &alphaBlendAdd };
                 const RasterizerStateDesc* lr[6] = { &alphaRaster, &alphaRasterBack, &alphaRasterBackMirror,
                                                      &alphaRaster, &alphaRasterBack, &alphaRasterBackMirror };
                 for (int v = 0; v < 6; ++v) {
                     ag.pBlendState = (BlendStateDesc*)lb[v];
                     ag.pRasterizerState = (RasterizerStateDesc*)lr[v];
-                    addPipeline(R, &apd, &g_live.pAlphaLean[v]);
-                    addGroupTwinAdd(R, apd, g_live.pAlphaUnlitGrpShader, &g_live.pAlphaLean[v]);
+                    addPipeline(R, &apd, &to[v]);
+                    addGroupTwinAdd(R, apd, shGrp, &to[v]);
                 }
                 ag.pShaderProgram = g_live.pAlphaShader;
                 ag.pBlendState = &alphaBlend;
                 ag.pRasterizerState = &alphaRaster;
-                std::printf("[forge] alpha lean twins: %d/6\n",
-                            (g_live.pAlphaLean[0] != nullptr) + (g_live.pAlphaLean[1] != nullptr) + (g_live.pAlphaLean[2] != nullptr)
-                            + (g_live.pAlphaLean[3] != nullptr) + (g_live.pAlphaLean[4] != nullptr) + (g_live.pAlphaLean[5] != nullptr));
+                std::printf("[forge] alpha %s twins: %d/6\n", kind ? "vertex-lit" : "lean",
+                            (to[0] != nullptr) + (to[1] != nullptr) + (to[2] != nullptr) + (to[3] != nullptr) + (to[4] != nullptr) + (to[5] != nullptr));
             }
 
             // --- AT1 near-opaque depth prepass PSOs (opaque.vert + alphadepth.frag) --------------
@@ -23642,6 +23659,14 @@ namespace {
     bool     g_addGroup = true;          // knob addGroup: MW's additive VFX stacked in display space (addGroupTwinAdd; default on, user 12-05)
     bool     g_lastAddGroupOn = false;   // heartbeat: the group buffer armed last frame
     uint32_t g_lastAddGroupAdditive = 0; // heartbeat: ...and the additive draws it stacked
+    // (3 = TEST: 1 and 0 in turn, 6 frames each, so neighbouring pictures compare the two)
+    float    g_alphaVL = 1.0f;           // knob alphaVL: lit blended draws take sun + sky light per vertex: 1 particles, 2 also UV-animated sheets (waterfalls), 0 none
+    // knob alphaCoarse: particles whose texels each cover 2+ pixels shade in 2x2 blocks (VRS): the texture has nothing finer
+    // to show there, and coverage + depth stay per sample. 1 on, 0 off, 2 also 4x4 at 4+ pixels, 3 TEST: 1 and 0 in turn, 6 frames each,
+    // 4 TEST: 16 vertical stripes of one picture, even ones as 1, odd ones as 0 (for scenes whose mist changes between pictures).
+    float    g_alphaCoarse = 1.0f;
+    uint32_t g_lastAlphaCoarseDrawn = 0; // heartbeat
+    uint32_t g_lastAlphaVLDrawn = 0;     // heartbeat: of the sorted list, lit per vertex
     uint32_t g_lastAlphaLeanDrawn = 0;   // heartbeat: of the sorted list, drawn by the lean twin
     uint32_t g_lastAlphaPinnedDrawn = 0; // heartbeat: of the sorted list, emissive-1 over layers drawn display-pinned (AddGroupTwin::pin)
     // Pipeline statistics of the alpha groups last frame: [0]=MM [1]=list [2]=hero.
@@ -30293,6 +30318,9 @@ namespace {
             { "pgiNearCamReach",     &g_pgiNearCamReach     },   // an object reads the camera point's cube this close to it (u)
             { "pgiNearAct",          &g_pgiNearAct          },
             { "pgiNearShare",        &g_pgiNearShare        },
+            { "lightTrace",          &g_lightTrace          },
+            { "alphaCoarse",         &g_alphaCoarse         },   // stretched particles shade in 2x2 blocks
+            { "alphaVL",             &g_alphaVL             },   // lit blended draws per vertex: 1 particles, 2 + waterfalls
             { "ambLane",             &g_ambLane             },
             { "pgiActEvery",         &g_pgiActEvery         },
             { "pgiCapRefl",          &g_pgiCapRefl          },
@@ -49199,9 +49227,9 @@ void destroyHostWindow(Renderer* R);
                 // Pixels shaded per group, in screens (PS invocations / w*h; MSAA shades per pixel
                 // unless sample-rate), and the primitives that survived clipping.
                 const double scr = (double)std::max<uint32_t>(1u, g_live.width * g_live.height);
-                LOG::logline(">> [forge-hb] alpha stats: list ps=%.2f scr (%llu) prim=%llu lean=%u pinned=%u | mm ps=%.2f scr prim=%llu | hero ps=%.2f scr prim=%llu | %ux%u",
+                LOG::logline(">> [forge-hb] alpha stats: list ps=%.2f scr (%llu) prim=%llu lean=%u vl=%u coarse=%u pinned=%u | mm ps=%.2f scr prim=%llu | hero ps=%.2f scr prim=%llu | %ux%u",
                              g_alphaStatPS[1] / scr, (unsigned long long)g_alphaStatPS[1], (unsigned long long)g_alphaStatPrim[1],
-                             g_lastAlphaLeanDrawn, g_lastAlphaPinnedDrawn,
+                             g_lastAlphaLeanDrawn, g_lastAlphaVLDrawn, g_lastAlphaCoarseDrawn, g_lastAlphaPinnedDrawn,
                              g_alphaStatPS[0] / scr, (unsigned long long)g_alphaStatPrim[0],
                              g_alphaStatPS[2] / scr, (unsigned long long)g_alphaStatPrim[2],
                              g_live.width, g_live.height);
@@ -50676,15 +50704,17 @@ void destroyHostWindow(Renderer* R);
                     // One reference for every place and weather (g_nightRefE): MW's authored night, before or after the look
                     // multipliers, differed 4-13x between towns and wilds, and the night would have with it.
                     const float eMw = std::max(1.0e-6f, g_nightRefE) * sunnyM();
-                    // The lift, from the sources (nightSolve). In 1/32-stop steps: the sky is cooked with it, and a
-                    // lift that moved every frame would rebuild the atmosphere chain every frame.
+                    // The lift, from the sources (nightSolve). In 1/1024-stop steps: the sky is cooked with it, and a still
+                    // night must not rebuild the atmosphere chain. They were 1/32 (2.2%): while a weather change carried the
+                    // raw light smoothly the other way, the whole picture swelled and dropped back 1.5% every few seconds, faster
+                    // in flight (user 12-25: "the lighting is like breathing"). A changing weather rebuilds the chain anyway.
                     float full = 1.0f;
                     const float sum = nightSolve(&full);
                     const float sumScene = sum * (float)SceneCal::kNativeToScene * sunnyR();
                     if (eMw > 1.0e-20f) {
                         const float cN    = std::max(0.0f, std::min(1.0f, g_moonNightC));
                         const float stops = std::log2(eMw / sumScene) + g_moonStops + cN * std::log2(sum / full);
-                        g_moonLift = std::exp2(std::round(std::max(-8.0f, std::min(24.0f, stops)) * 32.0f) / 32.0f);
+                        g_moonLift = std::exp2(std::round(std::max(-8.0f, std::min(24.0f, stops)) * 1024.0f) / 1024.0f);
                         g_moonEnvRaw = sumScene / eMw;
                     }
                     for (int i = 0; i < 2; ++i) { for (int c = 0; c < 3; ++c) { g_moonBeam[i][c] *= g_moonLift; } }
@@ -50726,6 +50756,26 @@ void destroyHostWindow(Renderer* R);
                 g_litAmbL = SceneCal::luma709(fd + 24);
                 g_pgiMoonAmbFrac = (moonNight && g_litAmbL > 1.0e-20f)
                                  ? std::max(0.0f, std::min(1.0f, 1.0f - SceneCal::luma709(g_skyPhys.ambScene) / g_litAmbL)) : 0.0f;
+            }
+            // TRACE (knob lightTrace = 1): one line a frame of the light, the exposure and the picture's level, for what
+            // moves between two heartbeats ("the lighting is breathing", user 12-25). lighttrace.csv beside the logs.
+            if (g_lightTrace > 0.5f) {
+                static FILE* s_f = nullptr;
+                static unsigned s_n = 0;
+                if (!s_f && s_n == 0) {
+                    s_f = std::fopen("lighttrace.csv", "w");
+                    if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze\n", s_f); }
+                }
+                ++s_n;
+                if (s_f && s_n <= 40000u) {
+                    std::fprintf(s_f, "%u,%.1f,%.0f,%.0f,%.0f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4f,%.6g\n",
+                                 g_renderFrame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                 (double)g_eyeAbsShadow[0], (double)g_eyeAbsShadow[1], (double)g_eyeAbsShadow[2],
+                                 (double)fd[20], (double)fd[21], (double)fd[22], (double)fd[24], (double)fd[25], (double)fd[26],
+                                 (double)g_moonLift, (double)SceneCal::luma709(g_cityE), (double)g_moonEnvNow, (double)g_preExpP, g_exposure,
+                                 (double)g_lastApl[0], (double)g_lastApl[1], (double)g_lastApl[2], (double)Atmosphere::live().transition, (double)g_fogHazeScale);
+                    if (s_n % 300u == 0) { std::fflush(s_f); }
+                }
             }
             // TEST (knob ambLane): the ambient lane scaled for everything that reads it, after the blend
             // and the servo's latch: what does the one value still reach?
@@ -59119,6 +59169,8 @@ void destroyHostWindow(Renderer* R);
         // overlay instance slot [11] (alpha.frag reads asfloat(In.OverlayIndex)).
         uint32_t alphaDrawn = 0;
         g_lastAlphaLeanDrawn = 0;
+        g_lastAlphaVLDrawn = 0;
+        g_lastAlphaCoarseDrawn = 0;
         g_lastAlphaPinnedDrawn = 0;
         // THE ADDITIVE GROUP BUFFER (knob addGroup; addGroupTwinAdd). Arms only with every twin built, the target
         // and the composite present, and AgX running: the composite inverts THAT curve (under the legacy cubic
@@ -59423,6 +59475,52 @@ void destroyHostWindow(Renderer* R);
                 uint32_t  idx;
                 Pipeline* colorPipe;
                 Pipeline* depthPipe;   // null = contributes NO depth (additive / captured / toggle off)
+                D3D12_SHADING_RATE rate;   // 1x1 but for stretched particles (alphaCoarse)
+            };
+            // HOW STRETCHED A CAPTURED DRAW'S TEXTURE IS: the rate at which 3/4 of its pixels still get a sample per
+            // texel. Each triangle's farthest corner sets its scale (the least stretch), so an error is towards fine.
+            const bool coarseOn = g_live.vrsReady && g_alphaCoarse > 0.5f && g_debugMode == 0u && capturedAlphaBlob
+                               && !(g_alphaCoarse > 2.5f && g_alphaCoarse < 3.5f && ((g_renderFrame / 6u) & 1u) != 0u);
+            const float pxPerUnit = 0.5f * (float)g_live.height
+                * std::sqrt(rzViewProj[1] * rzViewProj[1] + rzViewProj[5] * rzViewProj[5] + rzViewProj[9] * rzViewProj[9]);
+            auto capturedRate = [&](const IPC::AlphaDrawWire& it) -> D3D12_SHADING_RATE {
+                const Texture* tex = (it.texIndex < MAX_TEXTURES) ? g_live.pTextures[it.texIndex] : nullptr;
+                if (!coarseOn || it.alphaRef > 0.0f || !tex || tex == g_live.pDefaultWhite) { return D3D12_SHADING_RATE_1X1; }
+                const uint8_t* blob = (const uint8_t*)capturedAlphaBlob;
+                const auto* v  = (const IPC::GeomVertexWire*)blob + it.vertexBase;
+                const auto* ix = (const uint16_t*)(blob + capturedVertBytes) + it.indexBase;
+                const uint32_t vMax = capVertsAvail - it.vertexBase, tris = it.indexCount / 3u;
+                const uint32_t step = std::max(1u, tris / 256u);
+                const float texels = (float)tex->mWidth * (float)tex->mHeight, screen = (float)g_live.width * (float)g_live.height;
+                const float* w = it.world;
+                float all = 0.0f, two = 0.0f, four = 0.0f;   // pixels, and those with 2+ / 4+ pixels a texel
+                for (uint32_t t = 0; t < tris; t += step) {
+                    float p[3][3], far_ = 0.0f;
+                    const IPC::GeomVertexWire* c[3];
+                    bool ok = true;
+                    for (int k = 0; k < 3 && ok; ++k) {
+                        const uint32_t vi = ix[t * 3u + k];
+                        if (vi >= vMax) { ok = false; break; }
+                        c[k] = v + vi;
+                        for (int a = 0; a < 3; ++a) { p[k][a] = c[k]->px * w[a] + c[k]->py * w[4 + a] + c[k]->pz * w[8 + a] + w[12 + a]; }
+                        far_ = std::max(far_, p[k][0] * rzViewProj[3] + p[k][1] * rzViewProj[7] + p[k][2] * rzViewProj[11] + rzViewProj[15]);
+                    }
+                    if (!ok || far_ <= 1.0f) { continue; }   // bad index, or wholly behind the eye
+                    const float e[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+                    const float f[3] = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+                    const float n[3] = { e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0] };
+                    const float s  = pxPerUnit / far_;
+                    const float px = 0.5f * std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * s * s;
+                    const float tx = 0.5f * std::fabs((c[1]->u - c[0]->u) * (c[2]->v - c[0]->v)
+                                                    - (c[2]->u - c[0]->u) * (c[1]->v - c[0]->v)) * texels;
+                    const float wgt = std::min(px, screen);
+                    all += wgt;
+                    if (px >= 4.0f * tx)  { two  += wgt; }
+                    if (px >= 16.0f * tx) { four += wgt; }
+                }
+                if (all <= 0.0f || two < 0.75f * all) { return D3D12_SHADING_RATE_1X1; }
+                ++g_lastAlphaCoarseDrawn;
+                return (g_alphaCoarse > 1.5f && g_alphaCoarse < 2.5f && four >= 0.75f * all) ? D3D12_SHADING_RATE_4X4 : D3D12_SHADING_RATE_2X2;
             };
             static std::vector<AlphaCmd> s_alphaCmds;   // reused across frames (no per-frame alloc)
             s_alphaCmds.clear();
@@ -59648,6 +59746,14 @@ void destroyHostWindow(Renderer* R);
                         // (the non-additive two-sided pick is pAlphaPipeline = over/none: index 0)
                         if (g_live.pAlphaLean[li]) { want = g_live.pAlphaLean[li]; ++g_lastAlphaLeanDrawn; }
                     }
+                    // THE PARTICLES, and at 2 the scrolling sheets: lit per vertex (alpha_vl.vert), blended per pixel.
+                    else if (g_alphaTransmitStrength == 0.0f && !fogOverlay
+                             && !(g_alphaVL > 2.5f && ((g_renderFrame / 6u) & 1u) != 0u)
+                             && ((isCaptured && g_alphaVL > 0.5f)
+                                 || (g_alphaVL > 1.5f && !isCaptured && it.slot < g_meshHigh && g_meshes[it.slot].uvKeys))) {
+                        const int li = (additive ? 3 : 0) + (twoSided ? 0 : (mirrored ? 2 : 1));
+                        if (g_live.pAlphaVL[li]) { want = g_live.pAlphaVL[li]; ++g_lastAlphaVLDrawn; }
+                    }
                 }
                 float* finst = (float*)inst;
                 // C3 debug: with the classify toggle on, matDiffuse carries the classification
@@ -59703,7 +59809,8 @@ void destroyHostWindow(Renderer* R);
                 }
 
                 s_alphaCmds.push_back(AlphaCmd{ meshVb, meshIb, firstVertex, firstIndex,
-                                                drawIndexCount, idx, want, wantDepth });
+                                                drawIndexCount, idx, want, wantDepth,
+                                                isCaptured ? capturedRate(it) : D3D12_SHADING_RATE_1X1 });
                 ++alphaDrawn;
             }
 
@@ -59770,8 +59877,10 @@ void destroyHostWindow(Renderer* R);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetAlpha);
             Pipeline* curAlphaPipe = g_live.pAlphaPipeline;
+            D3D12_SHADING_RATE curRate = D3D12_SHADING_RATE_1X1;
 
             for (const AlphaCmd& c : s_alphaCmds) {
+                if (c.rate != curRate) { vrsBaseRate(c.rate); curRate = c.rate; }
                 if (c.colorPipe != curAlphaPipe) {
                     cmdBindPipeline(g_live.pCmd, c.colorPipe);
                     curAlphaPipe = c.colorPipe;
@@ -59780,8 +59889,20 @@ void destroyHostWindow(Renderer* R);
                 uint32_t strides[2] = { vStride, iStride };
                 cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                 cmdBindIndexBuffer(g_live.pCmd, c.ib, INDEX_TYPE_UINT16, 0);
+                if (g_alphaCoarse > 3.5f && c.rate != D3D12_SHADING_RATE_1X1) {   // TEST stripes
+                    for (uint32_t s = 0; s < 16u; ++s) {
+                        const uint32_t x0 = (g_live.width * s / 16u) & ~1u, x1 = (g_live.width * (s + 1u) / 16u) & ~1u;
+                        vrsBaseRate((s & 1u) ? D3D12_SHADING_RATE_1X1 : c.rate);
+                        cmdSetScissor(g_live.pCmd, x0, 0, x1 - x0, g_live.height);
+                        cmdDrawIndexedInstanced(g_live.pCmd, c.indexCount, c.firstIndex, 1, c.firstVertex, c.idx);
+                    }
+                    vrsBaseRate(c.rate);
+                    cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+                    continue;
+                }
                 cmdDrawIndexedInstanced(g_live.pCmd, c.indexCount, c.firstIndex, 1, c.firstVertex, c.idx);
             }
+            if (curRate != D3D12_SHADING_RATE_1X1) { vrsBaseRate(D3D12_SHADING_RATE_1X1); }
             cmdBindRenderTargets(g_live.pCmd, nullptr);
         }
         alphaStatEnd(1);
@@ -65933,7 +66054,7 @@ void destroyHostWindow(Renderer* R);
 
     // THE TOWNS' LIGHT IN THE SKY (nightSolve): the illuminance the baked lamps throw on a layer cityGlowH metres up,
     // over the eye. Lamps are gathered once into 16k-unit cells; the sum is redone when the eye has moved ~7 m, and
-    // stepped by 1/32 stop so it does not rebuild the sky chain on every step. A lamp is a flame: 100 lm at luma 1
+    // stepped by 1/1024 stop (1/32 showed, see g_moonLift) so it does not rebuild the sky chain on every step. A lamp is a flame: 100 lm at luma 1
     // and a 1000-unit radius, scaled by radius squared; 0.3 of that leaves the ground upward.
     void cityGlowUpdate() {
         struct Cell { float x, y, w, lm[3]; };
@@ -65974,7 +66095,7 @@ void destroyHostWindow(Renderer* R);
         }
         for (int k = 0; k < 3; ++k) {
             const float v = (float)(e[k] / 683.0);
-            g_cityE[k] = (v > 1.0e-14f) ? std::exp2(std::round(std::log2(v) * 32.0f) / 32.0f) : 0.0f;
+            g_cityE[k] = (v > 1.0e-14f) ? std::exp2(std::round(std::log2(v) * 1024.0f) / 1024.0f) : 0.0f;
         }
     }
 
@@ -88932,6 +89053,7 @@ namespace ForgeRender {
         if (g_live.pAddGroupPipeline)     { removePipeline(R, g_live.pAddGroupPipeline); g_live.pAddGroupPipeline = nullptr; }
         if (g_live.pAddGroupShader)       { removeShader(R, g_live.pAddGroupShader); g_live.pAddGroupShader = nullptr; }
         if (g_live.pAlphaGrpShader)       { removeShader(R, g_live.pAlphaGrpShader); g_live.pAlphaGrpShader = nullptr; }
+        if (g_live.pAlphaVLGrpShader)     { removeShader(R, g_live.pAlphaVLGrpShader); g_live.pAlphaVLGrpShader = nullptr; }
         if (g_live.pAlphaUnlitGrpShader)  { removeShader(R, g_live.pAlphaUnlitGrpShader); g_live.pAlphaUnlitGrpShader = nullptr; }
         if (g_live.pMMAlphaGrpShader)     { removeShader(R, g_live.pMMAlphaGrpShader); g_live.pMMAlphaGrpShader = nullptr; }
         if (g_live.pMMAlphaVLGrpShader)   { removeShader(R, g_live.pMMAlphaVLGrpShader); g_live.pMMAlphaVLGrpShader = nullptr; }
@@ -89091,6 +89213,8 @@ namespace ForgeRender {
         if (g_live.pAlphaPipelineDebug)     { removePipeline(R, g_live.pAlphaPipelineDebug); }
         if (g_live.pAlphaShader)            { removeShader(R, g_live.pAlphaShader); }
         for (Pipeline*& lp : g_live.pAlphaLean) { if (lp) { removePipeline(R, lp); lp = nullptr; } }
+        for (Pipeline*& lp : g_live.pAlphaVL) { if (lp) { removePipeline(R, lp); lp = nullptr; } }
+        if (g_live.pAlphaVLShader)          { removeShader(R, g_live.pAlphaVLShader); g_live.pAlphaVLShader = nullptr; }
         if (g_live.pAlphaUnlitShader)       { removeShader(R, g_live.pAlphaUnlitShader); g_live.pAlphaUnlitShader = nullptr; }
         if (g_live.pAlphaPrepassPipeline)   { removePipeline(R, g_live.pAlphaPrepassPipeline); }
         if (g_live.pAlphaPrepassPipelineBack) { removePipeline(R, g_live.pAlphaPrepassPipelineBack); }

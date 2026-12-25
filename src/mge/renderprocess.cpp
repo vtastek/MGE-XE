@@ -9963,10 +9963,20 @@ namespace RenderProcess {
         return *m;
     }
     // MGE_FILM=1 (tests): 40 pictures in a row from high up; 2 = the three after each of MW's bars. mge3\\film\\NN.bmp.
+    // 3 = every 6th picture in play, 120 of them, from the 300th on (what pulses?): hdrdump\\film\\NNN.bmp, times in the log.
     void kaFilm() {
         static const char s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_FILM", v, sizeof v) && v[0] != '0' ? v[0] : (char)0; }();
         static int s_n = -60;   // under way first
         static int s_after = 0;
+        if (s_on == '3') {
+            static int s_pic = 0, s_got = 0;
+            if (s_got >= 120 || ++s_pic < 300 || s_pic % 6) { return; }
+            char path[64];
+            std::snprintf(path, sizeof path, "hdrdump\\film\\%03d.bmp", s_got++);
+            LOG::logline("-- [film] %s at %.1f ms", path, nowMs());
+            D3D11Present::saveNextPicture(path);
+            return;
+        }
         if (s_on == '2') {
             if (g_afterBar.exchange(false)) { s_after = 3; }
             if (s_after <= 0) { return; }
@@ -12230,6 +12240,35 @@ namespace RenderProcess {
                 }
             } else {
                 ww.cur = ww.next = -1;
+            }
+            // A FLASH, by its numbers (user 12-25: sun and ambient flash near Solstheim as the weather changes): said when what goes
+            // to the host moves in one frame by more than any change of hour or weather does.
+            {
+                struct Look { float v[16]; int cur, next; bool ext; };
+                static const char* const kWhat[16] = { "sun.r", "sun.g", "sun.b", "amb.r", "amb.g", "amb.b", "fog.r", "fog.g", "fog.b", "sunRef", "ambRef",
+                                                       "sunDir.x", "sunDir.y", "sunDir.z", "discZ", "weather t" };
+                static Look s_was = {};
+                static std::uint32_t s_frame = 0, s_said = 0;
+                const float done = ww.cur != ww.next ? ww.transition : 0.0f;
+                const Look now = { { lighting[4], lighting[5], lighting[6], lighting[8], lighting[9], lighting[10], lighting[12], lighting[13], lighting[14],
+                                     lighting[38], lighting[39], lighting[0], lighting[1], lighting[2], lighting[3], done }, ww.cur, ww.next, isExterior };
+                if (now.ext && s_was.ext && g_frame - s_frame < 4 && s_said < 200) {
+                    std::string text;
+                    for (int i = 0; i < 16; ++i) {
+                        if (i == 15 && (now.cur != s_was.cur || now.next != s_was.next)) { continue; }   // one ended, or began
+                        const float a = s_was.v[i], b = now.v[i], d = std::fabs(b - a);
+                        if (d > (i >= 11 ? 0.05f : std::max(0.01f, 0.08f * std::max(std::fabs(a), std::fabs(b))))) {
+                            char one[64]; std::snprintf(one, sizeof one, " %s %.3f->%.3f", kWhat[i], a, b); text += one;
+                        }
+                    }
+                    if (!text.empty()) {
+                        ++s_said;
+                        LOG::logline("!! [light-jump] frame %u weather %d->%d t=%.3f (was %d->%d t=%.3f):%s", g_frame, now.cur, now.next, done, s_was.cur, s_was.next,
+                                     s_was.v[15], text.c_str());
+                    }
+                }
+                s_was = now;
+                s_frame = g_frame;
             }
             g_client->setWeather(ww);
         }

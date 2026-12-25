@@ -29,6 +29,14 @@
 #include "pgipoint.h.fsl"    // pgiPointLightRaw() — the relight's lanterns, for the oracle's code 70
 #include "agx.h.fsl"         // agxInverseNeutral() — the NIF fog map's display colour back into the scene
 
+// No sun or sky light per pixel: the lean twin has none (ALPHA_UNLIT), the particles' comes from the vertices (ALPHA_VL).
+#ifdef ALPHA_UNLIT
+#define ALPHA_NO_PIXEL_LIGHT
+#endif
+#ifdef ALPHA_VL
+#define ALPHA_NO_PIXEL_LIGHT
+#endif
+
 STRUCT(VSOutput)
 {
     DATA(float4,      Position, SV_Position);
@@ -48,6 +56,10 @@ STRUCT(VSOutput)
     DATA(FLAT(uint),  DrawIdx,    TEXCOORD11);// AT3: this draw's index into gAlphaStages
     DATA(FLAT(uint),  ParamIndex, TEXCOORD12);// unused here; declared so EmisGain keeps the prefix rule
     DATA(FLAT(float3),EmisGain,   TEXCOORD13);// the client's flux/area gain, raw (ADD_GROUP: undone for MW's lighting)
+#ifdef ALPHA_VL
+    DATA(float3,      VLitD,      TEXCOORD14);// alpha_vl.vert: the light, per vertex
+    DATA(float3,      VLitA,      TEXCOORD15);
+#endif
 };
 
 ROOT_SIGNATURE(DefaultRootSignature)
@@ -58,6 +70,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     ALPHA_GROUP_DECL;   // ADD_GROUP: the group target's value (alphaout.h.fsl); 0 until the tail sets it
+#ifndef ALPHA_VL   // the particles' variant is drawn by the main view's sorted list only, never as a fog overlay or a capture
     // NIF FOG MAP (ipc/fogmapwire.h; gAlphaStages.w = 0x100 | table index). MW's second pass over a shape inside a
     // FOG_MAP NiTextureEffect's scope: the effect texture at a UV projected from the world position (TCI camera-space
     // position x a COUNT2 matrix), colour AND alpha from that texel alone, SRCALPHA/INVSRCALPHA (logged from MW's
@@ -103,6 +116,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
             ALPHA_RETURN(float4(physAlbedo(alb.rgb) * pgiCapTint(In.VColSource == 3u ? 2u : In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));   // 3: lit as 2
         }
     }
+#endif
     float3 N = normalize(In.Normal);
     sPgiSmoothN = N;   // the link gate's own-cell pick (skyamb.h.fsl): the smooth vertex normal, before bump
     sPgiSkinned = In.DrawIdx == 0xFFFFFFFFu;   // skinned.vert pins DrawIdx to ~0: the corner mask stands down on bodies
@@ -140,6 +154,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // geometry keeps its true world position — the VIEW is mirrored, not the geometry.
     bool   inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
 
+#ifndef ALPHA_VL
     // W28u — THE REFLECTION'S EYE CARVE (user 2026-11-15). The water mirror (|gReflWaterClip.z| == 1;
     // probe faces carry 1e-6) renders from a virtual eye at z = skyZenith.y (2*dRel) relative to the
     // real one. Swimming forward keeps the eye a few units under the surface, so that virtual eye sits
@@ -151,8 +166,9 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
         float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
         if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
     }
+#endif
     float2 aoUv     = In.Position.xy * gShadowParams.screenAlloc.zw;   // gAO is ALLOC-sized, not render-sized
-#ifdef ALPHA_UNLIT
+#ifdef ALPHA_NO_PIXEL_LIGHT
     float4 aoSample = float4(0.0f, 0.0f, 0.0f, 1.0f);   // only the F12 views read it, and they take the full variant
 #else
     float4 aoSample = inReflect ? float4(0.0f, 0.0f, 0.0f, 1.0f)       // AO = 1 (no darkening), bent-N unused
@@ -221,7 +237,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
                            && (emisSaturated
                                || (In.VColSource < 2u
                                    && all(In.MatDiffuse == f3(0.0f)) && all(In.MatAmbient == f3(0.0f)))));
-#ifdef ALPHA_UNLIT
+#ifdef ALPHA_NO_PIXEL_LIGHT
     // THE LEAN VARIANT (alpha_unlit.frag, 2026-12-05): the host routes a draw here only when its own
     // copy of the unlitMat test above holds (alphaUnlitOnHost) and no F12 view is on. needLight is a
     // compile-time false, so the compiler strips the sun MSM, the sky/GI ambient, the light loop and
@@ -229,8 +245,14 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // texture-and-emissive shader. (The full variant's branch skipped the work but kept the registers,
     // and an additive pile 5 screens deep is all pixels.)
     const bool needLight = false;
+#ifdef ALPHA_VL
+    const bool needLamps = true;
+#else
+    const bool needLamps = false;
+#endif
 #else
     const bool needLight = !unlitMat || gFrameData.debugParams.x >= 0.5f;
+    const bool needLamps = needLight;
 #endif
     float  sunVis = 1.0f;
     float3 d = f3(0.0f);
@@ -246,10 +268,21 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
         // and see opaque.frag for why point lights are excluded). Lockstep with opaque.frag.
         { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
     }
+#ifdef ALPHA_VL
+    // THE PARTICLES (alpha_vl.vert, 12-25): sun, sky and bounce light come from the vertices, as they change slowly over
+    // a puff. One blizzard's two cloud shapes, 20 screens deep, cost 39 ms of a 56 ms frame with them per pixel. The
+    // LAMPS stay per pixel: a lamp's shadow falls across smoke as an edge, and corners alone smear it into flat haze.
+    d = In.VLitD;
+    a = In.VLitA;
+#endif
     // W32 — a submerged lamp is a caustic PROJECTOR (waterfog.h.fsl). Hoisted out of the loop: above
     // water this is ONE cbuffer compare for the whole fragment instead of one call per light, and
     // above water is where all the point-light iterations are.
+#ifdef ALPHA_UNLIT
+    const bool causProj = false;
+#else
     bool causProj = causticProjectorActive(In.WorldPos);
+#endif
     // NO AO on the ambient either — the same argument as the bent normal above, carried to its
     // conclusion. gAO is built from the Z-prepass and alpha sheets are not in it, so aoSample at
     // this pixel is the OPAQUE SURFACE BEHIND the sheet. Multiplying by it does not darken the
@@ -267,97 +300,127 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // Tier 3a point lights — same evalOnePointLight loop as opaque.frag.
     uint litCount = 0u;   // debug (mode 9): point lights that reach this pixel
     {
-        uint nLights = needLight ? (uint)gLights.lightParams.x : 0u;   // 0: unlit material (above)
+        uint nLights = needLamps ? (uint)gLights.lightParams.x : 0u;   // 0: unlit material (above)
         float reachK = gLights.lightParams.y;   // host-slaved light reach — see opaque.srt.h
-        for (uint i = 0; i < nLights; ++i)
+        // Clustered as opaque.frag: this pixel's froxel lists its lamps; the reflection and the first-person set brute-loop.
+        const int  nfTilesX  = (int)gLights.froxelDimsNear.x;
+        const bool clustered = (nfTilesX > 0) && !inReflect;
+        uint fbase = 0u;
+        if (clustered)
         {
-            float4 posR    = gLights.lights[i * 3u + 0u];
-            float3 lightCol= gLights.lights[i * 3u + 1u].rgb;
-            float3 fo      = gLights.lights[i * 3u + 2u].xyz;
-            float  radius  = posR.w;
-            float  reach   = radius * reachK;
-
-            float3 toLight = posR.xyz - In.WorldPos;
-            float  dist2   = dot(toLight, toLight);
-            if (dist2 >= reach * reach) { continue; }
-            ++litCount;
-            float  invDist = rsqrt(max(dist2, 1e-8f));
-            float  dist    = dist2 * invDist;
-
-            float  att = 1.0f / max(fo.z * dist2 + fo.y * dist + fo.x, 1e-4f);
-            att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, dist);
-
-            // Change 1: receive point-light shadows — byte-identical to opaque.frag:143-152. The
-            // host patches falloff.w = shadow slot + 1 (0 = no shadow); shadowmask.comp already did
-            // the cube-face atlas PCF, so the slot's 4-bit visibility just scales the light.
-            uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
-            // A draw that can never OWN the mask texel tests the cube atlas DIRECTLY from its own
-            // world position (fpshadow.h.fsl). The math is world-space, but it stays OUT of the
-            // reflection: gShadowAtlas/Dyn are bound only into the main + FP PerFrame sets, not
-            // pPerFrameSetReflectGeo, so a reflected ghost stays unshadowed as before. The
-            // mask held ONE surface per pixel: the opaque world, overwritten by the (since removed)
-            // alpha receiver scratch with the NEAREST static sheet. A blended SKINNED part (DrawIdx
-            // sentinel) was never in that scratch, so it always read a stranger's shadow — a ghost behind a
-            // cobweb inherited the web's whole QUAD (g_alphaShadowRef 0 claims transparent texels
-            // too) and went dark in a square exactly where the web overlapped it. FP parts
-            // (alphaShadowParams.y) are the same case for the reason multimap/opaque already give.
-            //
-            // ⚠⚠ AND SINCE 2026-09-23 **EVERY** ALPHA RECEIVER TESTS THE ATLAS DIRECTLY — static
-            // sheets too. The receiver scratch (pAlphaShadowDepth, now removed) was SINGLE-SAMPLE, so
-            // it recorded a sheet only where the sheet covers the pixel CENTRE, while under MSAA this
-            // frag also runs on edge pixels where the sheet covers only SOME samples: where it passes
-            // behind an intersecting rock (centre hidden, samples in front) and along its own open borders.
-            // There the scratch was FAR, shadowmask.comp wrote FAR as fully LIT, and the point
-            // lights shone unshadowed onto exactly those samples. Reported as bright lines along
-            // every intersection and layer edge of a fully shadowed cave (in_pycave2_s_00's
-            // vertex-alpha soil shell over its rock), only with MSAA, moved by the receive-opacity
-            // threshold. No ownership test on the mask can fix that pixel: there is no texel of
-            // ours to step to. The direct test answers from this fragment's own world position,
-            // exactly what the ghost/FP branch already relied on. Verified in play: lines gone.
-            // (Its filter is the atlas's own bilinear compare, not the mask's PCF grid.)
-            // G3: slotless / mirror / goboForceNear -> the fixture gobo, for receivers only.
-            const bool useSlot = slotP1 != 0u && !inReflect && gLights.lightParams.z < 0.5f;
-            if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
-            if (receiveShadows && useSlot)
+            const int   nfTilesY = (int)gLights.froxelDimsNear.y;
+            const int   nfNZ     = (int)gLights.froxelDimsNear.z;
+            const float nfTile   = gLights.froxelDimsNear.w;
+            const int tx = clamp((int)(In.Position.x / nfTile), 0, nfTilesX - 1);
+            const int ty = clamp((int)(In.Position.y / nfTile), 0, nfTilesY - 1);
+            const float dd = length(In.WorldPos);
+            const int zs = clamp((int)((log(max(dd, 1.0f)) - gLights.froxelZNear.x) * gLights.froxelZNear.y * (float)nfNZ), 0, nfNZ - 1);
+            fbase = (((uint)ty * (uint)nfTilesX + (uint)tx) * (uint)nfNZ + (uint)zs) * FROXEL_WORDS;
+        }
+        for (uint wi = 0u; wi < min(FROXEL_WORDS, (nLights + 31u) >> 5u); ++wi)
+        {
+            uint bits;
+            if (clustered) {
+                bits = gFroxelMaskNear[fbase + wi];
+            } else {
+                const uint cnt = min(32u, nLights - wi * 32u);
+                bits = (cnt >= 32u) ? 0xFFFFFFFFu : ((1u << cnt) - 1u);
+            }
+            while (bits != 0u)
             {
-                // THE BIAS NORMAL FACES THE LIGHT (seethrough save, 2026-12-06). fpShadowVisibility pushes the
-                // test point along N by a grazing-scaled bias. A sheet lit from its FAR face (two-sided |N.L|,
-                // or the transmission term) has N pointing away from the lamp, so the push went BEHIND its own
-                // atlas depth: the paper shadowed itself everywhere except near normal incidence (bias 0), a
-                // lit circle with acne rings instead of the paper's lit-side look. Turned toward the light the
-                // push leaves the caster on either face; a front-lit fragment is unchanged.
-                const float3 nGeo = normalize(In.Normal);
-                att *= goboSlotFade(fpShadowVisibility(In.WorldPos, dot(nGeo, toLight) < 0.0f ? -nGeo : nGeo, slotP1 - 1u),
-                                        gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
-            }
-            else if (receiveShadows && slotP1 != 0u && !inReflect)   // screen-space mask — see inReflect
-            {
-                uint  nib  = shadowMaskNib(int2(In.Position.xy), slotP1 - 1u);
-                att *= goboSlotFade(float(nib) * (1.0f / 15.0f), gLights.goboNear[i >> 1u], i, toLight, In.WorldPos,
-                                        gLights.lightParams.w);   // G4: fade to the gobo before the handover
-            }
+                const uint i = wi * 32u + firstbitlow(bits);
+                bits = bits & (bits - 1u);
+                if (i >= nLights) { continue; }
+                float4 posR    = gLights.lights[i * 3u + 0u];
+                float3 lightCol= gLights.lights[i * 3u + 1u].rgb;
+                float3 fo      = gLights.lights[i * 3u + 2u].xyz;
+                float  radius  = posR.w;
+                float  reach   = radius * reachK;
 
-            float  ndlp    = dot(N, toLight) * invDist;
-            float  lambert = twoSidedLight ? abs(ndlp) : saturate(ndlp);   // two-sided lights the far face
-            // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second light:
-            // the reflected flux is extra energy, and adding it would move the frame's level and
-            // put the exposure servo to work.
-            // ⚠ THE MULTIPLY IS INSIDE THE BRANCH, NOT A `* 1.0` OUTSIDE IT — see opaque.frag.fsl:
-            // leaving the original expressions textually untouched is what makes "strength 0 is
-            // bit-identical" a property of the code rather than a bet on the compiler.
-            // ⚠ AND THE FAR-FACE TRANSMISSION TAKES THE SAME GAIN: it is the SAME light arriving at
-            // the SAME fragment, only leaving by the other face, so the surface pattern that shaped
-            // it on the way in is unchanged.
-            float3 lightAdd = lambert * att * lightCol;
-            float3 transAdd = saturate(dot(-N, toLight) * invDist) * att * lightCol;
-            if (causProj) {
-                float g = causticProjector(In.WorldPos, posR.xyz);
-                lightAdd *= g; transAdd *= g;
+                float3 toLight = posR.xyz - In.WorldPos;
+                float  dist2   = dot(toLight, toLight);
+                if (dist2 >= reach * reach) { continue; }
+                ++litCount;
+                float  invDist = rsqrt(max(dist2, 1e-8f));
+                float  dist    = dist2 * invDist;
+
+                float  att = 1.0f / max(fo.z * dist2 + fo.y * dist + fo.x, 1e-4f);
+                att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, dist);
+
+                float  ndlp    = dot(N, toLight) * invDist;
+                float  lambert = twoSidedLight ? abs(ndlp) : saturate(ndlp);   // two-sided lights the far face
+                if (lambert <= 0.0f && transStrength == 0.0f) { continue; }     // nothing to add: no shadow test either
+
+                // Change 1: receive point-light shadows — byte-identical to opaque.frag:143-152. The
+                // host patches falloff.w = shadow slot + 1 (0 = no shadow); shadowmask.comp already did
+                // the cube-face atlas PCF, so the slot's 4-bit visibility just scales the light.
+                uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
+                // A draw that can never OWN the mask texel tests the cube atlas DIRECTLY from its own
+                // world position (fpshadow.h.fsl). The math is world-space, but it stays OUT of the
+                // reflection: gShadowAtlas/Dyn are bound only into the main + FP PerFrame sets, not
+                // pPerFrameSetReflectGeo, so a reflected ghost stays unshadowed as before. The
+                // mask held ONE surface per pixel: the opaque world, overwritten by the (since removed)
+                // alpha receiver scratch with the NEAREST static sheet. A blended SKINNED part (DrawIdx
+                // sentinel) was never in that scratch, so it always read a stranger's shadow — a ghost behind a
+                // cobweb inherited the web's whole QUAD (g_alphaShadowRef 0 claims transparent texels
+                // too) and went dark in a square exactly where the web overlapped it. FP parts
+                // (alphaShadowParams.y) are the same case for the reason multimap/opaque already give.
+                //
+                // ⚠⚠ AND SINCE 2026-09-23 **EVERY** ALPHA RECEIVER TESTS THE ATLAS DIRECTLY — static
+                // sheets too. The receiver scratch (pAlphaShadowDepth, now removed) was SINGLE-SAMPLE, so
+                // it recorded a sheet only where the sheet covers the pixel CENTRE, while under MSAA this
+                // frag also runs on edge pixels where the sheet covers only SOME samples: where it passes
+                // behind an intersecting rock (centre hidden, samples in front) and along its own open borders.
+                // There the scratch was FAR, shadowmask.comp wrote FAR as fully LIT, and the point
+                // lights shone unshadowed onto exactly those samples. Reported as bright lines along
+                // every intersection and layer edge of a fully shadowed cave (in_pycave2_s_00's
+                // vertex-alpha soil shell over its rock), only with MSAA, moved by the receive-opacity
+                // threshold. No ownership test on the mask can fix that pixel: there is no texel of
+                // ours to step to. The direct test answers from this fragment's own world position,
+                // exactly what the ghost/FP branch already relied on. Verified in play: lines gone.
+                // (Its filter is the atlas's own bilinear compare, not the mask's PCF grid.)
+                // G3: slotless / mirror / goboForceNear -> the fixture gobo, for receivers only.
+                const bool useSlot = slotP1 != 0u && !inReflect && gLights.lightParams.z < 0.5f;
+                if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
+                if (receiveShadows && useSlot)
+                {
+                    // THE BIAS NORMAL FACES THE LIGHT (seethrough save, 2026-12-06). fpShadowVisibility pushes the
+                    // test point along N by a grazing-scaled bias. A sheet lit from its FAR face (two-sided |N.L|,
+                    // or the transmission term) has N pointing away from the lamp, so the push went BEHIND its own
+                    // atlas depth: the paper shadowed itself everywhere except near normal incidence (bias 0), a
+                    // lit circle with acne rings instead of the paper's lit-side look. Turned toward the light the
+                    // push leaves the caster on either face; a front-lit fragment is unchanged.
+                    const float3 nGeo = normalize(In.Normal);
+                    att *= goboSlotFade(fpShadowVisibility(In.WorldPos, dot(nGeo, toLight) < 0.0f ? -nGeo : nGeo, slotP1 - 1u),
+                                            gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
+                }
+                else if (receiveShadows && slotP1 != 0u && !inReflect)   // screen-space mask — see inReflect
+                {
+                    uint  nib  = shadowMaskNib(int2(In.Position.xy), slotP1 - 1u);
+                    att *= goboSlotFade(float(nib) * (1.0f / 15.0f), gLights.goboNear[i >> 1u], i, toLight, In.WorldPos,
+                                            gLights.lightParams.w);   // G4: fade to the gobo before the handover
+                }
+
+                // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second light:
+                // the reflected flux is extra energy, and adding it would move the frame's level and
+                // put the exposure servo to work.
+                // ⚠ THE MULTIPLY IS INSIDE THE BRANCH, NOT A `* 1.0` OUTSIDE IT — see opaque.frag.fsl:
+                // leaving the original expressions textually untouched is what makes "strength 0 is
+                // bit-identical" a property of the code rather than a bet on the compiler.
+                // ⚠ AND THE FAR-FACE TRANSMISSION TAKES THE SAME GAIN: it is the SAME light arriving at
+                // the SAME fragment, only leaving by the other face, so the surface pattern that shaped
+                // it on the way in is unchanged.
+                float3 lightAdd = lambert * att * lightCol;
+                float3 transAdd = saturate(dot(-N, toLight) * invDist) * att * lightCol;
+                if (causProj) {
+                    float g = causticProjector(In.WorldPos, posR.xyz);
+                    lightAdd *= g; transAdd *= g;
+                }
+                d += lightAdd;
+                // Change 3: this light transmitting through the far face — back-facing lambert, reusing
+                // the same att (incl. the shadow nibble above, so transmitted light is occluded too).
+                transLit += transAdd;
             }
-            d += lightAdd;
-            // Change 3: this light transmitting through the far face — back-facing lambert, reusing
-            // the same att (incl. the shadow nibble above, so transmitted light is occluded too).
-            transLit += transAdd;
         }
     }
     d *= gFrameData.dbgScales.y;
@@ -509,7 +572,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
     // F12 debug views (opaque.frag's, alpha forced 1 so the view reads clearly).
-#ifdef ALPHA_UNLIT
+#ifdef ALPHA_NO_PIXEL_LIGHT
     const uint dbg = 0u;
 #else
     uint dbg = (uint)(gFrameData.debugParams.x + 0.5f);

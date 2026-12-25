@@ -10,6 +10,14 @@
 #include "tonemap.h.fsl"    // (scenecolor.h.fsl's prerequisite; the curve is never called in a VS)
 #include "linearize.h.fsl" // srgbToLinear() — the scene's transfer function (step 5)
 #include "scenecolor.h.fsl" // decodeAuthored() — MW's authored colours enter the scene domain HERE
+#ifdef ALPHA_VERTEX_LIT
+// alpha_vl.vert: the sun, sky and bounce light per VERTEX, for particles (alpha.frag ALPHA_VL adds the lamps per pixel). Only this variant pulls the
+// lighting headers in; the opaque, prepass and caster passes this vert drives are untouched.
+#include "gobosample.h.fsl"
+#include "msmrecv.h.fsl"
+#include "skyamb.h.fsl"
+#include "skydome.h.fsl"
+#endif
 
 STRUCT(VSInput)
 {
@@ -61,6 +69,10 @@ STRUCT(VSOutput)
     // group layer can light the shape as MW did, with the AUTHORED emissive (alpha.frag ADD_GROUP block).
     // skinned.vert carries it at the same place, pinned to 1.
     DATA(FLAT(float3),EmisGain,   TEXCOORD13);
+#ifdef ALPHA_VERTEX_LIT
+    DATA(float3,      VLitD,      TEXCOORD14);   // sun light per vertex (alpha_vl.frag reads both)
+    DATA(float3,      VLitA,      TEXCOORD15);
+#endif
     // Real water reflection (IR3): below-water clip, the same mechanism statics.vert/terrain.vert
     // already use. Pass-all (0,0,0,1) in every frame cbuffer EXCEPT pReflectFrameCbvGeo → a constant
     // Clip = 1 >= 0 (nothing clipped) in the main/FP/sun/shadow-face passes. In the mirror it keeps
@@ -206,5 +218,17 @@ VSOutput VS_MAIN( VSInput In )
     if ((In.ParamIndex >> 31u) != 0u) {
         Out.Clip = ((In.ParamIndex >> 30u) & 1u) != 0u ? handoverFarClip(worldPos.xyz) : 1.0f;
     }
+#ifdef ALPHA_VERTEX_LIT
+    {
+        const float3 Nv = normalize(Out.Normal);
+        sPgiSmoothN = Nv;   // the probe ambient's own-cell pick, as the frag sets it
+        const uint ao = (uint)(gFrameData.debugParams.w + 0.5f);
+        float3 vd = gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) * sunShadowVisibility(Out.WorldPos, Nv);
+        float3 va = ((ao & 4u) != 0u) ? f3(1.0f) : skyAmbient(Out.Normal, Out.WorldPos);
+        { float3 tSun, tAmb; waterLightTransmit(Out.WorldPos, tSun, tAmb); vd *= tSun; va *= tAmb; }
+        Out.VLitD = vd;
+        Out.VLitA = va;
+    }
+#endif
     RETURN(Out);
 }

@@ -197,6 +197,23 @@
 #include "alpha.frag.fsl"
 #end
 
+// Particles, lit PER VERTEX (alpha.frag ALPHA_VL; host knob alphaVL). A private pair (VLitD/VLitA, TEXCOORD14-15).
+#vert FT_INVARIANT alpha_vl.vert
+#define ALPHA_VERTEX_LIT
+#include "opaque.vert.fsl"
+#end
+
+#frag alpha_vl.frag
+#define ALPHA_VL
+#include "alpha.frag.fsl"
+#end
+
+#frag alpha_vl_grp.frag
+#define ADD_GROUP
+#define ALPHA_VL
+#include "alpha.frag.fsl"
+#end
+
 // AT1 near-opaque depth prepass: runs BEFORE the alpha colour draws, writes depth ONLY at pixels
 // that are near-opaque (a >= gFrameData.alphaParams.x). Keeps the fold fix (solid cloth self-
 // occludes) while translucent pixels (glass) write nothing, so they can never depth-kill a

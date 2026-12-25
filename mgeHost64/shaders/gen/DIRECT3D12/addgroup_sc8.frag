@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 321 "FSL/shaders.list"
+#line 338 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/addgroup.frag.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/addgroup.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2206,4 +2206,4 @@ float4 PS_MAIN( VSOutput In, uint SampleIdx : SV_SAMPLEINDEX ): SV_TARGET
                                           gShadowParams.agxCurveScale, gShadowParams.agxLookParams);
     return (float4(clampSceneTerm(max(invS - inv0, float3(0.0f, 0.0f, 0.0f)) / E), 0.0f));
 }
-#line 322 "FSL/shaders.list"
+#line 339 "FSL/shaders.list"
