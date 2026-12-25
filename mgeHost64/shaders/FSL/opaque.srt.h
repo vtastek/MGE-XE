@@ -865,6 +865,9 @@ BEGIN_SRT_NO_AB(SrtData)
         // over (lightViewCos, z), kAirTabW x kAirTabH RGBA32F, a = the scale it was cooked at. Bound into the
         // main, FP and both mirror PerFrame sets; unbound reads a = 0 -> the per-pixel path. Appended last.
         DECL_TEXTURE(PerFrame, Tex2D(float4), gAirSkyTab)
+        // THE RAIN'S SHELTER MAP (rain.vert only; forgerender renderRainMap): the statics seen along the way the rain falls,
+        // reverse-Z depth. Bound into the main view's set once it exists. Appended last.
+        DECL_TEXTURE(PerFrame, Tex2D(float), gRainMap)
     END_SRT_SET(PerFrame)
     // Point-light cbuffer — rides the otherwise-unused PerDraw set (FSL has exactly four
     // fixed update frequencies: Persistent/PerFrame/PerBatch/PerDraw; a custom set name has

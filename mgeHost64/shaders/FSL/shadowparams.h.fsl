@@ -1251,6 +1251,26 @@ STRUCT(ShadowMaskParams)
     DATA(uint4,    slotDynFacesHi[2], None);
     DATA(uint4,    slotBitsHi,        None);
     DATA(uint4,    laneReq[2],        None);
+    // THE HOST'S RAIN (rain.vert.fsl, forgerender passRain). rainBox: x = the near box's side (the wide one is 4 times it), y / z =
+    // drops in the near / wide box, w = how much of them falls (0..1). rainEye: xyz = the eye, modulo the wide box, w = the shelter
+    // map's size in texels (0 = no map). rainFall[c]: speed class c: xyz = how far it has moved, modulo the wide box, w = its speed
+    // factor. rainVel: xyz = the drops' speed (units/s), w = exposure (s). rainCam: xyz = the camera's speed, w = the map's depth
+    // slack. rainAhead: xyz = the box's middle ahead of the eye, in box sides. rainLook: x = drop width, y = opacity, z = light.
+    // rainMapShift: xyz = the eye now minus the eye the map was drawn from, w = the water's height from the eye. Appended last.
+    DATA(float4,   rainBox,          None);
+    DATA(float4,   rainEye,          None);
+    DATA(float4,   rainFall[4],      None);
+    DATA(float4,   rainVel,          None);
+    DATA(float4,   rainCam,          None);
+    DATA(float4,   rainAhead,        None);
+    DATA(float4,   rainLook,         None);
+    DATA(float4,   rainMapShift,     None);
+    DATA(float4x4, rainMap,          None);
+    // THE NAKED LIGHTNING (bolt.vert.fsl): boltFoot / boltTop: xyz = its ends from the eye, w = its width in units / its seed.
+    // boltLook: x = its radiance over the light it throws. Appended last.
+    DATA(float4,   boltFoot,         None);
+    DATA(float4,   boltTop,          None);
+    DATA(float4,   boltLook,         None);
 };
 // PER-LANE ACCESSORS (64 lanes, 12-20). `P` names the cbuffer (gShadowMaskParams / gShadowParams / gPgiShadow), s = the
 // lane (uint, < MAX_SHADOW_LANES). Lanes 0-31 read the original arrays, 32-63 their ...Hi twins; both index with s & 31.

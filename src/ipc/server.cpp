@@ -865,7 +865,7 @@ namespace IPC {
 		// The warm hold (pgiWarm): this frame was rendered while a new interior's probe GI was still building.
 		params.giHold = ForgeRender::giHold() ? 1u : 0u;
 		params.mipFeedbackSerial = ForgeRender::mipFeedback(params.mipFeedbackW);
-		params.mapTileReady = ForgeRender::mapTileReady() ? 1u : 0u;
+		params.mapTileReady = (ForgeRender::mapTileReady() ? 1u : 0u) | (ForgeRender::rainReady() ? 2u : 0u);
 		ForgeRender::mapTileReply(&params.mapTileRep, params.mapTilePixels);
 		s_lastExit = t1;
 	}

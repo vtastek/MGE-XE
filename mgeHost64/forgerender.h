@@ -126,6 +126,7 @@ namespace ForgeRender {
     // (rep + pixels are written only when a new one is done).
     void setMapTileRequest(unsigned serial, int cellX, int cellY);
     bool mapTileReady();
+    bool rainReady();   // the host would draw the rain itself: the client hides Morrowind's
     void mapTileReply(unsigned* rep, unsigned char* pixels);
 
     // Tier 1: the value signalled on that shared fence for the frame renderScene just submitted.

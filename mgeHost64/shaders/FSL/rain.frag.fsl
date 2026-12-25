@@ -1,0 +1,20 @@
+// The host's rain, the pixel half (rain.vert.fsl): a soft streak.
+#include "opaque.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,       Position, SV_Position);
+    DATA(float2,       Uv,       TEXCOORD0);
+    DATA(FLAT(float4), Light,    TEXCOORD1);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In ) : SV_Target
+{
+    INIT_MAIN;
+    const float s = 1.0f - In.Uv.x * In.Uv.x;
+    const float e = smoothstep(0.0f, 0.45f, In.Uv.y) * smoothstep(0.0f, 0.45f, 1.0f - In.Uv.y);
+    const float a = In.Light.a * s * s * e;
+    if (a < 0.0005f) { discard; }
+    RETURN(float4(In.Light.rgb, a));
+}

@@ -1,0 +1,17 @@
+// The naked lightning, the pixel half (bolt.vert.fsl): bright in the middle, added to what is behind it.
+#include "opaque.srt.h"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,       Position, SV_Position);
+    DATA(float,        Across,   TEXCOORD0);
+    DATA(float3,       Light,    TEXCOORD1);
+};
+
+ROOT_SIGNATURE(DefaultRootSignature)
+float4 PS_MAIN( VSOutput In ) : SV_Target
+{
+    INIT_MAIN;
+    const float s = 1.0f - In.Across * In.Across;
+    RETURN(float4(In.Light * (s * s), 0.0f));
+}

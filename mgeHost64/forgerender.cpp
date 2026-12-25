@@ -2423,6 +2423,57 @@ namespace {
     }
     float        g_boltAmb = 0.6f, g_boltSky = 1.6f;   // ... its share in the ambient; the sky's own
     float        g_boltKey = 5.0f;            // a flight's lightning: its light times the exposure
+    // LIGHTNING IN PLAY (tasks/forge-rain.md step 4): Morrowind says when (its thunder flash jumps up) and how strong; the
+    // closed clouds light up three times in a third of a second. Diffuse: sky and ambient only, no direction and no shadows
+    // (user 12-25: every weather but clear and cloudy is full overcast; only a flight's lightning throws them). The camera
+    // does not answer it: exposure and white balance are held until its last picture has been measured.
+    float        g_boltPlay = 1.0f;           // its strength (0 = none, as before)
+    float        g_rainFlash = 0.0f;          // MW's activeThunderFlashIntensity
+    // A BIG one (MW's flash at its full 1) is NAKED: it stands in the land, is drawn (passBolt) and lights the world from its place,
+    // with shadows, one time. Its place is chosen kArm seconds before it burns, and the shadow maps are built for it then, in the dark.
+    float        g_boltNaked = 1.0f;          // 0 = every flash is diffuse
+    float        g_boltGlare = 40.0f;         // its own brightness over the light it throws
+    struct PlayBolt {
+        static constexpr float kArm = 0.10f;
+        bool  naked = false;
+        float foot[3] = {}, top[3] = {}, seed = 0.0f;   // in the world
+        void place(const float eye[3], const float fwd[3]) {
+            const auto dice = [this](uint32_t k) { uint32_t h = (n * 8u + k) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; return (float)(h & 0xFFFFFFu) / 16777216.0f; };
+            // Most of them where we look, the rest anywhere.
+            const float yaw = std::atan2(fwd[0], fwd[1]) + (dice(0) < 0.65f ? (dice(1) - 0.5f) * 1.3f : dice(1) * 6.2831853f);
+            const float far_ = 5000.0f + 11000.0f * dice(2);
+            foot[0] = eye[0] + std::sin(yaw) * far_; foot[1] = eye[1] + std::cos(yaw) * far_; foot[2] = std::min(eye[2] - 1500.0f, 0.0f);
+            top[0] = foot[0] + (dice(3) - 0.5f) * 5000.0f; top[1] = foot[1] + (dice(4) - 0.5f) * 5000.0f; top[2] = eye[2] + 8000.0f;
+            seed = 100.0f * dice(5);
+        }
+        void toward(const float eye[3], float d[3]) const {   // its light, from its middle
+            for (int c = 0; c < 3; ++c) { d[c] = 0.45f * foot[c] + 0.55f * top[c] - eye[c]; }
+            d[2] = std::max(d[2], 0.3f * std::hypot(d[0], d[1]));
+            const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            for (int c = 0; c < 3; ++c) { d[c] /= l; }
+        }
+        bool aimed() const { return naked && t < 1.2f; }
+        float was = 0.0f, strong = 0.0f, t = 10.0f;
+        uint32_t n = 0;
+        float step(float flash, float dt, const float eye[3], const float fwd[3]) {
+            t += dt;
+            if (flash > was + 0.15f && t > 0.6f) {
+                ++n; naked = g_boltNaked > 0.5f && flash > 0.9f; t = naked ? -kArm : 0.0f;
+                if (naked) { place(eye, fwd); }
+                strong = 0.4f + 0.6f * std::min(flash, 1.0f);   // (0.25, 0.5 or 1)
+                if (n <= 20u) { LOG::logline(">> [bolt] strike %u in play, Morrowind's flash %.2f%s", n, (double)flash, naked ? ", naked" : ""); }
+            }
+            was = flash;
+            static const float at[3] = { 0.0f, 0.12f, 0.29f }, how[3] = { 0.8f, 0.6f, 1.0f };
+            if (t > 1.2f || t < 0.0f) { return 0.0f; }
+            const int k = t >= at[2] ? 2 : t >= at[1] ? 1 : 0;
+            const float s = t - at[k];
+            const float v = strong * how[k] * (s < 0.05f ? 1.0f : std::exp(-(s - 0.05f) / 0.11f));
+            return v > 0.004f ? v : 0.0f;
+        }
+        bool held() const { return t < 1.4f; }
+    } g_playBolt;
+    float        g_boltNow = 0.0f;            // the naked one burns this strongly in this frame
     float        g_vista[16] = {};           // main menu vista (bridge.h vista); [1] != 0 = this frame is one
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
@@ -3537,8 +3588,14 @@ namespace {
         // pPerFrameSetSkyHeight / pSkyCullSet; instance 0 stays the height map's). Both are
         // CPU-written and read at execution, so directions sharing one would all draw with the last
         // one's matrix — per-direction copies are what let the loading frame draw all of them.
-        Buffer*        pSvmFrameCbv[33] = {};      // [32] = the local-map tile (kMapTileInst)
-        Buffer*        pSvmCullCbv[33]  = {};
+        Buffer*        pSvmFrameCbv[34] = {};      // [32] = the local-map tile (kMapTileInst), [33] = the rain's shelter map (kRainMapInst)
+        Buffer*        pSvmCullCbv[34]  = {};
+        Shader*        pRainShader = nullptr;      // the host's rain (passRain)
+        Pipeline*      pRainPipeline = nullptr;
+        Shader*        pBoltShader = nullptr;      // the naked lightning (passBolt)
+        Pipeline*      pBoltPipeline = nullptr;
+        RenderTarget*  pRainMap = nullptr;
+        DescriptorSet* rainMapBound = nullptr;
         bool           skyCullReady   = false;
         bool           skyArgsInDrawState = false;
 
@@ -5325,6 +5382,8 @@ namespace {
            kGpuPhaseReflStatDepth,   // the mirror's statics late-Z half (before its terrain)
            kGpuPhaseReflStatics,     // ...and its statics colour draw (after its terrain)
            kGpuPhaseHud,             // inside Resolve: the host-drawn UI (HUD, menus) over the frame (drawHostUi)
+           kGpuPhaseRain,            // the host's rain: its drops (passRain)
+           kGpuPhaseRainMap,         // ...and its shelter map (renderRainMap)
            kGpuPhaseCount };
 
     // MGE_GPU_MARKERS=1: every phase bracket also opens a D3D12 event named after its phase, so an
@@ -5352,7 +5411,7 @@ namespace {
         "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup",
         "PgiCapGeo", "PgiCapResolve", "PgiCapGather",
         "DlTerrain", "DlStatDepth", "DlStatColor", "ReflTerrain", "ReflStatDepth", "ReflStatics",
-        "Hud"
+        "Hud", "Rain", "RainMap"
     };
     static_assert(sizeof(kGpuPhaseNames) / sizeof(kGpuPhaseNames[0]) == kGpuPhaseCount,
                   "kGpuPhaseNames must name every kGpuPhase* (one string per enum entry, same order)");
@@ -5686,6 +5745,19 @@ namespace {
     // tuned on; it lands with the linear/HDR pipeline, not before it. The F12 panel checkbox
     // still turns it on for development.
     bool               g_volFog          = false;
+    // THE HOST'S RAIN (tasks/forge-rain.md): rain.vert.fsl draws it, passRain / renderRainMap feed it.
+    bool               g_rain            = true;
+    bool               g_rainShelter     = true;
+    float              g_rainNear        = 24000.0f;
+    float              g_rainFar         = 30000.0f;
+    float              g_rainBox         = 500.0f;
+    float              g_rainExposure    = 0.035f;
+    float              g_rainWidth       = 0.14f;
+    float              g_rainOpacity     = 0.30f;
+    float              g_rainLight       = 1.0f;
+    float              g_rainTilt        = 1.0f;
+    float              g_rainForce       = -1.0f;
+    float              g_rainAsked[2]    = {};       // the weather's: how much (0..1), how fast (units/s)
     // Density as a DISTANCE: the ground-level range over which optical depth reaches 1 (density =
     // 1/this). The shader wants a per-world-unit coefficient, but a Morrowind unit is ~1.4 cm, so
     // every useful value sits in ~1e-5..1e-4 — a slider range where one notch is the difference
@@ -8496,7 +8568,7 @@ namespace {
     // tools/skyao_fit.py. Nothing samples them yet.
     constexpr uint32_t kSvmMaxDirs = 32;
     constexpr uint32_t kMapTileInst = 32;   // the lane after the last direction: the local-map tile's own CBVs and set instance
-    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+33 set instances are sized 32 (+1)");
+    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+34 set instances are sized 32 (+2)");
     // DEFAULT ON (2026-09-27, the user's call after the oracle and the look). Allocation happens at
     // startup only when this is true, so svm=0 in MGE_HOST_KNOBS is the no-VRAM arm; the panel
     // checkbox is a live A/B against the march on top of the allocated maps.
@@ -8937,6 +9009,9 @@ namespace {
     constexpr uint32_t kSlotDynFacesHiFloat   = kSlotDynOffHiFloat + 2 * kLaneHalf; // slotDynFacesHi[2] (uint)
     constexpr uint32_t kSlotBitsHiFloat       = kSlotDynFacesHiFloat + 8;           // slotBitsHi (uint4): lanes 32-63
     constexpr uint32_t kLaneReqFloat          = kSlotBitsHiFloat + 4;               // laneReq[2] (uint): side-pass request masks + hiOn
+    constexpr uint32_t kRainFloat             = kLaneReqFloat + 8;                  // rainBox .. rainMap (13 float4), written by passRain
+    constexpr uint32_t kRainFloats            = 11 * 4 + 16;
+    constexpr uint32_t kBoltFloat             = kRainFloat + kRainFloats;           // boltFoot / boltTop / boltLook, written by passBolt
     constexpr uint32_t kShadowParamsBytes = 12288;
     // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
     constexpr uint32_t laneF4(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 4u : hi + (gl - kLaneHalf) * 4u; }
@@ -9070,7 +9145,9 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, slotDynFacesHi) == kSlotDynFacesHiFloat * sizeof(float), "kSlotDynFacesHiFloat does not land on slotDynFacesHi");
     static_assert(offsetof(ShadowMaskParams, slotBitsHi) == kSlotBitsHiFloat * sizeof(float), "kSlotBitsHiFloat does not land on slotBitsHi");
     static_assert(offsetof(ShadowMaskParams, laneReq) == kLaneReqFloat * sizeof(float), "kLaneReqFloat does not land on laneReq");
-    static_assert(sizeof(ShadowMaskParams) == (kLaneReqFloat + 8) * sizeof(float), "laneReq is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, rainBox) == kRainFloat * sizeof(float), "kRainFloat does not land on rainBox");
+    static_assert(offsetof(ShadowMaskParams, boltFoot) == kBoltFloat * sizeof(float), "kBoltFloat does not land on boltFoot");
+    static_assert(sizeof(ShadowMaskParams) == (kBoltFloat + 12) * sizeof(float), "boltLook is not the last field / wrong size");
     static_assert(sizeof(ShadowMaskParams) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
@@ -13094,7 +13171,7 @@ namespace {
                 shf.pData = nullptr;
                 shf.ppBuffer = &g_live.pSkyHeightFrameCbv;
                 addFrameBuf(&shf);
-                for (uint32_t d = 0; d < 33; ++d) {
+                for (uint32_t d = 0; d < 34; ++d) {
                     shf.mDesc.pName = "svmFrameCbv";
                     shf.ppBuffer = &g_live.pSvmFrameCbv[d];
                     addFrameBuf(&shf);
@@ -18017,7 +18094,7 @@ namespace {
             // (skyheight_statics.frag ignores Out.Color entirely), so a type-valid stand-in is
             // exactly right; what matters is that the descriptor is not the target we are drawing to.
             if (g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 33, 0);   // 0 = height map, 1+k = map k, 33 = map tile
+                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 34, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain
                 addDescriptorSet(R, &khDesc, &g_live.pPerFrameSetSkyHeight);
                 if (g_live.pPerFrameSetSkyHeight) {
                     Texture* khVol = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
@@ -18132,7 +18209,7 @@ namespace {
                     }
                     // Every instance binds the same set; only gFrameData differs (a direction whose
                     // CBV failed to allocate shares the height map's, and renderSkyVisMaps skips it).
-                    for (uint32_t si = 0; si <= 33; ++si) {
+                    for (uint32_t si = 0; si <= 34; ++si) {
                         Buffer* fb = (si > 0 && g_live.pSvmFrameCbv[si - 1]) ? g_live.pSvmFrameCbv[si - 1]
                                                                                    : g_live.pSkyHeightFrameCbv;
                         p[0].ppBuffers = &fb;
@@ -29916,6 +29993,18 @@ namespace {
             { "reflPointShadow",    &g_reflPointShadow    },
             { "svmDirs",            &g_svmDirs            },
             { "svmRes",             &g_svmRes             },
+            { "boltPlay",           &g_boltPlay           },
+            { "boltNaked",          &g_boltNaked          },
+            { "boltGlare",          &g_boltGlare          },
+            { "rainNear",            &g_rainNear },
+            { "rainFar",             &g_rainFar },
+            { "rainBox",             &g_rainBox },
+            { "rainExposure",        &g_rainExposure },
+            { "rainWidth",           &g_rainWidth },
+            { "rainOpacity",         &g_rainOpacity },
+            { "rainLight",           &g_rainLight },
+            { "rainTilt",            &g_rainTilt },
+            { "rainForce",           &g_rainForce },
             { "svmExtent",          &g_svmExtent          },
             { "svmDepthHalf",       &g_svmDepthHalf       },
             { "svmMinRadius",       &g_svmMinRadius       },
@@ -30707,6 +30796,8 @@ namespace {
             { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
             { "waterReflOnly",       &g_waterReflOnly       },   // debug view: the raw mirror RT on the water
             { "seaSkyTab",           &g_seaSkyTab           },   // the sea sky table A/B (0 = per-pixel sky)
+            { "rainShelter",         &g_rainShelter         },
+            { "rain",                &g_rain                },   // the host's rain (0 = MW's own drops)
             { "airSkyTab",           &g_airSkyTab           },   // E2: the air fog's sky table A/B (0 = per-pixel Lsky)
             { "terrainCache",        &g_terrainCache        },
             { "seabedCull",          &g_seabedCull          },
@@ -34797,6 +34888,20 @@ namespace {
           t.dynamicText("", &g_sunOccText, &g_sunOccColor);
           // Volumetric fog — the MSM moments' consumer. The MSM softness slider above shapes THIS,
           // not the hard shadows any more.
+          t.checkbox("Rain: drawn here (off = Morrowind's own)", &g_rain);
+          t.checkbox("Rain: stopped by roofs", &g_rainShelter);
+          t.sliderF("Lightning over the world (0 = none)", &g_boltPlay, 0.0f, 2.0f, 0.05f, "%.2f");
+          t.sliderF("Lightning: big ones are seen, with shadows (0 = no)", &g_boltNaked, 0.0f, 1.0f, 1.0f, "%.0f");
+          t.sliderF("Lightning: how bright the bolt itself is", &g_boltGlare, 1.0f, 400.0f, 1.0f, "%.0f");
+          t.sliderF("Rain: drops near (heaviest)", &g_rainNear, 0.0f, 60000.0f, 500.0f, "%.0f");
+          t.sliderF("Rain: drops further off (heaviest)", &g_rainFar, 0.0f, 60000.0f, 500.0f, "%.0f");
+          t.sliderF("Rain: near box side (units, the other is 4 times it)", &g_rainBox, 200.0f, 1200.0f, 10.0f, "%.0f");
+          t.sliderF("Rain: streak length (seconds of falling)", &g_rainExposure, 0.002f, 0.08f, 0.001f, "%.3f");
+          t.sliderF("Rain: drop width (units)", &g_rainWidth, 0.05f, 2.0f, 0.01f, "%.2f");
+          t.sliderF("Rain: opacity", &g_rainOpacity, 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("Rain: brightness (1 = as lit)", &g_rainLight, 0.0f, 4.0f, 0.05f, "%.2f");
+          t.sliderF("Rain: slant with the wind", &g_rainTilt, 0.0f, 3.0f, 0.05f, "%.2f");
+          t.sliderF("Rain: amount (-1 = the weather's)", &g_rainForce, -1.0f, 1.0f, 0.05f, "%.2f");
           t.checkbox("Vol fog: enable (height fog + sun shafts)", &g_volFog);
           t.sliderF("Vol fog: visibility DISTANCE (world units to opacity)", &g_volFogVisDist, 2000.0f, 200000.0f, 500.0f, "%.0f");
           t.sliderF("Vol fog: OCCLUDE (Sunshafts sunrayocclude; 1 = physical)", &g_volFogOcclude, 0.0f, 1.0f, 0.05f, "%.2f");
@@ -40797,6 +40902,9 @@ void destroyHostWindow(Renderer* R);
     void setVista(const float v[16]) { std::memcpy(g_vista, v, sizeof g_vista); }
 
     void setWeather(const IPC::WeatherWire& w) {
+        g_rainAsked[0] = w.valid ? w.rainAmount : 0.0f;
+        g_rainAsked[1] = w.rainFall;
+        g_rainFlash = w.valid ? w.thunderFlash : 0.0f;
         const Atmosphere::Live prev = Atmosphere::live();
         Atmosphere::setMieOverrides(g_atmosMieW, g_atmosSpikeW, g_atmosSpikeG, g_atmosMieAngstrom);
         Atmosphere::setSpectralFit(g_atmosSpectralFit);
@@ -43285,6 +43393,7 @@ void destroyHostWindow(Renderer* R);
         }
         // Absolute E knobs are stated in TRUE E; the servo runs on E' = E/P (see g_preExpStops).
         if (g_vista[1] != 0.0f && g_vista[11] > 0.0f) { return; }   // exposureVista has it
+        if (g_playBolt.held()) { g_expLastMs = hostNowMs(); return; }   // lightning: the camera does not blink
         const double invP = 1.0 / (double)preExpP();
         if (g_expFixed > 0.0f) { g_exposure = (double)g_expFixed * invP; g_expLastMs = hostNowMs(); return; }
         // ⚠⚠ A DEBUG VIEW IS NOT A SCENE, AND THE SERVO CANNOT TELL. mbDebug REPLACES the frame
@@ -43960,6 +44069,10 @@ void destroyHostWindow(Renderer* R);
     bool pgiSideResWanted();     // the per-side selection pass (reads pLinearDepth + pSceneNormal1x before colour)
     void dispatchSkyVisScreen(const float* rzViewProj);   // the maps averaged per half-res pixel
     void renderMapTile();        // one of MW's local-map tiles, when the client asked for one
+    void rainStep();
+    void renderRainMap();
+    void passBolt(RenderTarget* colorTarget);
+    template <class PhBegin, class PhEnd> void passRain(RenderTarget* colorTarget, PhBegin&& gpuPhaseBegin, PhEnd&& gpuPhaseEnd);
     void renderSkyVisMaps();     // Twister-style sky visibility: one direction's depth map per frame
     void rebuildSkyHeightMap();  // SH2: clear + statics raster + terrain compute, when the eye leaves its snap cell
     void rebuildSunOccMap(bool force);   // ...and the sun-BLOCKED height derived from it (sun motion / forced)
@@ -44221,7 +44334,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseDlTerrain, "dl terrain" }, { kGpuPhaseDlStatDepth, "dl statics depth" },
             { kGpuPhaseDlStatColor, "dl statics colour" }, { kGpuPhaseReflTerrain, "refl terrain" },
             { kGpuPhaseReflStatDepth, "refl statics depth" }, { kGpuPhaseReflStatics, "refl statics colour" },
-            { kGpuPhaseHud, "hud" },
+            { kGpuPhaseHud, "hud" }, { kGpuPhaseRain, "rain" }, { kGpuPhaseRainMap, "rain map" },
         };
         static_assert(sizeof(kN) / sizeof(kN[0]) == kGpuPhaseCount, "name every GPU phase");
         for (const auto& n : kN) { if (n.id == i) { return n.name; } }
@@ -44591,7 +44704,7 @@ void destroyHostWindow(Renderer* R);
                 g_lastApl[i]   = a[i];
                 g_aplAccum[i] += (double)a[i];
             }
-            if (g_vista[1] == 0.0f || !(g_vista[11] > 0.0f)) { wbStep(a); }   // (else exposureVista has it)
+            if ((g_vista[1] == 0.0f || !(g_vista[11] > 0.0f)) && !g_playBolt.held()) { wbStep(a); }   // (else exposureVista has it)
             // S3a percentiles: uints [4..6], NOT asuint'd — they are display levels 0..255, so they
             // are read as integers and averaged as such over the heartbeat window.
             const uint32_t* pu = (const uint32_t*)rbLane(g_live.pAplReadback);
@@ -50647,9 +50760,20 @@ void destroyHostWindow(Renderer* R);
                 g_litSinEl = std::max(0.0f, -fd[18]);
             }
             // LIGHTNING over a flight (vista[4..6]) stands in the sun's place, so that everything is lit and throws shadows.
-            const float bolt = (g_vista[1] != 0.0f && g_vista[0] >= 2.0f)
-                             ? std::sqrt(g_vista[4] * g_vista[4] + g_vista[5] * g_vista[5] + g_vista[6] * g_vista[6]) : 0.0f;
-            if (bolt > 0.0f) { for (int c = 0; c < 3; ++c) { fd[16 + c] = -g_vista[4 + c] / bolt; } g_litSinEl = -fd[18]; }
+            float bolt = 0.0f, boltTo[3] = {}, boltE = 0.0f;   // how strong, the way to it (none = diffuse), the exposure it is seen at
+            if (g_vista[1] != 0.0f) {
+                if (g_vista[0] >= 2.0f) { bolt = std::sqrt(g_vista[4] * g_vista[4] + g_vista[5] * g_vista[5] + g_vista[6] * g_vista[6]); }
+                if (bolt > 0.0f) { for (int c = 0; c < 3; ++c) { boltTo[c] = g_vista[4 + c] / bolt; } }
+                boltE = g_vista[11];
+            } else {
+                const float fwd[3] = { fd[3], fd[7], fd[11] };
+                bolt = std::max(g_boltPlay, 0.0f) * g_playBolt.step(g_dlExterior ? g_rainFlash : 0.0f, g_simDt, g_eyeAbsShadow, fwd);
+                if (g_playBolt.aimed()) { g_playBolt.toward(g_eyeAbsShadow, boltTo); }
+                boltE = (float)g_exposure * preExpP();
+            }
+            const bool boltKey = bolt > 0.0f && (g_vista[1] != 0.0f || g_playBolt.aimed());
+            g_boltNow = g_vista[1] == 0.0f && g_playBolt.aimed() ? bolt : 0.0f;
+            if (boltKey || (g_vista[1] == 0.0f && g_playBolt.aimed())) { for (int c = 0; c < 3; ++c) { fd[16 + c] = -boltTo[c]; } g_litSinEl = -fd[18]; }
             // SKY-AO GROUND TRUTH (dev tool): for K frames the SHADOW sun is swung through the sky. Here,
             // after the last writer of fd[16..18], so the sun cull, the caster and the receivers all
             // read the one sampled direction — they take it from this lane and nowhere else. The colour
@@ -50786,13 +50910,13 @@ void destroyHostWindow(Renderer* R);
                 if (ls != 1.0f) {
                     for (int c = 0; c < 3; ++c) { fd[24 + c] *= ls; }
                 }
-                if (bolt > 0.0f && g_vista[11] > 0.0f) {   // as bright as the held exposure can take
+                if (bolt > 0.0f && boltE > 0.0f) {   // as bright as the held exposure can take
                     static const float kBolt[3] = { 0.80f, 0.90f, 1.10f };
-                    const float k = g_boltKey * bolt / g_vista[11];
-                    for (int c = 0; c < 3; ++c) { fd[20 + c] += k * kBolt[c]; fd[24 + c] += g_boltAmb * k * kBolt[c]; }
+                    const float k = g_boltKey * bolt / boltE;
+                    for (int c = 0; c < 3; ++c) { if (boltKey) { fd[20 + c] += k * kBolt[c]; } fd[24 + c] += (boltKey ? g_boltAmb : 1.8f) * k * kBolt[c]; }   // (all of it out of the sky)
                     // The whole sky lights up, blue like a day's: the sky haze (skyradiance.h.fsl) laid over it as one bright sheet,
                     // so the clouds, the fog and the water's mirror have it too. (The scale lifts the haze's own ceiling.)
-                    const float sheet = g_boltSky * bolt / g_vista[11], was = g_skyPhys.cloudScene;
+                    const float sheet = g_boltSky * bolt / boltE, was = g_skyPhys.cloudScene;
                     g_skyPhys.sceneScale *= 1.0f + 100.0f * bolt;
                     fd[68] = g_fogHazeScale = g_fogHazeScale * (1.0f + 100.0f * bolt);
                     g_skyPhys.cloudScene = was + 1.2f * sheet;
@@ -50817,16 +50941,17 @@ void destroyHostWindow(Renderer* R);
                 static unsigned s_n = 0;
                 if (!s_f && s_n == 0) {
                     s_f = std::fopen("lighttrace.csv", "w");
-                    if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze\n", s_f); }
+                    if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze,gpuMs,sunShadowMs,bolt\n", s_f); }
                 }
                 ++s_n;
                 if (s_f && s_n <= 40000u) {
-                    std::fprintf(s_f, "%u,%.1f,%.0f,%.0f,%.0f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4f,%.6g\n",
+                    std::fprintf(s_f, "%u,%.1f,%.0f,%.0f,%.0f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4f,%.6g,%.3f,%.3f,%.3f\n",
                                  g_renderFrame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                                  (double)g_eyeAbsShadow[0], (double)g_eyeAbsShadow[1], (double)g_eyeAbsShadow[2],
                                  (double)fd[20], (double)fd[21], (double)fd[22], (double)fd[24], (double)fd[25], (double)fd[26],
                                  (double)g_moonLift, (double)SceneCal::luma709(g_cityE), (double)g_moonEnvNow, (double)g_preExpP, g_exposure,
-                                 (double)g_lastApl[0], (double)g_lastApl[1], (double)g_lastApl[2], (double)Atmosphere::live().transition, (double)g_fogHazeScale);
+                                 (double)g_lastApl[0], (double)g_lastApl[1], (double)g_lastApl[2], (double)Atmosphere::live().transition, (double)g_fogHazeScale,
+                                 (double)g_lastGpuPhaseMs[kGpuPhaseFrame], (double)g_lastGpuPhaseMs[kGpuPhaseShadowSun], (double)bolt);
                     if (s_n % 300u == 0) { std::fflush(s_f); }
                 }
             }
@@ -54992,6 +55117,10 @@ void destroyHostWindow(Renderer* R);
         renderSkyVisMaps();
         gpuPhaseEnd(kGpuPhaseSkyVis);
         renderMapTile();
+        rainStep();
+        gpuPhaseBegin(kGpuPhaseRainMap);
+        renderRainMap();
+        gpuPhaseEnd(kGpuPhaseRainMap);
         publishSkyVis();   // every frame: armed or not (the screen pass itself runs after the prepass)
 
         // ─── S2: THE ATMOSPHERE's LUT CHAIN, REBUILT EVERY FRAME ─────────────────────────────────
@@ -60002,6 +60131,9 @@ void destroyHostWindow(Renderer* R);
             cmdEndDebugMarker(g_live.pCmd);
         }
         gpuPhaseEnd(kGpuPhaseAddGroup);
+
+        passBolt(colorTarget);
+        passRain(colorTarget, gpuPhaseBegin, gpuPhaseEnd);
 
         // ===================== VOLUMETRIC height fog / sun shafts =====================
         passVolumetricFogAndBackstop(colorTarget, gpuPhaseBegin, gpuPhaseEnd);
@@ -67865,7 +67997,7 @@ void destroyHostWindow(Renderer* R);
             // far bright, and camera-dependent, the signature that found it (terrain mode 30 +
             // svmDebugMap showed the stored surface flat at ~0 over a basin).
             if (g_live.pPerFrameSetSkyHeight) {
-                for (uint32_t si = 0; si <= 33; ++si) {
+                for (uint32_t si = 0; si <= 34; ++si) {
                     updateDescriptorSet(R, si, g_live.pPerFrameSetSkyHeight, nTp, tp);
                 }
             }
@@ -74896,7 +75028,7 @@ void destroyHostWindow(Renderer* R);
             kpc.mDesc.pName        = "skyCullParamsCbv";
             kpc.ppBuffer           = &g_live.pSkyCullParamsCbv;
             addFrameBuf(&kpc);
-            for (uint32_t d = 0; d < 33; ++d) {
+            for (uint32_t d = 0; d < 34; ++d) {
                 kpc.mDesc.pName = "svmCullParamsCbv";
                 kpc.ppBuffer    = &g_live.pSvmCullCbv[d];
                 addFrameBuf(&kpc);
@@ -74953,7 +75085,7 @@ void destroyHostWindow(Renderer* R);
             if (g_live.pSkyCullParamsCbv && g_live.pSkyCullCount && g_live.pSkySubsetCount
                 && g_live.pSkySubsetOffset && g_live.pSkySubsetCursor && g_live.pSkyArgs
                 && g_live.pSkyInstOut && g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 33, 0);   // 0 = height map, 1+k = map k, 33 = map tile
+                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 34, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain
                 addDescriptorSet(R, &kset, &g_live.pSkyCullSet);
                 if (g_live.pSkyCullSet) {
                     DescriptorData kd[14] = {};
@@ -74991,7 +75123,7 @@ void destroyHostWindow(Renderer* R);
                                                                    : &g_live.pSkyHeight->pTexture; ++kn;
                     kd[kn].mIndex = SRT_RES_IDX(CullSrtData, PerBatch, gSurvivors);
                     kd[kn].mCount = 1; kd[kn].ppBuffers = &g_live.pSurvivors[kSurvSky]; ++kn;
-                    for (uint32_t si = 0; si <= 33; ++si) {   // only gCullParams (kd[0]) differs
+                    for (uint32_t si = 0; si <= 34; ++si) {   // only gCullParams (kd[0]) differs
                         Buffer* cb = (si > 0 && g_live.pSvmCullCbv[si - 1]) ? g_live.pSvmCullCbv[si - 1]
                                                                                  : g_live.pSkyCullParamsCbv;
                         kd[0].ppBuffers = &cb;
@@ -77750,7 +77882,7 @@ namespace ForgeRender {
     // CPU-written and read at execution, so each user owns its own; the GPU outputs are reused in
     // command order, which the barriers below serialise. The caller checks the lane is ready.
     void skyLaneCull(const float box[24], float minRadius, uint32_t dir = ~0u) {
-        const bool     perDir = dir < 33u && g_live.pSvmCullCbv[dir];
+        const bool     perDir = dir < 34u && g_live.pSvmCullCbv[dir];
         Buffer* const  kcbv   = perDir ? g_live.pSvmCullCbv[dir] : g_live.pSkyCullParamsCbv;
         const uint32_t kset   = perDir ? 1u + dir : 0u;
         ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
@@ -78342,6 +78474,288 @@ namespace ForgeRender {
         g_mapTile.req = serial; g_mapTile.x = cellX; g_mapTile.y = cellY;
     }
     bool mapTileReady() { return mapTileCan(); }
+
+    // ─── THE RAIN (tasks/forge-rain.md) ─────────────────────────────────────────────────────────────────────────
+    // rainStep: once a frame: how hard it rains, the wind it falls with, how far each of 4 speed classes has come (summed, so a
+    // turning wind bends the rain and never makes it jump). renderRainMap: what the rain hits first. passRain: the drops.
+    constexpr uint32_t kRainMapInst = 33;       // pSvmFrameCbv / pSvmCullCbv / the 1+k set instances
+    constexpr uint32_t kRainMapRes  = 1024;
+    constexpr float    kRainMapDepth = 8192.0f;
+    const float        kRainClass[4] = { 0.82f, 0.94f, 1.06f, 1.2f };
+    struct RainState {
+        float  amount = 0.0f;
+        float  wind[2] = {};
+        float  vel[3] = { 0.0f, 0.0f, -575.0f };
+        double fall[4][3] = {};
+        float  eye[3] = {};
+        float  cam[3] = {};
+        bool   seen = false;
+        // the map: the eye and the direction it was drawn for
+        bool   mapOk = false;
+        float  mapVP[16] = {}, mapEye[3] = {}, mapDir[3] = {};
+        uint64_t mapFrame = 0;
+        uint32_t mapDraws = 0;
+        bool   failed = false;
+    } g_rainS;
+
+    bool rainReady() {
+        return g_rain && !g_rainS.failed && g_live.pRT && g_dlExterior && g_dlLiveInit && g_staticsLiveOk;
+    }
+    bool rainFalls() { return rainReady() && g_rainS.amount > 0.002f; }
+
+    void rainStep() {
+        RainState& S = g_rainS;
+        const float dt = std::clamp(g_simDt, 0.0f, 0.1f);
+        const float want = g_rainForce >= 0.0f ? g_rainForce : std::clamp(g_rainAsked[0], 0.0f, 1.0f);
+        S.amount = (!S.seen || !g_dlExterior) ? want : S.amount + (want - S.amount) * (1.0f - std::exp(-dt / 1.0f));
+        if (S.amount < 0.002f && want <= 0.0f) { S.amount = 0.0f; }
+        const float fall = g_rainAsked[1] > 1.0f ? g_rainAsked[1] : 575.0f;
+        for (int i = 0; i < 2; ++i) {
+            const float w = g_grassWind[i];
+            S.wind[i] = S.seen ? S.wind[i] + (w - S.wind[i]) * (1.0f - std::exp(-dt / 0.8f)) : w;
+            S.vel[i] = S.wind[i] * 25.0f * g_rainTilt;   // the wire's wind is ~6 in a thunderstorm: 15 degrees
+        }
+        // No flatter than 45 degrees, whatever a mod's storm says.
+        const float side = std::hypot(S.vel[0], S.vel[1]);
+        if (side > fall) { S.vel[0] *= fall / side; S.vel[1] *= fall / side; }
+        S.vel[2] = -fall;
+        const double wrap = 4.0 * (double)std::max(g_rainBox, 100.0f);
+        for (int c = 0; c < 4; ++c) {
+            for (int i = 0; i < 3; ++i) { S.fall[c][i] = std::fmod(S.fall[c][i] + (double)S.vel[i] * kRainClass[c] * dt, wrap); }
+        }
+        float jump = 0.0f;
+        for (int i = 0; i < 3; ++i) { jump = std::max(jump, std::fabs(g_dlEye[i] - S.eye[i])); }
+        const bool moved = S.seen && jump < 1000.0f && dt > 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            const float v = moved ? std::clamp((g_dlEye[i] - S.eye[i]) / dt, -1500.0f, 1500.0f) : 0.0f;
+            S.cam[i] = moved ? S.cam[i] + (v - S.cam[i]) * (1.0f - std::exp(-dt / 0.05f)) : v;
+            S.eye[i] = g_dlEye[i];
+        }
+        S.seen = true;
+    }
+
+    void renderRainMap() {
+        RainState& S = g_rainS;
+        if (!g_rainShelter || !rainFalls()) { S.mapOk = false; return; }
+        Buffer* const fcbv = g_live.pSvmFrameCbv[kRainMapInst];
+        if (!g_pSvmStaticsPipeline || !g_live.skyCullReady || !g_live.pPerFrameSetSkyHeight || !g_live.pCullPipeline || !g_live.cullInstCount
+            || !g_live.pCullParamsCbv || !fbr(g_live.pCullParamsCbv) || !g_live.pFrameCbv || !fbr(g_live.pFrameCbv)
+            || !fcbv || !g_live.pSvmCullCbv[kRainMapInst]) { S.mapOk = false; return; }
+        Renderer* R = g_live.pRenderer;
+        if (!g_live.pRainMap) {
+            RenderTargetDesc d = {};
+            d.mWidth = d.mHeight = kRainMapRes; d.mDepth = d.mArraySize = d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1;
+            d.mFormat = TinyImageFormat_D16_UNORM;
+            d.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "rainMap";                   // clear value 0 = nothing in the way (reverse-Z)
+            addRenderTarget(R, &d, &g_live.pRainMap);
+            if (!g_live.pRainMap) { S.failed = true; LOG::logline("!! [rain] shelter map creation failed: Morrowind keeps drawing its rain"); return; }
+        }
+        if (g_live.rainMapBound != g_live.pPerFrameSet) {
+            DescriptorData dd = {};
+            dd.mIndex = SRT_RES_IDX(SrtData, PerFrame, gRainMap);
+            dd.mCount = 1; dd.ppTextures = &g_live.pRainMap->pTexture;
+            updateDescriptorSet(R, 0, g_live.pPerFrameSet, 1, &dd);
+            g_live.rainMapBound = g_live.pPerFrameSet;
+        }
+        const float vl = std::sqrt(S.vel[0] * S.vel[0] + S.vel[1] * S.vel[1] + S.vel[2] * S.vel[2]);
+        float t[3] = { S.vel[0] / vl, S.vel[1] / vl, S.vel[2] / vl };
+        const float ext = std::max(g_rainBox, 100.0f) * 4.0f * 0.95f;   // the wide box, pushed ahead, and room to walk
+        const float slack = ext * 0.08f;
+        // Kept while it still fits: the eye within the slack, the rain's way within ~1 degree, and at most half a second old (doors
+        // of the world aside, what stands in it changes with the streaming).
+        float moved = 0.0f;
+        for (int i = 0; i < 3; ++i) { moved = std::max(moved, std::fabs(g_dlEye[i] - S.mapEye[i])); }
+        const float turn = t[0] * S.mapDir[0] + t[1] * S.mapDir[1] + t[2] * S.mapDir[2];
+        if (S.mapOk && moved < slack && turn > 0.99985f && g_renderFrame - S.mapFrame < 30u) { return; }
+
+        float xa[3], ya[3], za[3];
+        sunLightBasis(t, xa, ya, za);
+        buildSunOrthoVP(xa, ya, za, ext, kRainMapDepth, 0.0f, 0.0f, S.mapVP);
+        const float planes[6][4] = {
+            { -xa[0], -xa[1], -xa[2], ext }, {  xa[0],  xa[1],  xa[2], ext },
+            { -ya[0], -ya[1], -ya[2], ext }, {  ya[0],  ya[1],  ya[2], ext },
+            { -za[0], -za[1], -za[2], kRainMapDepth }, {  za[0],  za[1],  za[2], kRainMapDepth },
+        };
+        cmdBeginDebugMarker(g_live.pCmd, 0.4f, 0.6f, 0.9f, "RAIN SHELTER MAP");
+        skyLaneCull(&planes[0][0], 24.0f, kRainMapInst);
+        alignas(16) uint8_t fd[kFrameDataBytes];
+        std::memcpy(fd, fbr(g_live.pFrameCbv), kFrameDataBytes);
+        std::memcpy(fd, S.mapVP, sizeof S.mapVP);
+        std::memcpy(fbw(fcbv), fd, kFrameDataBytes);
+        RenderTargetBarrier rb = {};
+        rb.pRenderTarget = g_live.pRainMap;
+        rb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb.mNewState = RESOURCE_STATE_DEPTH_WRITE;
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+        BindRenderTargetsDesc b = {};
+        b.mDepthStencil = { g_live.pRainMap, LOAD_ACTION_CLEAR };
+        cmdBindRenderTargets(g_live.pCmd, &b);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)kRainMapRes, (float)kRainMapRes, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, kRainMapRes, kRainMapRes);
+        cmdBindPipeline(g_live.pCmd, g_pSvmStaticsPipeline);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSetDist ? g_live.pPerLightsSetDist : g_live.pPerLightsSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+        cmdBindDescriptorSet(g_live.pCmd, 1u + kRainMapInst, g_live.pPerFrameSetSkyHeight);
+        Buffer*  vbs[2]     = { g_pStaticsVB, g_live.pSkyInstOut };
+        uint32_t strides[2] = { 20, kStaticsInstStride };
+        cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+        cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
+        cullLaneExecute(g_live.pSkyArgs);
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+        std::swap(rb.mCurrentState, rb.mNewState);
+        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rb);
+        cmdEndDebugMarker(g_live.pCmd);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        for (int i = 0; i < 3; ++i) { S.mapEye[i] = g_dlEye[i]; S.mapDir[i] = t[i]; }
+        S.mapFrame = g_renderFrame;
+        S.mapOk = true;
+        ++S.mapDraws;
+    }
+
+    // A big thunder's naked lightning, while it burns (bolt.vert.fsl).
+    void passBolt(RenderTarget* colorTarget) {
+        static bool s_failed = false;
+        if (g_boltNow <= 0.0f || s_failed) { return; }
+        if (!g_live.pBoltPipeline) {
+            Renderer* R = g_live.pRenderer;
+            if (!g_live.pBoltShader) {
+                ShaderLoadDesc sd = {};
+                sd.mVert.pFileName = "bolt.vert";
+                sd.mFrag.pFileName = "bolt.frag";
+                addShader(R, &sd, &g_live.pBoltShader);
+            }
+            if (g_live.pBoltShader) {
+                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
+                BlendStateDesc bs = {};
+                bs.mSrcFactors[0] = BC_ONE;       bs.mDstFactors[0] = BC_ONE;
+                bs.mSrcAlphaFactors[0] = BC_ZERO; bs.mDstAlphaFactors[0] = BC_ONE;
+                bs.mBlendModes[0] = BM_ADD;       bs.mBlendAlphaModes[0] = BM_ADD;
+                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+                g.mRenderTargetCount = 1;
+                g.pColorFormats = &g_live.sceneColorFormat;
+                g.mSampleCount = (SampleCount)g_live.sampleCount;
+                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
+                g.pShaderProgram = g_live.pBoltShader;
+                addPipeline(R, &pd, &g_live.pBoltPipeline);
+            }
+            if (!g_live.pBoltPipeline) { s_failed = true; LOG::logline("!! [bolt] pipeline FAILED: lightning stays unseen"); return; }
+        }
+        float* p = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kBoltFloat * sizeof(float), 12 * sizeof(float));
+        if (!p) { return; }
+        float* r = p + kBoltFloat;
+        const PlayBolt& B = g_playBolt;
+        for (int c = 0; c < 3; ++c) { r[c] = B.foot[c] - g_dlEye[c]; r[4 + c] = B.top[c] - g_dlEye[c]; }
+        r[3] = 14.0f; r[7] = B.seed;
+        r[8] = std::max(g_boltGlare, 0.0f); r[9] = r[10] = r[11] = 0.0f;
+        cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.8f, 1.0f, "LIGHTNING");
+        BindRenderTargetsDesc b = {};
+        b.mRenderTargetCount = 1;
+        b.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
+        b.mDepthStencil = { g_live.pDepth, LOAD_ACTION_LOAD };
+        cmdBindRenderTargets(g_live.pCmd, &b);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        cmdBindPipeline(g_live.pCmd, g_live.pBoltPipeline);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+        cmdDrawInstanced(g_live.pCmd, 64 * 6, 0, 8, 0);
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+        cmdEndDebugMarker(g_live.pCmd);
+    }
+
+    template <class PhBegin, class PhEnd>
+    void passRain(RenderTarget* colorTarget, PhBegin&& gpuPhaseBegin, PhEnd&& gpuPhaseEnd) {
+        RainState& S = g_rainS;
+        if (!rainFalls() || !g_live.pFrameCbv || !fbr(g_live.pFrameCbv)) { return; }
+        if (!g_live.pRainPipeline) {
+            Renderer* R = g_live.pRenderer;
+            if (!g_live.pRainShader) {
+                ShaderLoadDesc sd = {};
+                sd.mVert.pFileName = "rain.vert";
+                sd.mFrag.pFileName = "rain.frag";
+                addShader(R, &sd, &g_live.pRainShader);
+            }
+            if (g_live.pRainShader) {
+                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
+                BlendStateDesc bs = {};   // over, as the sorted see-through draws
+                bs.mSrcFactors[0] = BC_SRC_ALPHA;   bs.mDstFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
+                bs.mSrcAlphaFactors[0] = BC_ONE;    bs.mDstAlphaFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
+                bs.mBlendModes[0] = BM_ADD;         bs.mBlendAlphaModes[0] = BM_ADD;
+                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_STRIP;
+                g.mRenderTargetCount = 1;
+                g.pColorFormats = &g_live.sceneColorFormat;
+                g.mSampleCount = (SampleCount)g_live.sampleCount;
+                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
+                g.pShaderProgram = g_live.pRainShader;
+                addPipeline(R, &pd, &g_live.pRainPipeline);
+            }
+            if (!g_live.pRainPipeline) { S.failed = true; LOG::logline("!! [rain] pipeline FAILED: Morrowind keeps drawing its rain"); return; }
+            LOG::logline(">> [rain] ready");
+        }
+        const float* fd = (const float*)fbr(g_live.pFrameCbv);
+        const float box = std::max(g_rainBox, 100.0f);
+        const uint32_t nNear = (uint32_t)std::max(g_rainNear, 0.0f), nFar = (uint32_t)std::max(g_rainFar, 0.0f);
+        if (nNear + nFar == 0u) { return; }
+        float* p = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kRainFloat * sizeof(float), kRainFloats * sizeof(float));
+        if (!p) { return; }
+        float* r = p + kRainFloat;
+        auto put4 = [&r](float x, float y, float z, float w) { r[0] = x; r[1] = y; r[2] = z; r[3] = w; r += 4; };
+        auto wrapped = [&](double v) { const double w = 4.0 * box; v = std::fmod(v, w); return (float)(v < 0.0 ? v + w : v); };
+        put4(box, (float)nNear, (float)nFar, S.amount);
+        put4(wrapped(g_dlEye[0]), wrapped(g_dlEye[1]), wrapped(g_dlEye[2]), S.mapOk && g_live.rainMapBound == g_live.pPerFrameSet ? (float)kRainMapRes : 0.0f);
+        for (int c = 0; c < 4; ++c) { put4(wrapped(S.fall[c][0]), wrapped(S.fall[c][1]), wrapped(S.fall[c][2]), kRainClass[c]); }
+        put4(S.vel[0], S.vel[1], S.vel[2], std::max(g_rainExposure, 0.001f));
+        put4(S.cam[0], S.cam[1], S.cam[2], 10.0f / (2.0f * kRainMapDepth));
+        // The box's middle a third of a side ahead: what is behind the eye is not seen. viewProj's w column = the way the camera looks.
+        put4(fd[3] * 0.33f, fd[7] * 0.33f, fd[11] * 0.33f, 0.0f);
+        put4(std::max(g_rainWidth, 0.01f), std::max(g_rainOpacity, 0.0f), std::max(g_rainLight, 0.0f), 0.0f);
+        put4(g_dlEye[0] - S.mapEye[0], g_dlEye[1] - S.mapEye[1], g_dlEye[2] - S.mapEye[2], g_volFogWaterOn ? g_volFogWaterZ - g_dlEye[2] : -1.0e9f);
+        std::memcpy(r, S.mapVP, sizeof S.mapVP);
+
+        gpuPhaseBegin(kGpuPhaseRain);
+        cmdBeginDebugMarker(g_live.pCmd, 0.5f, 0.7f, 1.0f, "RAIN");
+        BindRenderTargetsDesc b = {};
+        b.mRenderTargetCount = 1;
+        b.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
+        b.mDepthStencil = { g_live.pDepth, LOAD_ACTION_LOAD };
+        cmdBindRenderTargets(g_live.pCmd, &b);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        cmdBindPipeline(g_live.pCmd, g_live.pRainPipeline);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+        cmdDrawInstanced(g_live.pCmd, 4, 0, nNear + nFar, 0);
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+        cmdEndDebugMarker(g_live.pCmd);
+        gpuPhaseEnd(kGpuPhaseRain);
+        static uint64_t s_said = 0;
+        if (g_renderFrame - s_said >= 300u) {
+            s_said = g_renderFrame;
+            LOG::logline(">> [rain] amount %.2f vel (%.0f, %.0f, %.0f) wind (%.1f, %.1f) flash %.2f map %d drawn %u times | drops %.3f ms, map %.3f ms",
+                         S.amount, S.vel[0], S.vel[1], S.vel[2], S.wind[0], S.wind[1], g_rainFlash, (int)S.mapOk, S.mapDraws,
+                         g_lastGpuPhaseMs[kGpuPhaseRain], g_lastGpuPhaseMs[kGpuPhaseRainMap]);
+        }
+    }
     void mapTileReply(unsigned* rep, unsigned char* pixels) {
         MapTileState& T = g_mapTile;
         // Its slot was waited for when the frame kFrameSlots later began to record.
@@ -89725,7 +90139,13 @@ namespace ForgeRender {
         if (g_live.pSvmScreen)           { removeResource(g_live.pSvmScreen); g_live.pSvmScreen = nullptr; }
         if (g_live.pSvmEye)              { removeResource(g_live.pSvmEye); g_live.pSvmEye = nullptr; }
         g_live.svmEyeBoundFP = nullptr;
-        for (uint32_t d = 0; d < 33; ++d) {
+        if (g_live.pBoltPipeline) { removePipeline(R, g_live.pBoltPipeline); g_live.pBoltPipeline = nullptr; }
+        if (g_live.pBoltShader)   { removeShader(R, g_live.pBoltShader); g_live.pBoltShader = nullptr; }
+        if (g_live.pRainPipeline) { removePipeline(R, g_live.pRainPipeline); g_live.pRainPipeline = nullptr; }
+        if (g_live.pRainShader)   { removeShader(R, g_live.pRainShader); g_live.pRainShader = nullptr; }
+        if (g_live.pRainMap)      { removeRenderTarget(R, g_live.pRainMap); g_live.pRainMap = nullptr; }
+        g_live.rainMapBound = nullptr;
+        for (uint32_t d = 0; d < 34; ++d) {
             if (g_live.pSvmFrameCbv[d]) { removeFrameBuf(g_live.pSvmFrameCbv[d]); g_live.pSvmFrameCbv[d] = nullptr; }
             if (g_live.pSvmCullCbv[d])  { removeFrameBuf(g_live.pSvmCullCbv[d]);  g_live.pSvmCullCbv[d]  = nullptr; }
         }

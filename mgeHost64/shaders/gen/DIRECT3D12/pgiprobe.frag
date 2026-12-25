@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 751 "FSL/shaders.list"
+#line 769 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiprobe.frag.fsl"
 #line 8 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiprobe.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1445,7 +1445,27 @@ STRUCT(ShadowMaskParams)
     uint4 slotDynFacesHi[2];
     uint4 slotBitsHi;
     uint4 laneReq[2];
-#line 1254
+
+
+
+
+
+
+    float4 rainBox;
+    float4 rainEye;
+    float4 rainFall[4];
+    float4 rainVel;
+    float4 rainCam;
+    float4 rainAhead;
+    float4 rainLook;
+    float4 rainMapShift;
+    float4x4 rainMap;
+
+
+    float4 boltFoot;
+    float4 boltTop;
+    float4 boltLook;
+#line 1274
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2024,6 +2044,9 @@ STRUCT(LightData)
         Tex2D(float4) gAirSkyTab :  register(t208,space1);
 
 
+        Tex2D(float) gRainMap :  register(t209,space1);
+
+
 
 
         CBUFFER(LightData) gLights :  register(b0,space3);
@@ -2038,7 +2061,7 @@ STRUCT(LightData)
 
 
         CBUFFER(LightData) gLightsNear :  register(b1,space3);
-#line 898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 901 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         Tex2D(float4) gTextures[ 4064 ] :  register(t0,space0);
 
 
@@ -2056,7 +2079,7 @@ STRUCT(LightData)
 
         RWBuffer(uint) gMipFeedback :  register(u4209,space0);
         CBUFFER(BatchData) gBatch :  register(b0,space2);
-#line 929 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
+#line 932 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgiprobe.frag.fsl"
 
@@ -2129,4 +2152,4 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     return (float4(lit, 1.0f));
 }
-#line 752 "FSL/shaders.list"
+#line 770 "FSL/shaders.list"

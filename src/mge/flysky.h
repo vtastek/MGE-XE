@@ -33,6 +33,11 @@ namespace FlyBy {
             const void* c = MGE::WorldControllerView::weatherController();
             return c && i >= 0 && i < 10 ? *reinterpret_cast<void* const*>(static_cast<const char*>(c) + 0x14 + 4 * i) : nullptr;
         }
+        // How hard a weather rains (weatherwire.h rainAmount): the drops Rain and Thunderstorm carry.
+        static float rains(int i) {
+            const char* w = static_cast<const char*>(weather(i));
+            return !w || (i != 4 && i != 5) ? 0.0f : std::clamp((float)*reinterpret_cast<const int*>(w + (i == 4 ? 0x430 : 0x860)) / 650.0f, 0.0f, 1.0f);
+        }
         static const char* clouds(int i) { const void* w = weather(i); return w ? static_cast<const char*>(w) + 0x104 : ""; }
         static float luma(const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
         static float smooth(float x) { x = std::clamp(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); }
@@ -185,6 +190,8 @@ namespace FlyBy {
             IPC::WeatherWire& w = v.weather;
             w.cur = t < 1.0f ? was : will; w.next = will; w.transition = t < 1.0f && was != will ? t : 0.0f;
             w.cloudsMaxPercent = mix(0xF0); w.landFogDay = mix(0xF4); w.landFogNight = mix(0xF8); w.cloudsSpeed = mix(0xFC); w.windSpeed = mix(0x100);
+            w.rainAmount = rains(was) * (1.0f - smooth(t / 0.6f)) + rains(will) * smooth((t - 0.6f) / 0.4f);
+            w.rainFall = std::fabs(at(c, 0x17C));
             for (int i = 0; i < 3; ++i) { w.skyColRef[i] = v.light[28 + i]; w.fogColRef[i] = v.light[12 + i]; }
             for (int i = 0; i < 2; ++i) {
                 float* lane = i ? w.masser : w.secunda;

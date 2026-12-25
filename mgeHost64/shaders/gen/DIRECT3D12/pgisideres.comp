@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1539 "FSL/shaders.list"
+#line 1557 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -1445,7 +1445,27 @@ STRUCT(ShadowMaskParams)
     uint4 slotDynFacesHi[2];
     uint4 slotBitsHi;
     uint4 laneReq[2];
-#line 1254
+
+
+
+
+
+
+    float4 rainBox;
+    float4 rainEye;
+    float4 rainFall[4];
+    float4 rainVel;
+    float4 rainCam;
+    float4 rainAhead;
+    float4 rainLook;
+    float4 rainMapShift;
+    float4x4 rainMap;
+
+
+    float4 boltFoot;
+    float4 boltTop;
+    float4 boltLook;
+#line 1274
 };
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmosparams.h.fsl"
@@ -3745,4 +3765,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gPgiSideResMOut, h, m);
     return;
 }
-#line 1540 "FSL/shaders.list"
+#line 1558 "FSL/shaders.list"

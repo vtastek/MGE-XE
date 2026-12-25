@@ -1,0 +1,152 @@
+// THE HOST'S RAIN (tasks/forge-rain.md). No simulation and no buffers: a drop's place is its number + how far its speed class
+// has fallen (gShadowParams.rainFall), wrapped into a box around the camera. Two boxes: a small dense one and one four times as
+// wide. One instance = one drop = a 4-corner strip, as long as the drop moves past the camera during one exposure; never thinner
+// than a pixel: a thinner one gets fainter instead. Light is worked out here, once per corner, not per pixel.
+#include "opaque.srt.h"
+#include "tonemap.h.fsl"
+#include "linearize.h.fsl"
+#include "scenecolor.h.fsl"
+#include "gobosample.h.fsl"
+#include "msmrecv.h.fsl"
+#include "skyamb.h.fsl"
+#include "skydome.h.fsl"
+#include "fpshadow.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,       Position, SV_Position);
+    DATA(float2,       Uv,       TEXCOORD0);   // x -1..1 across, y 0..1 along
+    DATA(FLAT(float4), Light,    TEXCOORD1);   // rgb the drop's light, a its opacity
+};
+
+float3 rainHash(uint i)
+{
+    uint3 v = uint3(i, i * 0x9E3779B9u + 7u, i ^ 0x5bd1e995u) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return float3(v >> 8u) * (1.0f / 16777216.0f);
+}
+
+// Light scattered by a drop, against the same light on a white wall facing it: 1/4 for one that scatters evenly, much more seen
+// against the lamp, as drops bend light onward.
+float rainScatter(float c)
+{
+    const float g = 0.6f;
+    const float d = 1.0f + g * g - 2.0f * g * c;
+    return 0.25f * (1.0f - g * g) / (d * sqrt(d));
+}
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN( SV_VertexID(uint) VertexID, SV_InstanceID(uint) InstanceID )
+{
+    INIT_MAIN;
+    VSOutput Out;
+    Out.Position = float4(0.0f, 0.0f, -1.0f, 1.0f);   // nowhere, until the drop has shown it can be seen
+    Out.Uv = float2(0.0f, 0.0f);
+    Out.Light = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    const uint   nearN = (uint)gShadowParams.rainBox.y;
+    const bool   wide  = InstanceID >= nearN;
+    const float  L     = gShadowParams.rainBox.x * (wide ? 4.0f : 1.0f);
+    const float3 h     = rainHash(InstanceID);
+    const float4 fall  = gShadowParams.rainFall[InstanceID & 3u];
+    const float3 ahead = gShadowParams.rainAhead.xyz * L;
+    const float3 q     = frac(h + (fall.xyz - gShadowParams.rainEye.xyz - ahead) / L) - 0.5f;
+    const float3 P     = q * L + ahead;
+
+    const float dist = length(P);
+    const float3 edge = 0.5f - abs(q);
+    float a = smoothstep(0.0f, 0.12f, min(edge.x, min(edge.y, edge.z))) * smoothstep(12.0f, 50.0f, dist);
+    const float idx = wide ? (float)(InstanceID - nearN) / max(gShadowParams.rainBox.z, 1.0f) : (float)InstanceID / max((float)nearN, 1.0f);
+    a *= saturate((gShadowParams.rainBox.w - idx) * 40.0f);
+    const float3 V = P / max(dist, 1.0f);
+    const float4 clip = mul(gFrameData.viewProj, float4(P, 1.0f));
+    if (a <= 0.0f || clip.w < 4.0f || abs(clip.x) > clip.w * 1.2f || abs(clip.y) > clip.w * 1.3f) { RETURN(Out); }
+
+    // How the drop moves past the camera while the picture is taken.
+    const float3 vel = gShadowParams.rainVel.xyz * fall.w;
+    const float3 across = (vel - gShadowParams.rainCam.xyz) * gShadowParams.rainVel.w;
+    const float  len = max(length(across), 0.5f);
+    const float3 low = P + across * 0.5f;
+    if (low.z < gShadowParams.rainMapShift.w) { RETURN(Out); }   // in the water
+
+    // SHELTER: the world as the rain sees it. A drop behind something there has not come this far.
+    if (gShadowParams.rainEye.w > 0.0f)
+    {
+        const float3 m = mul(gShadowParams.rainMap, float4(low + gShadowParams.rainMapShift.xyz, 1.0f)).xyz;
+        const float2 uv = m.xy * float2(0.5f, -0.5f) + 0.5f;
+        if (all(uv > 0.0f) && all(uv < 1.0f))
+        {
+            const float top = LoadTex2D(gRainMap, NO_SAMPLER, int2(uv * gShadowParams.rainEye.w), 0).r;
+            if (top > m.z + gShadowParams.rainCam.w) { RETURN(Out); }
+        }
+    }
+
+    // WIDTH: the drop's own, or a little over a pixel with the rest taken out of its opacity.
+    const float pixel = 2.0f * clip.w * gFrameData.debugParams.z / length(gFrameData.viewProj[1].xyz);
+    const float size  = gShadowParams.rainLook.x * (0.6f + 0.8f * h.z);
+    const float width = max(size, 1.3f * pixel);
+    // A drop that crosses the picture faster is over each spot for less of the exposure.
+    a *= gShadowParams.rainLook.y * (size / width) * min(length(vel) * gShadowParams.rainVel.w / len, 2.0f);
+    if (a < 0.0015f) { RETURN(Out); }
+
+    // LIGHT.
+    // A drop shows mostly what is behind it, and the sky.
+    float3 lit = skyAmbientAOpW(normalize(V + float3(0.0f, 0.0f, 1.2f)), 1.0f, P, f3(1.0f), -1.0f);
+    lit += gFrameData.sunCol.rgb * sunShadowVisibility(P, float3(0.0f, 0.0f, 1.0f)) * rainScatter(dot(gFrameData.sunDir.xyz, -V));
+    {
+        const uint  nLights = (uint)gLights.lightParams.x;
+        const float reachK  = gLights.lightParams.y;
+        const int   tilesX  = (int)gLights.froxelDimsNear.x;
+        uint base = 0u;
+        if (tilesX > 0)
+        {
+            const int   tilesY = (int)gLights.froxelDimsNear.y;
+            const int   nz     = (int)gLights.froxelDimsNear.z;
+            const float2 px    = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) / gFrameData.debugParams.yz;
+            const int tx = clamp((int)(px.x / gLights.froxelDimsNear.w), 0, tilesX - 1);
+            const int ty = clamp((int)(px.y / gLights.froxelDimsNear.w), 0, tilesY - 1);
+            const int zs = clamp((int)((log(max(dist, 1.0f)) - gLights.froxelZNear.x) * gLights.froxelZNear.y * (float)nz), 0, nz - 1);
+            base = (((uint)ty * (uint)tilesX + (uint)tx) * (uint)nz + (uint)zs) * FROXEL_WORDS;
+        }
+        for (uint wi = 0u; wi < min(FROXEL_WORDS, (nLights + 31u) >> 5u); ++wi)
+        {
+            uint bits;
+            if (tilesX > 0) { bits = gFroxelMaskNear[base + wi]; }
+            else { const uint cnt = min(32u, nLights - wi * 32u); bits = (cnt >= 32u) ? 0xFFFFFFFFu : ((1u << cnt) - 1u); }
+            while (bits != 0u)
+            {
+                const uint i = wi * 32u + firstbitlow(bits);
+                bits = bits & (bits - 1u);
+                if (i >= nLights) { continue; }
+                const float4 posR = gLights.lights[i * 3u + 0u];
+                const float4 fo   = gLights.lights[i * 3u + 2u];
+                const float  reach = posR.w * reachK;
+                const float3 to   = posR.xyz - P;
+                const float  d2   = dot(to, to);
+                if (d2 >= reach * reach) { continue; }
+                const float d = sqrt(max(d2, 1.0f));
+                float att = 1.0f / max(fo.z * d2 + fo.y * d + fo.x, 1e-4f);
+                att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, d);
+                const uint slotP1 = (uint)fo.w;
+                if (slotP1 != 0u) { att *= fpShadowVisibility(P, to / d, slotP1 - 1u); }
+                else              { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, to); }
+                lit += gLights.lights[i * 3u + 1u].rgb * att * rainScatter(dot(to / d, V));
+            }
+        }
+    }
+    lit *= gShadowParams.rainLook.z;
+
+    const float2 c = float2((VertexID & 1u) != 0u ? 1.0f : -1.0f, (VertexID & 2u) != 0u ? 1.0f : 0.0f);
+    float3 side = cross(across / len, V);
+    const float sl = length(side);
+    side = (sl > 1.0e-3f) ? side / sl : normalize(cross(V, float3(0.0f, 0.0f, 1.0f)));
+    const float half_ = 0.5f * len + 0.5f * width;   // seen end on, still a dot
+    const float3 corner = P + across / len * half_ * (c.y * 2.0f - 1.0f) + side * c.x * width;   // the profile's half width = `width`: its body is about one wide
+    Out.Position = mul(gFrameData.viewProj, float4(corner, 1.0f));
+    Out.Uv = c;
+    lit = applyFog(tonemapInPass(lit), P, (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) / gFrameData.debugParams.yz);
+    Out.Light = float4(lit, min(a, 1.0f));
+    RETURN(Out);
+}

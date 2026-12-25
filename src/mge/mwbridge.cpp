@@ -468,6 +468,22 @@ bool MWBridge::getWeatherState(WeatherState& out) {
     out.thunderFlash   = read_float(wc + 0x178);
     out.rainParticles  = (int)read_dword(wc + 0x13c);
     out.snowParticles  = (int)read_dword(wc + 0x140);
+    {
+        // Rain and Thunderstorm carry their drops' numbers (MWSE TES3WeatherRain / TES3WeatherThunder); no other weather rains.
+        // Through a change: this weather's rain thins out until ITS SUCCESSOR's threshold, then the successor's builds up.
+        const auto drops = [&](DWORD w, float& threshold) {
+            const int kind = w ? (int)read_byte(w + 0x04) : -1;
+            threshold = kind == 4 ? read_float(w + 0x428) : kind == 5 ? read_float(w + 0x858) : 0.0f;
+            return kind == 4 ? (float)(int)read_dword(w + 0x430) : kind == 5 ? (float)(int)read_dword(w + 0x860) : 0.0f;
+        };
+        float tCur, tNext;
+        const float now = drops(cur, tCur), then = next ? drops(next, tNext) : now;
+        const float t = next ? out.transition : 0.0f;
+        const float at = next && tNext > 0.0f && tNext < 1.0f ? tNext : 0.5f;
+        const float n = !next || next == cur ? now : t < at ? now * (1.0f - t / at) : then * (t - at) / (1.0f - at);
+        out.rainAmount = std::max(0.0f, std::min(1.0f, n / 650.0f));
+        out.rainFall   = std::fabs(read_float(wc + 0x17c));
+    }
     out.sunglareVis    = read_float(wc + 0xd0);
     out.sunOccluded    = read_byte(wc + 0x1ec) != 0;
     out.uwSoundState   = read_byte(cur + 0x20d) != 0;

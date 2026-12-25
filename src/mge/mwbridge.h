@@ -72,6 +72,8 @@ public:
         float     uwFog[5];                       // sunrise/day/sunset/night/indoor 0x1a0..
         float     thunderFlash;                   // activeThunderFlashIntensity 0x178
         int       rainParticles, snowParticles;   //                       0x13c / 0x140
+        float     rainAmount;                     // 0..1 of a thunderstorm's drops, through a change of weather (weatherwire.h)
+        float     rainFall;                       // -precipitationFallSpeed   0x17c
         float     sunglareVis;                    // smoothedSunglareVis       0xd0
         bool      sunOccluded;                    // isSunOccluded             0x1ec
         bool      uwSoundState;                   // currentWeather->underwaterSoundState 0x20d

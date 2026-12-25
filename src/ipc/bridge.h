@@ -802,7 +802,7 @@ namespace IPC {
         // Appended at the very end, the pixels LAST: recordings stop before them (ipcrecord.cpp).
         IN std::uint32_t mapTileReq;
         IN std::int32_t  mapTileX, mapTileY;
-        OUT std::uint32_t mapTileReady;
+        OUT std::uint32_t mapTileReady;   // bit 0; bit 1: the host draws the rain (the client hides MW's)
         OUT std::uint32_t mapTileRep;
 
         // MAIN MENU VISTA (tasks/forge-menu-vistas.md): [0] how far the colour has come over the ink drawing (0 = all ink,

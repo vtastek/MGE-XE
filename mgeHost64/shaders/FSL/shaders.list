@@ -385,6 +385,24 @@
 #include "glow.vert.fsl"
 #end
 
+// The host's rain (tasks/forge-rain.md): one 4-corner strip per drop, no buffers.
+#vert rain.vert
+#include "rain.vert.fsl"
+#end
+
+#frag rain.frag
+#include "rain.frag.fsl"
+#end
+
+// A big thunder's naked lightning: channel and branches out of a seed, no buffers.
+#vert bolt.vert
+#include "bolt.vert.fsl"
+#end
+
+#frag bolt.frag
+#include "bolt.frag.fsl"
+#end
+
 #frag glow.frag
 #include "glow.frag.fsl"
 #end

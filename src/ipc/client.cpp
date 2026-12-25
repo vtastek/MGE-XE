@@ -893,7 +893,8 @@ namespace IPC {
 			std::memcpy(m_mipW, params.mipFeedbackW, sizeof(m_mipW));
 			m_mipSerial.store(params.mipFeedbackSerial, std::memory_order_release);
 		}
-		m_mapReady.store(params.mapTileReady != 0u, std::memory_order_relaxed);
+		m_mapReady.store((params.mapTileReady & 1u) != 0u, std::memory_order_relaxed);
+		m_rainReady.store((params.mapTileReady & 2u) != 0u, std::memory_order_relaxed);
 		if (params.mapTileRep != 0u && params.mapTileRep != m_mapRep.load(std::memory_order_relaxed)) {
 			m_mapPixels.assign(params.mapTilePixels, params.mapTilePixels + sizeof(params.mapTilePixels));
 			m_mapRep.store(params.mapTileRep, std::memory_order_release);

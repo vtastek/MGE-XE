@@ -643,6 +643,26 @@ Coverage classifyCoverage(NI::AVObject* obj) {
     return c;
 }
 
+bool hideRain(bool hide) {
+    auto* root = reinterpret_cast<NI::AVObject*>(MGE::WorldControllerView::sgRainRoot());
+    if (!root) { return false; }
+    if (root->getAppCulled() != hide) { root->setAppCulled(hide); }
+    if (hide) {
+        // MW makes a few new drops every frame whatever its weather's numbers say, moves each and (Code Patch) tests it for walls.
+        // End them where they start: remainingLifetime 0, and MW puts them away itself in its next frame. (MWSE
+        // TES3WeatherController.h: listActiveParticles 0x144 = {vtable, count, head, tail, current}, a node = {previous, next, data};
+        // Particle: rainRoot 0x20, remainingLifetime 0x24.)
+        const auto dword = [](const void* p, std::size_t at) { return *reinterpret_cast<const std::uint32_t*>(static_cast<const char*>(p) + at); };
+        const void* wc = MGE::WorldControllerView::weatherController();
+        const void* node = reinterpret_cast<const void*>(dword(wc, 0x144 + 8));
+        for (std::uint32_t left = dword(wc, 0x144 + 4); left && node; --left, node = reinterpret_cast<const void*>(dword(node, 4))) {
+            char* drop = reinterpret_cast<char*>(dword(node, 8));
+            if (drop && dword(drop, 0x20) == reinterpret_cast<std::uint32_t>(root)) { *reinterpret_cast<float*>(drop + 0x24) = 0.0f; }
+        }
+    }
+    return true;
+}
+
 void invalidateCoverageCache() {
     g_coverageCache.clear();
 }

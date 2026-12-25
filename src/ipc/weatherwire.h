@@ -79,12 +79,17 @@ namespace IPC {
         float secunda[4];
         float masser[4];
         std::int32_t moonFlags;        // bit 0 = Secunda's red-moon flag, bit 1 = Masser's; bits 8-15 = how much of the moons' light is missing (a flight), 0 = none, 255 = all, 14 stops between
+
+        // THE HOST'S RAIN (tasks/forge-rain.md): how hard it rains (0..1, 1 = a thunderstorm's 650 drops), through a change as MW
+        // does it: this weather's until its rain threshold, then the next one's. How fast it falls (units/s, positive).
+        float rainAmount;
+        float rainFall;
     };
 
-    // 4 header lanes + 5 authored scalars + 3 live + 6 colour + 9 moon = 27. Update the count when appending
+    // 4 header lanes + 5 authored scalars + 3 live + 6 colour + 9 moon + 2 rain = 29. Update the count when appending
     // a field: the point is that a stray double/pointer (or padding from one) can never slip in
     // unnoticed, because this struct is interpreted by two differently-sized processes.
-    static_assert(sizeof(WeatherWire) == 27 * sizeof(float),
+    static_assert(sizeof(WeatherWire) == 29 * sizeof(float),
                   "WeatherWire must stay tightly packed 4-byte lanes - it crosses the x86/x64 wire");
 
 }

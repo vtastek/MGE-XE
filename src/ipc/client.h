@@ -72,6 +72,7 @@ namespace IPC {
 		std::uint32_t              m_mapReq = 0;
 		std::int32_t               m_mapX = 0, m_mapY = 0;
 		std::atomic<bool>          m_mapReady{ false };
+		std::atomic<bool>          m_rainReady{ false };
 		std::atomic<std::uint32_t> m_mapRep{ 0 };
 		std::vector<std::uint8_t>  m_mapPixels;
 		// Cumulative count of RPCs refused because the window was open (either channel).
@@ -485,6 +486,7 @@ namespace IPC {
 		// The warm hold (bridge.h giHold) of the last RenderFrame that completed.
 		bool giHold() const { return m_giHold.load(std::memory_order_relaxed); }
 		// Local-map tiles (bridge.h mapTile*), main thread. One request at a time: ask again once mapTileDone() has answered.
+		bool rainReady() const { return m_rainReady.load(std::memory_order_relaxed); }   // the host draws the rain itself
 		bool mapTileReady() const { return m_mapReady.load(std::memory_order_relaxed); }
 		void requestMapTile(std::uint32_t serial, std::int32_t x, std::int32_t y) { m_mapReq = serial; m_mapX = x; m_mapY = y; }
 		const std::uint8_t* mapTileDone(std::uint32_t serial) const {   // null until the host's answer to this request is here

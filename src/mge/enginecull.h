@@ -128,6 +128,9 @@ namespace MGE::EngineCull {
     // cell-change hook, not a per-frame one.
     void invalidateCoverageCache();
 
+    // MW's rain out of sight (the host draws it, tasks/forge-rain.md), or back. False = there is no rain root yet.
+    bool hideRain(bool hide);
+
     // The engine-faithful CullShow body — the detour target once installed, and
     // the only genuinely foreign code in this module. Declared here so D2 can
     // take its address; nothing else should call it directly.

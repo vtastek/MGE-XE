@@ -1,0 +1,88 @@
+// A NAKED LIGHTNING (tasks/forge-rain.md): one jagged channel from the clouds to the ground and 7 branches, all out of a seed; no
+// buffers. Instance 0 = the channel, 1..7 = the branches; 6 corners per piece of line. Its light is the light it throws on the
+// world (gFrameData.sunCol, which it holds while it burns).
+#include "opaque.srt.h"
+#include "tonemap.h.fsl"
+#include "linearize.h.fsl"
+#include "scenecolor.h.fsl"
+#include "gobosample.h.fsl"
+#include "msmrecv.h.fsl"
+#include "skyamb.h.fsl"
+#include "skydome.h.fsl"
+
+STRUCT(VSOutput)
+{
+    DATA(float4,       Position, SV_Position);
+    DATA(float,        Across,   TEXCOORD0);
+    DATA(float3,       Light,    TEXCOORD1);
+};
+
+#define BOLT_PIECES 64u
+
+float boltHash(float n) { return frac(sin(n * 12.9898f) * 43758.5453f); }
+
+// Where a line that would run straight has got to: jagged at every size, and still at both ends for the channel.
+float3 boltJag(float t, float seed)
+{
+    float3 o = f3(0.0f);
+    float amp = 1.0f, f = 4.0f;
+    for (int k = 0; k < 5; ++k)
+    {
+        const float x = t * f, i = floor(x), u = x - i;
+        const float s = seed + 17.0f * (float)k;
+        const float3 a = float3(boltHash(s + i), boltHash(s + i + 3.7f), boltHash(s + i + 9.1f)) - 0.5f;
+        const float3 b = float3(boltHash(s + i + 1.0f), boltHash(s + i + 4.7f), boltHash(s + i + 10.1f)) - 0.5f;
+        o += lerp(a, b, u) * amp;
+        amp *= 0.5f; f *= 2.0f;
+    }
+    return o * float3(1.0f, 1.0f, 0.35f);
+}
+
+float3 boltMain(float t)
+{
+    const float3 foot = gShadowParams.boltFoot.xyz, top = gShadowParams.boltTop.xyz;
+    const float h = top.z - foot.z;
+    return lerp(top, foot, t) + boltJag(t, gShadowParams.boltTop.w) * (0.16f * h * saturate(t * 6.0f));
+}
+
+float3 boltAt(uint line_, float t)
+{
+    if (line_ == 0u) { return boltMain(t); }
+    const float s = gShadowParams.boltTop.w + 31.0f * (float)line_;
+    const float h = gShadowParams.boltTop.z - gShadowParams.boltFoot.z;
+    const float from = 0.12f + 0.09f * (float)line_ + 0.06f * boltHash(s);
+    const float yaw = 6.2831853f * boltHash(s + 2.0f);
+    const float len = h * (0.12f + 0.20f * boltHash(s + 5.0f));
+    const float3 way = float3(cos(yaw) * 0.8f, sin(yaw) * 0.8f, -0.75f) * len;
+    return boltMain(from) + way * t + boltJag(t, s) * (0.3f * len * saturate(t * 4.0f));
+}
+
+ROOT_SIGNATURE(DefaultRootSignature)
+VSOutput VS_MAIN( SV_VertexID(uint) VertexID, SV_InstanceID(uint) InstanceID )
+{
+    INIT_MAIN;
+    VSOutput Out;
+    const uint piece = VertexID / 6u, corner = VertexID % 6u;
+    const bool late  = (corner == 1u || corner == 2u || corner == 4u);
+    const bool right = (corner == 2u || corner == 4u || corner == 5u);
+    const float t = (float)(piece + (late ? 1u : 0u)) / (float)BOLT_PIECES;
+    const float3 p = boltAt(InstanceID, t);
+    const float4 c0 = mul(gFrameData.viewProj, float4(p, 1.0f));
+    const float4 c1 = mul(gFrameData.viewProj, float4(boltAt(InstanceID, t + 0.5f / (float)BOLT_PIECES), 1.0f));
+    const float2 px = 1.0f / gFrameData.debugParams.yz;
+    float2 along = (c1.xy / max(c1.w, 1.0f) - c0.xy / max(c0.w, 1.0f)) * px;
+    along = along / max(length(along), 1.0e-4f);
+    // As wide as it is, never under a pixel and a half; thinner towards a branch's end.
+    const float unit = length(gFrameData.viewProj[1].xyz) * 0.5f * px.y / max(c0.w, 1.0f);
+    const float thin = (InstanceID == 0u) ? 1.0f : 0.55f * (1.0f - 0.8f * t);
+    const float own  = gShadowParams.boltFoot.w * thin * unit;
+    const float wide = max(own, 1.5f);
+    Out.Position = c0;
+    Out.Position.xy += float2(-along.y, along.x) * ((right ? 1.0f : -1.0f) * wide * 2.0f * gFrameData.debugParams.yz * c0.w);
+    if (c0.w < 1.0f) { Out.Position = float4(0.0f, 0.0f, -1.0f, 1.0f); }
+    Out.Across = right ? 1.0f : -1.0f;
+    const float inCloud = (InstanceID == 0u) ? smoothstep(0.0f, 0.14f, t) : 1.0f;
+    const float air = mwFogAirShareAt(mwFogFactor(length(p)), p);
+    Out.Light = tonemapInPass(gFrameData.sunCol.rgb) * (gShadowParams.boltLook.x * thin * min(own / wide + 0.35f, 1.0f) * inCloud * max(air, 0.15f));
+    RETURN(Out);
+}

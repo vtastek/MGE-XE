@@ -23,6 +23,7 @@
 #include "scenegraph.h"
 #include "datahandler_view.h"
 #include "worldcontroller_view.h"
+#include "enginecull.h"
 #include "exactpos.h"
 #include "morrowindbsa.h"
 #include "statusoverlay.h"
@@ -110,6 +111,7 @@ namespace {
 
     IPC::Client* g_client = nullptr;
     bool   g_initOk  = false;
+    bool   g_mwRainHidden = false;     // the host draws the rain, MW's is taken away (hideMwRain)
     bool   g_enabled = true;           // composite ON by default; F11 toggles it OFF/ON
     IDirect3DTexture9* g_sunDX9Texture = nullptr;  // real tex MW binds for the sun disc; set by the
                                                    // sky-list build, read by inspectIndexedPrimitive
@@ -8744,6 +8746,18 @@ namespace RenderProcess {
         return true;
     }
 
+    // MW's own rain, while the host draws it (tasks/forge-rain.md): out of sight, its drops ended as they come (no moving, no
+    // collision tests), and back the moment the host does not (F11, the
+    // panel's checkbox, an interior that rains).
+    static void hideMwRain() {
+        bool& s_hid = g_mwRainHidden;
+        MWBridge* mw = MWBridge::get();
+        const bool want = g_enabled && g_client && g_client->rainReady() && mw->IsLoaded() && mw->IsExterior();
+        if (!want && !s_hid) { return; }
+        if (!MGE::EngineCull::hideRain(want)) { s_hid = false; return; }
+        if (want != s_hid) { s_hid = want; LOG::logline(">> [rain] drawn by %s", want ? "the host" : "Morrowind"); }
+    }
+
     bool mapTileReady() { return g_client && g_initOk && g_enabled && g_client->mapTileReady(); }
     void requestMapTile(std::uint32_t serial, int cellX, int cellY) { if (g_client) { g_client->requestMapTile(serial, cellX, cellY); } }
     const std::uint8_t* mapTileDone(std::uint32_t serial) { return g_client ? g_client->mapTileDone(serial) : nullptr; }
@@ -8931,6 +8945,7 @@ namespace RenderProcess {
             return;     // already polled this display frame
         }
         g_lastPollSerial = g_frameSerial;
+        hideMwRain();
         // F11: live composite toggle. Also fired by a one-shot `mge_seam_toggle` file in the game
         // folder (deleted on use), so an unattended MWSE fixture can take the MW-vs-host A/B —
         // GetAsyncKeyState cannot be reached from tes3.tapKey. Checked twice a second.
@@ -12079,7 +12094,8 @@ namespace RenderProcess {
             // was — an ungated lane still reporting the last exterior frame.
             MWBridge::WeatherState ws;
             if (mw->IsExterior() && mw->getWeatherState(ws)) {
-                waterParams[12] = (float)ws.rainParticles;
+                // While the host draws the rain MW's drops are taken away (hideMwRain): what there would be, ~215 in a thunderstorm.
+                waterParams[12] = g_mwRainHidden ? 215.0f * ws.rainAmount : (float)ws.rainParticles;
                 waterParams[13] = (float)ws.snowParticles;
             }
         }
@@ -12231,6 +12247,8 @@ namespace RenderProcess {
                 ww.landFogDay       = mix(ws.landFogDay,       ws.nextLandFogDay);
                 ww.landFogNight     = mix(ws.landFogNight,     ws.nextLandFogNight);
                 ww.thunderFlash     = ws.thunderFlash;
+                ww.rainAmount       = ws.rainAmount;
+                ww.rainFall         = ws.rainFall;
                 ww.sunglareVis      = ws.sunglareVis;
                 ww.sunOccluded      = ws.sunOccluded ? 1 : 0;
                 // ⚠ REFERENCES, NEVER DRIVERS — see bridge.h. MW's authored display codes, already
@@ -14563,11 +14581,13 @@ namespace RenderProcess {
         std::uint64_t fence = 0;
         std::uint32_t slot = 0;
         const float flash = stormy ? y.flash() : 0.0f, rain = stormy ? FlyBy::ease((y.t - FlyBy::Voyage::storm() - 1.0f) / 1.4f) : 0.0f;
+        v.weather.rainAmount = rain;
         if (!vistaKick(v, vp, (std::uint32_t)list.size(), &hostMs, &fence, &slot, draws, lights)) { return false; }
         flyFilm();
         float at[2];
         y.where(at[0], at[1]);
-        D3D11Present::grade(1.0f - y.black, rain, y.t, 0.4f * flash, at[0], at[1]);
+        D3D11Present::grade(1.0f - y.black, g_client->rainReady() ? 0.0f : rain, y.t,   // (the flat rain only where the host has none)
+                             0.4f * flash, at[0], at[1]);
         D3D11Present::words(y.skip ? 0.0f : wordsLevel(y.t));
         D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
         const double now = nowMs();
