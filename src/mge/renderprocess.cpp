@@ -14000,10 +14000,13 @@ namespace RenderProcess {
     static std::atomic<bool> s_vistaClick{ false };
     static bool s_vistaSeen = false;     // the last picture was a vista, with (nearly) nothing left of the menu's own over it
     static bool s_vistaRush = false;
+    static bool s_everInPlay = false;    // a world has been on the screen since Morrowind started
+    static bool s_vistaNow = false;      // New was pressed: a view at once, without waiting for the menu to settle (vistaHurry)
     static double s_vistaAlive = 0.0;    // as the last picture had them
     static float s_vistaInkNow = -1.0f;
     constexpr double kRushAway = 6.0, kRushHere = 2.5;
     void vistaClick() { s_vistaClick = true; }
+    bool noWorldYet() { return !s_everInPlay && forgeOwnsFrame() && D3D11Present::enabled(); }
     static double vistaEnd() { return kVistaFull + s_vistaStay + kVistaUncolour + kVistaRest + kVistaUndraw; }
     static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
     struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
@@ -14280,7 +14283,7 @@ namespace RenderProcess {
             const double now = nowMs();
             if (s_first <= 0.0) { s_first = now; }
             if (h != s_last || g_uiReadyIdx.empty()) { s_last = h; s_since = now; }
-            if (!s_vistaNext && now - s_since < 1500.0 && now - s_first < 10000.0) { return false; }
+            if (!s_vistaNow && !s_vistaNext && now - s_since < 1500.0 && now - s_first < 10000.0) { return false; }
             // One of them by chance, not last time's.
             static std::vector<std::string> s_seen;
             char last[64] = {};
@@ -14834,12 +14837,30 @@ namespace RenderProcess {
         i.casterFlags = IPC::kDrawCasterLive | IPC::kDrawCasterAnimated;
         f.ship.push_back(std::move(p));
     }
+    // New was pressed before the view behind the menu was all there: it comes now, faster, under the menu's last picture, and the voyage
+    // begins out of it as always. Main thread.
+    static void vistaHurry() {
+        const auto there = [] { return s_vista && s_vistaSeen && s_vistaInkNow >= 0.0f; };
+        if (there() || s_everInPlay || !g_client || !g_skyVec || g_fly.on.load()) { return; }
+        collectDeferredFinish(nullptr);
+        const double t0 = nowMs();
+        s_vistaNow = true;
+        while (!there() && nowMs() - t0 < 10000.0) {
+            MSG m;
+            PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);   // (or Windows takes the game for hung)
+            if (!vistaAtMenu(false)) { break; }
+            s_vistaRush = true;
+        }
+        s_vistaNow = s_vistaRush = false;
+        LOG::logline(">> [voyage] New before the view was there: %s after %.0f ms", there() ? "it is" : "!! still not", nowMs() - t0);
+    }
     // Off, from the vista behind the menu. stern, high: where the ship is entered (her model's +y, and over the water).
     bool voyageStart(float stern, float high) {
         Flight& f = g_fly;
         const auto let = [&f] { for (const Flight::Part& p : f.ship) { g_pendingReleaseSlots.push_back(p.slot); } f.ship.clear(); };
         f.state.store(0);
         f.cover.store(false);
+        if (!f.ship.empty()) { vistaHurry(); }
         if (!s_vista || !s_vistaSeen || s_vistaInkNow < 0.0f || !g_client || !g_skyVec || !D3D11Present::enabled() || f.on.load() || f.ship.empty()) {
             LOG::logline(">> [voyage] no: %s", f.ship.empty() ? "no ship" : !s_vista ? "no vista" : "not now");
             let();
@@ -15165,7 +15186,6 @@ namespace RenderProcess {
             auto* mwb = MWBridge::get();
             s_inPlay = mwb && mwb->IsLoaded() && !mwb->IsMenu();
         }
-        static bool s_everInPlay = false;
         if (kicked) {
             if (!s_everInPlay) { s_everInPlay = true; vistaRelease(); }
             s_newGame = s_newGameBlack = false;

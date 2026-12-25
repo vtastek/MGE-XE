@@ -989,9 +989,9 @@ STRUCT(BloomParams)
     float4 dst;
 #line 143 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 filt;
-#line 167 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
+#line 168 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 opts;
-#line 168
+#line 169
 };
 
         CBUFFER(BloomParams) gBloomParams :  register(b0,space0);

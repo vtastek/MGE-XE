@@ -27,7 +27,7 @@ namespace D3D11Present {
     void configureHost(HANDLE sharedRt0, HANDLE sharedRt1, HANDLE hostFence, UINT renderW, UINT renderH);
     // Host frame `hostFenceValue` (0 = already finished, no wait) from slot `slot` into Morrowind's window.
     bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot);
-    void saveNextPicture(const char* bmpPath);   // tests: the next world picture as it goes to the window
+    void saveNextPicture(const char* path);   // the next host picture as it goes to the window: .png, else a BMP
     const float* presentSplit();   // ms of the newest world picture: waiting for the lock, copy, Present
     // FRAME GRAPH: the time between presents, drawn into the window's back buffer at the present itself (DXVK's HUD draws
     // on DXVK's own present, which nobody sees in the takeover). One bar per present, newest at the right: grey = a

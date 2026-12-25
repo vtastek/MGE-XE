@@ -187,6 +187,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 rgb        *= bThresholdFactor(luma, threshold, knee);
 
                 // ── FILTER WEIGHT, all four ── (the footprint area, and Karis if it is armed)
+                // THE SUN'S GLARE. The disc is drawn larger than the real one (skySunRadiusDeg) and its light spread over it, so
+                // at the honest 3% its rim hardly glowed and it read as a cut-out (user, 2026-12-25: "bloom should help us
+                // here"). Only the pixels that really show it count for more: inside its place on the screen, and nearly as
+                // bright as it is. A tree before it keeps its own light, and the glow lies over the tree.
+                if (gBloomParams.opts.w > 0.0f)
+                {
+                    float2 off = float2(q) + float2(0.5f, 0.5f) - gBloomParams.src.zw;
+                    if (dot(off, off) < gBloomParams.dst.z * gBloomParams.dst.z)
+                    {
+                        rgb *= 1.0f + gBloomParams.opts.w * saturate(luma / gBloomParams.dst.w - 1.0f);
+                    }
+                }
+
                 float w = area;
                 if (invLuma > 0.5f)
                 {

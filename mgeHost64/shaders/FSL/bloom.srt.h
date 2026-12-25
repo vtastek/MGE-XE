@@ -107,13 +107,13 @@ STRUCT(BloomParams)
     //        `invLuma` shipping OFF are both made of.
     //
     //      At inputScale 1.0 the ratio is exactly 2 and the resample is bit-for-bit the old box.
-    // zw = reserved.
+    // zw = the prefilter's: the sun's place in the source, pixels (opts.w).
     DATA(float4, src, None);
     // xy = the DST extent for THIS level, same convention. The dispatch is sized from it AND every
     //      thread re-checks it, because the groups are 8x8 and a rect of 12 does not divide: the
     //      overhang threads would otherwise write into the alloc region outside the render rect,
     //      which is exactly the stale-texel border verification step 6 looks for.
-    // zw = reserved.
+    // zw = the prefilter's: how far the sun's disc reaches there, pixels, and the light (post-exposure luma) that counts as it.
     DATA(float4, dst, None);
     // x = THRESHOLD in post-exposure scene-referred units. **SHIPS AT 0**, i.e. thresholdless, and
     //     the whole design rests on that: with a lerp composite and no threshold, energy in equals
@@ -163,7 +163,8 @@ STRUCT(BloomParams)
     //     composite: the threshold above is then naturally in post-exposure units, and one multiply
     //     per quarter-res texel is cheaper than one per full-res pixel.
     // z = SOURCE IS FIREFLY-COMPRESSED (prefilter only): 1 when it reads pDof at MSAA, which carries
-    //     resolvefilter's c/(1+L); the prefilter applies resolve.frag's exact inverse first. w = reserved.
+    //     resolvefilter's c/(1+L); the prefilter applies resolve.frag's exact inverse first.
+    // w = THE SUN'S GLARE - 1 (prefilter only, host g_sunGlare); 0 = off.
     DATA(float4, opts, None);
 };
 

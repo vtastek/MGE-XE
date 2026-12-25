@@ -2,6 +2,7 @@
 #include "d3d11present.h"
 
 #include "support/log.h"
+#include "support/pngsave.h"
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -523,7 +524,10 @@ static void saveBmp(ID3D11Texture2D* bb, const char* name) {
     s_ctx->CopyResource(st, bb);
     D3D11_MAPPED_SUBRESOURCE m = {};
     if (SUCCEEDED(s_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
-        if (FILE* f = std::fopen(name, "wb")) {
+        const std::size_t n = std::strlen(name);
+        if (n > 4 && !_stricmp(name + n - 4, ".png")) {
+            LOG::logline(">> [screenshot] %s %s", name, pngSaveBGRA(name, m.pData, td.Width, td.Height, m.RowPitch) ? "saved" : "!! could not be written");
+        } else if (FILE* f = std::fopen(name, "wb")) {
             BITMAPFILEHEADER fh = {}; BITMAPINFOHEADER ih = {};
             fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + td.Width * td.Height * 4;
             ih.biSize = sizeof ih; ih.biWidth = (LONG)td.Width; ih.biHeight = -(LONG)td.Height; ih.biPlanes = 1; ih.biBitCount = 32;

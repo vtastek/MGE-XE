@@ -4259,15 +4259,25 @@ float4 PS_MAIN(VSOutput In): SV_TARGET
         const float fw = max(fwidth(t), 1.0e-3f);
         if (sunVis > 0.0f && dir.z > 0.0f && cosT > 0.0f && t < 1.5f)
         {
-            const float cov = saturate((1.0f - t) / fw + 0.5f);
+
+
+            const float soft = max(0.07f, 1.5f * fw);
+            const float cov = 1.0f - smoothstep(1.0f - soft, 1.0f + soft, t);
             const float mu = sqrt(max(1.0f - min(t * t, 1.0f), 0.0f));
             const float limb = (1.0f - 0.6f * (1.0f - mu)) * (1.0f / 0.8f);
             float3 Ls = gSkyView.sunDisc.xyz * (sunVis * limb);
             if (atmosHazeOn() > 0.0f) { Ls *= atmosHazeT(dir); }
-            L += clampSceneTerm(Ls) * cov;
+
+
+
+            const float E = max(gShadowParams.calParams.y, 1.0e-4f);
+            const float3 S = L + clampSceneTerm(Ls);
+            const float3 w0 = (1.0f - cov) / (f3(1.0f) + E * max(L, f3(0.0f)));
+            const float3 w1 = cov / (f3(1.0f) + E * S);
+            L = (L * w0 + S * w1) / (w0 + w1);
         }
     }
-#line 175 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"
+#line 185 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyhw.frag.fsl"
     if (dir.z < 0.0f && !waterFogCameraSubmerged() && apFogActive())
     {
         const float bedRel = -8192.0f - gFrameData.lodEye.z;

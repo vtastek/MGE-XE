@@ -989,9 +989,9 @@ STRUCT(BloomParams)
     float4 dst;
 #line 143 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 filt;
-#line 167 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
+#line 168 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloom.srt.h"
     float4 opts;
-#line 168
+#line 169
 };
 
         CBUFFER(BloomParams) gBloomParams :  register(b0,space0);
@@ -1111,6 +1111,19 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 rgb *= bThresholdFactor(luma, threshold, knee);
 
 
+
+
+
+
+                if (gBloomParams.opts.w > 0.0f)
+                {
+                    float2 off = float2(q) + float2(0.5f, 0.5f) - gBloomParams.src.zw;
+                    if (dot(off, off) < gBloomParams.dst.z * gBloomParams.dst.z)
+                    {
+                        rgb *= 1.0f + gBloomParams.opts.w * saturate(luma / gBloomParams.dst.w - 1.0f);
+                    }
+                }
+
                 float w = area;
                 if (invLuma > 0.5f)
                 {
@@ -1125,7 +1138,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     }
 
     float4 outv = sum / max(wsum, 1.0e-5f);
-#line 216 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
+#line 229 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bloomprefilter.comp.fsl"
     outv.rgb = min(outv.rgb, float3(60000.0f, 60000.0f, 60000.0f));
 
     Write2D(gBloomDst, p, outv);

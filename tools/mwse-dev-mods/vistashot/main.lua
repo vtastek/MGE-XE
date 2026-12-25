@@ -38,6 +38,21 @@ if exists(dir .. "MENULOAD") then
     event.register("loaded", function() mwse.log("[vistashot] loaded") end)
 end
 
+-- `MENUSHOT` beside this file holds "<seconds>" or "<seconds> play": the screenshot key's own function at the main menu, or in play, once.
+if exists(dir .. "MENUSHOT") then
+    local wait, play = io.lines(dir .. "MENUSHOT")():match("(%S+)%s*(%S*)")
+    local t0
+    wait = tonumber(wait)
+    event.register("enterFrame", function()
+        if not wait or (tes3.player ~= nil) ~= (play == "play") then return end
+        t0 = t0 or os.clock()
+        if os.clock() - t0 < wait then return end
+        wait = nil
+        mwse.log("[vistashot] screenshot")
+        mge.macros.takeScreenshot()
+    end)
+end
+
 if not exists(dir .. "ACTIVE") then return end
 
 -- name  eyeX eyeY eyeZ  targetX targetY targetZ  hour  weather

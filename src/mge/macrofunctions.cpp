@@ -6,6 +6,8 @@
 #include "mwbridge.h"
 #include "statusoverlay.h"
 #include "distantland.h"
+#include "d3d11present.h"
+#include "renderprocess.h"
 #include "postshaders.h"
 #include "support/pngsave.h"
 
@@ -24,11 +26,19 @@ enum SuffixFormatting {
 
 static void saveScreenshot(IDirect3DSurface9* surface);
 static int nextScreenshotOrdinal(const char* path);
+static bool screenshotPath(char (&filename)[MAX_PATH], char (&path)[MAX_PATH], const char* extension);
 
 
 void MacroFunctions::TakeScreenshot() {
     // Requires distant land to be loaded
     if (!DistantLand::ready) {
+        return;
+    }
+
+    // At the main menu there is no world frame to copy: the picture on its way to the screen is the screenshot, always as PNG.
+    if (RenderProcess::noWorldYet()) {
+        char filename[MAX_PATH], path[MAX_PATH];
+        if (screenshotPath(filename, path, ".png")) { D3D11Present::saveNextPicture(path); }
         return;
     }
 
@@ -44,13 +54,46 @@ static void saveScreenshot(IDirect3DSurface9* surface) {
     const D3DXIMAGE_FILEFORMAT formats[] = { D3DXIFF_BMP, D3DXIFF_JPG, D3DXIFF_DDS, D3DXIFF_PNG, D3DXIFF_TGA };
 
     char filename[MAX_PATH], path[MAX_PATH];
-    const char* dir = "./screenshots";
-    int str_sz;
 
     if (!surface) {
         StatusOverlay::setStatus("Screenshot failed - Surface error");
         return;
     }
+    if (!screenshotPath(filename, path, strImageExtensions[Configuration.SSFormat])) {
+        return;
+    }
+
+    // Save screenshot to desired format
+    if (Configuration.SSFormat == D3DXIFF_PNG) {
+        // D3DX PNG support does full compression which takes >1 sec to save an image
+        // Use a non-compressing PNG encoder for reasonable screenshot times
+        bool success = false;
+        D3DSURFACE_DESC desc;
+        D3DLOCKED_RECT rect;
+        surface->GetDesc(&desc);
+
+        if (surface->LockRect(&rect, NULL, D3DLOCK_READONLY) == D3D_OK) {
+            success = pngSaveBGRA(path, rect.pBits, desc.Width, desc.Height, rect.Pitch);
+            surface->UnlockRect();
+        }
+
+        StatusOverlay::setStatus(success ? filename : "Screenshot failed");
+    }
+    else {
+        HRESULT hr = D3DXSaveSurfaceToFile(path, formats[Configuration.SSFormat], surface, NULL, NULL);
+        if (SUCCEEDED(hr)) {
+            StatusOverlay::setStatus(filename);
+        } else {
+            std::snprintf(filename, sizeof(filename), "Screenshot failed - D3DX Error %lx", hr);
+            StatusOverlay::setStatus(filename);
+        }
+    }
+}
+
+// Folder, name and number of the next screenshot. False = it cannot be taken (said on the screen).
+static bool screenshotPath(char (&filename)[MAX_PATH], char (&path)[MAX_PATH], const char* extension) {
+    const char* dir = "./screenshots";
+    int str_sz;
 
     // Set up path
     if (strlen(Configuration.SSDir) > 0) {
@@ -61,7 +104,7 @@ static void saveScreenshot(IDirect3DSurface9* surface) {
         if (!CreateDirectory(dir, NULL)) {
             std::snprintf(path, sizeof(path), "Screenshot failed - Cannot create directory %s", dir);
             StatusOverlay::setStatus(path);
-            return;
+            return false;
         }
     }
 
@@ -117,44 +160,19 @@ static void saveScreenshot(IDirect3DSurface9* surface) {
     break;
     }
 
-    str_sz = std::snprintf(path, sizeof(path), "%s\\%s%s", dir, filename, strImageExtensions[Configuration.SSFormat]);
+    str_sz = std::snprintf(path, sizeof(path), "%s\\%s%s", dir, filename, extension);
     if (str_sz >= sizeof(path)) {
         StatusOverlay::setStatus("Screenshot failed - Path too long");
-        return;
+        return false;
     }
 
     // Check for overwrite
     if (GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES) {
         std::snprintf(path, sizeof(path), "Screenshot failed - %s already exists", filename);
         StatusOverlay::setStatus(path);
-        return;
+        return false;
     }
-
-    // Save screenshot to desired format
-    if (Configuration.SSFormat == D3DXIFF_PNG) {
-        // D3DX PNG support does full compression which takes >1 sec to save an image
-        // Use a non-compressing PNG encoder for reasonable screenshot times
-        bool success = false;
-        D3DSURFACE_DESC desc;
-        D3DLOCKED_RECT rect;
-        surface->GetDesc(&desc);
-
-        if (surface->LockRect(&rect, NULL, D3DLOCK_READONLY) == D3D_OK) {
-            success = pngSaveBGRA(path, rect.pBits, desc.Width, desc.Height, rect.Pitch);
-            surface->UnlockRect();
-        }
-
-        StatusOverlay::setStatus(success ? filename : "Screenshot failed");
-    }
-    else {
-        HRESULT hr = D3DXSaveSurfaceToFile(path, formats[Configuration.SSFormat], surface, NULL, NULL);
-        if (SUCCEEDED(hr)) {
-            StatusOverlay::setStatus(filename);
-        } else {
-            std::snprintf(filename, sizeof(filename), "Screenshot failed - D3DX Error %lx", hr);
-            StatusOverlay::setStatus(filename);
-        }
-    }
+    return true;
 }
 
 static int nextScreenshotOrdinal(const char* path) {

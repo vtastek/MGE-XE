@@ -27178,6 +27178,7 @@ namespace {
     // exists because Omega_sprite is computed from a mesh bound (see sunDiscMeasure) and a bound is
     // the one input here that could be wrong without saying so.
     float g_sunDiscGain = 1.0f;
+    float g_sunGlare = 16.0f;   // how many times its light the sun's disc gives to the bloom (bloomprefilter.comp.fsl); 1 = as every other pixel
     // ...and the disc's OWN whiteness-falloff exponent for expandExposedEmissiveP. NOT
     // g_emisSdrExpand: that one shapes lamps and flames, this one shapes a glare sprite, and one
     // slider moving both would be a trap. Measured off tools/sun-sprite-census.py — 31.3% of
@@ -29805,6 +29806,7 @@ namespace {
             //                      proves a difference is not the octave count.
             { "bloomStrength",      &g_bloomStrength      },
             { "bloomLevelCap",      &g_bloomLevelCap      },
+            { "sunGlare",           &g_sunGlare           },
             // ...and the upscaler's own filter, so the "is the anti-ringing clamp eating the bloom"
             // arm can be taken unattended as well as by hand. See upscale.h.
             { "upscaleSharpness",   &g_upscaleSharpness   },
@@ -33003,6 +33005,7 @@ namespace {
           // exists. Moving this off 0 makes the effect non-energy-conserving; that is the experiment.
           t.sliderF("Threshold (post-exposure units; 0 = thresholdless, the shipped default)",
                     &g_bloomThreshold, 0.0f, 4.0f, 0.05f);
+          t.sliderF("The SUN's glare: x its own light into the bloom (1 = like every other pixel)", &g_sunGlare, 1.0f, 32.0f, 0.5f);
           t.sliderF("Knee (soft-knee width; INERT while threshold is 0)", &g_bloomKnee, 0.0f, 2.0f, 0.05f);
           // The "how wide is the glow" knob at a FIXED level count. 0 = a pure bilinear upsample with
           // no smoothing, 1 = the reference tent. It trades against the level cap below — both read as
@@ -62465,6 +62468,25 @@ void destroyHostWindow(Renderer* R);
             const bool bloomFromDof = dofRan && g_live.bloomDofReady;
             fill(0, bloomFromDof ? deliveredW : g_live.width, bloomFromDof ? deliveredH : g_live.height,
                  lw(0), lh(0));
+            // The sun's glare (prefilter only): its place in the source, how far it reaches there, the light that counts as it.
+            if (g_sunGlare > 1.0f && g_skySunPhysical && g_skyPhys.active && g_skyPhys.sunDiscFound && g_skyPhys.sunDiscVis > 0.0f
+                && viewProj && g_live.pBloomParamsCbv[0] && fbr(g_live.pBloomParamsCbv[0])) {
+                const float* s = g_skyPhys.toSun;
+                const auto clip = [&](int c) { return s[0] * viewProj[c] + s[1] * viewProj[4 + c] + s[2] * viewProj[8 + c]; };
+                const float cw = clip(3);   // the cosine of its angle off the picture's middle
+                if (cw > 0.05f) {
+                    const float W = bloomFromDof ? (float)deliveredW : (float)g_live.width, H = bloomFromDof ? (float)deliveredH : (float)g_live.height;
+                    const float fx = std::sqrt(viewProj[0] * viewProj[0] + viewProj[4] * viewProj[4] + viewProj[8] * viewProj[8]) * 0.5f * W;
+                    // Compressed (srcPacked) a pixel says at most 999 P.
+                    const float seen = std::min((float)SceneCal::luma709(g_skyPhys.sunDiscL) * g_skyPhys.sunDiscVis, 999.0f * preExpP());
+                    float* p = (float*)fbw(g_live.pBloomParamsCbv[0]);
+                    p[2]  = (clip(0) / cw * 0.5f + 0.5f) * W;
+                    p[3]  = (0.5f - clip(1) / cw * 0.5f) * H;
+                    p[6]  = 1.4f * std::sin(std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f) * fx / (cw * cw);
+                    p[7]  = std::max(0.1f * seen * bloomE, 1.0e-3f);
+                    p[15] = g_sunGlare - 1.0f;
+                }
+            }
             for (uint32_t m = 1; m < levels; ++m) {
                 fill(bloomSetDown(m), lw(m - 1), lh(m - 1), lw(m), lh(m));
             }

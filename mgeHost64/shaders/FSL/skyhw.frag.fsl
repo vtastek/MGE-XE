@@ -152,12 +152,22 @@ float4 PS_MAIN(VSOutput In)
         const float fw    = max(fwidth(t), 1.0e-3f);
         if (sunVis > 0.0f && dir.z > 0.0f && cosT > 0.0f && t < 1.5f)
         {
-            const float cov   = saturate((1.0f - t) / fw + 0.5f);
+            // The limb is soft over a share of the radius (glare in the eye and the lens), at least 3 pixels: one pixel of ramp
+            // between white and the sky still read as a cut-out (user, 2026-12-25).
+            const float soft  = max(0.07f, 1.5f * fw);
+            const float cov   = 1.0f - smoothstep(1.0f - soft, 1.0f + soft, t);
             const float mu    = sqrt(max(1.0f - min(t * t, 1.0f), 0.0f));
             const float limb  = (1.0f - 0.6f * (1.0f - mu)) * (1.0f / 0.8f);
             float3 Ls = gSkyView.sunDisc.xyz * (sunVis * limb);
             if (atmosHazeOn() > 0.0f) { Ls *= atmosHazeT(dir); }
-            L += clampSceneTerm(Ls) * cov;
+            // The edge is mixed as it is SEEN, not as light: the disc is thousands of times the sky, so a pixel it covers by
+            // a hundredth was already white, and the soft edge a hard, jagged one (user, 2026-12-25). Weights 1 / (1 + E x),
+            // E = the picture's exposure; exact at cov 0 and 1.
+            const float  E  = max(gShadowParams.calParams.y, 1.0e-4f);
+            const float3 S  = L + clampSceneTerm(Ls);
+            const float3 w0 = (1.0f - cov) / (f3(1.0f) + E * max(L, f3(0.0f)));
+            const float3 w1 = cov / (f3(1.0f) + E * S);
+            L = (L * w0 + S * w1) / (w0 + w1);
         }
     }
 

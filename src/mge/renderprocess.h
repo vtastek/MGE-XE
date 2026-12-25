@@ -408,6 +408,7 @@ namespace RenderProcess {
     int flyState(float out[7]);   // 0 none, 1 under way, 2 the world gets ready, 3 the world shows, 4 there; out: the camera now, yaw, pitch, 0..1 of the way down, distance from the player
     void flyAim(const float eye[3], float yaw, float pitch, const float open[6]);   // every world frame: the player's own view, the room behind them (FlyBy::Way::open)
     void flyWorldFrame();         // a world frame begins: the flight ends first
+    bool noWorldYet();   // the main menu, its vistas, a flight out of it: no world picture has been kept, a screenshot is the picture itself
     void vistaClick();   // the mouse was clicked at the main menu: beside it, the next vista comes
     void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vertexCount, const std::uint16_t* indices, std::uint32_t indexCount);
 
