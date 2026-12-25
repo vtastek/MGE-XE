@@ -282,7 +282,7 @@ float4 PS_MAIN( VSOutput In )
         c.rgb = atmosCloudAerial(In.WorldDir, c.rgb);
         // S3.5b: the haze in front of the layer — thin overhead, the cloud level at the horizon.
         // Blended over the hazed sky this is exactly T*(a*cloud + (1-a)*sky) + L_haze*(1-T).
-        c.rgb = atmosSkyHazed(In.WorldDir, c.rgb);
+        c.rgb = atmosHazeOver(In.WorldDir, c.rgb);
     } else {
         // CLOUD / DOME / OTHER, and every class at all when the physical sky is not drawing.
         // Class 2 (scenecolor.h.fsl): lift the authored colour so resolve.frag's curve returns it

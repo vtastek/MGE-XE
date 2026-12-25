@@ -1547,7 +1547,10 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                                         20 , int(gAtmosParams.marchP.w),
                                         0 , planT, planN);
 
-            float3 throughput = f3(1.0f);
+
+
+            const float cover = saturate(gAtmosParams.deckMix.x);
+            float3 throughput = f3(1.0f), throughputC = f3(1.0f);
             float3 lSum = f3(0.0f);
             float3 fSum = f3(0.0f);
 
@@ -1569,7 +1572,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
                 float3 scaR, scaM, scaC, extAir, extCloud;
                 atmosMediumAt(gAtmosParams, hi, scaR, scaM, scaC, extAir, extCloud);
-#line 178 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
+#line 181 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
                 float3 sca = scaR + scaM;
                 float3 ext = extAir + extCloud;
 
@@ -1595,13 +1598,16 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
-                float3 sInt = (f3(1.0f) - stepT) / max(ext, f3(1.0e-9f));
+                float3 stepTC = exp(-extAir * dt);
+                float3 sInt = lerp(throughputC * (f3(1.0f) - stepTC) / max(extAir, f3(1.0e-9f)),
+                                   throughput * (f3(1.0f) - stepT) / max(ext, f3(1.0e-9f)), cover);
 
-                lSum += throughput * (sca * isoPhase * sunT) * sInt * gAtmosParams.solar.xyz;
-#line 226 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
-                fSum += throughput * sca * sInt;
+                lSum += (sca * isoPhase * sunT) * sInt * gAtmosParams.solar.xyz;
+#line 231 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
+                fSum += sca * sInt;
 
                 throughput *= stepT;
+                throughputC *= stepTC;
             }
 
 
@@ -1618,11 +1624,11 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     float2 tuv = atmosTransmittanceUv(gAtmosParams, Rg, muSg);
                     float4 gTr = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp, tuv, 0);
                     float3 gT = gTr.rgb * lerp(1.0f, gTr.a, saturate(gAtmosParams.deckMix.x));
-                    lSum += throughput * gT * muSg * gAtmosParams.solar.xyz
+                    lSum += lerp(throughputC, throughput, cover) * gT * muSg * gAtmosParams.solar.xyz
                           * (gAtmosParams.planet.z /  3.14159265358979323846f );
                 }
             }
-#line 275 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
+#line 281 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_multiscatter.comp.fsl"
             L2 += lSum * (sphereWeight * isoPhase);
             fms += fSum * (sphereWeight * isoPhase);
         }

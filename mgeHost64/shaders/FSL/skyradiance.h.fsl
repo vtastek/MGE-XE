@@ -151,6 +151,23 @@ float3 atmosSunBeamAt(float r)
     return tr.rgb * lerp(1.0f, tr.a, saturate(gAtmosParams.deckMix.x)) * gAtmosParams.solar.xyz * cosF;
 }
 
+// THE HORIZON IS NEVER DARKER THAN THE CLOUDS' AMBIENT LIGHT (user, 2026-12-25). MW's cloud mesh ends ~6 deg up, so
+// below it nothing but the air is drawn, and after sunset that air is in the earth's shadow: a black band between the
+// lit clouds and the sea. A real broken deck closes up toward the horizon. So: a smooth maximum with the clouds'
+// diffuse level (no beam), whole under the mesh's edge, gone by ~20 deg where the mesh is solid. A horizon brighter
+// than the clouds (day, the sunset side) keeps its value: 4-norm, +0.4% at 2.8x. skyHaze2.w = that level, scene units,
+// 0 = off. It is albedo * E_sky / pi alone: the anchor's authored night floor (skyHaze2.x) made a grey wall at night.
+float3 atmosHorizonLimit(float3 dir, float3 L)
+{
+    float s = dir.z * rsqrt(max(dot(dir, dir), 1.0e-12f));
+    float A = gShadowParams.skyHaze2.w * (1.0f - smoothstep(0.10f, 0.34f, s));
+    if (!(A > 1.0e-9f)) { return L; }
+    float y = dot(L, float3(0.2126f, 0.7152f, 0.0722f));
+    float q = min(max(y, 0.0f) / A, 16.0f);
+    float q2 = q * q;
+    return L + f3(A * (sqrt(sqrt(1.0f + q2 * q2)) - q));
+}
+
 // ─── S3.5d: THE CLOUD LAYER INSIDE THE PHYSICAL SKY (tasks/forge-atmosphere.md) ──────────────────
 // *"first bring the clouds into the physical sky. assign a virtual depth to cloud layer, and apply the
 // sky ozone etc on it."* (user, 2026-10-14)
@@ -185,7 +202,7 @@ float3 atmosCloudAerial(float3 dir, float3 Lc)
     float3 Tc = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp,
                                atmosTransmittanceUv(gAtmosParams, rc, muc), 0).rgb;
     float3 Tv = saturate(T0 / max(Tc, f3(1.0e-6f)));
-    float3 Ls = atmosSkyRadianceNative(d, r) * gSkyView.radiance.w;
+    float3 Ls = atmosHorizonLimit(d, atmosSkyRadianceNative(d, r) * gSkyView.radiance.w);
     float3 Lin = min(Ls * (f3(1.0f) - Tv) / max(f3(1.0f) - T0, f3(1.0e-4f)), Ls);
     return lerp(Lc, Lc * Tv + Lin, k);
 }
@@ -214,7 +231,7 @@ float3 atmosCloudAerial(float3 dir, float3 Lc)
 // them from gSkyView (per view) and the fog from gAtmosParams / gFrameData.
 //   skyHaze0 = (tauZ, H m, horizon air mass M, level x the cloud anchor)
 //   skyHaze1 = (MW fog hue xyz, luma 1; w = its share)
-//   skyHaze2 = (anchor diffuse, beam scale, deck radius m, unused)
+//   skyHaze2 = (anchor diffuse, beam scale, deck radius m, horizon limit below)
 float atmosHazeTAt(float3 dir, float r)
 {
     float4 h0   = gShadowParams.skyHaze0;
@@ -250,16 +267,25 @@ float3 atmosHazeRadianceAt(float3 dir, float r, float scale)
     return hue * lvl;
 }
 
-float3 atmosSkyHazedAt(float3 dir, float3 L, float r, float scale)
+// The haze alone, over anything (the clouds).
+float3 atmosHazeOverAt(float3 dir, float3 L, float r, float scale)
 {
     if (!(gShadowParams.skyHaze0.x > 0.0f)) { return L; }
     float T = atmosHazeTAt(dir, r);
     return L * T + atmosHazeRadianceAt(dir, r, scale) * (1.0f - T);
 }
 
+// The SKY as drawn: the horizon's limit, then the haze.
+float3 atmosSkyHazedAt(float3 dir, float3 L, float r, float scale)
+{
+    return atmosHazeOverAt(dir, atmosHorizonLimit(dir, L), r, scale);
+}
+
 // The sky passes' spellings: this view's eye radius and scale, from gSkyView.
 float  atmosHazeOn()                         { return gShadowParams.skyHaze0.x; }
 float  atmosHazeT(float3 dir)                { return atmosHazeTAt(dir, gSkyView.sunDirW.w); }
 float3 atmosSkyHazed(float3 dir, float3 L)   { return atmosSkyHazedAt(dir, L, gSkyView.sunDirW.w, gSkyView.radiance.w); }
+
+float3 atmosHazeOver(float3 dir, float3 L)   { return atmosHazeOverAt(dir, L, gSkyView.sunDirW.w, gSkyView.radiance.w); }
 
 #endif // SKY_RADIANCE_H_FSL

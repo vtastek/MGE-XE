@@ -6234,7 +6234,24 @@ float3 atmosSunBeamAt(float r)
     float cosF = (mu - muH) / max(1.0f - muH, 1.0e-6f);
     return tr.rgb * lerp(1.0f, tr.a, saturate(gAtmosParams.deckMix.x)) * gAtmosParams.solar.xyz * cosF;
 }
-#line 172 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyradiance.h.fsl"
+
+
+
+
+
+
+
+float3 atmosHorizonLimit(float3 dir, float3 L)
+{
+    float s = dir.z * rsqrt(max(dot(dir, dir), 1.0e-12f));
+    float A = gShadowParams.skyHaze2.w * (1.0f - smoothstep(0.10f, 0.34f, s));
+    if (!(A > 1.0e-9f)) { return L; }
+    float y = dot(L, float3(0.2126f, 0.7152f, 0.0722f));
+    float q = min(max(y, 0.0f) / A, 16.0f);
+    float q2 = q * q;
+    return L + f3(A * (sqrt(sqrt(1.0f + q2 * q2)) - q));
+}
+#line 189 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyradiance.h.fsl"
 float3 atmosCloudAerial(float3 dir, float3 Lc)
 {
     float k = saturate(gSkyView.radiance.y);
@@ -6251,11 +6268,11 @@ float3 atmosCloudAerial(float3 dir, float3 Lc)
     float3 Tc = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp,
                                atmosTransmittanceUv(gAtmosParams, rc, muc), 0).rgb;
     float3 Tv = saturate(T0 / max(Tc, f3(1.0e-6f)));
-    float3 Ls = atmosSkyRadianceNative(d, r) * gSkyView.radiance.w;
+    float3 Ls = atmosHorizonLimit(d, atmosSkyRadianceNative(d, r) * gSkyView.radiance.w);
     float3 Lin = min(Ls * (f3(1.0f) - Tv) / max(f3(1.0f) - T0, f3(1.0e-4f)), Ls);
     return lerp(Lc, Lc * Tv + Lin, k);
 }
-#line 218 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyradiance.h.fsl"
+#line 235 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyradiance.h.fsl"
 float atmosHazeTAt(float3 dir, float r)
 {
     float4 h0 = gShadowParams.skyHaze0;
@@ -6291,7 +6308,8 @@ float3 atmosHazeRadianceAt(float3 dir, float r, float scale)
     return hue * lvl;
 }
 
-float3 atmosSkyHazedAt(float3 dir, float3 L, float r, float scale)
+
+float3 atmosHazeOverAt(float3 dir, float3 L, float r, float scale)
 {
     if (!(gShadowParams.skyHaze0.x > 0.0f)) { return L; }
     float T = atmosHazeTAt(dir, r);
@@ -6299,9 +6317,17 @@ float3 atmosSkyHazedAt(float3 dir, float3 L, float r, float scale)
 }
 
 
+float3 atmosSkyHazedAt(float3 dir, float3 L, float r, float scale)
+{
+    return atmosHazeOverAt(dir, atmosHorizonLimit(dir, L), r, scale);
+}
+
+
 float atmosHazeOn() { return gShadowParams.skyHaze0.x; }
 float atmosHazeT(float3 dir) { return atmosHazeTAt(dir, gSkyView.sunDirW.w); }
 float3 atmosSkyHazed(float3 dir, float3 L) { return atmosSkyHazedAt(dir, L, gSkyView.sunDirW.w, gSkyView.radiance.w); }
+
+float3 atmosHazeOver(float3 dir, float3 L) { return atmosHazeOverAt(dir, L, gSkyView.sunDirW.w, gSkyView.radiance.w); }
 #line 58 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skydome.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aerial.h.fsl"
 #line 24 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aerial.h.fsl"

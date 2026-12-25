@@ -9314,6 +9314,7 @@ namespace {
         float  sunDiscHalfDeg;      // the sprite's angular RADIUS in degrees (the legible form)
         float  sunDiscExpand;       // the disc's OWN whiteness-falloff exponent (NOT skyAO2.w)
         float  starScene;           // the star layer's radiance in SCENE units (NOT strength-scaled)
+        float  cloudAmbient;        // cloudScene without the authored night floor: albedo*E_sky/pi, SCENE units (the horizon's limit)
         float  cloudScene;          // a fully-lit cloud texel's radiance, SCENE units: albedo*E_tot/pi
                                     //   (S2j: minus the beam share skyCloudBeam moves to the deck)
         float  cloudBeamScale;      // S2j: albedo/pi * sceneScale * skyCloudBeam; 0 = no deck beam
@@ -27146,6 +27147,7 @@ namespace {
     // grey with the land, which is the reverse of a sunset. 1 ships the split; 0 = the E_total anchor
     // above to the bit (sky.frag skips the lookup when elemRadiance.z is 0). In between moves the
     // beam from the ground's scalar to the deck's colour linearly — it is an A/B, not a look dial.
+    float g_skyHorizonLimit = 1.0f;   // the sky at the horizon is never darker than this x the clouds' ambient (skyradiance.h.fsl); 0 = off
     float g_skyCloudBeam = 1.0f;
 
     // ...and the clouds' NIGHT floor, in absolute scene units, because the anchor above cannot reach
@@ -29925,6 +29927,7 @@ namespace {
             { "skyHazeBlight",      &g_skyHazeW[7]        },
             { "skyHazeSnow",        &g_skyHazeW[8]        },
             { "skyHazeBlizzard",    &g_skyHazeW[9]        },
+            { "skyHorizonLimit",    &g_skyHorizonLimit    },
             { "skyCloudBeam",       &g_skyCloudBeam       },
             // ⚠ THE AgX LOOK, ON THE HARNESS. Four panel sliders that the minimized rig could not
             // reach, so "what does Punchy actually do to the sky" was a question no unattended run
@@ -33734,6 +33737,8 @@ namespace {
           t.sliderF("Sky: CLOUD albedo (anchors the layer to E_total/pi; hb prints albedo/q)",
                     &g_skyCloudAlbedo, 0.0f, 1.5f, 0.02f, "%.2f");
           // S3.5b: the haze over the sky + clouds, saturating at the cloud level at the horizon.
+          t.sliderF("Sky: HORIZON never darker than this x the clouds' ambient (0 = off)",
+                    &g_skyHorizonLimit, 0.0f, 2.0f, 0.05f, "%.2f");
           t.sliderF("Sky: HAZE tau at zenith (0 = off)", &g_skyHaze, 0.0f, 1.0f, 0.01f, "%.2f");
           t.sliderF("Sky: HAZE scale height (m)", &g_skyHazeH, 100.0f, 5000.0f, 50.0f, "%.0f");
           t.sliderF("Sky: HAZE horizon air mass", &g_skyHazeM, 2.0f, 60.0f, 1.0f, "%.0f");
@@ -43065,6 +43070,7 @@ void destroyHostWindow(Renderer* R);
         const float beamK  = std::max(0.0f, std::min(g_skyCloudBeam, 1.0f));
         const float albPi  = std::max(0.0f, g_skyCloudAlbedo) / (float)SceneCal::kPi;
         const double EkeepW = EtotW - (double)beamK * lumSun * (double)sinE;
+        p.cloudAmbient = std::max(0.0f, g_skyCloudAlbedo) * (float)((EtotW - lumSun * (double)sinE) / SceneCal::kPi) * p.sceneScale;
         p.cloudScene = std::max(0.0f, g_skyCloudAlbedo) * (float)(EkeepW / SceneCal::kPi) * p.sceneScale
                      + std::max(0.0f, g_skyCloudNight) * sunnyM() * g_moonEnvNow;   // night floor: MW family (SUNNY 16), following the moon
         p.cloudBeamScale = albPi * p.sceneScale * beamK;
@@ -78064,7 +78070,7 @@ namespace ForgeRender {
                 mp[kSkyHazeFloat + 8]  = sp.cloudScene;
                 mp[kSkyHazeFloat + 9]  = hz ? sp.cloudBeamScale : 0.0f;
                 mp[kSkyHazeFloat + 10] = sp.cloudDeckRadiusM;
-                mp[kSkyHazeFloat + 11] = 0.0f;
+                mp[kSkyHazeFloat + 11] = std::max(0.0f, g_skyHorizonLimit * sp.cloudAmbient);
             }
             mp[kGiDebugFloat + 0] = std::clamp(g_giTint, 0.0f, 1.0f);   // GI bounce inspection (gitint.h.fsl)
             mp[kGiDebugFloat + 1] = std::clamp(g_giTintLevel, 0.0f, 1.0f);

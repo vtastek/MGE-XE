@@ -140,7 +140,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                                         ATMOS_MS_STEPS, int(gAtmosParams.marchP.w),
                                         ATMOS_MARCH_UNIFORM, planT, planN);
 
-            float3 throughput = f3(1.0f);
+            // Two arms, as in atmos_skyview: through the gaps (C) and through the deck, mixed by cover. With the deck's extinction
+            // on every ray the air under a 35% deck was in full shadow, and Cloudy's horizon went black at dusk (user 2026-12-25).
+            const float cover = saturate(gAtmosParams.deckMix.x);
+            float3 throughput = f3(1.0f), throughputC = f3(1.0f);
             float3 lSum = f3(0.0f);
             float3 fSum = f3(0.0f);
             // The phase function is ISOTROPIC here on purpose: the whole approximation is that after
@@ -200,9 +203,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // analytic integral of S*(1-exp(-ext*dt))/ext, which is exact for a step over which
                 // the medium is treated as constant and is what keeps a coarse march unbiased
                 // instead of merely noisy.
-                float3 sInt = (f3(1.0f) - stepT) / max(ext, f3(1.0e-9f));
+                float3 stepTC = exp(-extAir * dt);
+                float3 sInt = lerp(throughputC * (f3(1.0f) - stepTC) / max(extAir, f3(1.0e-9f)),
+                                   throughput  * (f3(1.0f) - stepT)  / max(ext,    f3(1.0e-9f)), cover);
 
-                lSum += throughput * (sca * isoPhase * sunT) * sInt * gAtmosParams.solar.xyz;
+                lSum += (sca * isoPhase * sunT) * sInt * gAtmosParams.solar.xyz;
                 // fSum accumulates the re-scattered FRACTION: the same integral with the source set
                 // to 1 instead of to the sun, i.e. "if this volume were lit by unit radiance from
                 // everywhere, how much would it send on".
@@ -223,9 +228,10 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // and q and sun%, being scale-free, could not see it either. It took the NIT row in
                 // absolute cd/m2 to catch the 47x, and the ENERGY row plus a CPU quadrature of the
                 // same integral's first order to catch the 4pi hiding behind it.
-                fSum += throughput * sca * sInt;
+                fSum += sca * sInt;
 
-                throughput *= stepT;
+                throughput  *= stepT;
+                throughputC *= stepTC;
             }
 
             // The ground closes the loop: light that reached the surface comes back up Lambertian and
@@ -242,7 +248,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     float2 tuv = atmosTransmittanceUv(gAtmosParams, Rg, muSg);
                     float4 gTr = SampleLvlTex2D(gAtmosTransmittance, gSamplerBilinearClamp, tuv, 0);
                     float3 gT  = gTr.rgb * lerp(1.0f, gTr.a, saturate(gAtmosParams.deckMix.x));
-                    lSum += throughput * gT * muSg * gAtmosParams.solar.xyz
+                    lSum += lerp(throughputC, throughput, cover) * gT * muSg * gAtmosParams.solar.xyz
                           * (gAtmosParams.planet.z / ATMOS_PI);
                 }
             }
