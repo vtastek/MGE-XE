@@ -11,6 +11,8 @@ MGENewGame
 MGEFlyShipPart
 MGEFlyVoyage
 MGEFlyVoyageStep
+MGEFlyVoyageSound
+MGEFlyVoyageWords
 MGEFlyLight
 MGEFlyTo
 MGEFlyState

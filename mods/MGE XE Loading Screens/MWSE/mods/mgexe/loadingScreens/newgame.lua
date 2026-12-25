@@ -5,9 +5,10 @@
 ]]
 local config = require("mgexe.loadingScreens.config")
 local interop = require("mgexe.loadingScreens.interop")
+local i18n = mwse.loadTranslations("mgexe.loadingScreens")
 local newgame = {}
 
-local STORM, DOWN, LOAD = 3, 4, 5   -- parts of the way (voyage.h)
+local STORM, LOAD = 3, 5   -- parts of the way (voyage.h)
 local SHIP = { "x\\Ex_DE_ship.NIF", "x\\Ex_DE_ship_oarleft.NIF", "x\\Ex_DE_ship_oarright.NIF" }
 
 local function shapes(node, out)
@@ -59,13 +60,25 @@ local function sail()
 	return interop.voyage(stern, 330)
 end
 
-local function play(id, loop, volume)
-	local sound = tes3.getSound(id)
-	if sound then sound:play(loop and 1 or 0, volume, 1, true) end
-	return sound
-end
+-- The wind, all the way: its level under the moons, in the storm and when we hit her, and its pitch then. MGE does the rest, and lets
+-- everything fade with the picture.
+local WIND = {
+	{ "rain heavy", 0, 0.8, 0.8, 1 },   -- (first: how loud a full sound is here)
+	{ "Wind Light", 0.35, 0.6, 0.8, 1.2 },
+	{ "Blight", 0, 0.5, 1, 1.35 },
+	{ "Cave Wind", 0, 0.12, 0.8, 1.5 },
+	{ "Flag", 0, 0, 1, 1.25 },   -- her sail
+}
+local GUSTS = { "wind low1", "wind low3", "wind low2" }
 
 local heard = {}
+local function play(id, loop, moons, storm, hit, faster)
+	local sound = tes3.getSound(id)
+	if not sound then return end
+	sound:play({ loop = loop or false, volume = 1 })
+	interop.voyageSound(id, moons or 1, storm or 1, hit or 1, faster or 1)
+	heard[#heard + 1] = sound
+end
 local function quiet()
 	for _, sound in ipairs(heard) do sound:stop() end
 	heard = {}
@@ -78,15 +91,16 @@ function newgame.start()
 	if config.newGame and config.menuVistas and interop.canSail() then ok, going = pcall(sail) end
 	if not ok then mwse.log("[MGE XE Loading Screens] no way to the ship: %s", going) end
 	if not ok or not going then return interop.newGame() end
-	local thunder, rain, boat, strikes = { "Thunder0", "Thunder1", "Thunder2", "Thunder3" }, nil, nil, 0
+	local thunder, gusts, gustAt, strikes = { "Thunder0", "Thunder1", "Thunder2", "Thunder3" }, 0, 0, 0
 	local fine, why = pcall(function()
+		interop.voyageWords(i18n("skip"))
+		for _, wind in ipairs(WIND) do play(wind[1], true, wind[2], wind[3], wind[4], wind[5]) end
 		while true do
 			local part, struck = interop.voyageStep()
 			if part == 0 then return quiet() end
-			if part >= STORM and not rain then rain = play("rain heavy", true, 0.8); heard[#heard + 1] = rain end
-			if part >= DOWN and not boat then boat = play("Boat Hull", true, 0.9); heard[#heard + 1] = boat; play("sound_boat_creak", false, 1) end
 			if part == LOAD then return end
-			if struck > strikes then strikes = struck; play(thunder[strikes % 4 + 1], false, 1) end
+			if struck > strikes then strikes = struck; play(thunder[strikes % 4 + 1], false, 0.6, 0.6, 0.6) end
+			if part >= STORM and os.clock() > gustAt then gusts = gusts + 1; gustAt = os.clock() + 2.6; play(GUSTS[gusts % 3 + 1]) end
 		end
 	end)
 	if fine then return end

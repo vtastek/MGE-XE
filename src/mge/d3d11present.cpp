@@ -11,6 +11,7 @@
 #include "framepace.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -203,6 +204,7 @@ namespace {
         "  float3 q = float3(dot(p, oR.xyz), dot(p, oU.xyz), max(0.01, dot(p, oF.xyz)));\n"
         "  return float4(T.SampleLevel(S, q.xy / q.z * float2(0.5, -0.5) + 0.5, 0).rgb * nF.w, nF.w); }\n"
         "float4 psFlat(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(uvScale, uvMax); }\n"
+        "float4 psWords(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return T.SampleLevel(S, uv, 0) * uvScale.x; }\n"
         // Lightning: brighter around one place, little further off. K = how much, width over height, the place.
         "float4 psGlow(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n"
         "  float2 d = (uv - uvMax) * float2(uvScale.y, 1); return float4((uvScale.x * (0.15 + 0.85 * exp(-3.5 * dot(d, d)))).xxx, 0); }\n"
@@ -222,6 +224,7 @@ namespace {
     ID3D11PixelShader* s_psKept = nullptr;
     ID3D11PixelShader* s_psRain = nullptr;
     ID3D11PixelShader* s_psGlow = nullptr;
+    ID3D11PixelShader* s_psWords = nullptr;
     ID3D11BlendState*  s_brighter = nullptr;   // what is there x (1 + the shader's)
     ID3D11Buffer*      s_keptCb = nullptr;
     bool buildScaler() {
@@ -230,10 +233,10 @@ namespace {
         HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
         auto compile = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
         if (!compile) { logFail("loading d3dcompiler_47.dll (scaling off: render rect copied 1:1)", E_FAIL); return false; }
-        ID3DBlob* code[8] = {};
-        const char* entry[8] = { "vs", "ps", "psOver", "psFade", "psFlat", "psKept", "psRain", "psGlow" };
-        const char* target[8] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
-        for (int i = 0; i < 8; ++i) {
+        ID3DBlob* code[9] = {};
+        const char* entry[9] = { "vs", "ps", "psOver", "psFade", "psFlat", "psKept", "psRain", "psGlow", "psWords" };
+        const char* target[9] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
+        for (int i = 0; i < 9; ++i) {
             ID3DBlob* err = nullptr;
             const HRESULT hr = compile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "d3d11present_scale", nullptr, nullptr,
                                        entry[i], target[i], D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &err);
@@ -253,6 +256,7 @@ namespace {
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[5]->GetBufferPointer(), code[5]->GetBufferSize(), nullptr, &s_psKept); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[6]->GetBufferPointer(), code[6]->GetBufferSize(), nullptr, &s_psRain); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[7]->GetBufferPointer(), code[7]->GetBufferSize(), nullptr, &s_psGlow); }
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[8]->GetBufferPointer(), code[8]->GetBufferSize(), nullptr, &s_psWords); }
         for (ID3DBlob*& c : code) { rel(c); }
         D3D11_BLEND_DESC od = {};
         od.RenderTarget[0] = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
@@ -550,6 +554,96 @@ void grade(float brightness, float rain, float seconds, float flash, float x, fl
     const float g[6] = { brightness, rain, seconds, flash, x, y };
     std::memcpy(s_grade, g, sizeof g);
 }
+static ID3D11ShaderResourceView* s_wordsSrv = nullptr;
+static float s_wordsLevel = 0.0f, s_wordsW = 0.0f, s_wordsH = 0.0f;
+void words(float level) {
+    Lock l(s_ctxMx);
+    s_wordsLevel = level;
+}
+void setWords(const char* utf8) {
+    Lock l(s_ctxMx);
+    s_wordsLevel = 0.0f;
+    rel(s_wordsSrv);
+    wchar_t say[128] = {};
+    if (!utf8 || !*utf8 || !s_dev || !s_bbH || MultiByteToWideChar(CP_UTF8, 0, utf8, -1, say, 127) < 2) { return; }
+    static const int s_font = AddFontResourceExA("Data Files\\Fonts\\mgexe\\loadingScreens\\AshCards.ttf", FR_PRIVATE, nullptr);
+    const int letter = std::max(16, (int)s_bbH / 40), pad = letter / 2;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HFONT font = CreateFontA(-letter, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                             DEFAULT_PITCH, s_font > 0 ? "Ash Cards" : "Georgia");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SIZE z = {};
+    GetTextExtentPoint32W(dc, say, (int)wcslen(say), &z);
+    const int w = z.cx + 2 * pad, h = z.cy + 2 * pad;
+    BITMAPINFO bi = {};
+    bi.bmiHeader = { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB };
+    std::uint32_t* px = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&px, nullptr, 0);
+    if (bmp) {
+        HGDIOBJ oldBmp = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(255, 255, 255));
+        TextOutW(dc, pad, pad, say, (int)wcslen(say));
+        GdiFlush();
+        // Paper-coloured, with a soft dark edge: it has to be read over a bright sky and over a film. Colour is already times alpha.
+        std::vector<std::uint32_t> out((std::size_t)w * h);
+        const int r = std::max(1, letter / 10);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float edge = 0.0f;
+                for (int j = -r; j <= r; ++j) {
+                    for (int i = -r; i <= r; ++i) {
+                        const int u = std::clamp(x + i, 0, w - 1), v = std::clamp(y + j, 0, h - 1);
+                        edge += (float)(px[v * w + u] & 255u);
+                    }
+                }
+                edge = std::min(1.0f, 1.6f * edge / (255.0f * (float)((2 * r + 1) * (2 * r + 1)))) * 0.6f;
+                const float a = (float)(px[y * w + x] & 255u) / 255.0f * 0.85f;
+                const auto c = [&](float of) { return (std::uint32_t)(of * a + 0.5f); };
+                out[(std::size_t)y * w + x] = (std::uint32_t)((a + edge * (1.0f - a)) * 255.0f + 0.5f) << 24 | c(226.0f) << 16 | c(212.0f) << 8 | c(184.0f);
+            }
+        }
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = td.ArraySize = 1; td.Format = kFmt; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA d = { out.data(), (UINT)w * 4u, 0 };
+        ID3D11Texture2D* tex = nullptr;
+        HRESULT hr = s_dev->CreateTexture2D(&td, &d, &tex);
+        if (SUCCEEDED(hr)) { hr = s_dev->CreateShaderResourceView(tex, nullptr, &s_wordsSrv); }
+        if (FAILED(hr)) { logFail("the words' texture", hr); }
+        rel(tex);
+        s_wordsW = (float)w; s_wordsH = (float)h;
+        SelectObject(dc, oldBmp);
+        DeleteObject(bmp);
+    }
+    SelectObject(dc, oldFont);
+    DeleteObject(font);
+    DeleteDC(dc);
+}
+static void drawWords(ID3D11Texture2D* bb) {
+    if (s_wordsLevel <= 0.0f || !s_wordsSrv || !buildScaler()) { return; }
+    if (!s_bbRtv && (FAILED(s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv)) || !s_bbRtv)) { return; }
+    const float edge = (float)s_bbH / 40.0f;
+    const D3D11_VIEWPORT vp = { std::floor((float)s_bbW - s_wordsW - edge), std::floor((float)s_bbH - s_wordsH - edge), s_wordsW, s_wordsH, 0.f, 1.f };
+    const float k[8] = { std::min(1.0f, s_wordsLevel) };
+    s_ctx->UpdateSubresource(s_cb, 0, nullptr, k, 0, 0);
+    s_ctx->IASetInputLayout(nullptr);
+    s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    s_ctx->VSSetShader(s_vs, nullptr, 0);
+    s_ctx->PSSetShader(s_psWords, nullptr, 0);
+    s_ctx->PSSetConstantBuffers(0, 1, &s_cb);
+    s_ctx->PSSetShaderResources(0, 1, &s_wordsSrv);
+    s_ctx->PSSetSamplers(0, 1, &s_linear);
+    s_ctx->RSSetViewports(1, &vp);
+    s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
+    s_ctx->OMSetBlendState(s_over, nullptr, 0xFFFFFFFFu);
+    s_ctx->Draw(3, 0);
+    s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    ID3D11ShaderResourceView* none = nullptr;
+    s_ctx->PSSetShaderResources(0, 1, &none);
+    ID3D11RenderTargetView* noRt = nullptr;
+    s_ctx->OMSetRenderTargets(1, &noRt, nullptr);
+}
 static void drawGrade(ID3D11Texture2D* bb) {
     if ((s_grade[0] == 1.0f && s_grade[1] <= 0.0f && s_grade[3] <= 0.0f) || !buildScaler()) { return; }
     if (!s_bbRtv && (FAILED(s_dev->CreateRenderTargetView(bb, nullptr, &s_bbRtv)) || !s_bbRtv)) { return; }
@@ -593,6 +687,7 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
     }
     drawLoadFade(bb, slot & 1u);
     drawGrade(bb);
+    drawWords(bb);
     if (s_keepNext) {
         s_keepNext = false;
         fadeCopy(bb);
@@ -933,7 +1028,7 @@ void shutdown() {
     releaseHost();
     for (int i = 0; i < 5; ++i) { rel(s_loadTex[i]); s_loadCopy[i] = 0; }
     s_loadSerial = 0; s_loadLast = -1; s_fadeAt = -1.0;
-    rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade); rel(s_psKept); rel(s_psRain); rel(s_psGlow); rel(s_brighter); rel(s_keptCb);
+    rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade); rel(s_psKept); rel(s_psRain); rel(s_psGlow); rel(s_psWords); rel(s_wordsSrv); rel(s_brighter); rel(s_keptCb);
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
     rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_psOver); rel(s_psFlat); rel(s_over); rel(s_loadUiSrv); rel(s_loadUi); s_loadUiOn = false; rel(s_linear); rel(s_cb);

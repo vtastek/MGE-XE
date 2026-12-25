@@ -23,6 +23,7 @@ return {
 		["menuVistasText"] = "The distant land, first as a drawing, then in colour. Seen until the first game of a session is loaded. A click beside the menu brings the next one.",
 	},
 	["continue"] = "Press %{key} to continue",
+	["skip"] = "Esc to skip",
 	["screens"] = {
 		-- Between dashes, as in the game's own pictures: names that are only heard here. A rat is a rat.
 		["bonelord"] = "—Bonelord—",

@@ -20,6 +20,9 @@ namespace FlyBy {
         float gone = 0;                                     // seconds of it
         float thin = 1.0f;                                  // what is left of the first weather's clouds at the end (settled: at the start)
         float stars = 1.0f;                                 // so much brighter than the night has them
+        int   ownPhase = -1;                                // the end's moons stand in this phase (< 0 = the day's)
+        float discs = -1.0f;                                // the end's moons are so far in, the vista's own out (< 0 = by the hour)
+        bool still = false;                                 // the moons stand where the end has them, all the way
         bool settled = false;                               // the moons are the right ones from the start; stars and moons go as the clouds close
         Vista::View first;
 
@@ -109,7 +112,7 @@ namespace FlyBy {
         }
 
         bool begin(const Vista::View& from, float hour, int weatherThen, float days, float most) {
-            on = settled = false; stars = thin = 1.0f;
+            on = settled = still = false; discs = -1.0f; ownPhase = -1; stars = thin = 1.0f;
             first = from; gone = 0.0f; day = days;
             was = std::clamp(from.weather.cur, 0, 9); will = weatherThen; hour0 = from.water[11];
             const void* c = MGE::WorldControllerView::weatherController();
@@ -135,6 +138,9 @@ namespace FlyBy {
                 const float h = hour0 + hours * ((float)i + 0.5f) / kTurns;
                 float w = 1.0f;
                 for (float mid : { dawn, dusk }) { const float d = std::remainder(h - mid, 24.0f) / 1.3f; w += 7.0f * std::exp(-d * d); }
+                if (still) {   // nothing but sky to see: the last of the dusk, a dozen stops in an hour, takes its time too
+                    for (float mid : { dawn - 1.2f, dusk + 1.2f }) { const float d = std::remainder(h - mid, 24.0f) / 0.6f; w += 24.0f * std::exp(-d * d); }
+                }
                 turned[i + 1] = turned[i] + w;
             }
             const float all = turned[kTurns];
@@ -147,6 +153,14 @@ namespace FlyBy {
             const float h = hour0 + hours * ((float)i + (t - turned[i]) / std::max(1e-6f, turned[i + 1] - turned[i])) / kTurns; return h < 0.0f ? h + 24.0f : h >= 24.0f ? h - 24.0f : h;
         }
 
+        // The day and the hour for the moons. The day is the end's, so that midnight on the way is only another minute.
+        void moonTime(float& days, float& h) const {
+            const float end = hour0 + hours;
+            h = hour(); days = day;
+            if (still) { h = end - 24.0f * std::floor(end / 24.0f); return; }
+            const float last = end - 24.0f * std::floor(end / 24.0f);
+            if (hours > 0.0f && h > last + 0.001f) { days -= 1.0f; } else if (hours < 0.0f && h < last - 0.001f) { days += 1.0f; }
+        }
         void light(Vista::View& v) const {
             const float t = weathered(), h = hour();
             const Look then = look(hour0, 0.0f), now = look(h, t);
@@ -176,8 +190,14 @@ namespace FlyBy {
                 float* lane = i ? w.masser : w.secunda;
                 float shown = 0.0f;
                 int phase = 0;
+                // How much of their light is there: they go behind the clouds, or the vista's own go and the end's come.
+                const float lit = settled ? 1.0f - smooth((t - 0.1f) / 0.85f) : t < kMoonsPart ? 1.0f - smooth(t / kMoonsPart) : smooth((t - kMoonsPart) / (0.98f - kMoonsPart));
+                w.moonFlags = (w.moonFlags & 0xFFFF00FF) | ((std::uint32_t)((1.0f - lit) * 255.0f + 0.5f) << 8);
                 if (t < kMoonsPart && !settled) { continue; }   // (still the vista's own)
-                moon(i, day, h, lane, shown, phase);
+                float md, mh;
+                moonTime(md, mh);
+                moon(i, md, mh, lane, shown, phase);
+                if (ownPhase >= 0) { phase = ownPhase; }
                 lane[3] = shown > 0.05f ? (float)phase : -1.0f;
             }
         }
@@ -195,7 +215,7 @@ namespace FlyBy {
             const float t = weathered(), h = hour();
             d = s.draw;
             if (settled && (s.kind == kStar || s.kind == kMoonOf)) { d.matAlpha *= 1.0f - smooth((t - 0.5f) / 0.5f); }   // (behind the clouds)
-            if (s.kind == kStar) { d.matAlpha *= stars; }
+            if (s.kind == kStar) { d.matAlpha *= settled ? stars : 1.0f + (stars - 1.0f) * t; }
             if (s.kind == kStar) { d.matAlpha *= std::max(smooth((h - 18.7f) / 0.8f), 1.0f - smooth((h - 5.6f) / 0.8f)); }
             else if (s.kind == kCloudWas) { d.matAlpha *= (1.0f - t) * (settled ? thin : 1.0f); }
             else if (s.kind == kCloudWill && settled) {   // three decks, one after the other, each on its own way: they close in, they do not just appear
@@ -205,7 +225,7 @@ namespace FlyBy {
             }
             else if (s.kind == kCloudWill) { d.matAlpha *= t * (1.0f + (thin - 1.0f) * t); }
             else if (s.kind == kAsIs && d.skyClass == IPC::kSkyClassCloud) { d.matAlpha *= 1.0f + (thin - 1.0f) * t; }
-            else if (s.kind == kMoonWas) { d.matAlpha *= 1.0f - smooth(t / kMoonsPart); }
+            else if (s.kind == kMoonWas) { d.matAlpha *= discs >= 0.0f ? 1.0f - discs : 1.0f - smooth(t / kMoonsPart); }
             else if (s.kind == kSunDisc) {
                 float x, z;
                 sun(h, x, z);
@@ -213,8 +233,10 @@ namespace FlyBy {
             } else if (s.kind == kMoonOf) {
                 float dir[3], shown;
                 int phase;
-                moon(s.which, day, h, dir, shown, phase);
-                d.matAlpha *= shown * (settled ? 1.0f : smooth((t - kMoonsPart) / 0.3f));
+                float md, mh;
+                moonTime(md, mh);
+                moon(s.which, md, mh, dir, shown, phase);
+                d.matAlpha *= shown * (settled ? 1.0f : discs >= 0.0f ? discs : smooth((t - kMoonsPart) / 0.3f));
                 // The whole shape turned from where it stood: both places are on the same circle through the zenith.
                 const float* a = s.from;
                 const float cr[3] = { a[1] * dir[2] - a[2] * dir[1], a[2] * dir[0] - a[0] * dir[2], a[0] * dir[1] - a[1] * dir[0] };

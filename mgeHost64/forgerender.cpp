@@ -25300,6 +25300,8 @@ namespace {
     // and the gather early-outs at the floor instead of walking taps.
     // ⚠ It does not touch pMotionVectors. See pMbVelocity.
     bool     g_mbObjectOnly = true;
+    // ...but a flight is film (user 2026-12-25): a vista, a fly-by down into the player's head, a new game's voyage (bridge.h vista).
+    bool mbObjectOnlyNow() { return g_mbObjectOnly && g_vista[1] == 0.0f && g_vista[15] == 0.0f; }
     bool     g_lastRfRan = false;   // did the resolve's compute pre-filter run? (mb= names it)
     bool     g_lastMbRan = false;
 
@@ -26781,7 +26783,7 @@ namespace {
     float moonFrac(int i) {
         const Atmosphere::Live& lv = Atmosphere::live();
         if (!lv.valid || lv.moonPhase[i] < 0) { return 0.0f; }
-        return std::max(0.0f, g_moonFullFrac) * moonPhaseFn(lv.moonPhase[i])
+        return std::max(0.0f, g_moonFullFrac) * moonPhaseFn(lv.moonPhase[i]) * lv.moonLit[i]
              * ((i == 1) ? std::max(0.0f, g_moonMasserK) : 1.0f);
     }
     // How much of the probes' sky is the live sky-view field rather than their captures (`can` = its inputs are bound):
@@ -26811,7 +26813,8 @@ namespace {
         const float ag = std::max(0.0f, g_moonAirglow);
         constexpr float kAirBack = 0.01f;   // what clear air + haze send back of the light going up through them
         const float cg = std::max(0.0f, g_cityGlow) / (float)SceneCal::kPi;
-        const float townY = SceneCal::luma709(g_cityE), townT = std::max(0.0f, std::min(1.0f, g_townBlue));
+        const float townY = SceneCal::luma709(g_cityE), townT = g_vista[11] > 0.0f ? 1.0f   // (a new game's storm: nothing but their glow is left, and it lit the land blood red)
+                                                            : std::max(0.0f, std::min(1.0f, g_townBlue));
         for (int c = 0; c < 3; ++c) {
             const float blue[3] = { 0.735f, 1.019f, 1.600f };   // atmosAirglow (atmosphere.h.fsl)
             const float hue = 1.0f + std::max(0.0f, std::min(1.0f, g_nightBlue)) * (blue[c] - 1.0f);
@@ -43555,13 +43558,20 @@ void destroyHostWindow(Renderer* R);
     // A flight that looks at nothing but sky (vista[11] = the TRUE E it wants, 0 = the servo's own): the meter leaves the sky
     // out, so the servo stands still there and a night reached that way stays black.
     void exposureVista() {
-        static double s_last = 0.0;
-        const double now = hostNowMs(), dt = std::min(0.1, (now - s_last) * 0.001);
-        s_last = now;
+        static double s_last = 0.0, s_speed = 0.0;   // a spring: it sets off gently and comes to rest gently
+        const double now = hostNowMs(), dt = std::min(0.05, (now - s_last) * 0.001);
+        if (now - s_last > 100.0) { s_speed = 0.0; }
         if (g_vista[1] == 0.0f || !(g_vista[11] > 0.0f) || !g_expEnable || !g_live.sceneReferred) { return; }
         const double L = std::log2(std::max(g_exposure, 1.0e-12)), want = std::log2((double)g_vista[11] / (double)preExpP());
-        g_exposure = std::exp2(L + (want - L) * (1.0 - std::exp(-dt / 0.45)));
+        s_last = now;
+        constexpr double kPull = 3.6;
+        s_speed = (s_speed + dt * kPull * kPull * (want - L)) / ((1.0 + kPull * dt) * (1.0 + kPull * dt));
+        g_exposure = std::exp2(L + dt * s_speed);
         g_expLastMs = now;
+        // The white balance (wbStep) likewise: it stood still too, and jumped at the first land. One cool night all the way.
+        static const float kNight[3] = { 0.84f, 1.04f, 1.25f };
+        if (g_wbAuto > 0.0f) { for (int c = 0; c < 3; ++c) { g_wbGain[c] += (kNight[c] - g_wbGain[c]) * (float)(1.0 - std::exp(-dt)); } }
+        g_wbLastMs = now;
     }
 
     void exposureDoorPredict(bool ext) {
@@ -44581,7 +44591,7 @@ void destroyHostWindow(Renderer* R);
                 g_lastApl[i]   = a[i];
                 g_aplAccum[i] += (double)a[i];
             }
-            wbStep(a);
+            if (g_vista[1] == 0.0f || !(g_vista[11] > 0.0f)) { wbStep(a); }   // (else exposureVista has it)
             // S3a percentiles: uints [4..6], NOT asuint'd — they are display levels 0..255, so they
             // are read as integers and averaged as such over the heartbeat window.
             const uint32_t* pu = (const uint32_t*)rbLane(g_live.pAplReadback);
@@ -48545,7 +48555,7 @@ void destroyHostWindow(Renderer* R);
                              g_mbPeakPct, g_mbPeakChg, g_mbPeakTaps, (double)g_mbPeakLen,
                              g_mbBlurFrames, g_mbRanFrames, g_mbHeldFrames, g_simLiveFrames,
                              g_mbRecon ? 1 : 0, (int)std::min(g_mbBgMode, 2u), g_mbTwoDir ? 1 : 0,
-                             g_mbObjectOnly ? 1 : 0,
+                             mbObjectOnlyNow() ? 1 : 0,
                              (double)g_mbTileJitter, (double)g_mbSoftZ,
                              g_lastMbK, g_lastMbReach, g_lastMbK * g_lastMbReach, g_mbDebug);
                 g_mbPeakPct = 0.0; g_mbPeakChg = 0.0; g_mbPeakTaps = 0.0; g_mbPeakLen = 0.0f;
@@ -58142,7 +58152,7 @@ void destroyHostWindow(Renderer* R);
                 // the reserved-lane sweep's place rather than after it, for the reason the note
                 // above gives: a trailing clear that runs after a write silently eats the value.
                 // [[feedback_clear_reserved_lanes_before_writing_them]]
-                mp[46] = g_mbObjectOnly ? 1.0f : 0.0f;
+                mp[46] = mbObjectOnlyNow() ? 1.0f : 0.0f;
                 // MB-2m: opts.w — keep pMbVelocity instead of clearing it, for a paused debug view.
                 mp[47] = g_mbVelFrozen ? 1.0f : 0.0f;
                 // opts.y — THE CAMERA DID NOT MOVE, tested BIT-IDENTICALLY and not with a tolerance.
@@ -58915,7 +58925,7 @@ void destroyHostWindow(Renderer* R);
                         // MB-2d: opts.z — write the object's motion RELATIVE TO THE WORLD into the
                         // blur field instead of its total screen motion. Same lane, same meaning, in
                         // the camera pass above; one knob, two producers, no third answer.
-                        op[38] = g_mbObjectOnly ? 1.0f : 0.0f;
+                        op[38] = mbObjectOnlyNow() ? 1.0f : 0.0f;
                         // MB-2g: opts.w = the MOVER-MASK threshold in render-rect px. See
                         // objvelocity.frag — mvRel decides whether this pixel is world or mover,
                         // mv is what a mover blurs by. The blur's own velocity floor is the honest
@@ -78867,6 +78877,14 @@ namespace ForgeRender {
                 q(glowAir);
                 for (int c = 0; c < 3; ++c) { q(glowC[c]); q(glowD[c]); }
             }
+        }
+
+        // The sky table keeps ONE side of the sky, mirrored on the light's azimuth (atmosSkyViewUvFromDir). By the sun's azimuth the
+        // moons' glow stood twice in the sky, in two wrong places (user 12-25: "two orbs"). Once the sun is too deep to light any air
+        // the axis is the moons'. (Its height stays: nothing of it is lit.)
+        if (moonE > 0.0f && toSun[2] < -0.31f) {
+            const float mh = std::sqrt(toMoon[0] * toMoon[0] + toMoon[1] * toMoon[1]), sh = std::sqrt(toSun[0] * toSun[0] + toSun[1] * toSun[1]);
+            if (mh > 1.0e-3f) { toSun[0] = toMoon[0] / mh * sh; toSun[1] = toMoon[1] / mh * sh; }
         }
 
         // ─── THE GATE (S2b) ──────────────────────────────────────────────────────────────────────

@@ -251,6 +251,8 @@ extern "C" void __cdecl MGEFlyShipPart(const float* v, int vertices, const unsig
 extern "C" void __cdecl MGENewGame() { RenderProcess::newGame(); }
 extern "C" int __cdecl MGEFlyVoyage(float stern, float high) { return RenderProcess::voyageStart(stern, high) ? 1 : 0; }
 extern "C" int __cdecl MGEFlyVoyageStep(int skip, int* strikes) { return RenderProcess::voyageStep(skip != 0, strikes); }
+extern "C" void __cdecl MGEFlyVoyageWords(const char* utf8) { RenderProcess::voyageWords(utf8); }
+extern "C" void __cdecl MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster) { RenderProcess::voyageSound(id, moons, storm, hit, faster); }
 extern "C" int __cdecl MGEFlyTo(float x, float y, float z, float yaw) {
     const float eye[3] = { x, y, z + 120.0f };
     return RenderProcess::flyTo(eye, yaw) ? 1 : 0;

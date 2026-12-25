@@ -352,6 +352,7 @@ namespace Atmosphere {
         // -1 = MW is not drawing it; red = the red-moon flag.
         float moonDir[2][3];
         int   moonPhase[2];
+        float moonLit[2];         // 0..1 of its light (a flight's change of sky; 1 otherwise)
         bool  moonRed[2];
     };
 
@@ -594,6 +595,10 @@ namespace Atmosphere {
             const float* m = (i == 0) ? w.secunda : w.masser;
             lv.moonDir[i][0] = m[0]; lv.moonDir[i][1] = m[1]; lv.moonDir[i][2] = m[2];
             lv.moonPhase[i] = (m[3] >= 0.0f) ? (int)(m[3] + 0.5f) : -1;
+            // In stops: the moons are ~500 times the rest of the night's light, which is lifted to one level (nightSolve), so a fade in
+            // even shares was over at its first hundredth, and the sky went from blue to black in a tenth of a second.
+            const int gone = (w.moonFlags >> 8) & 0xFF;
+            lv.moonLit[i]   = gone >= 255 ? 0.0f : std::exp2(-14.0f * (float)gone / 255.0f);
             lv.moonRed[i]   = (w.moonFlags & (1 << i)) != 0;
         }
         lv.sunOccluded  = (w.sunOccluded != 0);

@@ -126,14 +126,14 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
+	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
 	local lib = ffi.load("mgecore")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
 	local holds, hold = pcall(function() return lib.MGELoadingScreensHold end)
 	local flies, fly = pcall(function() return lib.MGEFlyAim and lib.MGEFlyLight and lib.MGEFlyTo end)
-	local sails = pcall(function() return lib.MGENewGame and lib.MGEFlyShipPart and lib.MGEFlyVoyage and lib.MGEFlyVoyageStep end)
-	return { sails = sails and { part = lib.MGEFlyShipPart, start = lib.MGEFlyVoyage, step = lib.MGEFlyVoyageStep, begin = lib.MGENewGame, struck = ffi.new("int[1]") }, fly = flies and fly or nil, light = flies and lib.MGEFlyLight or nil, flight = flies and lib.MGEFlyState or nil, aim = flies and lib.MGEFlyAim or nil, flightOut = ffi.new("float[7]"), room = ffi.new("float[6]"), hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
+	local sails = pcall(function() return lib.MGENewGame and lib.MGEFlyShipPart and lib.MGEFlyVoyage and lib.MGEFlyVoyageStep and lib.MGEFlyVoyageSound and lib.MGEFlyVoyageWords end)
+	return { sails = sails and { part = lib.MGEFlyShipPart, start = lib.MGEFlyVoyage, step = lib.MGEFlyVoyageStep, sound = lib.MGEFlyVoyageSound, words = lib.MGEFlyVoyageWords, begin = lib.MGENewGame, struck = ffi.new("int[1]") }, fly = flies and fly or nil, light = flies and lib.MGEFlyLight or nil, flight = flies and lib.MGEFlyState or nil, aim = flies and lib.MGEFlyAim or nil, flightOut = ffi.new("float[7]"), room = ffi.new("float[6]"), hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -240,6 +240,10 @@ function interop.shipPart(v, vertices, index, indices, texture, alphaRef, colour
 end
 function interop.voyage(stern, high) return mgexe.sails.start(stern, high) == 1 end
 function interop.newGame() if interop.canSail() then mgexe.sails.begin() end end   -- the vista goes
+--- Small words in the corner while the way begins, and again on Morrowind's film.
+function interop.voyageWords(text) mgexe.sails.words(text) end
+--- A sound that was just started follows the way: how loud under the moons, in the storm and when we hit her (0-1), its pitch then.
+function interop.voyageSound(id, moons, storm, hit, faster) mgexe.sails.sound(id, moons, storm, hit, faster) end
 --- @return integer part 0 = over, 5 = Morrowind may load now, the rest is drawn meanwhile
 --- @return integer strikes
 function interop.voyageStep(skip) return mgexe.sails.step(skip and 1 or 0, mgexe.sails.struck), mgexe.sails.struck[0] end

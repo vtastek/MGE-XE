@@ -403,6 +403,8 @@ namespace RenderProcess {
     void newGame();   // New was pressed: no vista behind what follows
     bool voyageStart(float stern, float high);
     int voyageStep(bool skip, int* strikes);
+    void voyageWords(const char* utf8);
+    void voyageSound(const char* id, float moons, float storm, float hit, float faster);
     int flyState(float out[7]);   // 0 none, 1 under way, 2 the world gets ready, 3 the world shows, 4 there; out: the camera now, yaw, pitch, 0..1 of the way down, distance from the player
     void flyAim(const float eye[3], float yaw, float pitch, const float open[6]);   // every world frame: the player's own view, the room behind them (FlyBy::Way::open)
     void flyWorldFrame();         // a world frame begins: the flight ends first

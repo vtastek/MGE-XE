@@ -78,7 +78,7 @@ namespace IPC {
         // 0 new, 4 full), or -1 when MW is not drawing it (root or disc app-culled: down / hidden).
         float secunda[4];
         float masser[4];
-        std::int32_t moonFlags;        // bit 0 = Secunda's red-moon flag, bit 1 = Masser's
+        std::int32_t moonFlags;        // bit 0 = Secunda's red-moon flag, bit 1 = Masser's; bits 8-15 = how much of the moons' light is missing (a flight), 0 = none, 255 = all, 14 stops between
     };
 
     // 4 header lanes + 5 authored scalars + 3 live + 6 colour + 9 moon = 27. Update the count when appending

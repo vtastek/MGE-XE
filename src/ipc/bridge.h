@@ -810,7 +810,7 @@ namespace IPC {
         // [4..6] the view ray's change per ndc x, [7] water level under the eye, [8..10] per ndc y, [12..14] forward,
         // ([0] = 2: all is colour, and [4..6] is lightning instead: the direction to it, as long as it is strong, 0..1)
         // [11] the exposure a flight wants while it sees only sky (0 = the host's own),
-        // [15] how much of the drawing is gone (1 = the bare sheet, between two views).
+        // [15] how much of the drawing is gone (1 = the bare sheet, between two views); with [1] = 0: 1 = a world frame of a fly-by (motion blur).
         IN float vista[16];
 
         // Where a late frame's time went ([present-gap]): performance-counter times, the same clock in both processes. [0] the

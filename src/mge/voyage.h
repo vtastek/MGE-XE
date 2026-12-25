@@ -6,12 +6,15 @@
 
 namespace FlyBy {
     struct Voyage {
-        static constexpr float kLook = 4.2f, kBeat = 2.0f, kStorm = 3.4f, kDive = 7.0f, kBlack = 0.6f, kAfter = 0.4f;
+        static constexpr float kLook = 4.2f, kBeat = 2.6f, kStorm = 3.4f, kDive = 7.0f, kBlack = 0.15f, kAfter = 0.4f;
         static constexpr float kLoad = 1.2f;                // so long before the end Morrowind may start to load: it needs a little less
-        static constexpr float kHour = 2.4f, kDays = 2.0f;   // both moons full, and high
+        static constexpr float kHour = 2.4f, kDays = 2.0f;   // both moons high
+        static constexpr int kPhase = 7;                    // ...and thin crescents, whatever the day says
         static constexpr float kLater = kHour;              // the storm comes in the deep of the night and stays there
-        static constexpr float kFar = 9500.0f, kNear = 400.0f;   // where the dive begins, and where all is black, before she is touched
-        float shipAt[2] = { -34000.0f, -94000.0f }, port[2] = { -10500.0f, -71500.0f };   // open sea; the harbour
+        static constexpr float kFar = 8000.0f, kNear = 30.0f;    // where the dive begins, and where it hits her: all is black by then, nobody sees it stop
+        static constexpr float kWall = 58.0f, kHit = 150.0f;       // the flat of her stern: so far before its end, and so high over the water. With kLens it is all we see
+        static constexpr float kLens = 3.2f;                       // (the lens closes in on it in the last second: before the black begins)
+        float shipAt[2] = { -44900.0f, -83800.0f }, port[2] = { -10500.0f, -71500.0f };   // open sea, 8000 from any land: the user's mark on a picture (2026-12-25), reached at the first lightning; the harbour
         float stern = 700.0f, high = 330.0f;   // where she is entered: behind her middle, over the water
         float eye0[3] = {}, yaw0 = 0, pitch0 = 0, yawMoon = 0, pitchMoon = 0, course = 0;
         float t = 0, black = 0;                // black = 0..1 on the picture
@@ -32,10 +35,11 @@ namespace FlyBy {
         }
         // The lightning: when (seconds into the dive: once we look down at her), how strong, and from where: the angle off her course, and
         // how high. It stands in the sun's place (bridge.h vista[4..6]), so everything is lit and throws shadows; one lightning strikes
-        // three times, each from another side.
-        static constexpr int kFlashes = 6;
+        // three times, each from another side; the last one shows her right in front of us.
+        static constexpr int kFlashes = 7;
         static constexpr float kFlash[kFlashes][4] = { { 2.20f, 0.7f, 0.8f, 0.50f }, { 2.34f, 1.0f, -1.5f, 0.62f }, { 2.52f, 0.8f, 2.5f, 0.75f },
-                                                       { 4.15f, 0.8f, -0.9f, 0.45f }, { 4.27f, 0.6f, 2.0f, 0.70f }, { 4.46f, 1.0f, 0.6f, 0.55f } };
+                                                       { 4.20f, 0.35f, -0.9f, 0.45f },
+                                                       { 5.95f, 0.8f, 2.6f, 0.45f }, { 6.07f, 0.6f, -1.2f, 0.70f }, { 6.24f, 1.0f, 2.2f, 0.55f } };
         int strikes() const { int n = 0; for (const auto& l : kFlash) { n += t >= dive() + l[0]; } return n; }
         float flash() const {
             const int n = strikes();
@@ -47,12 +51,18 @@ namespace FlyBy {
             const float* l = kFlash[std::max(0, strikes() - 1)];
             to[0] = std::sin(course + l[2]) * std::cos(l[3]); to[1] = std::cos(course + l[2]) * std::cos(l[3]); to[2] = std::sin(l[3]);
         }
+        // How loud a sound is: moons, storm, hit = its level under the moons, in the storm, when we hit her. All go with the picture.
+        static constexpr float kHush = 0.9f;
+        float rush() const { const float u = std::clamp((t - dive()) / kDive, 0.0f, 1.0f); return u * u; }
+        float loud(float moons, float inStorm, float hit) const {
+            const float a = moons * ease(t / 2.0f), b = a + (inStorm - a) * ease((t - storm()) / 2.5f);
+            return (b + (hit - b) * rush()) * (1.0f - black) * (skip ? 1.0f : 1.0f - ease((t - in() + kHush) / kHush));
+        }
         // Where in the picture its glow in the clouds is.
         void where(float& x, float& y) const { const float a = turnTo(yaw, course + kFlash[std::max(0, strikes() - 1)][2]); x = std::clamp(0.5f + a / 1.6f, -0.3f, 1.3f); y = 0.1f; }
-        // Her lantern goes down as we come close: her stern is dark before the black.
-        float lantern() const { return 1.0f - 0.93f * ease((t - dive() - 0.45f * kDive) / (0.4f * kDive)); }
         // 1 = up to the moons, 2 = the beat, 3 = the storm, 4 = down, 0 = over: all is black.
         int part() const { return black >= 1.0f && t > (skip ? 0.0f : in()) ? 0 : t < kLook ? 1 : t < storm() ? 2 : t < dive() ? 3 : 4; }
+        float lens(float scaleY) const { return scaleY + (std::max(scaleY, kLens) - scaleY) * ease((t - in() + kBlack + 1.0f) / 1.0f); }
         void step(float dt) {
             t += dt;
             if (skip || t > in() - kBlack) { black = std::min(1.0f, black + dt / (skip ? 0.35f : kBlack)); }
@@ -73,9 +83,9 @@ namespace FlyBy {
             yaw = yaw0 + turnTo(yaw0, yawMoon) * up; pitch = pitch0 + (pitchMoon - pitch0) * up;
             std::memcpy(eye, eye0, sizeof eye);
             if (t < dive()) { return; }
-            const float u = std::min(1.0f, (t - dive()) / kDive), aim[3] = { at[0] - sh * stern, at[1] - ch * stern, high };
-            // Down from the clouds on her side, round behind her, and in: the way left shrinks evenly, as it looks from the eye.
-            const float all = 1.0f - std::pow(kNear / kFar, 1.0f / 2.4f), way = kFar * std::pow(1.0f - all * std::pow(u, 1.35f), 2.4f);
+            const float u = std::min(1.0f, (t - dive()) / kDive), wall = stern - kWall, aim[3] = { at[0] - sh * wall, at[1] - ch * wall, at[2] + 23.0f + kHit };
+            // Down from the clouds on her seaward side, round behind her, and in: evenly faster and faster, until it hits her.
+            const float way = kFar - (kFar - kNear) * u * u;
             const float az = course + 3.14159265f - 0.85f * (1.0f - ease(u / 0.8f)), el = 0.04f + 0.62f * (1.0f - ease(u / 0.85f));
             eye[0] = aim[0] + way * std::cos(el) * std::sin(az); eye[1] = aim[1] + way * std::cos(el) * std::cos(az); eye[2] = aim[2] + way * std::sin(el);
             const float to = ease(u / 0.42f), ty = az + 3.14159265f, tp = -el;

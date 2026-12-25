@@ -55,6 +55,16 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     float sunZenithCos = gAtmosParams.sunDir.w;
     float3 sunDir = float3(sqrt(max(0.0f, 1.0f - sunZenithCos * sunZenithCos)), 0.0f, sunZenithCos);
     float cosTheta = clamp(dot(rd, sunDir), -1.0f, 1.0f);
+    // The moon's direction, in the world, belongs in this frame as well.
+    AtmosphereParams medium = gAtmosParams;
+    float2 sunAz = gAtmosParams.sunDir.xy;
+    float  sunAzLen = length(sunAz);
+    if (sunAzLen > 1.0e-4f)
+    {
+        sunAz /= sunAzLen;
+        float2 m = gAtmosParams.moonDir.xy;
+        medium.moonDir.xy = float2(dot(m, sunAz), abs(m.y * sunAz.x - m.x * sunAz.y));
+    }
 
     float tGround = atmosRaySphere(origin, rd, Rg);
     float tTop    = atmosRaySphere(origin, rd, Rt);
@@ -141,7 +151,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // copy in atmossource.h.fsl, shared with atmos_aerial (S3.3): the fog and the sky are the
             // same integral stopped at two distances, so they must not have two sources.
             float3 ext, extAir, src, srcC;
-            atmosSourceAt(gAtmosParams, p, rd, sunDir, phaseR, phaseM, phaseC, msGate,
+            atmosSourceAt(medium, p, rd, sunDir, phaseR, phaseM, phaseC, msGate,
                           ext, extAir, src, srcC);
 
             float3 stepT = exp(-ext * dt);

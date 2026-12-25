@@ -53,6 +53,9 @@ namespace D3D11Present {
     void keptEye(const Eye& now);    // of the world picture that is presented next; nothing without a fade
     // Every host picture from now on, until (1, 0, 0): this bright (0 = black), with this much rain over it, and lightning (0..1) around a place in it.
     void grade(float brightness, float rain, float seconds, float flash = 0.0f, float x = 0.5f, float y = 0.5f);
+    // Small words in the lower right corner of every host picture, in the loading screens' own letters ("Esc to skip"); level 0 = none, 1 = all there.
+    void setWords(const char* utf8);
+    void words(float level);
     void waitLoadPictureCopy(unsigned slot);   // the host may draw into it again
     // Morrowind's own picture (B8G8R8X8 rows) into its window: the frames with no host.
     bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h);

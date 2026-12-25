@@ -1618,6 +1618,16 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     float3 sunDir = float3(sqrt(max(0.0f, 1.0f - sunZenithCos * sunZenithCos)), 0.0f, sunZenithCos);
     float cosTheta = clamp(dot(rd, sunDir), -1.0f, 1.0f);
 
+    AtmosphereParams medium = gAtmosParams;
+    float2 sunAz = gAtmosParams.sunDir.xy;
+    float sunAzLen = length(sunAz);
+    if (sunAzLen > 1.0e-4f)
+    {
+        sunAz /= sunAzLen;
+        float2 m = gAtmosParams.moonDir.xy;
+        medium.moonDir.xy = float2(dot(m, sunAz), abs(m.y * sunAz.x - m.x * sunAz.y));
+    }
+
     float tGround = atmosRaySphere(origin, rd, Rg);
     float tTop = atmosRaySphere(origin, rd, Rt);
     bool hitG = (tGround > 0.0f);
@@ -1646,7 +1656,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         int nSteps = atmosMarchPlan(gAtmosParams, origin, rd, tMax,
                                     steps, (int)gAtmosParams.marchP.w,  1 ,
                                     planT, planN);
-#line 104 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
+#line 114 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
         float3 throughput = f3(1.0f);
         float3 throughputC = f3(1.0f);
 
@@ -1654,7 +1664,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         float msGate = gAtmosParams.deckMix.y;
         for (int s = 0; s < nSteps; ++s)
         {
-#line 134 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
+#line 144 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
             float t0, t1;
             atmosMarchStep(planT, planN, s, tMax,  1 , t0, t1);
             float dt = t1 - t0;
@@ -1665,7 +1675,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
             float3 ext, extAir, src, srcC;
-            atmosSourceAt(gAtmosParams, p, rd, sunDir, phaseR, phaseM, phaseC, msGate,
+            atmosSourceAt(medium, p, rd, sunDir, phaseR, phaseM, phaseC, msGate,
                           ext, extAir, src, srcC);
 
             float3 stepT = exp(-ext * dt);
@@ -1714,7 +1724,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             Lc += throughputC * gSky;
         }
     }
-#line 208 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
+#line 218 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/atmos_skyview.comp.fsl"
     Lc += atmosNightClear(gAtmosParams, viewZenithCos, nightT);
     L += gAtmosParams.glowDeck.xyz;
     Write2D(gAtmosOutB, px, float4(max(Lc, f3(0.0f)), 1.0f));
