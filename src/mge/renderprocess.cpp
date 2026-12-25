@@ -14340,7 +14340,7 @@ namespace RenderProcess {
         struct Part { std::uint32_t slot; IPC::DrawItemWire item; std::string texture; SlotInfo info; };
         std::vector<Part> ship;
         std::atomic<bool> sails{ false };
-        bool keysUp = false;
+        unsigned keysUp = 0;   // of kSkipKeys: has been up since New
         FlyBy::Voyage voyage;
         FlyBy::Sky storm;
         std::vector<FlyBy::Sky::Shape> stormShapes;
@@ -14475,16 +14475,25 @@ namespace RenderProcess {
     }
     // One picture of a new game's way to the ship.
     static float wordsLevel(float seconds);
+    static const int kSkipKeys[6] = { VK_LBUTTON, VK_RBUTTON, VK_ESCAPE, VK_SPACE, VK_RETURN, 'E' };
     static bool voyageFrame(double dt) {
         Flight& f = g_fly;
         FlyBy::Voyage& y = f.voyage;
         f.alive += dt;
         f.ink = std::min(1.0f, f.ink + (float)dt / 1.2f);
-        // A key or a click ends it, once all are up again (New itself was one).
-        bool down = false;
-        if (GetForegroundWindow() == g_devHwnd) { for (int k : { VK_LBUTTON, VK_RBUTTON, VK_ESCAPE, VK_SPACE, VK_RETURN, (int)'E' }) { down |= (GetAsyncKeyState(k) & 0x8000) != 0; } }
-        if (down && f.keysUp) { y.skip = true; }
-        f.keysUp = !down;
+        // A key or a click ends it, each once it has been up (New itself was one; and Morrowind has the mouse for itself: Windows can go on
+        // calling that click held for good, which must not lock the others out).
+        DWORD front = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &front);
+        for (int i = 0; i < 6; ++i) {
+            const SHORT s = GetAsyncKeyState(kSkipKeys[i]);
+            const bool down = (s & 0x8000) != 0;
+            if (front == GetCurrentProcessId() && (f.keysUp & (1u << i)) && (down || (s & 1)) && !y.skip) {
+                y.skip = true;
+                LOG::logline(">> [voyage] key %02X ends it at %.1f s", kSkipKeys[i], y.t);
+            }
+            if (!down) { f.keysUp |= 1u << i; }
+        }
         y.step((float)dt);
         for (const VoyageSound& s : g_voyageSounds) { voyageLoud(s, y); }
         Vista::View v = f.view;
@@ -14617,6 +14626,7 @@ namespace RenderProcess {
                 if (g_fly.sails.load()) {
                     const bool drawn = voyageFrame(dt);
                     if (drawn && g_fly.voyage.part() != 0) { goto wait; }
+                    if (g_fly.keysUp != 63u) { LOG::logline(">> [voyage] held from New to the end, as Windows has it: %02X of the skip keys", 63u & ~g_fly.keysUp); }
                     LOG::logline(">> [voyage] %s after %.1f s: %u pictures, longest gap %.1f ms", drawn ? "all is black" : "!! a picture could not be drawn,", g_fly.voyage.t, g_fly.frames, g_fly.worstMs);
                     flyOver();
                     g_fly.cover.store(false);
@@ -14875,7 +14885,8 @@ namespace RenderProcess {
         f.voyage.begin(f.view.eye, f.view.right, f.view.fwd, moons[1], moons[0]);
         f.t0 = f.thenMs = nowMs();
         f.frames = 0; f.worstMs = 0.0;
-        f.keysUp = false;
+        f.keysUp = 0;
+        for (MSG m; PeekMessageA(&m, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE);) {}   // (older than the voyage)
         s_newGameBlack = true;
         f.ready.store(false); f.rest.store(false);
         f.cover.store(true);
@@ -14906,6 +14917,13 @@ namespace RenderProcess {
         if (!f.sails.load()) { voyageOver(); return 0; }
         // The full textures (no other frame hands them over): while the camera rests, each takes a picture's time or two.
         if (!g_texStreamQueue.empty() && f.voyage.t > FlyBy::Voyage::kLook - 0.3f && f.voyage.t < FlyBy::Voyage::dive()) { streamPendingTextures(); flushTextures(); }
+        // The window's own key messages too: nobody else reads them meanwhile. Bit 30: it was down before, a held key.
+        while (PeekMessageA(&m, nullptr, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE)) {
+            if (m.message != WM_KEYDOWN || (m.lParam & (1L << 30)) || f.voyage.skip) { continue; }
+            if (std::find(kSkipKeys + 2, kSkipKeys + 6, (int)m.wParam) == kSkipKeys + 6) { continue; }
+            f.voyage.skip = true;
+            LOG::logline(">> [voyage] key %02X (the window's message) ends it at %.1f s", (unsigned)m.wParam, f.voyage.t);
+        }
         if (skip) { f.voyage.skip = true; }
         if (strikes) { *strikes = f.voyage.strikes(); }
         return !f.voyage.skip && f.voyage.t > FlyBy::Voyage::in() - FlyBy::Voyage::kLoad ? 5 : std::max(1, f.voyage.part());
