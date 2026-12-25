@@ -1677,13 +1677,13 @@ namespace LoadScreen {
     namespace {
         struct Kept { ComPtr<ID3D12Resource> tex; UINT w = 0, h = 0; };
         std::mutex g_keptMx;
-        Kept g_kept;
+        Kept& g_kept = *new Kept;   // never freed: at exit the device is gone before the program's own variables are (it crashed there)
     }
     void vistaKeep(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* picture, unsigned width, unsigned height) {
         std::lock_guard<std::mutex> l(g_keptMx);
         const D3D12_RESOURCE_DESC pd = picture->GetDesc();
         if (g_kept.tex && (g_kept.tex->GetDesc().Width != pd.Width || g_kept.tex->GetDesc().Height != pd.Height)) {
-            static std::vector<ComPtr<ID3D12Resource>> s_old;   // (the last pictures may still be writing it; a menu's window hardly ever changes)
+            static auto& s_old = *new std::vector<ComPtr<ID3D12Resource>>;   // (the last pictures may still be writing it; a menu's window hardly ever changes)
             s_old.push_back(g_kept.tex);
             g_kept.tex.Reset();
         }
