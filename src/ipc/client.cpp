@@ -16,8 +16,7 @@ extern float g_displayGamma[4];   // proxydx/d3d8device.cpp: MW's gamma slider i
 // work. Any other RPC in that window would drain (steal) the RenderFrame completion
 // and clobber the shared Parameters union mid-frame — a silent desync that surfaces
 // as a 60s IPC timeout frames later. Fail LOUD instead: refuse the RPC and log.
-#define WAIT_FOR_PREVIOUS_COMMAND { \
-	passGate(); \
+#define WAIT_FOR_PREVIOUS_COMMAND Turn lineTurn; { \
 	if (m_frameWindowOpen) { \
 		++m_windowRefusals; \
 		LOG::logline("!! IPC RPC attempted inside the async RenderFrame window (would clobber the pending frame)"); \
@@ -31,6 +30,10 @@ extern float g_displayGamma[4];   // proxydx/d3d8device.cpp: MW's gamma slider i
 namespace IPC {
 	std::atomic<void (*)()> Client::s_gate{ nullptr };
 	std::atomic<DWORD> Client::s_gateOwner{ 0 };
+	std::atomic<bool> Client::s_shared{ false }, Client::s_overdue{ false };
+	std::atomic<int> Client::s_asking{ 0 };
+	std::atomic<DWORD> Client::s_lineOwner{ 0 };
+	std::recursive_mutex Client::s_line;
 	Client::Client() :
 		m_process(INVALID_HANDLE_VALUE),
 		m_sharedMem(INVALID_HANDLE_VALUE),
@@ -411,6 +414,7 @@ namespace IPC {
 	}
 
 	bool Client::freeVecBlocking(VecId id) {
+		Turn turn;
 		if (!freeVec(id)) {
 			return false;
 		}
@@ -817,6 +821,7 @@ namespace IPC {
 	}
 
 	bool Client::renderSceneAgain(const AgainPatch& patch) {
+		Turn turn;
 		// (m_isRpcPending can also be a call whose completion nobody has collected yet: every kick waits for it first.)
 		if (m_frameWindowOpen ? m_isRpcPending : tryWaitForCompletion() != WakeReason::Complete) {
 			return false;
@@ -854,6 +859,7 @@ namespace IPC {
 
 	bool Client::renderSceneFinish(double* outRenderMs, HostFrameTimings* outTimings,
 		std::uint64_t* outFrameFenceValue, std::uint32_t* outRtSlot, bool keepWindow) {
+		Turn turn;
 		// ALWAYS drop the window guard, even on failure — a stale guard would refuse
 		// every subsequent RPC forever (fail-loud, not fail-dead).
 		// keepWindow: the keep-alive thread, which kicks again or closes the window itself.
@@ -944,7 +950,7 @@ namespace IPC {
 		// It CAN however queue behind an async RenderFrame (single host service thread) —
 		// a mid-window upload silently blocks until the whole host frame completes,
 		// defeating the overlap. The async window must be IPC-free on BOTH channels.
-		passGate();
+		Turn turn;
 		if (m_frameWindowOpen) {
 			++m_windowRefusals;
 			LOG::logline("!! IPC geom upload attempted inside the async RenderFrame window (would serialize behind the host frame)");
@@ -977,6 +983,7 @@ namespace IPC {
 		// Textures ride the SAME dedicated geometry channel as geomUpload (bulk, off the cull
 		// channel). Wait only for the previous geom-channel RPC. Same async-window rule as
 		// geomUploadBlocking: IPC-free on both channels while a RenderFrame is in flight.
+		Turn turn;
 		if (m_frameWindowOpen) {
 			++m_windowRefusals;
 			LOG::logline("!! IPC tex upload attempted inside the async RenderFrame window (would serialize behind the host frame)");

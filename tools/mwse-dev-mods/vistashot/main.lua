@@ -38,6 +38,17 @@ if exists(dir .. "MENULOAD") then
     event.register("loaded", function() mwse.log("[vistashot] loaded") end)
 end
 
+-- `SLOWLOAD` beside this file holds "<seconds>": the first load takes that much longer, 0 = off (does the fly-by wait, then give up?).
+if exists(dir .. "SLOWLOAD") then
+    local more = tonumber(io.lines(dir .. "SLOWLOAD")()) or 0
+    event.register("loaded", function()
+        if more <= 0 then return end
+        mwse.log("[vistashot] a slow load: %s s more", more)
+        local t0 = os.clock()
+        while os.clock() - t0 < more do end
+    end, { doOnce = true })
+end
+
 -- `MENUSHOT` beside this file holds "<seconds>" or "<seconds> play": the screenshot key's own function at the main menu, or in play, once.
 if exists(dir .. "MENUSHOT") then
     local wait, play = io.lines(dir .. "MENUSHOT")():match("(%S+)%s*(%S*)")

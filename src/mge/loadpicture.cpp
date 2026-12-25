@@ -153,6 +153,7 @@ void noteWorldFrame() {
     if (s_saving.load() && nowMs() - s_savingMs > 3000.0) { s_saving.store(false); }
 }
     const Block* places() { return open() && s_block->placesReady ? s_block : nullptr; }
+double sinceMs() { return up() ? nowMs() - s_beginMs : 0.0; }
 double lastMs() { return s_lastMs; }
 
 bool begin(HWND window, UINT w, UINT h, bool overVista) {

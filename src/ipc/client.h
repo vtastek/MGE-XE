@@ -166,6 +166,37 @@ namespace IPC {
 		static std::atomic<void (*)()> s_gate;
 		static std::atomic<DWORD> s_gateOwner;
 		static void passGate() { if (auto g = s_gate.load(); g && GetCurrentThreadId() != s_gateOwner.load()) { g(); } }
+		// ...or in turns with it (s_shared). Every call that uses the main or the geometry channel holds a Turn from its first look at
+		// the channel to its last look at the answer; the other thread draws in between. It takes the line only when nobody waits for
+		// it, or (s_overdue) when it has had nothing for too long: a picture must not wait behind a hundred uploads in a row.
+		static std::atomic<bool> s_shared, s_overdue;
+		static std::atomic<int> s_asking;
+		static std::atomic<DWORD> s_lineOwner;
+		static std::recursive_mutex s_line;
+		class Turn {
+			bool m_held = false;
+			DWORD m_before = 0;
+		public:
+			Turn() {
+				passGate();
+				if (!s_shared.load()) { return; }
+				const DWORD me = GetCurrentThreadId();
+				m_before = s_lineOwner.load();
+				if (m_before != me) {
+					for (int i = 0; i < 40 && s_overdue.load(); ++i) { Sleep(1); }
+					m_before = 0;
+				}
+				s_asking.fetch_add(1);
+				s_line.lock();
+				s_asking.fetch_sub(1);
+				s_lineOwner.store(me);
+				m_held = true;
+			}
+			~Turn() { if (m_held) { s_lineOwner.store(m_before); s_line.unlock(); } }
+			Turn(const Turn&) = delete;
+			Turn& operator=(const Turn&) = delete;
+		};
+		bool frameWindowOpen() const { return m_frameWindowOpen; }
 		Client();
 		~Client();
 		Client(const Client&) = delete;
@@ -239,6 +270,7 @@ namespace IPC {
 		*/
 		template<typename T>
 		std::optional<VecView<T>> allocVecBlocking(std::size_t windowSizeInElements, std::size_t maxSizeInElements, std::size_t initialCapacity) {
+			Turn turn;
 			if (!allocVec(sizeof(T), windowSizeInElements, maxSizeInElements, initialCapacity)) {
 				return std::nullopt;
 			}

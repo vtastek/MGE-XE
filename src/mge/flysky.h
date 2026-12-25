@@ -105,7 +105,7 @@ namespace FlyBy {
         static void moon(int which, float days, float hour, float dir[3], float& shown, int& phase) {
             constexpr float rad = 0.0174532925f;
             const float add = which ? 1.0f : 1.2f, perHour = which ? 180.0f / 23.0f : 9.0f, axis = (which ? 35.0f : 50.0f) * rad, low = which ? 39.5f : 29.5f;
-            const auto rises = [&](float d) { return add + std::fmod((d + 15.0f) * add, 24.0f); };
+            const auto rises = [&](float d) { return add * (1.0f + std::fmod(d + 15.0f, 24.0f)); };   // (the days wrap, not the hours: measured on days 10 and 15)
             float a = 0.0f;
             const bool today = hour >= rises(days);
             if (today) { a = perHour * (hour - rises(days)); }

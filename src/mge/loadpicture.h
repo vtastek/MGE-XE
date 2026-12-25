@@ -16,5 +16,6 @@ namespace LoadPicture {
     void noteWorldFrame();
     void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it
     const LoadScreenLink::Block* places();    // the host's block once it has the places for the menu vistas, else null
+    double sinceMs();                         // how long the loading screen has been up
     double lastMs();                          // when the newest loading picture was presented (QueryPerformanceCounter ms), 0 = none
 }
