@@ -14766,6 +14766,7 @@ namespace RenderProcess {
         f.dawn.on = false;
         if (f.told && f.dawn.begin(f.view, f.saved[0], (int)f.saved[1], f.saved[2], f.set.sky)) {
             flyShapes(*s_vista);
+            flushTextures();   // (nothing else sends them before the world is there: white stars and nebulae all the way)
             f.way.path.wait = 0.55f * f.dawn.seconds;   // the light first, then off
         }
         f.told = false;
