@@ -1,0 +1,15 @@
+// One level of the caustic map from the one above it. It stores (gain - 1) with mean 0, so a 2x2 average is the light a texel twice
+// the size receives. Without the levels a seabed seen from high up read threads thinner than a pixel: green sparkle (2026-12-25).
+#include "causticmip.srt.h"
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN(SV_DispatchThreadID(uint3) did)
+{
+    INIT_MAIN;
+    const int3 s = int3((int)did.x * 2, (int)did.y * 2, (int)did.z);
+    const float sum = LoadRWTex3D(gCausticMipSrc, s) + LoadRWTex3D(gCausticMipSrc, s + int3(1, 0, 0))
+                    + LoadRWTex3D(gCausticMipSrc, s + int3(0, 1, 0)) + LoadRWTex3D(gCausticMipSrc, s + int3(1, 1, 0));
+    Write3D(gCausticMipDst, int3((int)did.x, (int)did.y, (int)did.z), 0.25f * sum);
+    RETURN();
+}

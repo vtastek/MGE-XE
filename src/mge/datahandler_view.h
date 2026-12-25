@@ -131,6 +131,14 @@ namespace MGE::DataHandlerView {
     }
     // Exterior cell grid coords, read from the cell record itself (valid only for exterior cells —
     // the union holds interior lighting otherwise).
+    // TES3::Cell::name, ::waterLevelOrRegion (exteriors: the region), TES3::Region::name (MWSE TES3Cell.h, TES3Region.h).
+    inline const char* cellName(void* cell) {
+        return *reinterpret_cast<const char**>(static_cast<unsigned char*>(cell) + 0x10);
+    }
+    inline const char* cellRegionName(void* cell) {
+        auto* region = *reinterpret_cast<unsigned char**>(static_cast<unsigned char*>(cell) + 0x90);
+        return region ? reinterpret_cast<const char*>(region + 0x30) : nullptr;
+    }
     inline int cellExteriorGridX(void* cell) {
         return *reinterpret_cast<int*>(static_cast<unsigned char*>(cell) + OFF_cellExteriorGridX);
     }

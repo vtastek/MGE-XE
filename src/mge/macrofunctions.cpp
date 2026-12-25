@@ -73,7 +73,7 @@ static void saveScreenshot(IDirect3DSurface9* surface) {
         surface->GetDesc(&desc);
 
         if (surface->LockRect(&rect, NULL, D3DLOCK_READONLY) == D3D_OK) {
-            success = pngSaveBGRA(path, rect.pBits, desc.Width, desc.Height, rect.Pitch);
+            success = pngSaveBGRA(path, rect.pBits, desc.Width, desc.Height, rect.Pitch, RenderProcess::pictureFacts());
             surface->UnlockRect();
         }
 

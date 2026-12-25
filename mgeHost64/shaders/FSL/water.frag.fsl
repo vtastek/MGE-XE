@@ -372,12 +372,16 @@ float4 sampleReflectSmear(float2 uv, float lod, float2 stepUV, uint taps)
 //   weight = slope Gaussian (std 2 sigma, out to 2.5 std) x the facet's visible area x its Fresnel.
 //   EVERY TAP USES ITS OWN HIT DISTANCE: what sits at D spreads by 2 sigma (1 - dist/D), so a waterline stays
 //   sharp and a mast top spreads, whichever side of the outline this pixel is on (scatter read as gather).
-//   Taps are packed at the centre and widen outward by kLobeRatio, each read at the mip whose texel is its
-//   own spacing: no gaps, and fine detail near the contact without paying for it over the whole lobe.
+//   Taps sit at a sinh(k i): about one mirror texel apart at the centre, each ring wider outward, the last one at 2.5 std, each
+//   read at the mip whose texel is its own spacing. The centre has to be that fine however rough the sea is: on a rough one it
+//   was wider than a rock's whole image, and the rocks near the eye had no reflection (user 2026-12-25).
+//   The hit distance is read at the tap's own size too (gReflectDepth's levels). Read from one texel it switched a whole tap on
+//   and off, and every outline in the mirror came back as stair-stepped copies, one per tap (user 2026-12-25).
+//   WHAT STANDS CLOSE COVERS WHAT IS BEHIND IT: the close share of the lobe is laid over the rest. Weighed together, the sky beside
+//   a rock's image washed out the rock's own reflection at its foot.
 // Returns premultiplied, like the mirror; what falls off the image's top / bottom goes to the hole fill.
-#define kLobeSide  5
-#define kLobeRatio 1.8f
-#define kLobeLodMax 5.0f
+#define kLobeSide  7
+#define kLobeLodMax 7.0f   // the mirror's levels: kReflectMipCount - 1
 float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, float dist, float alpha,
                    float uvPerRad, float reflSize)
 {
@@ -387,17 +391,17 @@ float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, floa
     const float texel = 1.0f / max(uvPerRad * reflSize, 1.0f);              // one mirror texel, radians
     const float eta   = 1.0f / kWaterIOR;
     const float2 hz   = EyeVec.xy * rsqrt(max(dot(EyeVec.xy, EyeVec.xy), 1.0e-12f));
-    // offsets: step * (r^i - 1) / (r - 1), the last one at 2.5 std
-    const float rN    = pow(kLobeRatio, (float)kLobeSide);
-    const float step0 = 2.5f * std2 * (kLobeRatio - 1.0f) / (rN - 1.0f);
+    const float fine  = 1.5f * texel;
+    const float reach = 2.5f * std2 / fine;
+    const float k     = log(reach + sqrt(reach * reach + 1.0f)) / (float)kLobeSide;   // asinh(reach) / side
 
-    float4 acc = f4(0.0f);
-    float  sum = 0.0f;
+    float4 nearC = f4(0.0f), farC = f4(0.0f);
+    float  nearW = 0.0f, farW = 0.0f, cover = 0.0f;
     for (int i = -kLobeSide; i <= kLobeSide; ++i)
     {
-        const float ri    = pow(kLobeRatio, (float)abs(i));
-        const float th    = (i < 0 ? -1.0f : 1.0f) * step0 * (ri - 1.0f) / (kLobeRatio - 1.0f);
-        const float cell  = (i == 0) ? step0 : step0 * ri * 0.5f * (1.0f + 1.0f / kLobeRatio);   // angle this tap stands for
+        const float up    = exp(k * (float)i), down = 1.0f / up;
+        const float th    = fine * 0.5f * (up - down);
+        const float cell  = fine * k * 0.5f * (up + down);                   // angle this tap stands for
         const float facet = sin(g + 0.5f * th);
         if (!(facet > 0.0f)) { continue; }                                   // a facet facing away
         const float elev  = abs(g + th);
@@ -407,19 +411,25 @@ float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, floa
         // The centre tap is the pixel itself; the projection only supplies the others.
         const float2 uv   = (i == 0) ? base + wave : float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) + wave;
         const float2 uvc  = saturate(front ? uv : base + wave);
-        const float devZ  = SampleLvlTex2D(gReflectDepth, gSamplerPointClamp, uvc, 0.0f).r;
+        const float devZ  = SampleLvlTex2D(gReflectDepth, gSamplerTrilinearClamp, uvc,
+                                           clamp(log2(max(cell / texel, 1.0f)), 0.0f, kLobeLodMax)).r;
         const float D     = (devZ > 0.0f) ? length(reconstructWorld(invVP, uvc, devZ)) : 1.0e9f;
         const float h     = saturate(1.0f - dist / max(D, dist + 1.0e-3f));
         // Never narrower than the cell it stands for: a tap cannot carry more than all of what it shows.
         const float s     = max(std2 * h, 0.4f * cell);
-        const float w     = cell / s * exp(-0.5f * th * th / (s * s)) * facet * fresnelDielectric(saturate(facet), eta);
+        const float share = 0.39894228f * cell / s * exp(-0.5f * th * th / (s * s));   // of the lobe: they add up to 1
+        const float w     = share * facet * fresnelDielectric(saturate(facet), eta);
         const float wide  = max(cell, std2 * h * cosI);                      // across the plane the lobe is cosI narrower
         const float lod   = clamp(log2(max(wide / texel, 1.0f)), 0.0f, kLobeLodMax);
         const float edge  = front ? saturate(min(uv.y, 1.0f - uv.y) * reflSize / exp2(lod)) : 0.0f;
-        acc += (w * edge) * SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
-        sum += w;
+        const float4 seen = edge * SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
+        nearC += (w * (1.0f - h)) * seen;  nearW += w * (1.0f - h);
+        farC  += (w * h) * seen;           farW  += w * h;
+        cover += share * (1.0f - h);
     }
-    return acc / max(sum, 1.0e-9f);
+    if (farW <= 1.0e-9f)  { return nearC / max(nearW, 1.0e-9f); }
+    if (nearW <= 1.0e-9f) { return farC / farW; }
+    return lerp(farC / farW, nearC / nearW, saturate(cover));
 }
 
 ROOT_SIGNATURE(DefaultRootSignature)

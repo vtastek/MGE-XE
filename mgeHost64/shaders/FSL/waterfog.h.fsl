@@ -80,10 +80,21 @@ float waterFogPlaneRelZ()
 // One depth-interpolated read of the caustic map. Factored out because the DISPERSION FRINGE takes
 // three of them at three offset UVs, and the slice pair / blend fraction are identical for all three
 // — only the position moves. Explicit LOD for the reason the macro above states.
-float causticFetch(float2 uv, float s0, float s1, float sf)
+// Which of the map's levels a fragment reads: the ground a pixel covers there (stretched by how flat it is seen) in the map's texels.
+// At full detail a thread thinner than a pixel sparkled in the views from high up (user 2026-12-25).
+float causticPx(float3 worldPosRel)
 {
-    float a0 = SampleCausticArray(gCausticField, gSamplerBilinearWrap, float3(uv, s0), 0.0f);
-    float a1 = SampleCausticArray(gCausticField, gSamplerBilinearWrap, float3(uv, s1), 0.0f);
+    const float d = length(worldPosRel);
+    return d * gShadowParams.waterCaustic3.w * sqrt(d / max(abs(worldPosRel.z), 0.05f * d + 1.0e-3f));
+}
+// Three times the pixel's own level: the waves in between send neighbouring pixels to places apart on the bed, so what they show is
+// loose dots of the map, and only a map without dots in it stops them. Nothing changes while a pixel is smaller than 0.6 texel.
+float causticLod(float px, float uvPerWorld) { return 3.0f * log2(max(1.7f * px * uvPerWorld * (float)CAUSTIC_RES, 1.0f)); }
+
+float causticFetch(float2 uv, float s0, float s1, float sf, float lod)
+{
+    float a0 = SampleCausticArray(gCausticField, gSamplerBilinearWrap, float3(uv, s0), lod);
+    float a1 = SampleCausticArray(gCausticField, gSamplerBilinearWrap, float3(uv, s1), lod);
     return lerp(a0, a1, sf);
 }
 
@@ -92,9 +103,9 @@ float causticFetch(float2 uv, float s0, float s1, float sf)
 // and put a phantom wake behind the viewer ([[project_sampler_clamp_invents]] is the same trap seen
 // from the other side: a clamp sampler INVENTS an edge row, so the consumer must fade before it
 // reaches one — which is what causticDynEdge below is for).
-float causticDynFetch(float2 uv, float slice)
+float causticDynFetch(float2 uv, float slice, float lod)
 {
-    return SampleCausticArray(gCausticField, gSamplerBilinearClamp, float3(uv, slice), 0.0f);
+    return SampleCausticArray(gCausticField, gSamplerBilinearClamp, float3(uv, slice), lod);
 }
 
 // The dynamic domain fade. Identical shape to the one water.frag applies to the wave fields
@@ -547,6 +558,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
         float2 bearing = (sunL > 1e-4f) ? (sunXY / sunL) : float2(1.0f, 0.0f);
         float2 shift = (sunL > 1e-4f) ? bearing * (-depth * tanW) : float2(0.0f, 0.0f);
 
+        const float px = causticPx(worldPosRel);
         float2 uv = (worldXY + shift) * gShadowParams.waterCaustic.y;   // y = 1 / tileWorldUnits
 
         // W24: the three layers compose by MULTIPLICATION, so the product starts at the identity and
@@ -648,6 +660,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
             // colour without ever moving a tap, so `b - r` is proportional to the local gradient BY
             // CONSTRUCTION at every depth and every gain — one side of a filament is blue and the
             // other red, always, which is the gradient that was missing. Still three taps.
+            const float lod = causticLod(px, gShadowParams.waterCaustic.y);
             float2 duv  = bearing * (gShadowParams.waterCaustic2.x * depth);
             float  want = length(duv);
             float3 dev;
@@ -655,13 +668,14 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
                 // One texel. Far enough that the difference is well above R16F quantisation, close
                 // enough that the two probes stay on the same filament (0.93 correlated at the
                 // middle slice) — which is the whole point of not letting the gain move them.
-                float2 pv = (duv / want) * (1.0f / (float)CAUSTIC_RES);
-                float  g0 = causticFetch(uv,      s0, s1, sf);
-                float  gp = causticFetch(uv + pv, s0, s1, sf);
-                float  gm = causticFetch(uv - pv, s0, s1, sf);
+                const float probe = exp2(min(lod, 5.0f));   // texels: one of the level that is read
+                float2 pv = (duv / want) * (probe / (float)CAUSTIC_RES);
+                float  g0 = causticFetch(uv,      s0, s1, sf, lod);
+                float  gp = causticFetch(uv + pv, s0, s1, sf, lod);
+                float  gm = causticFetch(uv - pv, s0, s1, sf, lod);
                 // Central difference: mean ZERO over the tile, which is what keeps each channel's
                 // mean at 1.0 the way three independent samples of a mean-1 field did.
-                float  sw = 0.5f * (gp - gm) * (want * (float)CAUSTIC_RES);
+                float  sw = 0.5f * (gp - gm) * (want * (float)CAUSTIC_RES / probe);
                 // ⚠ THE MAP STORES (gain - 1), SO THE GAIN FLOOR IS dev = -1. An extrapolation is
                 // unbounded by nature and a hard gain would otherwise drive a channel to negative
                 // light. Clamping the SWING (not the channels) keeps the red:blue ratio exact.
@@ -673,7 +687,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
             } else {
                 // Gain 0. A uniform branch is not free ([[project_forge_uniform_branch_is_not_free]])
                 // but this one is coherent across the whole draw and saves two thirds of the taps.
-                dev = causticFetch(uv, s0, s1, sf).xxx;
+                dev = causticFetch(uv, s0, s1, sf, lod).xxx;
             }
 
             // Each channel is an independent sample of a mean-1 field, so the mean survives the
@@ -728,8 +742,9 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
                 if (rf > 0.0f) {
                     float r0 = clamp(floor(rIdx), 0.0f, (float)(CAUSTIC_RIPPLE_SLICES - 1));
                     float r1 = min(r0 + 1.0f, (float)(CAUSTIC_RIPPLE_SLICES - 1));
-                    float rd = lerp(causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r0),
-                                    causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r1),
+                    const float rl = causticLod(px, gShadowParams.waterCausticRip.z / max(gShadowParams.waterCausticRip.w, 1.0f));
+                    float rd = lerp(causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r0, rl),
+                                    causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r1, rl),
                                     saturate(rIdx - r0));
                     // ⚠ THE GAIN FLOOR IS ZERO, AND ONLY THE DYNAMIC LAYERS CAN BREACH IT. The map
                     // stores (gain - 1), so `rd` bottoms out at -1 (gain 0, no light). The static
@@ -767,7 +782,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
                        * (gShadowParams.waterCausticWake.z / max(gShadowParams.waterCausticWake.w, 1.0f));
             float wedge = causticDynEdge(wuv);
             if (wedge > 0.0f) {
-                float wd = causticDynFetch(wuv, (float)CAUSTIC_WAKE_SLICE);
+                float wd = causticDynFetch(wuv, (float)CAUSTIC_WAKE_SLICE, causticLod(px, gShadowParams.waterCausticWake.z / max(gShadowParams.waterCausticWake.w, 1.0f)));
                 float wMax = gShadowParams.waterCaustic2.z;
                 float wscale = min(depth, wMax) * (1.0f / CAUSTIC_WAKE_DEPTH)
                              * (1.0f - smoothstep(wMax, 1.5f * wMax, depth));
@@ -1049,6 +1064,7 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
     // displacements add, so Jacobians multiply to first order, so GAINS multiply, and independent
     // mean-1 fields multiply to a mean-1 field.
     float caustic = 1.0f;
+    const float px = causticPx(worldPosRel);
 
     // STATIC (calm-water) LAYER — same slices, same log-depth blend, same gate. No `shift`: step 2
     // above IS the shift, done exactly, so the lookup is at the surface point that actually cast this
@@ -1064,7 +1080,7 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
         // and on the refract-out channel it enters at 1.333x the sun's 1.8% — still far under a
         // texel at any tile size we would use, which is the same reason the sun's fringe is an
         // authored exaggeration rather than a measurement.
-        caustic = 1.0f + causticFetch(uv, s0, s1, sf) * fade;
+        caustic = 1.0f + causticFetch(uv, s0, s1, sf, causticLod(px, gShadowParams.waterCaustic.y)) * fade;
     }
 
     // ─── THE DYNAMIC LAYERS, AND THIS IS THE "DYNAMIC CAUSTICS" HALF OF THE ASK ──────────────────
@@ -1087,8 +1103,9 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
             if (rf > 0.0f) {
                 float r0 = clamp(floor(rIdx), 0.0f, (float)(CAUSTIC_RIPPLE_SLICES - 1));
                 float r1 = min(r0 + 1.0f, (float)(CAUSTIC_RIPPLE_SLICES - 1));
-                float rd = lerp(causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r0),
-                                causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r1),
+                const float rl = causticLod(px, gShadowParams.waterCausticRip.z / max(gShadowParams.waterCausticRip.w, 1.0f));
+                float rd = lerp(causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r0, rl),
+                                causticDynFetch(ruv, (float)CAUSTIC_RIPPLE_BASE + r1, rl),
                                 saturate(rIdx - r0));
                 // The gain floor, for the reason the sun path states: the map stores (gain - 1), the
                 // dynamic strengths run to 3, and a negative gain on a term that MULTIPLIES a light
@@ -1104,7 +1121,7 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
                    * (gShadowParams.waterCausticWake.z / max(gShadowParams.waterCausticWake.w, 1.0f));
         float wedge = causticDynEdge(wuv);
         if (wedge > 0.0f) {
-            float wd   = causticDynFetch(wuv, (float)CAUSTIC_WAKE_SLICE);
+            float wd   = causticDynFetch(wuv, (float)CAUSTIC_WAKE_SLICE, causticLod(px, gShadowParams.waterCausticWake.z / max(gShadowParams.waterCausticWake.w, 1.0f)));
             float wMax = gShadowParams.waterCaustic2.z;
             float wscale = min(dEff, wMax) * (1.0f / CAUSTIC_WAKE_DEPTH)
                          * (1.0f - smoothstep(wMax, 1.5f * wMax, dEff));

@@ -581,7 +581,8 @@ STRUCT(ShadowMaskParams)
     // is the MASTER over all three layers: carrying "the surface has no waves" in the master meant
     // that flattening the calm water to isolate a wake switched the wake off with it. A mirror casts
     // no CALM-water caustic, but a swimmer still deforms the surface at amplitude 0 — water.frag ADDS
-    // the ripple and wake slopes to the base normal, so they survive a flat base field. zw spare.
+    // the ripple and wake slopes to the base normal, so they survive a flat base field.
+    // w = the angle a pixel covers in the middle of the picture, radians: which level of the caustic map a fragment reads.
     DATA(float4,   waterCaustic3,    None);
     // ─── W28b: THE WATER CUT'S OWN LANE ─────────────────────────────────────────────────────────
     // x = the GLASS BOX'S HEIGHT in world units. The cut is a box around the eye: waterDistort.w is

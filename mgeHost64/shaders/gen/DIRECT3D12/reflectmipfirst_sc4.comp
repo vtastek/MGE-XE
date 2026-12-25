@@ -984,6 +984,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
         RTex2D(float4) gReflMipSrc :  register(u2,space0);
         WTex2D(float4) gReflMipDst :  register(u3,space0);
         WTex2D(float) gReflDepthDst :  register(u4,space0);
+        RTex2D(float) gReflDepthSrc :  register(u5,space0);
 #line 55 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflectmip.comp.fsl"
 #line 66 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflectmip.comp.fsl"
 float4 reflFinite(float4 c)
@@ -1003,7 +1004,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     c *= (1.0f / (float) 4 );
 
     Write2D(gReflDepthDst, p, LoadTex2DMS(gReflMipSrcDepth, NO_SAMPLER, p, 0).r);
-#line 126 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflectmip.comp.fsl"
+#line 129 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflectmip.comp.fsl"
     Write2D(gReflMipDst, p, c);
     return;
 }

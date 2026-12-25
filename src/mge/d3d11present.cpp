@@ -10,6 +10,7 @@
 #include <dxgi1_6.h>
 
 #include "framepace.h"
+#include "renderprocess.h"
 
 #include <algorithm>
 #include <cmath>
@@ -526,7 +527,7 @@ static void saveBmp(ID3D11Texture2D* bb, const char* name) {
     if (SUCCEEDED(s_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
         const std::size_t n = std::strlen(name);
         if (n > 4 && !_stricmp(name + n - 4, ".png")) {
-            LOG::logline(">> [screenshot] %s %s", name, pngSaveBGRA(name, m.pData, td.Width, td.Height, m.RowPitch) ? "saved" : "!! could not be written");
+            LOG::logline(">> [screenshot] %s %s", name, pngSaveBGRA(name, m.pData, td.Width, td.Height, m.RowPitch, RenderProcess::pictureFacts()) ? "saved" : "!! could not be written");
         } else if (FILE* f = std::fopen(name, "wb")) {
             BITMAPFILEHEADER fh = {}; BITMAPINFOHEADER ih = {};
             fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + td.Width * td.Height * 4;

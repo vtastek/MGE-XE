@@ -102,6 +102,9 @@ namespace Vista {
         std::vector<const View*> moods[2];   // the light of day and of night
         for (const View& v : saved) { if (!above(v)) { moods[night(v)].push_back(&v); } }
         std::mt19937 dice(seed);
+        char wanted[128] = {};
+        GetEnvironmentVariableA("MGE_VISTA", wanted, sizeof wanted);
+        const std::string want = wanted;
         for (LONG i = 0; i < b->placeCount && !(moods[0].empty() && moods[1].empty()); ++i) {
             const LoadScreenLink::Place& p = b->places[i];
             const auto& light = moods[1].empty() || (!moods[0].empty() && (p.kind != 0 || dice() % 100 >= kNightPercent)) ? moods[0] : moods[1];
@@ -111,10 +114,13 @@ namespace Vista {
             const View* m = light[dice() % light.size()];
             auto bad = [&](const View& o) { return dx * o.light[0] + dy * o.light[1] < -0.45f * flat || (p.kind == 2 && o.light[2] > -0.335f); };
             for (int k = 0; k < 60 && !night(*m) && bad(*m); ++k) { m = light[dice() % light.size()]; }
+            // MGE_VISTA=<place>@<view>, the name a screenshot carries: that place under that sky, whatever the dice said.
+            const std::string here = (p.kind == 2 ? "above_" : p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + (i && same(b->places[i - 1], p) ? "@2_" : "@");
+            for (const View& o : saved) { if (want == here + o.name) { m = &o; } }
             const View& mood = *m;
             View v = mood;
             v.found = true;
-            v.name = (p.kind == 2 ? "above_" : p.kind ? "mountain_" : "town_") + std::to_string(p.cell[0]) + "_" + std::to_string(p.cell[1]) + (i && same(b->places[i - 1], p) ? "@2_" : "@") + mood.name;   // 2 = the other side of it
+            v.name = here + mood.name;
             lookAt(v, p.eye, p.at);
             all.push_back(std::move(v));
         }

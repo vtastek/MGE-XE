@@ -533,6 +533,7 @@ static int forgeEcoQoSState()
 // ComputeRootSignature; caustic.comp + causticresolve.comp both include it. Why a photon SCATTER
 // rather than a forward 1/|det J| map, and why its mean is 1.0 by construction: caustic.srt.h.
 #include "shaders/FSL/caustic.srt.h"
+#include "shaders/FSL/causticmip.srt.h"
 // G7: the grass CRUSH FIELD (GrassCrushSrtData, Persistent frequency). Shares the merged
 // ComputeRootSignature; all three of grasscrush/grasscrushsplat/grasscrushresolve include it. What
 // the field stores (a CLEARANCE HEIGHT, not a stomp amount) and why that single choice covers
@@ -4607,6 +4608,9 @@ namespace {
         Pipeline*      pCausticPipeline = nullptr;
         Pipeline*      pCausticDynPipeline = nullptr;
         Pipeline*      pCausticResolvePipeline = nullptr;
+        Shader*        pCausticMipShader = nullptr;      // causticmip.comp     (level i -> i + 1)
+        Pipeline*      pCausticMipPipeline = nullptr;
+        DescriptorSet* pCausticMipSet = nullptr;         // one instance per level made
         bool           causticReady = false;
         bool           causticInSrv = false;         // tracks the map's UAV<->SRV state across frames
         uint32_t       causticSlice = 0;             // round-robin cursor over the STATIC depth slices
@@ -5499,17 +5503,17 @@ namespace {
     // WT2 reflection RT side (matches MGE texReflection's 1024² budget; sampled with normalized UV).
     // A STARTUP knob (reflectSize, applied before init like every knob): the RTs, the pyramid and every
     // pass that addresses them read reflectSize(), never a literal. Clamped to [256, 2048] and to a
-    // multiple of 32 so the 6-level pyramid stays integral (side / 32 at the last level).
+    // multiple of 128 so the 8-level pyramid stays integral (side / 128 at the last level).
     float g_reflectSizeKnob = 1024.0f;
     inline uint32_t reflectSize() {
         const uint32_t v = (uint32_t)std::clamp(g_reflectSizeKnob, 256.0f, 2048.0f);
-        return std::max(256u, v & ~31u);
+        return std::max(256u, v & ~127u);
     }
-    // WT4d/P2 pre-filtered reflection pyramid: 1024, 512, 256, 128, 64, 32. Stops at 32² rather than
+    // WT4d/P2 pre-filtered reflection pyramid: 1024 .. 8. It stopped at 32² rather than
     // running to 1x1 because the roughness LOD saturates long before then — alpha would have to
     // reach ~0.03 rad of surface slope spread for LOD 5, which is already fully diffuse water — and
     // every extra level is a dispatch that no fragment ever samples.
-    constexpr uint32_t kReflectMipCount = 6;
+    constexpr uint32_t kReflectMipCount = 8;   // the last two for the outer taps of a rough sea's lobe (water.frag reflectLobe)
     // WATER MESH SNAP — a CAMERA-AVOIDANCE hack, NOT where the water conceptually is. The mesh is
     // pushed 5 units down above water / 5 up below it, so the surface never intersects the camera at
     // the IsUnderwater threshold (MGE's s_waterMeshSnapAbove/-Underwater, renderwater.cpp:44). The
@@ -18268,7 +18272,7 @@ namespace {
                 // W5: the single-sample mirror depth the resolve writes for water.frag (W4c).
                 TextureDesc rdrd = {};
                 rdrd.mWidth = reflectSize(); rdrd.mHeight = reflectSize(); rdrd.mDepth = 1;
-                rdrd.mArraySize = 1; rdrd.mMipLevels = 1; rdrd.mSampleCount = SAMPLE_COUNT_1;
+                rdrd.mArraySize = 1; rdrd.mMipLevels = kReflectMipCount; rdrd.mSampleCount = SAMPLE_COUNT_1;   // levels: water.frag reflectLobe
                 rdrd.mFormat = TinyImageFormat_R32_SFLOAT;   // raw reverse-Z device depth, full precision
                 rdrd.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
                 rdrd.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
@@ -18321,7 +18325,7 @@ namespace {
                     Texture* reflTex  = g_live.pReflectColor->pTexture;
                     Texture* reflDpth = g_live.pReflectDepth->pTexture;
                     for (uint32_t m = 0; m < kReflectMipCount; ++m) {
-                        DescriptorData d[5] = {};
+                        DescriptorData d[6] = {};
                         d[0].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflMipSrcTex);
                         d[0].mCount = 1;
                         d[0].ppTextures = &reflTex;
@@ -18342,8 +18346,12 @@ namespace {
                         d[4].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflDepthDst);
                         d[4].mCount = 1;
                         d[4].ppTextures = &g_live.pReflectDepthResolved;
-                        d[4].mUAVMipSlice = 0;
-                        updateDescriptorSet(R, m, g_live.pReflectMipSet, 5, d);
+                        d[4].mUAVMipSlice = (uint16_t)m;
+                        d[5].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflDepthSrc);
+                        d[5].mCount = 1;
+                        d[5].ppTextures = &g_live.pReflectDepthResolved;
+                        d[5].mUAVMipSlice = (uint16_t)(m > 0 ? m - 1 : 0);
+                        updateDescriptorSet(R, m, g_live.pReflectMipSet, 6, d);
                     }
                 }
                 g_live.reflectMipReady = g_live.pReflectMips && g_live.pReflectMipSet
@@ -18432,7 +18440,7 @@ namespace {
                     TextureLoadDesc cml = {}; cml.ppTexture = &g_live.pCapMip0; cml.pDesc = &cmd;
                     addResource(&cml, nullptr);
                     TextureDesc cdr = rdrd;
-                    cdr.mWidth = cmd.mWidth; cdr.mHeight = cmd.mHeight; cdr.pName = "pgiCapDepthRes";
+                    cdr.mWidth = cmd.mWidth; cdr.mHeight = cmd.mHeight; cdr.mMipLevels = 1; cdr.pName = "pgiCapDepthRes";
                     TextureLoadDesc cdl = {}; cdl.ppTexture = &g_live.pCapDepthRes; cdl.pDesc = &cdr;
                     addResource(&cdl, nullptr);
                     waitForAllResourceLoads();
@@ -18443,13 +18451,14 @@ namespace {
                     if (g_live.pCapMipSet) {
                         Texture* capTex  = g_live.pCapColor->pTexture;
                         Texture* capDpth = g_live.pCapDepth->pTexture;
-                        DescriptorData d[5] = {};
+                        DescriptorData d[6] = {};
                         d[0].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflMipSrcTex);   d[0].mCount = 1; d[0].ppTextures = &capTex;
                         d[1].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflMipSrc);      d[1].mCount = 1; d[1].ppTextures = &g_live.pCapMip0;
                         d[2].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflMipDst);      d[2].mCount = 1; d[2].ppTextures = &g_live.pCapMip0;
                         d[3].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflMipSrcDepth); d[3].mCount = 1; d[3].ppTextures = &capDpth;
                         d[4].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflDepthDst);    d[4].mCount = 1; d[4].ppTextures = &g_live.pCapDepthRes;
-                        updateDescriptorSet(R, 0, g_live.pCapMipSet, 5, d);
+                        d[5].mIndex = SRT_RES_IDX(ReflectMipSrtData, Persistent, gReflDepthSrc);    d[5].mCount = 1; d[5].ppTextures = &g_live.pCapDepthRes;
+                        updateDescriptorSet(R, 0, g_live.pCapMipSet, 6, d);
                     }
                     g_live.capReady = g_live.pCapMipSet && g_live.pPerFrameSetCap && g_live.pPerFrameSetCapGeo
                                    && g_live.pPerBatchSetCapSky && g_live.pCapSkyInstanceBuf;
@@ -27672,6 +27681,7 @@ namespace {
     constexpr uint32_t kCausticRippleSlices = 2;
     constexpr uint32_t kCausticWakeSlice    = 7;
     constexpr uint32_t kCausticTotalSlices  = 8;
+    constexpr uint32_t kCausticMips         = 6;     // 512 .. 16 (causticmip.comp)
     static_assert(kCausticRippleBase == kCausticSlices, "dynamic slices must sit ABOVE the static ones");
     static_assert(kCausticWakeSlice == kCausticRippleBase + kCausticRippleSlices, "slice layout");
     static_assert(kCausticTotalSlices == kCausticWakeSlice + 1, "slice layout");
@@ -36067,7 +36077,10 @@ namespace {
             ShaderLoadDesc rs = {};
             rs.mComp.pFileName = "causticresolve.comp";
             addShader(R, &rs, &g_live.pCausticResolveShader);
-            if (!g_live.pCausticShader || !g_live.pCausticDynShader || !g_live.pCausticResolveShader) {
+            ShaderLoadDesc ms = {};
+            ms.mComp.pFileName = "causticmip.comp";
+            addShader(R, &ms, &g_live.pCausticMipShader);
+            if (!g_live.pCausticShader || !g_live.pCausticDynShader || !g_live.pCausticResolveShader || !g_live.pCausticMipShader) {
                 std::printf("[forge][caustic] addShader FAILED - caustics disabled\n"); return false;
             }
             PipelineDesc cp = {}; cp.mType = PIPELINE_TYPE_COMPUTE;
@@ -36079,8 +36092,11 @@ namespace {
             PipelineDesc rp = {}; rp.mType = PIPELINE_TYPE_COMPUTE;
             rp.mComputeDesc.pShaderProgram = g_live.pCausticResolveShader;
             addPipeline(R, &rp, &g_live.pCausticResolvePipeline);
+            PipelineDesc mp = {}; mp.mType = PIPELINE_TYPE_COMPUTE;
+            mp.mComputeDesc.pShaderProgram = g_live.pCausticMipShader;
+            addPipeline(R, &mp, &g_live.pCausticMipPipeline);
             if (!g_live.pCausticPipeline || !g_live.pCausticDynPipeline
-                || !g_live.pCausticResolvePipeline) {
+                || !g_live.pCausticResolvePipeline || !g_live.pCausticMipPipeline) {
                 std::printf("[forge][caustic] addPipeline FAILED - caustics disabled\n"); return false;
             }
         }
@@ -36101,7 +36117,7 @@ namespace {
             // one SRV, one UAV<->SRV barrier and one bindCausticField into all seven PerFrame sets,
             // where three textures would be three of each for no gain. Sized from
             // kCausticTotalSlices, so the fifth static slice is carried here without an edit.
-            td.mArraySize = kCausticTotalSlices; td.mMipLevels = 1;
+            td.mArraySize = kCausticTotalSlices; td.mMipLevels = kCausticMips;
             td.mSampleCount = SAMPLE_COUNT_1;
             td.mFormat = TinyImageFormat_R16_SFLOAT;
             td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -36197,6 +36213,19 @@ namespace {
             }
         }
 
+        {
+            DescriptorSetDesc sd = SRT_SET_DESC(CausticMipSrtData, Persistent, kCausticMips - 1, 0);
+            addDescriptorSet(R, &sd, &g_live.pCausticMipSet);
+            if (!g_live.pCausticMipSet) { std::printf("[forge][caustic] mip set FAILED\n"); return false; }
+            for (uint32_t i = 0; i + 1 < kCausticMips; ++i) {
+                DescriptorData d[2] = {};
+                d[0].mIndex = SRT_RES_IDX(CausticMipSrtData, Persistent, gCausticMipSrc);
+                d[0].ppTextures = &g_live.pCausticMap; d[0].mUAVMipSlice = (uint16_t)i;
+                d[1].mIndex = SRT_RES_IDX(CausticMipSrtData, Persistent, gCausticMipDst);
+                d[1].ppTextures = &g_live.pCausticMap; d[1].mUAVMipSlice = (uint16_t)(i + 1);
+                updateDescriptorSet(R, i, g_live.pCausticMipSet, 2, d);
+            }
+        }
         g_live.causticReady = true;
         // This line is the CROSS-BOUNDARY CHECK. kCausticRes/kCausticSlices are mirrored in
         // caustic.h.fsl and nothing can static_assert between C++ and FSL, so the pair is printed
@@ -52286,6 +52315,11 @@ void destroyHostWindow(Renderer* R);
                 // rather than as a division.
                 const float cDecayD0 = causticDecayDepth();
                 cp[kWaterCaustic3Float + 0] = cDecayD0;
+                {   // [3] = the angle of a pixel: 2 / (height x the projection's y scale)
+                    const float* vp = (const float*)fbr(g_live.pFrameCbv);
+                    const float  sy = vp ? std::sqrt(vp[1] * vp[1] + vp[5] * vp[5] + vp[9] * vp[9]) : 1.0f;
+                    cp[kWaterCaustic3Float + 3] = 2.0f / std::max(1.0f, (float)g_live.height * std::max(sy, 0.1f));
+                }
                 // ⚠ REPORTED ONCE, BECAUSE A SILENTLY-ZERO d0 IS INDISTINGUISHABLE FROM THE OLD
                 // BUILD. d0 is derived from a water lane published by another function, so "the
                 // decay is off" and "sigma_s never arrived" look identical on screen and in every
@@ -55892,6 +55926,17 @@ void destroyHostWindow(Renderer* R);
                   g_live.causticSlice = (g_live.causticSlice + nsl) % kCausticSlices;
               }
 
+              // Its smaller versions (causticmip.comp).
+              cmdBindPipeline(g_live.pCmd, g_live.pCausticMipPipeline);
+              for (uint32_t i = 0; i + 1 < kCausticMips; ++i) {
+                  TextureBarrier mb = {}; mb.pTexture = g_live.pCausticMap;
+                  mb.mCurrentState = mb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                  cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &mb, 0, nullptr);
+                  cmdBindDescriptorSet(g_live.pCmd, i, g_live.pCausticMipSet);
+                  const uint32_t n = std::max(1u, (kCausticRes >> (i + 1)) / 8u);
+                  cmdDispatch(g_live.pCmd, n, n, kCausticTotalSlices);
+              }
+
               // The map is written as a UAV and read as an SRV by the colour frags, so it has to
               // change state before the colour pass — and back again before the next frame's
               // scatter. Both halves are here rather than split, so the pair cannot drift.
@@ -56829,11 +56874,11 @@ void destroyHostWindow(Renderer* R);
                 cmdBindPipeline(g_live.pCmd, g_live.pReflectMipPipeline);
                 uint32_t mw = reflectSize();
                 for (uint32_t m = 1; m < (pgiCorner ? 1u : kReflectMipCount); ++m) {
-                    TextureBarrier tb = {};
-                    tb.pTexture = *MV.mips;
-                    tb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
-                    tb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-                    cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &tb, 0, nullptr);
+                    TextureBarrier tb[2] = {};
+                    tb[0].pTexture = *MV.mips;
+                    tb[1].pTexture = *MV.depthRes;
+                    for (TextureBarrier& t : tb) { t.mCurrentState = t.mNewState = RESOURCE_STATE_UNORDERED_ACCESS; }
+                    cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
                     mw = (mw > 1u) ? (mw >> 1) : 1u;
                     cmdBindDescriptorSet(g_live.pCmd, m, *MV.mipSet);
                     cmdDispatch(g_live.pCmd, (mw + 7u) / 8u, (mw + 7u) / 8u, 1);
@@ -90463,6 +90508,9 @@ namespace ForgeRender {
         // pipeline and shader leaks at exit — and that is a precedent to break rather than copy. Same
         // order as the froxel block: descriptor set, then resources, then pipelines, then shaders.
         if (g_live.pCausticSet)             { removeDescriptorSet(R, g_live.pCausticSet); }
+        if (g_live.pCausticMipSet)          { removeDescriptorSet(R, g_live.pCausticMipSet); }
+        if (g_live.pCausticMipPipeline)     { removePipeline(R, g_live.pCausticMipPipeline); }
+        if (g_live.pCausticMipShader)       { removeShader(R, g_live.pCausticMipShader); }
         if (g_live.pCausticMap)             { removeResource(g_live.pCausticMap); }
         if (g_live.pCausticAccum)           { removeResource(g_live.pCausticAccum); }
         for (uint32_t i = 0; i < kCausticSetCount; ++i) {

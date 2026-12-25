@@ -91,7 +91,7 @@ const std::array<uint8_t, 0xC> IENDfilled = { 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44
 
 
 // pngSaveBGRA - Non-compressing PNG encoder. Accepts BGRA data but does not save alpha.
-bool pngSaveBGRA(const char* path, const void* imageData, unsigned int width, unsigned int height, unsigned int stride) {
+bool pngSaveBGRA(const char* path, const void* imageData, unsigned int width, unsigned int height, unsigned int stride, const PngText& text) {
     // Write new file.
     HANDLE hFile = CreateFile(path, GENERIC_WRITE, 0, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -119,6 +119,27 @@ bool pngSaveBGRA(const char* path, const void* imageData, unsigned int width, un
     if (!WriteFile(hFile, IHDR.data(), IHDR.size(), &bytesWritten, NULL)) {
         CloseHandle(hFile);
         return false;
+    }
+
+    // tEXt chunks: length, type, keyword, 0, value, checksum.
+    for (const auto& [key, value] : text) {
+        if (key.empty() || key.size() > 79) {
+            continue;
+        }
+        std::vector<uint8_t> chunk = { 0, 0, 0, 0, 't', 'E', 'X', 't' };
+        chunk.insert(chunk.end(), key.begin(), key.end());
+        chunk.push_back(0);
+        chunk.insert(chunk.end(), value.begin(), value.end());
+        writeUint32BE(&chunk[0], uint32_t(chunk.size() - 8));
+        crc.reset();
+        crc.update(&chunk[4], chunk.size() - 4);
+        chunk.resize(chunk.size() + 4);
+        writeUint32BE(&chunk[chunk.size() - 4], crc.get());
+
+        if (!WriteFile(hFile, chunk.data(), DWORD(chunk.size()), &bytesWritten, NULL)) {
+            CloseHandle(hFile);
+            return false;
+        }
     }
 
     // IDAT chunk start. Reserve writing the size until the end.

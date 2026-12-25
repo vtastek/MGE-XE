@@ -14141,8 +14141,63 @@ namespace RenderProcess {
     }
 
     // One frame of distant land alone, finished on return. The sky list is in g_skyVec.
+    // Where the menu's newest picture was taken from (the flight has its own thread).
+    struct Pictured { std::string name; float eye[3] = {}, fwd[3] = {}, hour = 0; int cur = 0, next = 0; float ratio = 0; };
+    static std::mutex s_picturedMx;
+    static Pictured s_pictured;
+    static void pictured(const Vista::View& v) {
+        std::lock_guard<std::mutex> l(s_picturedMx);
+        s_pictured.name = v.name;
+        std::memcpy(s_pictured.eye, v.eye, 12); std::memcpy(s_pictured.fwd, v.fwd, 12);
+        s_pictured.hour = v.water[11]; s_pictured.cur = v.weather.cur; s_pictured.next = v.weather.next; s_pictured.ratio = v.weather.transition;
+    }
+
+    std::vector<std::pair<std::string, std::string>> pictureFacts() {
+        static const char* const kWeather[] = { "Clear", "Cloudy", "Foggy", "Overcast", "Rain", "Thunderstorm", "Ashstorm", "Blight", "Snow", "Blizzard" };
+        const auto weatherOf = [](int k) { return k >= 0 && k < 10 ? std::string(kWeather[k]) : "weather " + std::to_string(k); };
+        char b[160];
+        std::string where, time, weather;
+        Pictured p;
+        MWBridge* mw = MWBridge::get();
+        if (noWorldYet()) {
+            { std::lock_guard<std::mutex> l(s_picturedMx); p = s_pictured; }
+            if (p.name.empty()) { return { { "Location", "main menu" }, { "Description", "main menu" } }; }
+            where = "main menu, view \"" + p.name + "\"";
+        } else {
+            if (!mw || !mw->IsLoaded()) { return {}; }
+            const auto* e = &DistantLand::eyePos; const auto* f = &DistantLand::eyeVec;
+            p.eye[0] = e->x; p.eye[1] = e->y; p.eye[2] = e->z; p.fwd[0] = f->x; p.fwd[1] = f->y; p.fwd[2] = f->z;
+            p.hour = mw->getGameHour(); p.cur = (int)mw->GetCurrentWeather(); p.next = (int)mw->GetNextWeather(); p.ratio = mw->GetWeatherRatio();
+            std::snprintf(b, sizeof b, ", day %d", mw->getDaysPassed()); time = b;
+            if (!mw->IsExterior()) {
+                const char* in = mw->getInteriorName();
+                where = in ? in : "inside";
+                if (!mw->CellHasWeather()) { p.cur = -1; }
+            } else if (void* cell = mw->getPlayerCell()) {
+                const char* name = MGE::DataHandlerView::cellName(cell);   // empty = wilderness: its region
+                const char* region = MGE::DataHandlerView::cellRegionName(cell);
+                where = name && *name ? name : region && *region ? region : "wilderness";
+            }
+        }
+        if (where.rfind("main menu", 0) == 0 || (mw && mw->IsLoaded() && mw->IsExterior())) {
+            std::snprintf(b, sizeof b, " (cell %d, %d)", (int)std::floor(p.eye[0] / 8192.0f), (int)std::floor(p.eye[1] / 8192.0f)); where += b;
+        }
+        const int minutes = (int)(p.hour * 60.0f + 0.5f) % 1440;
+        std::snprintf(b, sizeof b, "%02d:%02d", minutes / 60, minutes % 60); time = b + time;
+        weather = p.cur < 0 ? "none (inside)" : weatherOf(p.cur);
+        if (p.cur >= 0 && p.next != p.cur && p.next >= 0 && p.next < 10 && p.ratio > 0.0f) {
+            std::snprintf(b, sizeof b, " -> %s, %d%%", kWeather[p.next], (int)(p.ratio * 100.0f + 0.5f)); weather += b;
+        }
+        char at[96], look[96];
+        std::snprintf(at, sizeof at, "%.0f, %.0f, %.0f", p.eye[0], p.eye[1], p.eye[2]);
+        std::snprintf(look, sizeof look, "%.4f, %.4f, %.4f", p.fwd[0], p.fwd[1], p.fwd[2]);
+        return { { "Location", where }, { "Position", at }, { "Looking", look }, { "Time", time }, { "Weather", weather },
+                 { "Description", where + " | " + time + " | " + weather + " | at " + at + " | looking " + look } };
+    }
+
     static bool vistaKick(const Vista::View& v, const float vp[16], std::uint32_t skyCount, double* hostMs, std::uint64_t* fence, std::uint32_t* slot,
                           std::uint32_t draws = 0, std::uint32_t lights = 0) {   // (already in g_drawVec and g_lightVec)
+        pictured(v);
         const float still[3] = { 0.0f, 0.0f, 0.0f };
         // A near set that is on (the centre cell) but reaches nothing: the distant land draws everything itself.
         // With objects of our own the set lies out of the world and reaches everywhere, or the host cuts them off where it ends.
