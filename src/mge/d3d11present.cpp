@@ -66,6 +66,7 @@ namespace {
     ID3D11PixelShader*        s_ps = nullptr;
     ID3D11PixelShader*        s_psOver = nullptr;   // keeps the alpha: drawn over with s_over
     ID3D11PixelShader*        s_psFade = nullptr;
+    ID3D11PixelShader*        s_psFlat = nullptr;   // one colour (times its alpha) from s_cb: the frame graph's shade
     ID3D11BlendState*         s_over = nullptr;     // colour is already times alpha
     ID3D11SamplerState*       s_linear = nullptr;
     ID3D11Buffer*             s_cb = nullptr;
@@ -192,7 +193,8 @@ namespace {
         "  [unroll] for (int i = 0; i < 4; ++i) { luma += dot(W.SampleLevel(S, clamp((uv + float2(i & 1 ? 0.004 : -0.004, i & 2 ? 0.006 : -0.006)) * uvScale, uvMin, uvMax), 0).rgb, float3(0.075, 0.1475, 0.0275)); }\n"
         "  float s = 0.45 * luma / (luma + 0.25) + (fbm(pos.xy / (190 * k)) - 0.5) * 1.7 + (fbm(pos.xy / (28 * k) + 40) - 0.5) * 0.15;\n"
         "  float a = 1 - smoothstep(s - 0.16, s + 0.16, front);\n"
-        "  return float4(T.SampleLevel(S, uv, 0).rgb * a, a); }\n";
+        "  return float4(T.SampleLevel(S, uv, 0).rgb * a, a); }\n"
+        "float4 psFlat(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(uvScale, uvMax); }\n";
 
     using PFN_D3DCompile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR,
                                             UINT, UINT, ID3DBlob**, ID3DBlob**);
@@ -203,10 +205,10 @@ namespace {
         HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
         auto compile = dc ? (PFN_D3DCompile)GetProcAddress(dc, "D3DCompile") : nullptr;
         if (!compile) { logFail("loading d3dcompiler_47.dll (scaling off: render rect copied 1:1)", E_FAIL); return false; }
-        ID3DBlob* code[4] = {};
-        const char* entry[4] = { "vs", "ps", "psOver", "psFade" };
-        const char* target[4] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
-        for (int i = 0; i < 4; ++i) {
+        ID3DBlob* code[5] = {};
+        const char* entry[5] = { "vs", "ps", "psOver", "psFade", "psFlat" };
+        const char* target[5] = { "vs_5_0", "ps_5_0", "ps_5_0", "ps_5_0", "ps_5_0" };
+        for (int i = 0; i < 5; ++i) {
             ID3DBlob* err = nullptr;
             const HRESULT hr = compile(kScaleHlsl, sizeof(kScaleHlsl) - 1, "d3d11present_scale", nullptr, nullptr,
                                        entry[i], target[i], D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code[i], &err);
@@ -222,6 +224,7 @@ namespace {
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[1]->GetBufferPointer(), code[1]->GetBufferSize(), nullptr, &s_ps); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[2]->GetBufferPointer(), code[2]->GetBufferSize(), nullptr, &s_psOver); }
         if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[3]->GetBufferPointer(), code[3]->GetBufferSize(), nullptr, &s_psFade); }
+        if (SUCCEEDED(hr)) { hr = s_dev->CreatePixelShader(code[4]->GetBufferPointer(), code[4]->GetBufferSize(), nullptr, &s_psFlat); }
         for (ID3DBlob*& c : code) { rel(c); }
         D3D11_BLEND_DESC od = {};
         od.RenderTarget[0] = { TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
@@ -340,7 +343,25 @@ namespace {
         s_nextKind = Kind::World;
     }
 
-    // Solid rectangles through ClearView: no shaders and no pipeline state of ours to disturb.
+    // One rectangle of the back buffer darkened: black at this alpha over what is there.
+    void drawShade(int x, int y, int w, int h, float alpha) {
+        if (!buildScaler()) { return; }   // no shaders: the graph goes without its shade
+        const float c[8] = { 0.f, 0.f, 0.f, alpha };
+        s_ctx->UpdateSubresource(s_cb, 0, nullptr, c, 0, 0);
+        const D3D11_VIEWPORT vp = { (float)x, (float)y, (float)w, (float)h, 0.f, 1.f };
+        s_ctx->IASetInputLayout(nullptr);
+        s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        s_ctx->VSSetShader(s_vs, nullptr, 0);
+        s_ctx->PSSetShader(s_psFlat, nullptr, 0);
+        s_ctx->PSSetConstantBuffers(0, 1, &s_cb);
+        s_ctx->OMSetBlendState(s_over, nullptr, 0xFFFFFFFFu);
+        s_ctx->RSSetViewports(1, &vp);
+        s_ctx->OMSetRenderTargets(1, &s_bbRtv, nullptr);
+        s_ctx->Draw(3, 0);
+        s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    }
+
+    // A light shade, then solid rectangles through ClearView.
     void drawFrameGraph() {
         if (!frameGraph() || s_barN < 2) { return; }
         if (!s_bbRtv) {
@@ -354,7 +375,7 @@ namespace {
         const int barW = u, H = 90 * u, x0 = 12 * u, y0 = 12 * u, W = kBars * barW;
         const float pxPerMs = (float)H / 50.f;            // full height = 50 ms; a taller bar is cut there
         const int textH = 5 * 2 * u, base = y0 + H;
-        static std::vector<D3D11_RECT> r[6];              // back, World, KeepAlive, Other, slow, lines + text
+        static std::vector<D3D11_RECT> r[6];              // (unused), World, KeepAlive, Other, slow, lines + text
         for (auto& v : r) { v.clear(); }
         auto add = [&](int k, int x, int y, int w, int h) { r[k].push_back(D3D11_RECT{ x, y, x + w, y + h }); };
 
@@ -365,7 +386,7 @@ namespace {
         int avgN = 0;                                     // fps over the last half second
         for (int i = 1; i <= s_barN && sum < 500.f; ++i, ++avgN) { sum += s_bars[(s_barAt - i + kBars) % kBars].ms; }
 
-        add(0, x0 - 4 * u, y0 - 4 * u, W + 8 * u, H + textH + 12 * u);
+        drawShade(x0 - 4 * u, y0 - 4 * u, W + 8 * u, H + textH + 12 * u, 0.3f);
         for (int i = 1; i <= s_barN; ++i) {
             const Bar& b = s_bars[(s_barAt - i + kBars) % kBars];
             const int h = std::max(1, std::min(H, (int)(b.ms * pxPerMs + 0.5f)));
@@ -397,16 +418,18 @@ namespace {
                 }
             }
         }
-        static const float kCol[6][4] = { { 0.03f, 0.03f, 0.03f, 1.f }, { 0.55f, 0.60f, 0.55f, 1.f }, { 0.25f, 0.60f, 1.f, 1.f },
+        static const float kCol[6][4] = { {}, { 0.55f, 0.60f, 0.55f, 1.f }, { 0.25f, 0.60f, 1.f, 1.f },
                                           { 0.95f, 0.80f, 0.25f, 1.f }, { 1.f, 0.20f, 0.15f, 1.f }, { 0.90f, 0.90f, 0.90f, 1.f } };
         for (int k = 0; k < 6; ++k) {
             if (!r[k].empty()) { s_ctx->ClearView(s_bbRtv, kCol[k], r[k].data(), (UINT)r[k].size()); }
         }
     }
 
+    bool s_graphDrawn = false;   // already in this back buffer (a saved picture shows it too)
     void present() {
         noteBar();
-        drawFrameGraph();
+        if (!s_graphDrawn) { drawFrameGraph(); }
+        s_graphDrawn = false;
         const HRESULT hr = s_swap->Present(0, s_presentFlags);
         static std::uint32_t s_bad = 0;
         if (FAILED(hr) && s_bad++ < 8) { LOG::logline("!! [d3d11present] Present 0x%08X", (unsigned)hr); }
@@ -506,7 +529,7 @@ bool presentHostFrame(HWND window, UINT backW, UINT backH, std::uint64_t hostFen
         s_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, src, 0, &box);
     }
     drawLoadFade(bb, slot & 1u);
-    if (s_savePath[0]) { saveBmp(bb, s_savePath); s_savePath[0] = 0; }
+    if (s_savePath[0]) { drawFrameGraph(); s_graphDrawn = true; saveBmp(bb, s_savePath); s_savePath[0] = 0; }
     bb->Release();
     if (s_rw != s_loggedRw || s_rh != s_loggedRh || s_bbW != s_loggedBw || s_bbH != s_loggedBh) {
         s_loggedRw = s_rw; s_loggedRh = s_rh; s_loggedBw = s_bbW; s_loggedBh = s_bbH;
@@ -761,7 +784,7 @@ void shutdown() {
     rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade);
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }
-    rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_psOver); rel(s_over); rel(s_loadUiSrv); rel(s_loadUi); s_loadUiOn = false; rel(s_linear); rel(s_cb);
+    rel(s_bbRtv); rel(s_vs); rel(s_ps); rel(s_psOver); rel(s_psFlat); rel(s_over); rel(s_loadUiSrv); rel(s_loadUi); s_loadUiOn = false; rel(s_linear); rel(s_cb);
     s_scaleTried = s_scaleReady = false;
     rel(s_swap); rel(s_copyFence); rel(s_ctx); rel(s_dev); rel(s_factory);
     if (s_copyEvent) { CloseHandle(s_copyEvent); s_copyEvent = nullptr; }
