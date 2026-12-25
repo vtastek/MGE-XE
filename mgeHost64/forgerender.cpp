@@ -9384,7 +9384,8 @@ namespace {
     bool     g_atmosCache     = true;    // knob: the skip itself (0 = rebuild every frame, the control arm)
     float    g_atmosCacheDeg  = 0.05f;   // sun-direction quantum, DEGREES
     float    g_atmosCacheAltM = 10.0f;   // camera-altitude quantum, METRES
-    float    g_atmosTransSteps = 0.0f;   // weather-transition quantum, steps per fade (0 = exact; B1, 12-14)
+    float    g_atmosTransSteps = 1024.0f;   // weather-transition quantum, steps per fade (0 = exact; B1, 12-14; on 12-25). Fine enough
+                                            // that no step shows: 1% steps of the night lift were seen as a pulse
     float    g_atmosLastPk[kAtmosParamFloats] = {};   // the whole cbuffer, as last dispatched
     // WHICH FIELD MISSED THE CACHE (12-14: the docks rebuilt the chain on 300 of 300 frames, ~1 ms,
     // every other bench scene a handful). Per cbuffer float: how many builds in the heartbeat window
@@ -78792,6 +78793,12 @@ namespace ForgeRender {
             for (int c = 0; c < 3; ++c) {
                 glowC[c] = real ? g_glowClear[c] * k : 0.0f;
                 glowD[c] = real ? g_glowDeck[c]  * k : std::max(0.0f, g_atmosAirglow);
+            }
+            // The glow follows the exact weather fade: millionths a frame, and each one rebuilt the whole chain. 1/1024 stop.
+            if (g_atmosCache && g_atmosTransSteps > 0.0f) {
+                auto q = [](float& v) { if (v > 0.0f) { v = std::exp2(std::round(std::log2(v) * 1024.0f) / 1024.0f); } };
+                q(glowAir);
+                for (int c = 0; c < 3; ++c) { q(glowC[c]); q(glowD[c]); }
             }
         }
 
