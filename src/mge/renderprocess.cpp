@@ -5,6 +5,7 @@
 #include "loadtimes.h"
 #include "mousetap.h"
 #include "flyby.h"
+#include "texsame.h"
 #include "flysky.h"
 #include "voyage.h"
 #include "vista.h"
@@ -1464,6 +1465,7 @@ namespace {
     // on the return frame. Only a STAGING failure (out of memory, not a bad file) is worth retrying;
     // those names are listed here and dropped at the next load's bookkeeping.
     std::unordered_set<std::string>           g_texRetryMiss;
+    std::unordered_map<std::string, std::unordered_set<std::string>> g_texSharedBy;   // a file's name -> the copies asked for by theirs (texsame.h)
     std::uint32_t                             g_nextTexSlot = 1;    // 0 = host default white
     // Staged texture uploads awaiting flush: ONE ENTRY PER ELEMENT ([TexUploadWire][dds]), never a
     // single contiguous blob. This was a `std::vector<std::uint8_t>` that every staged entry was
@@ -3783,6 +3785,7 @@ namespace {
             }
             if (ioOn && (g_texStreamBudgetMB != 0 || g_gridPrefetchMB != 0)) {
                 g_texIo.start();
+                TexSame::begin();
             }
             LOG::logline(">> [tex-io] texture I/O thread %s (MGE_TEX_IO_THREAD=0 = reads inline in the build)",
                          g_texIo.on() ? "ON" : "OFF");
@@ -4016,6 +4019,14 @@ namespace {
             return 0;
         }
         std::string name = normalizeTextureName(textureName);
+        {   // copies of one file share its slot
+            std::string one = TexSame::one(name);
+            if (one != name) {
+                std::lock_guard<std::mutex> lk(g_texResidencyMx);
+                g_texSharedBy[one].insert(name);
+                name = std::move(one);
+            }
+        }
         if (name.empty()) {
             return 0;
         }
@@ -4104,7 +4115,7 @@ namespace {
         std::vector<std::string> norm;
         norm.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) {
-            std::string n = normalizeTextureName(names[i]);
+            std::string n = TexSame::one(normalizeTextureName(names[i]));
             if (n.empty()) { return false; }
             norm.push_back(std::move(n));
         }
@@ -4944,11 +4955,16 @@ namespace {
                     const std::size_t dot = stem.find_last_of('.');
                     const std::size_t sep = stem.find_last_of('\\');
                     if (dot != std::string::npos && (sep == std::string::npos || dot > sep)) { stem.erase(dot); }
+                    if (!stem.empty()) {   // (another's material map that is the same file: that one's name)
+                        const std::string p = TexSame::one(stem + "_paramh.dds");
+                        names.insert(TexSame::one(stem + "_paramh_np.dds"));
+                        stem = p.substr(0, p.size() - std::strlen("_paramh.dds"));
+                    }
                     if (!stem.empty() && names.insert(stem + "_paramh.dds").second) {
-                        names.insert(stem + "_paramh_np.dds");
                         jobs.push_back(GridTexJob{ stem, true });
                     }
                 }
+                n = TexSame::one(std::move(n));
                 if (names.insert(n).second) { jobs.push_back(GridTexJob{ std::move(n), false }); }
             }
             std::size_t queued = 0, resident = 0;
@@ -4967,7 +4983,7 @@ namespace {
                     if (j.param) {
                         // Settled once _paramh resolved, or missed AND _paramh_np has been tried.
                         const auto ph = g_texSlot.find(j.name + "_paramh.dds");
-                        known = ph != g_texSlot.end() && (ph->second != 0 || g_texSlot.count(j.name + "_paramh_np.dds"));
+                        known = ph != g_texSlot.end() && (ph->second != 0 || g_texSlot.count(TexSame::one(j.name + "_paramh_np.dds")));
                     } else {
                         known = g_texSlot.count(j.name) != 0;
                     }
@@ -5010,7 +5026,7 @@ namespace {
                 if (j.io) { continue; }
                 if (j.param) {
                     j.io  = g_texIo.submit(j.name + "_paramh.dds",    TexIoRead::kFirstSight, true, deferAllowed);
-                    j.io2 = g_texIo.submit(j.name + "_paramh_np.dds", TexIoRead::kFirstSight, true, deferAllowed);
+                    j.io2 = g_texIo.submit(TexSame::one(j.name + "_paramh_np.dds"), TexIoRead::kFirstSight, true, deferAllowed);
                 } else {
                     j.io  = g_texIo.submit(j.name, TexIoRead::kFirstSight, false, deferAllowed);
                 }
@@ -5126,13 +5142,12 @@ namespace {
             const std::size_t dot = stem.find_last_of('.');
             const std::size_t sep = stem.find_last_of('\\');
             if (dot != std::string::npos && (sep == std::string::npos || dot > sep)) { stem.erase(dot); }
-            s_cands.push_back(std::move(n));
-            s_candRaw.push_back(p);
+            // (one that stands for others may be theirs still: it goes by age)
+            const auto add = [&](std::string c) { c = TexSame::one(std::move(c)); if (!TexSame::shared(c)) { s_cands.push_back(std::move(c)); s_candRaw.push_back(p); } };
+            add(std::move(n));
             if (!stem.empty()) {
-                s_cands.push_back(stem + "_paramh.dds");
-                s_cands.push_back(stem + "_paramh_np.dds");
-                s_candRaw.push_back(p);
-                s_candRaw.push_back(p);
+                add(stem + "_paramh.dds");
+                add(stem + "_paramh_np.dds");
             }
         }
         g_mwDroppedNames.clear();
@@ -9635,11 +9650,18 @@ namespace RenderProcess {
                              hot, stale30s, stale5m, (unsigned long long)evictions,
                              (double)evictedBytes / (1024.0 * 1024.0));
                 {   // CHURN (VRAM TIERS): what the host holds of the client range, and what eviction cost us back.
-                    std::uint64_t residentBytes = 0;
+                    std::uint64_t residentBytes = 0, sharedLow = 0, sharedHigh = 0;   // (the file itself may be asked for by its own name too, or not)
                     {
                         std::lock_guard<std::mutex> lk(g_texResidencyMx);
                         for (std::uint32_t b : g_slotBytes) { residentBytes += b; }
+                        for (const auto& k : g_texSharedBy) {
+                            const auto it = g_texSlot.find(k.first);
+                            if (it == g_texSlot.end() || it->second == 0 || it->second >= g_slotBytes.size()) { continue; }
+                            sharedLow += (std::uint64_t)(k.second.size() - 1) * g_slotBytes[it->second];
+                            sharedHigh += (std::uint64_t)k.second.size() * g_slotBytes[it->second];
+                        }
                     }
+                    if (sharedHigh) { LOG::logline(">> [hb] tex shared: %llu to %llu MB not held twice (copies of one file)", sharedLow >> 20, sharedHigh >> 20); }
                     LOG::logline(">> [hb] tex churn: resident %.0f MB of DDS | VRAM %.0f%% of %.0f MB%s | re-sighted within 60 s"
                                  " of eviction: %llu = %.0f MB this session", (double)residentBytes / (1024.0 * 1024.0),
                                  g_lastHostTimings.vramUseFrac * 100.0f, g_lastHostTimings.vramBudgetMB,
