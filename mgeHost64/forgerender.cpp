@@ -62519,7 +62519,9 @@ void destroyHostWindow(Renderer* R);
                 const float* s = g_skyPhys.toSun;
                 const auto clip = [&](int c) { return s[0] * viewProj[c] + s[1] * viewProj[4 + c] + s[2] * viewProj[8 + c]; };
                 const float cw = clip(3);   // the cosine of its angle off the picture's middle
-                if (cw > 0.05f) {
+                // Once it has set there is no disc (skyhw.frag draws it above the horizon only), and what lies in its place is land.
+                const bool up = s[2] > -std::sin(std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f);
+                if (up && cw > 0.05f) {
                     const float W = bloomFromDof ? (float)deliveredW : (float)g_live.width, H = bloomFromDof ? (float)deliveredH : (float)g_live.height;
                     const float fx = std::sqrt(viewProj[0] * viewProj[0] + viewProj[4] * viewProj[4] + viewProj[8] * viewProj[8]) * 0.5f * W;
                     // Compressed (srcPacked) a pixel says at most 999 P.
@@ -62528,7 +62530,8 @@ void destroyHostWindow(Renderer* R);
                     p[2]  = (clip(0) / cw * 0.5f + 0.5f) * W;
                     p[3]  = (0.5f - clip(1) / cw * 0.5f) * H;
                     p[6]  = 1.4f * std::sin(std::max(0.1f, std::min(g_skySunRadiusDeg, 10.0f)) * 0.0174532925f) * fx / (cw * cw);
-                    p[7]  = std::max(0.1f * seen * bloomE, 1.0e-3f);
+                    // At least 1, a bright pixel in the picture: a sun gone dim at the horizon must not count the land as itself.
+                    p[7]  = std::max(0.1f * seen * bloomE, 1.0f);
                     p[15] = g_sunGlare - 1.0f;
                 }
             }
