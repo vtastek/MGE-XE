@@ -40936,7 +40936,18 @@ void destroyHostWindow(Renderer* R);
         g_pgiEmitMMCount = nm;
     }
 
-    void setVista(const float v[16]) { std::memcpy(g_vista, v, sizeof g_vista); }
+    // A fly-by draws its way between frames of the world seen from elsewhere: its blur goes from ITS last picture, [15] ms before this one.
+    float  g_flyPrevViewProj[16] = {};
+    double g_flyPrevEye[3] = {};
+    bool   g_flyPrevValid = false;
+    float flyStepMs() { return g_vista[1] != 0.0f ? (g_vista[15] > 1.0f ? g_vista[15] : 0.0f) : g_vista[14]; }   // ([14]: the world's first picture after it)
+    bool flyPicture() { return flyStepMs() > 0.0f; }
+    void setVista(const float v[16]) {
+        std::memcpy(g_vista, v, sizeof g_vista);
+        if (!flyPicture() || !g_flyPrevValid) { return; }
+        std::memcpy(g_prevViewProj, g_flyPrevViewProj, sizeof g_prevViewProj);
+        std::memcpy(g_prevBakeEye, g_flyPrevEye, sizeof g_prevBakeEye);
+    }
 
     void setWeather(const IPC::WeatherWire& w) {
         g_rainAsked[0] = w.valid ? w.rainAmount : 0.0f;
@@ -47862,6 +47873,7 @@ void destroyHostWindow(Renderer* R);
         g_prevBakeEye[1] = (double)g_eyeAbsShadow[1];
         g_prevBakeEye[2] = (double)g_eyeAbsShadow[2];
         g_prevViewProjValid = true;
+        if (g_vista[1] != 0.0f) { std::memcpy(g_flyPrevViewProj, g_prevViewProj, sizeof g_flyPrevViewProj); std::memcpy(g_flyPrevEye, g_prevBakeEye, sizeof g_flyPrevEye); g_flyPrevValid = true; }
         if (g_svSnapTaken) {   // SPECVIS: the camera the colour snapshot was taken with (see g_svColorViewProj)
             std::memcpy(g_svColorViewProj, rzViewProj, sizeof(g_svColorViewProj));
             g_svColorEye[0] = (double)g_eyeAbsShadow[0];
@@ -62125,7 +62137,8 @@ void destroyHostWindow(Renderer* R);
                 // 16.7 ms of motion rather than becoming a 100 ms smear.
                 const float mbExposureMs = (std::max(0.0f, g_mbShutter) / 360.0f)
                                          * (1000.0f / std::max(1.0f, g_mbShutterFps));
-                mp[8]  = (g_frameDtMs > 0.0) ? (mbExposureMs / (float)g_frameDtMs)
+                mp[8]  = flyPicture() ? mbExposureMs / flyStepMs()
+                       : (g_frameDtMs > 0.0) ? (mbExposureMs / (float)g_frameDtMs)
                                              // First frame only: no interval has been measured, so
                                              // fall back to the literal angle. The pairing key
                                              // refuses that frame anyway.

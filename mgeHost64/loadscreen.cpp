@@ -1853,8 +1853,9 @@ namespace LoadScreen {
                     constexpr int half = LoadScreenLink::kLandSpan / 2;
                     for (int y = -half; y < half; ++y) for (int x = -half; x < half; ++x) {
                         const int bit = (y + half) * LoadScreenLink::kLandSpan + x + half;
-                        if (const auto* c = Terrain::cellAt(x, y)) { b->land[bit >> 3] |= (std::uint8_t)(1 << (bit & 7)); b->top[bit] = c->maxHeight; }
+                        if (Terrain::cellAt(x, y)) { b->land[bit >> 3] |= (std::uint8_t)(1 << (bit & 7)); }
                     }
+                    if (VistaPlaces::rise().size() == sizeof b->rise) { std::memcpy(b->rise, VistaPlaces::rise().data(), sizeof b->rise); }
                     InterlockedExchange(&b->placesReady, 1);
                 }
                 if (!b->up) { takeDocument(); InterlockedExchange(&b->ready, loaded && w ? 1 : 0); InterlockedExchange(&b->docTaken, docSerial); }

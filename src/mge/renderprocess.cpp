@@ -37,6 +37,7 @@ bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput k
 #include <dsound.h>
 #include <dxgi1_4.h>   // QueryVideoMemoryInfo: Morrowind.exe's OWN VRAM
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <chrono>
 #include <condition_variable>
@@ -61,6 +62,8 @@ bool MGEDInputKeyDown(unsigned dik);   // mgedinput.cpp: MW's last DirectInput k
 extern unsigned g_testHostBurn;   // TEST ONLY: MGE_STALL_TEST's host GPU burn (mged3d8device.cpp)
 
 namespace RenderProcess {
+    void flyLands();
+    bool flyDrawsAhead();
     bool flyCovers();       // the fly-by is on the screen, the world is not
     void flyDress(float* light, float* water);   // ...a frame of the world's own under it: in the fly-by's light
     bool flyWhole();        // ...which is all there
@@ -2527,6 +2530,7 @@ namespace {
     // Copy thread: a copy of an OLDER frame than F-1 that is not submitted yet is CANCELLED rather than
     // waited for — it may sit behind DXVK's lock for a whole present, and its frame is superseded anyway.
     void waitCopyForSlotReuse() {
+        RenderProcess::flyLands();
         if (D3D11Present::enabled()) {   // the D3D11 copy of F-2 must have executed (d3d11present.h)
             D3D11Present::waitSlotReuse(g_lastFinishedFence.load());
             return;
@@ -3257,6 +3261,7 @@ namespace {
 
     double g_pictureReadyMs = 0.0, g_picturePacedMs = 0.0;   // [present-gap]: the picture was finished; the FPS limit let it go
     bool g_readbackCopy = false;   // the kept-frame readback's copy (P3.1): always the Vulkan copy into g_dstTex
+    std::uint64_t g_shownFence = 0;   // of the picture that is on its way to the window
     bool copyHostRtToDst(std::uint64_t hostFenceValue, std::uint32_t rtSlot) {
         // G-Sync prototype (d3d11present.h): Morrowind's process presents the host's finished frame through D3D11
         // instead of copying it into DXVK's back buffer (probe bits 1|2 skip the blit and MW's own Present).
@@ -3265,6 +3270,7 @@ namespace {
             // The holds (GI warm hold, load hold): here, not at MW's Present. In the takeover MW's own Present is always
             // skipped (probe bit 4), so a hold tested there never ran; the host's frame reaches the screen only here.
             // A held frame counts as delivered (the next one replaces it) and the window keeps the last image.
+            g_shownFence = hostFenceValue;
             if (RenderProcess::giHold() || RenderProcess::loadHold()) { return true; }   // (a loading screen that is up stays up)
             if (LoadPicture::up()) {
                 if (!LoadPicture::ripe()) { return true; }
@@ -4217,7 +4223,8 @@ namespace {
         // A0 sub-buckets (see flushGeometry): assign vs RPC wait, one line per >=1ms flush.
         const double tFlush0 = nowMs();
         double assignMs = 0.0, rpcMs = 0.0;
-        const std::size_t windowBytes = (std::size_t)IPC::kTexWindowBytes;
+        // (Beside the fly-by in small helpings, it draws between them: 340 MB at once took a quarter of a second.)
+        const std::size_t windowBytes = (std::size_t)IPC::kTexWindowBytes, helping = RenderProcess::flyDrawsAhead() ? (std::size_t)16 << 20 : windowBytes;
         std::size_t total = 0;
         std::uint32_t entriesFlushed = 0;
         std::vector<const void*>   parts;      // window-sized batch, gathered by POINTER
@@ -4230,7 +4237,7 @@ namespace {
             parts.clear();
             partSizes.clear();
             for (const std::vector<std::uint8_t>& e : entries) {
-                if (bytes + e.size() > windowBytes) { break; }
+                if (bytes + e.size() > (parts.empty() ? windowBytes : helping)) { break; }
                 parts.push_back(e.data());
                 partSizes.push_back((std::uint32_t)e.size());
                 bytes += e.size();
@@ -4412,11 +4419,16 @@ namespace {
     //   quiet moment      a load or a menu (rest, wait, inventory) just ended and use >= 0.80: one TRIM, oldest first,
     //                     down to 0.78, at the first produced frame (the load hitch / the fade back in).
     // (state: g_vramFull, g_quietEpisode, g_evictedAt and the re-sight counters sit by g_lastHostTimings)
+    //   after a fly-by    a gigabyte comes in within three seconds and the use is only told every 30 frames, so FULL begins
+    //                     at 0.88 then (0.97 ended at 101%: one picture took 537 ms, 12-26).
+    double g_flyLandedMs = -1e9;
     void updateVramFull() {
+        const bool landing = nowMs() - g_flyLandedMs < 15000.0;
+        const float on = landing ? 0.88f : 0.97f, off = landing ? 0.84f : 0.93f;
         const float f = g_lastHostTimings.vramUseFrac;
         const bool was = g_vramFull;
-        if (!g_vramFull && f >= 0.97f) { g_vramFull = true; }
-        else if (g_vramFull && f < 0.93f) { g_vramFull = false; }
+        if (!g_vramFull && f >= on) { g_vramFull = true; }
+        else if (g_vramFull && f < off) { g_vramFull = false; }
         if (was != g_vramFull) {
             LOG::logline("%s [tex-stream] VRAM %s (use %.0f%% of budget): full-file streaming %s", g_vramFull ? "!!" : ">>",
                          g_vramFull ? "FULL" : "ok again", f * 100.0f, g_vramFull ? "PACED (1 file per 4 frames)" : "at full rate");
@@ -7808,6 +7820,13 @@ namespace {
     // (sun/moons/clouds/stars). Camera-relative shift matches the host's translation-free viewProj
     // (the sky is camera-attached). Only runs while Forge owns the frame (F11). Returns the packed
     // item count.
+    // The clouds of a fly-by, as drawn (their first corner's place in the texture): Morrowind's begin anywhere after a load, so they go on from these.
+    static std::mutex g_flyCloudMx;
+    // Two layers while the weather changes: the flight learns them from the world's hidden frames.
+    struct CloudLayer { std::uint32_t tex; float uv[2], alpha; };
+    static std::uint32_t g_flyCloudTex = 0;   // 0 = no flight
+    static float g_flyCloudUV[2] = {}, g_cloudShift[2] = {};
+    static std::vector<CloudLayer> g_worldClouds;
     std::uint32_t buildSkyDrawList() {
         MGE_ZoneScopedN("build:sky");
         if (!g_skyVec) {
@@ -7930,6 +7949,8 @@ namespace {
         bool          cloudSeen = false;
         std::uint32_t cloudTex  = 0;
         float         cloudUV0[2] = { 0.0f, 0.0f };   // its vertex-0 UV as drawn (bake + scroll)
+        std::vector<CloudLayer> layers;
+        std::vector<std::size_t> layerAt;
         for (const auto& c : cands) {
             const auto& e = *c.e;
             item.slot      = c.slot;
@@ -7985,6 +8006,10 @@ namespace {
                     item.uvOffset[1] = cloudUV0[1] - e.skyBaseUV[1];
                 }
             }
+            if (cls == IPC::kSkyClassCloud) {
+                layers.push_back({ item.texIndex, { e.skyBaseUV[0] + item.uvOffset[0], e.skyBaseUV[1] + item.uvOffset[1] }, item.matAlpha });
+                layerAt.push_back(g_skyScratch.size());
+            }
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
             // SK2 billboard fix (SUN ONLY): the sun disc hangs under a NiBillboardNode that MW
             // re-faces to the camera each frame via rotateToCamera — but that runs AFTER our
@@ -8034,6 +8059,21 @@ namespace {
             memcpy(g_skyScratch.data() + at, &item, sizeof(item));
             if (++count >= IPC::kMaxSkyDraws) {
                 break;
+            }
+        }
+        if (!layers.empty()) {
+            std::lock_guard<std::mutex> l(g_flyCloudMx);
+            if (g_flyCloudTex) {
+                const CloudLayer* same = &layers[0];
+                for (const CloudLayer& o : layers) { if (o.tex == g_flyCloudTex) { same = &o; break; } }
+                for (int i = 0; i < 2; ++i) { const float d = g_flyCloudUV[i] - same->uv[i]; g_cloudShift[i] = d - std::floor(d); }
+                g_worldClouds = layers;
+                g_flyCloudTex = 0;
+            }
+            for (std::size_t at : layerAt) {
+                if (at + sizeof(IPC::SkyDrawWire) > g_skyScratch.size()) { continue; }
+                auto* d = reinterpret_cast<IPC::SkyDrawWire*>(g_skyScratch.data() + at);
+                d->uvOffset[0] += g_cloudShift[0]; d->uvOffset[1] += g_cloudShift[1];
             }
         }
         return count;
@@ -8794,7 +8834,8 @@ namespace RenderProcess {
         const DWORD ms = (DWORD)std::max(0L, (long)(GetTickCount() - g_loadHoldT0));   // (T0 is odd, so it can lie 1 ms ahead)
         const double now = nowMs(), dt = g_loadHoldLastMs > 0.0 ? now - g_loadHoldLastMs : 1e9;
         g_loadHoldLastMs = now;
-        g_loadHoldQuick = dt < kLoadHoldQuickMs ? g_loadHoldQuick + 1 : 0;
+        // (Beside the flight a frame is slow because it shares the host; there it counts when nothing was left to come in.)
+        g_loadHoldQuick = dt < kLoadHoldQuickMs || (flyCovers() && !queued && !flight) ? g_loadHoldQuick + 1 : 0;
         // Behind our loading screen the whole grid comes in first (g_loadBoost), then the frames settle.
         const bool covered = LoadPicture::up() || flyCovers();
         const bool boost = g_loadHoldSettle && covered;
@@ -14047,6 +14088,7 @@ namespace RenderProcess {
     }
 
     // A vista's sky mesh on the host, uploaded once; 0xFFFFFFFF = no such file.
+    static std::unordered_map<std::uint32_t, std::array<float, 2>> s_vistaMeshUV;   // slot -> its first corner's place in the texture
     static std::uint32_t vistaMeshSlot(const std::string& name) {
         const auto it = s_vistaMesh.find(name);
         if (it != s_vistaMesh.end()) { return it->second; }
@@ -14063,6 +14105,7 @@ namespace RenderProcess {
                     std::memcpy(g_pendingBlob.data() + at, &hdr, sizeof(hdr));
                     std::memcpy(g_pendingBlob.data() + at + sizeof(hdr), b.data(), b.size());
                     ++g_pendingParts;
+                    std::memcpy(s_vistaMeshUV[slot].data(), b.data() + 24, 8);
                 }
             }
             std::fclose(f);
@@ -14439,7 +14482,7 @@ namespace RenderProcess {
         std::vector<IPC::SkyDrawWire> sky;
         FlyBy::Sky dawn;                     // the vista's hour and weather on their way to the save's
         std::vector<FlyBy::Sky::Shape> shapes;
-        float saved[3] = {};                 // hour, weather, days passed
+        float saved[5] = {};                 // hour, weather, days passed; the weather that comes and how much of it is there
         bool told = false;
         // A new game (voyage.h): the ship, the storm that follows on `dawn`.
         struct Part { std::uint32_t slot; IPC::DrawItemWire item; std::string texture; SlotInfo info; };
@@ -14463,8 +14506,29 @@ namespace RenderProcess {
         bool early = false;
         std::atomic<bool> gaveUp{ false };
         float player[3] = {};
-        double stepMs = 0, alive = 0, t0 = 0, thenMs = 0, drawnMs = 0, restMs = 0, worstMs = 0, staleMs = 0;
-        unsigned frames = 0, standIns = 0;
+        double stepMs = 0, alive = 0, t0 = 0, thenMs = 0, drawnMs = 0, restMs = 0, worstMs = 0;
+        unsigned frames = 0, shown = 0;
+        // The way is known, so its pictures are drawn AHEAD of their time and shown on an even clock: what holds up the host for a moment
+        // (the world coming in) only takes from the store. `at` is their place on that clock, in ms.
+        struct Ahead { std::uint64_t fence; std::uint32_t slot; int k; double at, asked; D3D11Present::Eye from; float ground; };
+        std::mutex aheadMx;
+        std::deque<Ahead> aloft, ready;      // the card is still at them; they wait for their turn
+        unsigned freeK = 0;                  // of D3D11Present's places, a bit each
+        double head = 0.0;                   // the next one's place on the clock
+        double clock = 0.0, rate = 0.0;      // where the clock is; it goes slower while the store is low
+        std::atomic<double> cost{ 18.0 };    // ms the card needs for one
+        double lastDone = 0.0;
+        std::atomic<unsigned> flights{ 0 };
+        double endAt = 1e18;                 // here the world takes over
+        float learned = 0.0f;                // seconds since the world's clouds are known
+        bool saidClouds = false;
+        double switchAt = 0.0, switchMs = 0.0;   // the first world picture's place, and when it was shown
+        double heldMs[3] = {};               // of the last turn of the thread that shows: the lock, the storing, the window
+        double closeMs = 0.0;                // when it was told to: its frames from before are not shown
+        unsigned waits = 0;                  // times the store was empty
+        // Morrowind's frames that will be seen: the way they were drawn from, and their place on the clock.
+        struct World { FlyBy::Way way; double at, asked; int after; };   // after: how many there were since the flight was told to end
+        std::deque<World> world;
         std::optional<IPC::VecView<IPC::GeomChunk>> skyVec;   // its own: Morrowind's sky goes out in g_skyVec meanwhile
     };
     Flight& g_fly = *new Flight;   // (never destroyed: its thread is detached)
@@ -14478,6 +14542,31 @@ namespace RenderProcess {
     };
 
     bool flyCovers() { return g_fly.cover.load(); }
+    static constexpr std::size_t kFlyStore = 10;
+    bool flyDrawsAhead() { return g_fly.on.load() && !g_fly.sails.load(); }
+    static void flyLand() {   // aheadMx held: what the card has finished joins the store
+        Flight& f = g_fly;
+        while (!f.aloft.empty() && D3D11Present::pictureDone(f.aloft.front().fence)) {
+            Flight::Ahead a = f.aloft.front();
+            f.aloft.pop_front();
+            const double now = nowMs(), took = std::clamp(now - f.lastDone, 5.0, 60.0);
+            // (only one that had waited behind another says it: they came one after the other)
+            if (a.asked < f.lastDone) { f.cost = f.cost + (took < f.cost ? 0.1 : 0.02) * (took - f.cost); }
+            f.lastDone = now;
+            a.k = 0;
+            while (a.k < D3D11Present::kStored - 1 && !(f.freeK & (1u << a.k))) { ++a.k; }
+            if (D3D11Present::storePicture(a.k, g_devHwnd, g_bbW, g_bbH, a.fence, a.slot)) { f.freeK &= ~(1u << a.k); f.ready.push_back(a); }
+        }
+    }
+    // Somebody else is about to have a picture drawn, over one that may still have to be stored: they come in first.
+    void flyLands() {
+        if (!g_fly.on.load() || g_fly.sails.load() || GetCurrentThreadId() == IPC::Client::s_gateOwner.load()) { return; }
+        for (const double t0 = nowMs(); nowMs() - t0 < 200.0; Sleep(1)) {
+            std::lock_guard<std::mutex> l(g_fly.aheadMx);
+            flyLand();
+            if (g_fly.aloft.empty()) { return; }
+        }
+    }
     // Morrowind's frames under the flight are not seen, but the host remembers what it drew last: its sky, the night's light, exposure and
     // white balance would go to and fro between two hours and two skies. So they get the flight's. Under a Turn.
     void flyDress(float* light, float* water) {
@@ -14490,11 +14579,27 @@ namespace RenderProcess {
     }
     bool flyNotesLate() { const bool was = g_fly.gaveUp; if (was) { g_fly.gaveUp = false; LoadTimes::note(g_fly.player, (float)((nowMs() - g_fly.t0) * 0.001), true); } return was; }
     bool flyWhole() { return g_fly.on.load() && g_fly.whole.load(); }
+    // The place on the way of the picture that is on its way to the window; how far off, in units.
+    static double flyPlace(Flight::World& at) {
+        double best = 1e30;
+        const IPC::Client::SeenFrom* s = g_client ? g_client->seenFrom(g_shownFence) : nullptr;
+        if (!s) { return best; }
+        std::lock_guard<std::mutex> a(g_fly.aheadMx);
+        for (const Flight::World& w : g_fly.world) {
+            const double d = std::hypot((double)s->eye[0] - w.way.eye[0], (double)s->eye[1] - w.way.eye[1], (double)s->eye[2] - w.way.eye[2]);
+            if (d <= best) { best = d; at = w; }
+        }
+        return best;
+    }
     bool flyWaits() {
         Flight& f = g_fly;
         if (!f.on.load() || f.sails.load()) { return false; }
         f.whole.store(true);
-        return !f.close.load() || f.fresh < 2;   // (the picture that comes to the window is one frame old: its second one is the first from here)
+        if (!f.close.load()) { return true; }
+        // The picture that comes to the window is a frame or two old: not one from where the camera was before. And not the first from here:
+        // what is in a frame is gathered one frame ahead, so it has what was to be seen from the last hidden place (the seabed gone, 12-26).
+        Flight::World w;
+        return f.fresh < 8 && !(flyPlace(w) < 60.0 && w.after >= 2);
     }
 
     // MGE_FLY_FILM=<ms>: a picture that often as mge3\\film\\fly<k>.bmp, from the start of a flight to five seconds into the world.
@@ -14504,11 +14609,11 @@ namespace RenderProcess {
         static const double seconds = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FLY_FILM_S", v, sizeof v) ? std::atof(v) : 5.0; }();
         static const float from = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FLY_FILM_FROM", v, sizeof v) ? (float)std::atof(v) : 0.0f; }();
         static double s_next = 0.0, s_shown = 0.0;
-        static int s_n = 0;
+        static int s_n = 0, s_near = 0;   // (s_near: every one around the change to the world)
         if (g_fly.sails.load() && g_fly.voyage.t < from) { return; }
         const double now = nowMs();
         if (g_fly.state.load() < 3) { s_shown = now; }
-        if (every <= 0 || (g_fly.state.load() == 0 && s_filmMs <= 0.0) || now < s_next || now - s_shown > 1000.0 * seconds || s_n >= 90) { return; }
+        if (every <= 0 || (g_fly.state.load() == 0 && s_filmMs <= 0.0) || (now < s_next && !(g_fly.endAt < 1e17 && s_n < 85 && ++s_near <= 14)) || now - s_shown > 1000.0 * seconds || s_n >= 90) { return; }
         s_next = now + every;
         D3D11Present::saveNextPicture(("mge3\\film\\fly" + std::to_string(100 + s_n++) + ".bmp").c_str());
     }
@@ -14536,72 +14641,179 @@ namespace RenderProcess {
         std::memcpy(v.right, right, 12); std::memcpy(v.up, up, 12); std::memcpy(v.fwd, fwd, 12);
         v.scaleY = f.scale0 + (f.scale1 - f.scale0) * f.way.landing;
     }
-    static bool flyFrame(double dt) {
+    // The next picture of the way, `step` ms after the last. False: the host is gone.
+    static bool flyDraw(double step, bool& drawn) {
+        using IPC::Client;
         Flight& f = g_fly;
+        drawn = false;
+        Client::s_overdue.store(true);   // the others leave us the next turn
+        std::unique_lock<std::recursive_mutex> line(Client::s_line, std::try_to_lock);
+        if (!line.owns_lock()) { return true; }
+        Client::s_overdue.store(false);
+        if (g_client->frameWindowOpen()) { return true; }
+        Client::s_lineOwner.store(GetCurrentThreadId());
+        const double dt = step * 0.001, asked = nowMs();
         f.alive += dt;
         f.ink = std::min(1.0f, f.ink + (float)dt / 1.2f);
         Vista::View v = f.view;
-        flyCamera(v, dt);
-        // Wider than the screen while there may be stand-ins, the middle of it shown: in a turn the picture would run out at its side.
-        const D3D11Present::Eye here = flyEye(v);
-        const bool wide = !f.whole.load() && f.ink >= 1.0f;
-        if (wide) { v.scaleY *= 0.8f; }
+        double at;
+        {
+            std::lock_guard<std::mutex> l(f.aheadMx);
+            flyCamera(v, dt);
+            at = f.head += step;
+        }
         const float aspect = (float)g_rw / (float)std::max(1u, (unsigned)g_rh);
         float vp[16];
         Vista::at(v, 0.0, aspect, v, vp);
         std::vector<IPC::SkyDrawWire> sky;
         if (f.dawn.on) {
             f.dawn.gone += (float)dt;
+            MWBridge::WeatherState ws;
+            if (f.learned > 0.0f && MWBridge::get()->getWeatherState(ws)) { f.dawn.follow(ws.curWeather, ws.nextWeather, ws.transition, (float)dt); }
             f.dawn.light(v);
             for (const FlyBy::Sky::Shape& s : f.shapes) { IPC::SkyDrawWire d; if (f.dawn.shape(s, d)) { sky.push_back(d); } }
+            // The clouds' colour is in their shape, the vista's hour's: Morrowind paints them the haze's colour and a tenth of white.
+            for (IPC::SkyDrawWire& d : sky) {
+                if (d.skyClass != IPC::kSkyClassCloud) { continue; }
+                for (int c = 0; c < 3; ++c) { d.matColor[c] *= (v.light[12 + c] + 0.098f) / (f.dawn.first.light[12 + c] + 0.098f); }
+            }
         } else { sky = f.sky; }
         const double cloudsAt = f.cloudsAt(v, dt, 1.0);
-        for (IPC::SkyDrawWire& d : sky) { vistaSkyNow(d, v, cloudsAt); }
+        std::size_t cloud = sky.size();
+        for (std::size_t i = 0; i < sky.size(); ++i) {
+            vistaSkyNow(sky[i], v, cloudsAt);
+            if (sky[i].skyClass == IPC::kSkyClassCloud && (cloud == sky.size() || sky[i].matAlpha >= sky[cloud].matAlpha)) { cloud = i; }
+        }
+        if (cloud < sky.size() && s_vistaMeshUV.count(sky[cloud].slot)) {
+            const IPC::SkyDrawWire own = sky[cloud];
+            const auto& uv = s_vistaMeshUV[own.slot];
+            std::vector<CloudLayer> world;
+            {
+                std::lock_guard<std::mutex> l(g_flyCloudMx);
+                g_flyCloudUV[0] = uv[0] + own.uvOffset[0]; g_flyCloudUV[1] = uv[1] + own.uvOffset[1];
+                g_flyCloudTex = own.texIndex;
+                world = g_worldClouds;
+            }
+            std::size_t same = 0;
+            while (same < world.size() && world[same].tex != own.texIndex) { ++same; }
+            if (same < world.size()) {   // the world's other layers come in, softly, under or over this one as they are there
+                f.learned += (float)dt;
+                const float k = FlyBy::ease(f.learned / 1.2f);
+                sky[cloud].matAlpha *= 1.0f + (world[same].alpha - 1.0f) * k;
+                std::size_t at = cloud;
+                for (std::size_t i = 0; i < world.size(); ++i) {
+                    if (i == same) { ++at; continue; }
+                    IPC::SkyDrawWire d = own;
+                    d.texIndex = world[i].tex;
+                    d.matAlpha = world[i].alpha * k;
+                    for (int c = 0; c < 2; ++c) { d.uvOffset[c] += world[i].uv[c] - world[same].uv[c]; }
+                    sky.insert(sky.begin() + at++, d);
+                }
+                if (!f.saidClouds) {
+                    f.saidClouds = true;
+                    for (const CloudLayer& o : world) { LOG::logline(">> [fly] the world's clouds: texture %u, %.2f of them%s", o.tex, o.alpha, o.tex == own.texIndex ? " (the flight's)" : ""); }
+                }
+            }
+        }
         double hostMs = 0.0;
         std::uint64_t fence = 0;
         std::uint32_t slot = 0;
-        bool drawn = false;
-        {
-            using IPC::Client;
-            std::unique_lock<std::recursive_mutex> line(Client::s_line, std::defer_lock);
-            if (nowMs() - f.drawnMs > 60.0) { Client::s_overdue.store(true); line.lock(); Client::s_overdue.store(false); }
-            else if (!Client::s_asking.load()) { (void)line.try_lock(); }
-            if (line.owns_lock() && !g_client->frameWindowOpen()) {
-                Client::s_lineOwner.store(GetCurrentThreadId());
-                if (!sky.empty()) { f.skyVec->assign_bytes(sky.data(), (std::uint32_t)(sky.size() * sizeof(IPC::SkyDrawWire))); }
-                float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], 0.0f };
-                for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
-                g_client->setNextVista(w);
-                waitCopyForSlotReuse();
-                v.light[27] = 1.0f;
-                v.light[31] = v.light[33] = v.light[34] = 0.0f;
-                v.light[32] = (float)f.alive;
-                const bool ok = vistaKick(v, vp, (std::uint32_t)sky.size(), &hostMs, &fence, &slot, 0, 0, f.skyVec);
-                Client::s_lineOwner.store(0);
-                if (!ok) { return false; }
-                std::memcpy(f.lit.light, v.light, sizeof v.light); std::memcpy(f.lit.water, v.water, sizeof v.water); f.lit.weather = v.weather;
-                drawn = true;
+        if (!sky.empty()) { f.skyVec->assign_bytes(sky.data(), (std::uint32_t)(sky.size() * sizeof(IPC::SkyDrawWire))); }
+        // (the last: ms since the way's picture before this one, for the blur)
+        float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], (float)step };
+        for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
+        g_client->setNextVista(w);
+        waitCopyForSlotReuse();
+        v.light[27] = 1.0f;
+        v.light[31] = v.light[33] = v.light[34] = 0.0f;
+        v.light[32] = (float)f.alive;
+        const bool ok = vistaKick(v, vp, (std::uint32_t)sky.size(), &hostMs, &fence, &slot, 0, 0, f.skyVec);
+        Client::s_lineOwner.store(0);
+        if (!ok) { return false; }
+        std::memcpy(f.lit.light, v.light, sizeof v.light); std::memcpy(f.lit.water, v.water, sizeof v.water); f.lit.weather = v.weather;
+        f.drawnMs = nowMs();
+        ++f.frames;
+        drawn = true;
+        std::lock_guard<std::mutex> l(f.aheadMx);
+        f.aloft.push_back({ fence, slot, 0, at, asked, flyEye(v), f.way.path.ground(v.eye[2]) });
+        return true;
+    }
+    // One turn of the thread that shows them; how many ms until the next is due.
+    static double flyShow(double dt) {   // aheadMx held
+        Flight& f = g_fly;
+        double due = 1e9;
+        const double t0 = nowMs();
+        flyLand();
+        f.heldMs[1] = std::max(f.heldMs[1], nowMs() - t0);
+        // The clock: from rest once there is something in store, slower while there is little, still while there is nothing.
+        const std::size_t n = f.ready.size();
+        const double want = n >= 3 ? 1.0 : n == 2 ? 0.92 : n == 1 ? 0.8 : 0.65;
+        if (f.rate <= 0.0) { if (n >= 3) { f.rate = 1.0; f.clock = f.ready.front().at; } }
+        else {
+            f.rate += std::clamp(want - f.rate, -1.2 * dt, 0.6 * dt);
+            f.clock += 1000.0 * dt * f.rate;
+            const double next = n ? f.ready.front().at : f.aloft.empty() ? f.head + 1.0 : f.aloft.front().at;
+            if (!n && f.clock >= next && f.endAt > 1e17) { if (f.clock < next + 1000.0 * dt * f.rate + 0.01) { ++f.waits; } f.clock = next; }
+        }
+        if (f.rate > 0.0 && !f.ready.empty()) {
+            // (one that is late lets the next one pass)
+            while (f.ready.size() > 1 && f.clock >= f.ready[1].at) { f.freeK |= 1u << f.ready.front().k; f.ready.pop_front(); }
+            const Flight::Ahead a = f.ready.front();
+            if (a.at < f.endAt && f.clock >= a.at) {
+                f.ready.pop_front();
+                flyFilm();
+                D3D11Present::tracePicture('H', a.from, 0.0f);
+                const double t1 = nowMs();
+                D3D11Present::presentStored(a.k, g_devHwnd, g_bbW, g_bbH, a.from, a.ground);
+                f.freeK |= 1u << a.k;
+                const double now = nowMs();
+                f.heldMs[2] = now - t1;
+                if (f.shown++) {
+                    if (now - f.thenMs > 34.0) { LOG::logline(">> [fly] %.1f ms between pictures, %.1f s in, %zu in store (kept by the lock %.1f, the storing %.1f, the window %.1f)", now - f.thenMs, (now - f.t0) * 0.001, f.ready.size(), f.heldMs[0], f.heldMs[1], f.heldMs[2]); }
+                    f.worstMs = std::max(f.worstMs, now - f.thenMs);
+                }
+                f.thenMs = now;
+                f.heldMs[0] = f.heldMs[1] = 0.0;
             }
+            if (!f.ready.empty()) { due = (f.ready.front().at - f.clock) / std::max(0.3, f.rate); }
         }
-        flyFilm();
-        if (drawn) {
-            D3D11Present::keepNextPicture(flyEye(v), f.way.centre[2] + 100.0f, wide);
-            D3D11Present::presentHostFrame(g_devHwnd, g_bbW, g_bbH, fence, slot);
-            if (wide) { D3D11Present::presentKept(g_devHwnd, g_bbW, g_bbH, here); }
-        } else {   // the host is busy with the world: the newest picture, from here
-            ++f.standIns;
-            D3D11Present::presentKept(g_devHwnd, g_bbW, g_bbH, here);
+        return due;
+    }
+    static void flyShowRun() {   // (its own thread: the one that draws can be kept by the host, the clock goes on)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/, TIMER_ALL_ACCESS);
+        const unsigned mine = g_fly.flights.load();
+        for (double then = nowMs();;) {
+            double due;
+            {
+                const double asked = nowMs();
+                std::lock_guard<std::mutex> l(g_fly.aheadMx);
+                g_fly.heldMs[0] = std::max(g_fly.heldMs[0], nowMs() - asked);
+                if (!g_fly.on.load() || g_fly.flights.load() != mine) { break; }
+                const double now = nowMs();
+                due = flyShow(std::clamp((now - then) * 0.001, 0.0, 0.05));
+                then = now;
+            }
+            LARGE_INTEGER rel;
+            rel.QuadPart = -(LONGLONG)(std::clamp(due, 0.1, 1.0) * 10000.0);
+            if (timer && SetWaitableTimer(timer, &rel, 0, nullptr, nullptr, FALSE)) { WaitForSingleObject(timer, 100); } else { Sleep(1); }
         }
+        if (timer) { CloseHandle(timer); }
+    }
+    // One turn of the thread that draws. False: the host is gone.
+    static bool flyFrame() {
+        Flight& f = g_fly;
+        std::size_t have, flying;
+        { std::lock_guard<std::mutex> l(f.aheadMx); have = f.ready.size(); flying = f.aloft.size(); }
         const double now = nowMs();
-        if (f.frames++) {
-            if (now - f.thenMs > 34.0) { LOG::logline(">> [fly] %.1f ms between pictures, %.1f s in: %.1f for the host", now - f.thenMs, (now - f.t0) * 0.001, hostMs); }
-            f.worstMs = std::max(f.worstMs, now - f.thenMs);
-        }
-        if (drawn) { f.staleMs = std::max(f.staleMs, now - f.drawnMs); f.drawnMs = now; }
-        f.thenMs = now;
+        if (!f.close.load() && flying < 2 && have + flying < kFlyStore) {
+            bool drawn = false;
+            if (!flyDraw(std::clamp((1.25 + 0.25 * (1.0 - (double)have / kFlyStore)) * f.cost.load(), 14.0, 34.0), drawn)) { return false; }   // (what is over fills the store)
+        } else { IPC::Client::s_overdue.store(false); }
         if (!f.close.load() && f.way.path.gone >= f.way.path.gate()) {
             if (f.restMs <= 0.0) { f.restMs = now; LOG::logline(">> [fly] short of the player after %.1f s; the world is %s", (now - f.t0) * 0.001, f.whole.load() ? "all there" : "not whole yet"); }
-            if (f.whole.load() && (!f.dawn.on || f.dawn.gone >= f.dawn.seconds)) { f.close.store(true); }
+            // (with a full store: from here on Morrowind's frames have the host, and the first of them takes a while)
+            if (f.whole.load() && (have + 2 >= kFlyStore || (have >= 6 && now - f.restMs > 700.0) || now - f.restMs > 2500.0) && (!f.dawn.on || f.dawn.gone >= f.dawn.seconds)) { f.closeMs = nowMs(); f.close.store(true); }
         }
         return true;
     }
@@ -14738,6 +14950,8 @@ namespace RenderProcess {
 
     static void flyOver() {   // mx held
         g_fly.on.store(false);
+        { std::lock_guard<std::mutex> l(g_fly.aheadMx); g_fly.aloft.clear(); g_fly.ready.clear(); }
+        IPC::Client::s_overdue.store(false);
         IPC::Client::s_gate.store(nullptr);
         IPC::Client::s_shared.store(false);
     }
@@ -14786,7 +15000,8 @@ namespace RenderProcess {
                     D3D11Present::grade(1.0f, 0.0f, 0.0f);
                     break;
                 }
-                const bool ok = flyFrame(dt);
+                const bool ok = flyFrame();
+                beat = nowMs() + 1.0 - kBeat;
                 if (!ok) { flyToScreen("a picture could not be drawn"); break; }
                 if (!g_fly.whole.load() && (now - g_fly.t0) * 0.001 > g_fly.late + (g_fly.state.load() == 2 ? 3.0 : 0.0)) { g_fly.gaveUp = true; flyToScreen("a long load"); break; }
             }
@@ -14802,8 +15017,8 @@ namespace RenderProcess {
     }
 
     // What the save says about its sky; the next flyTo takes it.
-    void flyLight(float hour, int weather, float days) {
-        g_fly.saved[0] = hour; g_fly.saved[1] = (float)weather; g_fly.saved[2] = days;
+    void flyLight(float hour, int weather, float days, int next, float ofNext) {
+        g_fly.saved[0] = hour; g_fly.saved[1] = (float)weather; g_fly.saved[2] = days; g_fly.saved[3] = (float)next; g_fly.saved[4] = ofNext;
         g_fly.told = true;
     }
     // The shapes for every hour on the way: the vista's own, and what its sky did not have (stars, the save's moons and clouds).
@@ -14941,12 +15156,14 @@ namespace RenderProcess {
         }
         f.way.build(f.view.eye, f.view.right, f.view.fwd, player, yaw, f.set, LoadPicture::places());
         f.dawn.on = false;
-        if (f.told && f.dawn.begin(f.view, f.saved[0], (int)f.saved[1], f.saved[2], f.set.sky)) {
+        if (f.told && f.dawn.begin(f.view, f.saved[0], (int)f.saved[1], f.saved[2], f.set.sky, (int)f.saved[3], f.saved[4])) {
             flyShapes(*s_vista, true);
             flushTextures();   // (nothing else sends them before the world is there: white stars and nebulae all the way)
-            f.way.path.wait = 0.55f * f.dawn.seconds;   // the light first, then off
+            f.way.path.wait = std::max(f.way.path.wait, 0.55f * f.dawn.seconds);   // the light first, then off
         }
         f.told = false;
+        LOG::logline(">> [fly] first %.0f units up in %.1f s; on the way never nearer than %.0f to anything below%s", f.way.path.lift, f.way.path.lifting, f.way.path.low,
+                     f.dawn.on && f.dawn.after >= 0 ? "; the save is between two weathers" : "");
         // As long as the load will take, and a margin: the world is to be whole before we get there. Too far for that: as long as it takes.
         bool known = false;
         const float load = std::min(LoadTimes::guess(player, known), 25.0f);
@@ -14956,7 +15173,15 @@ namespace RenderProcess {
         f.seconds = f.way.path.plan((float)std::max(load + f.margin, f.dawn.on ? f.dawn.seconds + 0.2 : 0.0), f.set.speed);
         f.late = std::max(f.seconds, load + f.margin) + 5.0;
         f.t0 = f.thenMs = f.drawnMs = nowMs();
-        f.frames = f.standIns = 0; f.worstMs = f.staleMs = f.restMs = 0.0;
+        { std::lock_guard<std::mutex> l(g_flyCloudMx); g_worldClouds.clear(); g_flyCloudTex = 0; }
+        f.learned = 0.0f; f.saidClouds = false;
+        f.frames = f.shown = 0; f.worstMs = f.restMs = 0.0;
+        {
+            std::lock_guard<std::mutex> l(f.aheadMx);
+            f.aloft.clear(); f.ready.clear(); f.world.clear();
+            f.freeK = (1u << D3D11Present::kStored) - 1u;
+            f.head = f.clock = f.rate = f.lastDone = 0.0; f.cost = 18.0; f.endAt = 1e18; f.waits = 0;
+        }
         f.whole.store(false); f.close.store(false);
         f.fresh = 0;
         f.cover.store(true);
@@ -14965,6 +15190,8 @@ namespace RenderProcess {
         IPC::Client::s_shared.store(true);
         LOG::logline(">> [fly] from \"%s\" %.1f cells: the load should take %.1f s (%s), so %.1f s to the gate", s_vista->name.c_str(), cells, load,
                      known ? "as before" : LoadTimes::all().empty() ? "a guess" : "by its neighbours", f.seconds);
+        ++f.flights;
+        std::thread(flyShowRun).detach();
         std::thread(flyRun).detach();
         return true;
     }
@@ -15153,8 +15380,30 @@ namespace RenderProcess {
 
     int flyState(float out[7]) {
         if (out) {
+            std::lock_guard<std::mutex> a(g_fly.aheadMx);   // (always before wayMx)
             std::lock_guard<std::mutex> l(g_fly.wayMx);
-            const FlyBy::Way& w = g_fly.way;
+            FlyBy::Way w = g_fly.way;
+            // The frames nobody sees yet are drawn from the places the world will be seen from, in turns: where it is seen first, half way on,
+            // over the player, with their eyes. What comes into sight there is loaded now, not in the middle of the way down.
+            if (g_fly.on.load() && !g_fly.sails.load() && g_fly.whole.load()) {   // one that may be seen: a little ahead of the clock
+                const int after = !g_fly.close.load() ? 0 : g_fly.world.empty() ? 1 : g_fly.world.back().after + 1;
+                // (the first is not shown: it stands where the flight's last was, the second is the next one on the way)
+                const double at = after < 2 ? g_fly.head : std::max({ g_fly.head + 25.0, g_fly.clock + 60.0, g_fly.world.empty() ? 0.0 : g_fly.world.back().at + 25.0 });
+                for (double t = g_fly.head; t < at; t += 10.0) { w.step((float)(0.001 * std::min(10.0, at - t)), 0.0f, true, false); }
+                if (g_fly.close.load() && g_client) {   // (its blur: from the flight's last picture, [14] ms before it)
+                    const bool first = after == 2;
+                    const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, first ? (float)(at - g_fly.head) : 0.0f, 1.0f };
+                    g_client->setNextVista(film);
+                }
+                g_fly.world.push_back({ w, at, nowMs(), after });
+                while (g_fly.world.size() > 8) { g_fly.world.pop_front(); }
+            } else if (g_fly.on.load() && !g_fly.sails.load() && g_fly.state.load() == 2) {
+                const unsigned turn = g_loadHoldFrames % 4u;
+                w.path.gone = std::max(w.path.gone, w.path.gate() + (w.path.length - w.path.gate()) * std::min(1.0f, 0.5f * (float)turn));
+                w.path.turned = 1.0f;
+                if (turn == 3u) { w.x = 1.0f; }
+                w.place();
+            }
             const float v[7] = { w.eye[0], w.eye[1], w.eye[2], w.yaw, w.pitch, std::max(0.0f, w.x), w.away };
             std::memcpy(out, v, sizeof v);
         }
@@ -15169,7 +15418,7 @@ namespace RenderProcess {
         f.way.aimYaw = yaw; f.way.aimPitch = pitch;
         f.way.setRoom(open);
         if (f.state.load() == 3) {
-            f.way.step((float)std::clamp((now - f.stepMs) * 0.001, 0.0, 0.05), 0.0f, true, true);
+            f.way.step((float)std::clamp((now - f.stepMs) * 0.001, 0.0, 0.1), 0.0f, true, true);
             if (f.way.x >= 1.0f) { f.state.store(4); }
             const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0, 1.0f };
             if (g_client) { g_client->setNextVista(film); }
@@ -15191,38 +15440,86 @@ namespace RenderProcess {
         ++f.fresh;
         if (f.close.load()) { return; }
         LoadTimes::note(f.player, (float)((t0 - f.t0) * 0.001), true);
-        LOG::logline(">> [fly] the world is whole after %.1f s: %u frames, %u of the flight's %u pictures so far were stand-ins, longest gap %.1f ms, oldest stand-in %.1f ms",
-                     (t0 - f.t0) * 0.001, g_loadHoldFrames, f.standIns, f.frames, f.worstMs, f.staleMs);
+        LOG::logline(">> [fly] the world is whole after %.1f s: %u frames; the flight: %u pictures shown, longest gap %.1f ms, %u times none in store, the card needs %.1f ms for one",
+                     (t0 - f.t0) * 0.001, g_loadHoldFrames, f.shown, f.worstMs, f.waits, f.cost.load());
         while (f.on.load() && !f.close.load() && nowMs() - t0 < 40000.0) {   // the game stands still until it is seen
             MSG m;
             PeekMessageA(&m, nullptr, 0, 0, PM_NOREMOVE);   // (or Windows takes the game for hung and shows a still picture of it)
             Sleep(4);
         }
-        f.close.store(true);
+        if (!f.close.load()) { f.closeMs = nowMs(); f.close.store(true); }
         f.fresh = 1;
         g_loadHoldT0 = (g_loadHoldT0 + (DWORD)(nowMs() - t0)) | 1u;   // (not part of the hold)
         g_loadHoldLastMs = nowMs();
+    }
+
+    // A hidden world frame costs the card as much as two or three of the flight's: only when there are enough in store.
+    void flyBefore() {
+        if (!flyDrawsAhead() || g_fly.whole.load()) { return; }
+        for (const double t0 = nowMs(); nowMs() - t0 < 200.0; Sleep(1)) {
+            std::lock_guard<std::mutex> l(g_fly.aheadMx);
+            if (g_fly.ready.size() >= 6) { return; }
+        }
+    }
+    // It is collected at once, not at the next frame: until then nobody else could ask the host for anything.
+    void flyAfter() {
+        if (!flyDrawsAhead() || g_fly.whole.load()) { return; }
+        stashDeferredFinish();
+        doDeferredFinish(false);
+        g_kick.parkFired = g_pendingFinish.parkFired = false;
     }
 
     // The first world picture on its way to the window.
     void flyWorldShows() {
         if (g_fly.state.load() < 2) { return; }
         if (g_fly.cover.load()) {
+            // It has its place on the flight's clock: what comes before it is shown first.
+            Flight::World mine = {};
+            const double came = nowMs();
+            double late = 0.0;
+            if (flyDrawsAhead()) {
+                const double off = flyPlace(mine);
+                std::lock_guard<std::mutex> a(g_fly.aheadMx);
+                if (mine.asked > 0.0) { g_fly.endAt = mine.at; late = g_fly.clock - mine.at; }
+                LOG::logline(">> [fly] the world's first picture: %.0f units from its place, %.0f ms %s", off, std::fabs(late), late > 0.0 ? "late" : "early");
+            }
+            while (mine.asked > 0.0 && nowMs() - came < 500.0) {
+                { std::lock_guard<std::mutex> a(g_fly.aheadMx); if (g_fly.clock >= mine.at) { break; } }
+                Sleep(1);
+            }
             FlyLock l;
             if (g_fly.on.load()) { flyOver(); }
             g_fly.cover.store(false);
-            { std::lock_guard<std::mutex> w(g_fly.wayMx); g_fly.stepMs = nowMs(); }
+            {
+                std::lock_guard<std::mutex> a(g_fly.aheadMx);
+                std::lock_guard<std::mutex> w(g_fly.wayMx);
+                g_fly.stepMs = g_fly.switchMs = g_flyLandedMs = nowMs();
+                g_fly.switchAt = mine.at;
+                if (mine.asked > 0.0) {   // on from the last one asked for, by an ordinary step (this, and the few ms until the next frame's place)
+                    g_fly.way = g_fly.world.back().way;
+                    g_fly.stepMs -= 20.0;
+                }
+            }
             g_fly.state.store(3);
-            D3D11Present::fadeKeptPicture(g_fly.set.fade);
+            if (g_fly.set.fade > 0.01f) { D3D11Present::fadeKeptPicture(g_fly.set.fade); }
             kaNoteLoadPicture(g_fly.thenMs);
-            LOG::logline(">> [fly] the world shows after %.1f s, %.0f ms after the last picture of the flight, %.0f units to go; %u pictures, %u stand-ins, longest gap %.1f ms",
-                         (nowMs() - g_fly.t0) * 0.001, nowMs() - g_fly.thenMs, g_fly.way.path.length - g_fly.way.path.gone, g_fly.frames, g_fly.standIns, g_fly.worstMs);
+            LOG::logline(">> [fly] the world shows after %.1f s, %.0f ms after the last picture of the flight, %.0f units to go; %u pictures, longest gap %.1f ms, %u times none in store",
+                         (nowMs() - g_fly.t0) * 0.001, nowMs() - g_fly.thenMs, g_fly.way.path.length - g_fly.way.path.gone, g_fly.shown, g_fly.worstMs, g_fly.waits);
         }
-        if (const IPC::RenderFrameParameters* p = g_client ? g_client->lastFrame() : nullptr) {   // from where this picture is seen
+        else if (nowMs() - g_fly.switchMs < 250.0) {   // the next ones were asked for before the first was shown: they have their places too
+            Flight::World next;
+            if (flyPlace(next) < 1.0 && next.at > g_fly.switchAt) {
+                while (nowMs() - g_fly.switchMs < std::min(next.at - g_fly.switchAt, 60.0)) { Sleep(1); }
+            }
+            while (nowMs() - g_fly.thenMs < 20.0) { Sleep(1); }
+            g_fly.thenMs = nowMs();
+        }
+        if (const IPC::Client::SeenFrom* p = g_client ? g_client->seenFrom(g_shownFence) : nullptr) {   // from where this picture is seen
             Vista::View v;
             Vista::fromViewProj(v, p->viewProj);
-            for (int i = 0; i < 3; ++i) { v.eye[i] = p->lighting[24 + i] + p->lighting[20 + i]; }
+            for (int i = 0; i < 3; ++i) { v.eye[i] = p->eye[i]; }
             D3D11Present::keptEye(flyEye(v));
+            D3D11Present::tracePicture('W', flyEye(v), 0.0f);
         }
     }
 

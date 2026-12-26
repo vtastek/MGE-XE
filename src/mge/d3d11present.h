@@ -47,9 +47,17 @@ namespace D3D11Present {
     // THE FLY-BY's last picture (flyby.h) goes on moving while the world behind it is not ready: seen from another place, as if all it
     // shows lay on level ground at groundZ. The world then comes in over it, from the same place, in `seconds`.
     struct Eye { float at[3], right[3], up[3], fwd[3], scaleX, scaleY; };
+    // Pictures drawn ahead of their time: out of the host's slot into one of ours, shown when it is their turn.
+    constexpr int kStored = 12;
+    bool storePicture(int k, HWND window, UINT backW, UINT backH, std::uint64_t hostFenceValue, std::uint32_t slot);
+    bool presentStored(int k, HWND window, UINT backW, UINT backH, const Eye& from, float groundZ);
     void keepNextPicture(const Eye& from, float groundZ, bool only);   // the next host picture stays with us; only = it is not shown
     bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now);
+    bool pictureDone(std::uint64_t hostFenceValue);   // the card has finished it
     void fadeKeptPicture(double seconds);
+    // MGE_PICTURE_TRACE=1: every picture that is announced here goes to mge3\\pictures.csv: when it was presented, when the graphics
+    // card was done with it, what it was and from where it was seen.
+    void tracePicture(char what, const Eye& from, float hostMs);
     void keptEye(const Eye& now);    // of the world picture that is presented next; nothing without a fade
     // Every host picture from now on, until (1, 0, 0): this bright (0 = black), with this much rain over it, and lightning (0..1) around a place in it.
     void grade(float brightness, float rain, float seconds, float flash = 0.0f, float x = 0.5f, float y = 0.5f);

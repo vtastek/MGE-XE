@@ -52,7 +52,8 @@ function savefile.people(path)
 					-- Then the weather, the one that comes (-1 = none) and how much of it is there, in hundredths.
 					if n >= 84 then
 						local now, next = u32(data, from + 80), u32(data, from + 84)
-						cell.weather = next < 10 and data:byte(from + 89) >= 50 and next or now
+						cell.weather = now
+						if next < 10 and next ~= now then cell.nextWeather, cell.ofNext = next, math.min(1, data:byte(from + 89) / 100) end
 					end
 				end
 				from = from + 8 + n
@@ -97,6 +98,7 @@ function savefile.people(path)
 	end
 	if place then
 		place.hour, place.days, place.weather = globals.gamehour, globals.dayspassed, cell and cell.weather
+		if cell then place.nextWeather, place.ofNext = cell.nextWeather, cell.ofNext end
 		local grid = function(v) return math.floor(v / 8192) % 0x100000000 end   -- (as the save's unsigned number)
 		place.outdoors = cell ~= nil and cell.x == grid(place.x) and cell.y == grid(place.y) and not (cell.x == 0 and cell.y == 0 and indoors[cell.name]) or false
 	end

@@ -881,6 +881,12 @@ namespace IPC {
 		auto& params = m_ipcParameters->params.renderFrameParams;
 		m_clock[0] = m_kicked; m_clock[1] = params.hostClock[0]; m_clock[2] = params.hostClock[1];
 		QueryPerformanceCounter(reinterpret_cast<LARGE_INTEGER*>(&m_clock[3]));
+		if (params.frameFenceValue) {
+			SeenFrom& s = m_seen[m_seenNext++ % 8u];
+			s.fence = params.frameFenceValue;
+			std::memcpy(s.viewProj, params.viewProj, sizeof(s.viewProj));
+			for (int i = 0; i < 3; ++i) { s.eye[i] = params.lighting[24 + i] + params.lighting[20 + i]; }
+		}
 		if (outRenderMs) {
 			*outRenderMs = params.renderMs;
 		}

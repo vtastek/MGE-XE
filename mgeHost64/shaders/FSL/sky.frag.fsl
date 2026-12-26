@@ -273,6 +273,9 @@ float4 PS_MAIN( VSOutput In )
         // so noon is unchanged to a few percent; only the low sun moves.
         //
         // z == 0 is the `skyCloudBeam = 0` A/B, and then y is the old E_total anchor to the bit.
+        // A fly-by's clouds carry the colour of the hour they were saved at in their corners, and what makes the present hour's
+        // of it here (Morrowind's own: white).
+        c.rgb *= In.MatDiffuse;
         float3 anchor = f3(gSkyView.elemRadiance.y);
         if (gSkyView.elemRadiance.z > 0.0f) {
             anchor += gSkyView.elemRadiance.z * atmosSunBeamAt(gSkyView.elemRadiance.w);

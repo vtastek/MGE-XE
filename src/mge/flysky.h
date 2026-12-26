@@ -17,6 +17,8 @@ namespace FlyBy {
         bool on = false;
         float hour0 = 0, hours = 0, seconds = 0, day = 1;   // hours = how far the clock goes, back or on; day = the save's days passed
         int was = 0, will = 0;                              // the weathers
+        int   after = -1;                                   // the save was in the middle of a change: the other one of its two (-1 = none),
+        float share = 0.0f;                                 // and how much of that one there is
         float gone = 0;                                     // seconds of it
         float thin = 1.0f;                                  // what is left of the first weather's clouds at the end (settled: at the start)
         float stars = 1.0f;                                 // so much brighter than the night has them
@@ -77,8 +79,15 @@ namespace FlyBy {
         // What of the host's inputs hangs on hour and weather (renderprocess.cpp, `lighting` and `waterParams`).
         struct Look { float v[19]; };
         static constexpr int kLight[16] = { 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 28, 29, 30, 38, 39 };   // then the water's own colour
-        Look look(float hour, float t) const {
-            const Tone a = tone(was, hour), b = tone(will, hour);
+        static Tone between(const Tone& a, const Tone& b, float u) {
+            static_assert(sizeof(Tone) % sizeof(float) == 0);
+            Tone o;
+            const float *p = reinterpret_cast<const float*>(&a), *q = reinterpret_cast<const float*>(&b);
+            for (std::size_t i = 0; i < sizeof(Tone) / sizeof(float); ++i) { reinterpret_cast<float*>(&o)[i] = p[i] + (q[i] - p[i]) * u; }
+            return o;
+        }
+        Look look(float hour, float t, float u) const {
+            const Tone a = tone(was, hour), b = u > 0.0f ? between(tone(will, hour), tone(after, hour), u) : tone(will, hour);
             const auto mix = [t](float x, float y) { return x + (y - x) * t; };
             const float sm = mix(a.sunMult, b.sunMult), am = mix(a.ambMult, b.ambMult);
             float sun[3], amb[3], fog[3], sky[3];
@@ -116,10 +125,16 @@ namespace FlyBy {
             shown = smooth((std::min(a - low, 180.0f - low - a)) / 4.0f) * (hour < 14.0f ? smooth((10.0f - hour) / 3.0f) : smooth(hour - 14.0f));
         }
 
-        bool begin(const Vista::View& from, float hour, int weatherThen, float days, float most) {
+        bool begin(const Vista::View& from, float hour, int weatherThen, float days, float most, int other = -1, float ofOther = 0.0f) {
+            after = -1; share = 0.0f;
             on = settled = still = false; discs = -1.0f; ownPhase = -1; stars = thin = 1.0f;
             first = from; gone = 0.0f; day = days;
-            was = std::clamp(from.weather.cur, 0, 9); will = weatherThen; hour0 = from.water[11];
+            was = std::clamp(from.weather.cur, 0, 9); will = weatherThen;
+            if (other >= 0 && other < 10 && other != will && weather(other)) {   // to the nearer of the two first, then as far as it was
+                after = other; share = ofOther;
+                if (after == was || (will != was && share > 0.5f)) { std::swap(will, after); share = 1.0f - share; }
+            }
+            hour0 = from.water[11];
             const void* c = MGE::WorldControllerView::weatherController();
             if (most <= 0.0f || !from.weather.valid || !c || !weather(was) || !weather(will) || !(at(c, 0xDC) > 0.0f && at(c, 0xE0) > at(c, 0xDC))) { return false; }
             hours = std::fmod(hour - hour0 + 36.0f, 24.0f) - 12.0f;   // the shorter way round
@@ -131,7 +146,19 @@ namespace FlyBy {
             return on = true;
         }
         float part() const { return smooth(gone / std::max(0.01f, seconds)); }
-        float weathered() const { return settled ? smooth(1.6f * part()) : part(); }   // how much of the next weather is there
+        float weathered() const {   // how much of the next weather is there
+            return settled ? smooth(1.6f * part()) : after >= 0 && was != will ? smooth(gone / std::max(0.01f, 0.65f * seconds)) : part();
+        }
+        float beyond() const {      // and how much of the one after it
+            const float x = gone / std::max(0.01f, seconds);
+            return after < 0 ? 0.0f : share * (was != will ? smooth((x - 0.65f) / 0.35f) : smooth(x));
+        }
+        // The world has its own weather now, and that goes on: after it.
+        void follow(int cur, int next, float t, float dt) {
+            if (after < 0) { return; }
+            const float now = cur == will ? (next == after ? t : 0.0f) : cur == after ? (next == will ? 1.0f - t : 1.0f) : share;
+            share += (std::clamp(now, 0.0f, 1.0f) - share) * (1.0f - std::exp(-2.0f * dt));
+        }
         // The clock goes slower where the light changes most, around sunrise and sunset: turned[i] = how much of the time is over when
         // it has done i of its kTurns parts.
         static constexpr int kTurns = 64;
@@ -167,8 +194,8 @@ namespace FlyBy {
             if (hours > 0.0f && h > last + 0.001f) { days -= 1.0f; } else if (hours < 0.0f && h < last - 0.001f) { days += 1.0f; }
         }
         void light(Vista::View& v) const {
-            const float t = weathered(), h = hour();
-            const Look then = look(hour0, 0.0f), now = look(h, t);
+            const float t = weathered(), u = beyond(), h = hour();
+            const Look then = look(hour0, 0.0f, 0.0f), now = look(h, t, u);
             for (int i = 0; i < 19; ++i) {
                 float& to = i < 16 ? v.light[kLight[i]] : v.water[3 + i - 16];
                 const float own = i < 16 ? first.light[kLight[i]] : first.water[3 + i - 16];
@@ -183,14 +210,16 @@ namespace FlyBy {
             const void* c = MGE::WorldControllerView::weatherController();
             v.light[35] = std::max(at(c, 0xDC) - at(c, 0x120) - h, h - at(c, 0xE0) - at(c, 0xE8) - at(c, 0x12C));   // (lit windows)
             v.water[11] = h;
-            const void *a = weather(was), *b = weather(will);
-            const auto mix = [&](std::size_t offset) { return at(a, offset) + (at(b, offset) - at(a, offset)) * t; };
+            const void *a = weather(was), *b = weather(will), *e = after >= 0 ? weather(after) : b;
+            const auto mix = [&](std::size_t offset) { const float to = at(b, offset) + (at(e, offset) - at(b, offset)) * u; return at(a, offset) + (to - at(a, offset)) * t; };
             const float blows = at(a, 0x100) > 0.001f ? mix(0x100) / at(a, 0x100) : 1.0f;
             v.light[36] = first.light[36] * blows; v.light[37] = first.light[37] * blows;
             IPC::WeatherWire& w = v.weather;
             w.cur = t < 1.0f ? was : will; w.next = will; w.transition = t < 1.0f && was != will ? t : 0.0f;
+            if (u > 0.0f) { w.cur = will; w.next = after; w.transition = u; }
             w.cloudsMaxPercent = mix(0xF0); w.landFogDay = mix(0xF4); w.landFogNight = mix(0xF8); w.cloudsSpeed = mix(0xFC); w.windSpeed = mix(0x100);
             w.rainAmount = rains(was) * (1.0f - smooth(t / 0.6f)) + rains(will) * smooth((t - 0.6f) / 0.4f);
+            if (u > 0.0f) { w.rainAmount = u < 0.5f ? rains(will) * (1.0f - 2.0f * u) : rains(after) * (2.0f * u - 1.0f); }
             w.rainFall = std::fabs(at(c, 0x17C));
             for (int i = 0; i < 3; ++i) { w.skyColRef[i] = v.light[28 + i]; w.fogColRef[i] = v.light[12 + i]; }
             for (int i = 0; i < 2; ++i) {

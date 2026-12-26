@@ -638,6 +638,14 @@ namespace IPC {
 		}
 		void setNextVista(const float v[16]) { std::memcpy(m_vista, v, sizeof m_vista); }   // the next kick only (bridge.h vista)
 		// The parameters of the last kicked world frame (a menu vista is saved from them); null before the first.
+		// From where a finished picture was seen, by its fence: the frame asked for last is one or two further on than the one on its way to the window.
+		struct SeenFrom { std::uint64_t fence = 0; float viewProj[16] = {}; float eye[3] = {}; };
+		SeenFrom m_seen[8];
+		unsigned m_seenNext = 0;
+		const SeenFrom* seenFrom(std::uint64_t fence) const {
+			for (const SeenFrom& s : m_seen) { if (fence && s.fence == fence) { return &s; } }
+			return nullptr;
+		}
 		const RenderFrameParameters* lastFrame() const {
 			return m_lastFrameParams.size() == sizeof(RenderFrameParameters) ? reinterpret_cast<const RenderFrameParameters*>(m_lastFrameParams.data()) : nullptr;
 		}

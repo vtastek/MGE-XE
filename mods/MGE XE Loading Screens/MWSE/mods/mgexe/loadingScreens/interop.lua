@@ -126,7 +126,7 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
+	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days, int next, float ofNext); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
 	local lib = ffi.load("mgecore")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
@@ -227,9 +227,9 @@ function interop.hold(on)
 end
 
 --- A save is about to be loaded from the main menu and its player stands there: true = the vista flies to them.
---- @param place table x, y, z, yaw; hour, days and weather (0-9), when known: the vista's own change to these first.
+--- @param place table x, y, z, yaw; hour, days and weather (0-9), nextWeather and ofNext (0-1 of it is there), when known: the vista's own change to these first.
 function interop.fly(place)
-	if mgexe and mgexe.light and place.hour and place.days and (place.weather or 10) < 10 then mgexe.light(place.hour, place.weather, place.days) end
+	if mgexe and mgexe.light and place.hour and place.days and (place.weather or 10) < 10 then mgexe.light(place.hour, place.weather, place.days, place.nextWeather or -1, place.ofNext or 0) end
 	return mgexe and mgexe.fly and mgexe.fly(place.x, place.y, place.z, place.yaw) == 1 or false
 end
 

@@ -250,7 +250,7 @@ extern "C" int __cdecl MGEMenuVistas(const char* folders) {
 }
 
 // For the same mod: a save is about to be loaded and its player stands there (feet), facing yaw. 1 = the vista flies to them.
-extern "C" void __cdecl MGEFlyLight(float hour, int weather, float days) { RenderProcess::flyLight(hour, weather, days); }
+extern "C" void __cdecl MGEFlyLight(float hour, int weather, float days, int next, float ofNext) { RenderProcess::flyLight(hour, weather, days, next, ofNext); }
 extern "C" void __cdecl MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured) {
     RenderProcess::voyagePart(v, vertices, index, indices, texture, alphaRef, coloured != 0);
 }

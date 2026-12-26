@@ -448,7 +448,9 @@ void DistantLand::frameSetupEarly() {
     // Every other frame's cell-epoch purge runs here too, ahead of the walks below (see
     // epochCheckAtFrameStart) — on the serial path it used to land after them.
     RenderProcess::epochCheckAtFrameStart(device);
+    RenderProcess::flyBefore();
     RenderProcess::fireParked(device);
+    RenderProcess::flyAfter();
     dKick = fseNowMs() - tFire0;   // folded with the produce kick below into [fse] kick=
 
     // W1.5 active-cell gate for the GeomCache walk: when Forge owns the opaque world,

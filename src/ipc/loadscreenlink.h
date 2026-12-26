@@ -9,11 +9,11 @@
 #include <cstdio>
 
 namespace LoadScreenLink {
-    constexpr std::uint32_t kVersion = 9;
+    constexpr std::uint32_t kVersion = 10;
     constexpr LONG kDocument = 256 * 1024;
     constexpr LONG kPictures = 5;
     constexpr LONG kAhead = 3;                 // drawn ahead: what a load may hold the host up without a gap
-    constexpr LONG kPlaces = 200, kLandSpan = 512;
+    constexpr LONG kPlaces = 200, kLandSpan = 512, kRiseSpan = 4 * kLandSpan;
     struct Place { float eye[3], at[3]; std::int32_t cell[2]; std::int32_t kind; };   // vistaplaces.h
     constexpr double kBeatMs = 1000.0 / 60.0;
     struct Block {
@@ -39,7 +39,7 @@ namespace LoadScreenLink {
         LONG placeCount;
         Place places[kPlaces];                 // best first
         std::uint8_t land[kLandSpan * kLandSpan / 8];   // a bit for every cell that has land; cell (0, 0) in the middle
-        std::int16_t top[kLandSpan * kLandSpan];        // and the highest point of its land, in 8 units
+        std::uint8_t rise[kRiseSpan * kRiseSpan];       // the highest thing on every quarter of a cell (2048 units), land, rock, tree or house, in 128 units, rounded up
     };
     inline void names(DWORD clientPid, char (&block)[64], char (&work)[64], char (&done)[64]) {
         std::snprintf(block, sizeof block, "Local\\MGELoadScreen-%lu", clientPid);

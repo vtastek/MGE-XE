@@ -15,8 +15,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace D3D11Present {
@@ -204,7 +207,10 @@ namespace {
         "  float3 d = nF.xyz + nR.xyz * n.x + nU.xyz * n.y;\n"
         "  float3 p = d + shift.xyz * max(0, -d.z) * shift.w;\n"
         "  float3 q = float3(dot(p, oR.xyz), dot(p, oU.xyz), max(0.01, dot(p, oF.xyz)));\n"
-        "  return float4(T.SampleLevel(S, q.xy / q.z * float2(0.5, -0.5) + 0.5, 0).rgb * nF.w, nF.w); }\n"
+        // Over the world (nF.w < 1) it ends where it has nothing more; alone its last pixels go on.
+        "  float2 s = q.xy / q.z * float2(0.5, -0.5) + 0.5, e = saturate(min(s, 1 - s) * 25 + 0.5);\n"
+        "  float a = nF.w * (nF.w < 1 ? e.x * e.y : 1);\n"
+        "  return float4(T.SampleLevel(S, s, 0).rgb * a, a); }\n"
         "float4 psFlat(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(uvScale, uvMax); }\n"
         "float4 psWords(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return T.SampleLevel(S, uv, 0) * uvScale.x; }\n"
         // Lightning: brighter around one place, little further off. K = how much, width over height, the place.
@@ -464,11 +470,51 @@ namespace {
         }
     }
 
+    struct Traced { char what = 0; Eye from; float hostMs = 0.f; double at = 0.0; std::uint64_t copy = 0; };
+    Traced s_traceNext;
+    double traceNow() {
+        LARGE_INTEGER t, f;
+        QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+        return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
+    }
+    // A thread waits for the card, picture by picture, and writes.
+    struct Trace {
+        std::mutex mx;
+        std::condition_variable more;
+        std::deque<Traced> list;
+        void add(const Traced& t) {
+            { std::lock_guard<std::mutex> l(mx); list.push_back(t); }
+            more.notify_one();
+        }
+        void run() {
+            FILE* f = std::fopen("mge3\\pictures.csv", "w");
+            HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+            if (!f || !done) { return; }
+            std::fprintf(f, "presented,done,what,host,x,y,z,fx,fy,fz\n");
+            for (;;) {
+                Traced t;
+                { std::unique_lock<std::mutex> l(mx); more.wait(l, [&] { return !list.empty(); }); t = list.front(); list.pop_front(); }
+                if (s_copyFence->GetCompletedValue() < t.copy) { s_copyFence->SetEventOnCompletion(t.copy, done); WaitForSingleObject(done, 1000); }
+                std::fprintf(f, "%.2f,%.2f,%c,%.1f,%.1f,%.1f,%.1f,%.5f,%.5f,%.5f\n", t.at, traceNow(), t.what, t.hostMs, t.from.at[0], t.from.at[1], t.from.at[2],
+                             t.from.fwd[0], t.from.fwd[1], t.from.fwd[2]);
+                std::fflush(f);
+            }
+        }
+    };
+    bool tracing() { static const bool on = GetEnvironmentVariableA("MGE_PICTURE_TRACE", nullptr, 0) > 0; return on; }
+
     bool s_graphDrawn = false;   // already in this back buffer (a saved picture shows it too)
     void present() {
         noteBar();
         if (!s_graphDrawn) { drawFrameGraph(); }
         s_graphDrawn = false;
+        if (s_traceNext.what && s_copyFence) {
+            static Trace* const trace = [] { Trace* t = new Trace; std::thread([t] { t->run(); }).detach(); return t; }();
+            s_ctx->Signal(s_copyFence, s_traceNext.copy = ++s_copyValue);
+            s_traceNext.at = traceNow();
+            trace->add(s_traceNext);
+            s_traceNext.what = 0;
+        }
         const HRESULT hr = s_swap->Present(0, s_presentFlags);
         static std::uint32_t s_bad = 0;
         if (FAILED(hr) && s_bad++ < 8) { LOG::logline("!! [d3d11present] Present 0x%08X", (unsigned)hr); }
@@ -739,7 +785,7 @@ bool presentPixels(HWND window, const void* bgrx, UINT pitch, UINT w, UINT h) {
 
 void waitSlotReuse(std::uint64_t f1) {
     if (!s_copyFence) { return; }
-    Lock l(s_ctxMx);
+    std::unique_lock<std::recursive_mutex> l(s_ctxMx);
     const CopyRec r = (f1 != 0 && s_rec[0].hostFence == f1) ? s_rec[1] : s_rec[0];
     if (r.value == 0 || s_copyFence->GetCompletedValue() >= r.value) { return; }
     // How the window is shown: a change of it, or of the window in front, is the suspect for the ~82 ms holds here (3 caught 12-23).
@@ -758,8 +804,13 @@ void waitSlotReuse(std::uint64_t f1) {
     const double t0 = splitNow();
     const bool drawn0 = s_hostFence && s_hostFence->GetCompletedValue() >= r.hostFence;
     double drawn = drawn0 ? 0.0 : -1.0;
-    s_copyFence->SetEventOnCompletion(r.value, s_copyEvent);
-    for (int i = 0; i < 250 && WaitForSingleObject(s_copyEvent, 4) == WAIT_TIMEOUT; ++i) {
+    static thread_local const HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+    s_copyFence->SetEventOnCompletion(r.value, done);
+    for (int i = 0; i < 250; ++i) {
+        l.unlock();   // (the fly-by's pictures go to the window meanwhile)
+        const DWORD got = WaitForSingleObject(done, 4);
+        l.lock();
+        if (got != WAIT_TIMEOUT || !s_copyFence || s_copyFence->GetCompletedValue() >= r.value) { break; }
         if (drawn < 0.0 && s_hostFence && s_hostFence->GetCompletedValue() >= r.hostFence) { drawn = splitNow() - t0; }
     }
     const double ms = splitNow() - t0;
@@ -831,6 +882,36 @@ void keepNextPicture(const Eye& from, float groundZ, bool only) {
     s_keptFrom = s_keptNow = from; s_keptGround = groundZ;
 }
 void keptEye(const Eye& now) { Lock l(s_ctxMx); s_keptNow = now; }
+static ID3D11Texture2D* s_storedTex[kStored] = {};
+static ID3D11ShaderResourceView* s_storedSrv[kStored] = {};
+static void swapStored(int k) { std::swap(s_fadeTex, s_storedTex[k]); std::swap(s_fadeSrv, s_storedSrv[k]); }
+bool storePicture(int k, HWND window, UINT backW, UINT backH, std::uint64_t fence, std::uint32_t slot) {
+    Lock l(s_ctxMx);
+    s_fadeAt = -1.0;
+    swapStored(k);
+    s_keepNext = s_keepOnly = true;
+    const bool ok = presentHostFrame(window, backW, backH, fence, slot);
+    s_keepNext = s_keepOnly = false;
+    swapStored(k);
+    return ok && s_storedTex[k];
+}
+bool presentStored(int k, HWND window, UINT backW, UINT backH, const Eye& from, float groundZ) {
+    Lock l(s_ctxMx);
+    if (!window) { window = s_hwnd; }
+    if (!s_storedTex[k] || !ensureSwapchain(window, backW, backH)) { return false; }
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) { return false; }
+    s_ctx->CopyResource(bb, s_storedTex[k]);
+    swapStored(k);   // (what is on the screen is always s_fadeTex)
+    s_keptFrom = s_keptNow = from; s_keptGround = groundZ;
+    if (s_savePath[0]) { saveBmp(bb, s_savePath); s_savePath[0] = 0; }
+    bb->Release();
+    s_nextKind = Kind::Other;
+    present();
+    return true;
+}
+bool pictureDone(std::uint64_t v) { Lock l(s_ctxMx); return !openHost() || s_hostFence->GetCompletedValue() >= v; }
+void tracePicture(char what, const Eye& from, float hostMs) { if (tracing()) { Lock l(s_ctxMx); s_traceNext.what = what; s_traceNext.from = from; s_traceNext.hostMs = hostMs; } }
 void fadeKeptPicture(double seconds) {
     Lock l(s_ctxMx);
     if (s_fadeTex && s_fadeSrv && !s_keepNext) { fadeStart(); s_loadFadeMs = 1000.0 * std::clamp(seconds, 0.05, 10.0); s_keptFade = true; }
@@ -1033,6 +1114,7 @@ void shutdown() {
     releaseHost();
     for (int i = 0; i < 5; ++i) { rel(s_loadTex[i]); s_loadCopy[i] = 0; }
     s_loadSerial = 0; s_loadLast = -1; s_fadeAt = -1.0;
+    for (int k = 0; k < kStored; ++k) { rel(s_storedSrv[k]); rel(s_storedTex[k]); }
     rel(s_fadeSrv); rel(s_fadeTex); rel(s_psFade); rel(s_psKept); rel(s_psRain); rel(s_psGlow); rel(s_psWords); rel(s_wordsSrv); rel(s_brighter); rel(s_keptCb);
     rel(s_keptStage);
     if (s_ctx) { s_ctx->ClearState(); s_ctx->Flush(); }

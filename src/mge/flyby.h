@@ -16,9 +16,9 @@ namespace FlyBy {
         float nearest = 1.5f, farthest = 30.0f;   // cells between the vista and the player; farthest 0 = never
         float speed = 1.0f;                        // x the usual
         float height = 2200.0f, back = 1500.0f;    // the circle around the player: over their eye, and away from it
-        float clear = 1200.0f;                     // over the highest land on the way
+        float clear = 2500.0f;                     // over the highest thing on the way, land or house
         float down = 5.5f;                         // seconds from there into the player's head, in the real world
-        float fade = 0.8f;                         // seconds from the vista's light to the world's
+        float fade = 0.0f;                         // seconds of blending into the world; 0 = none: it is seen first from as far as distant land ends in play
         float sky = 3.5f;                          // seconds from the vista's hour and weather to the save's (at most; 0 = never)
         float start = 3.0f;                        // seconds from rest to full speed
         void read() {
@@ -39,8 +39,10 @@ namespace FlyBy {
     inline float turnTo(float from, float to) { return std::remainder(to - from, 6.2831853f); }
 
     struct Path {
-        static constexpr int kN = 96;
-        float from[3] = {}, to[3] = {}, z[kN + 1] = {};
+        static constexpr int kN = 256;
+        static constexpr float kOver = 900.0f;     // at the end no nearer than this over anything (on the way: Settings::clear)
+        float from[3] = {}, to[3] = {}, z[kN + 1] = {}, land01[kN + 1] = {};   // z = the way's height
+        float lift = 0, lifting = 1, low = 0;      // it rises this much, in so many seconds, over the vista; the nearest it comes to anything below
         float yaw0 = 0, pitch0 = 0, yaw1 = 0, pitch1 = 0, course = 0;   // radians; 0 = north, up positive
         float length = 0, gone = 0, speed = 0, top = 0;
         float wait = 0, rise = 3, clock = 0;   // it stays (nearly) at the vista this long, then takes this long to full speed
@@ -52,31 +54,50 @@ namespace FlyBy {
             to[0] = player[0] - bx * s.back; to[1] = player[1] - by * s.back; to[2] = player[2] + s.height;
             yaw0 = std::atan2(-right[1], right[0]); pitch0 = std::asin(std::clamp(fwd[2], -1.0f, 1.0f));
             yaw1 = playerYaw; pitch1 = -std::atan2(s.height, s.back);
+            // The highest thing, land, rock, tree or house, within r of a place.
+            const auto topAt = [&](float x, float y, float r) {
+                constexpr int span = LoadScreenLink::kRiseSpan, half = span / 2;
+                std::uint8_t t = 0;
+                if (!land) { return 0.0f; }
+                const int x0 = std::max(0, (int)std::floor((x - r) / 2048.0f) + half), x1 = std::min(span - 1, (int)std::floor((x + r) / 2048.0f) + half);
+                const int y0 = std::max(0, (int)std::floor((y - r) / 2048.0f) + half), y1 = std::min(span - 1, (int)std::floor((y + r) / 2048.0f) + half);
+                for (int j = y0; j <= y1; ++j) for (int i = x0; i <= x1; ++i) { t = std::max(t, land->rise[j * span + i]); }
+                return 128.0f * (float)t;
+            };
+            for (int n = 0; n < 3; ++n) {   // the circle over what stands there too, and then as much wider
+                to[2] = std::max(to[2], player[2] + std::min(topAt(to[0], to[1], 2000.0f) + kOver - player[2], 3.0f * s.height));
+                const float back = s.back * (to[2] - player[2]) / std::max(1.0f, s.height);
+                to[0] = player[0] - bx * back; to[1] = player[1] - by * back;
+            }
             const float dx = to[0] - from[0], dy = to[1] - from[1];
             length = std::sqrt(dx * dx + dy * dy); course = std::atan2(dx, dy);
-            const auto topAt = [&](float x, float y) {   // the highest land here and one cell around
-                float t = 0.0f;
-                constexpr int half = LoadScreenLink::kLandSpan / 2;
-                const int cx = (int)std::floor(x / 8192.0f - 0.5f), cy = (int)std::floor(y / 8192.0f - 0.5f);
-                for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {   // the four cells nearest
-                    const int ix = cx + i + half, iy = cy + j + half;
-                    if (land && ix >= 0 && iy >= 0 && ix < LoadScreenLink::kLandSpan && iy < LoadScreenLink::kLandSpan) { t = std::max(t, 8.0f * (float)land->top[iy * LoadScreenLink::kLandSpan + ix]); }
-                }
-                return t;
-            };
-            to[2] = std::max(to[2], std::min(topAt(to[0], to[1]) + 300.0f, player[2] + 2.0f * s.height));
-            float raw[kN + 1];
+            // Its height: at every place the most that is needed within twice `soft` of it, and the mean of that within `soft`: never
+            // lower than needed and never a jerk. `soft` closes at both ends.
+            const float ds = std::max(1.0f, length) / kN;
+            float need[kN + 1], top[kN + 1], soft[kN + 1];
             for (int i = 0; i <= kN; ++i) {
-                const float u = (float)i / kN, line = from[2] + (to[2] - from[2]) * u;
-                const float over = std::max(line, topAt(from[0] + dx * u, from[1] + dy * u) + s.clear) - line;
-                raw[i] = over * ease(u / 0.2f) * ease((1.0f - u) / 0.25f);
+                const float u = (float)i / kN, end = (1.0f - u) * length;
+                land01[i] = topAt(from[0] + dx * u, from[1] + dy * u, 1000.0f);
+                need[i] = std::max(from[2] + (to[2] - from[2]) * u, land01[i] + kOver + (std::max(kOver, s.clear) - kOver) * ease(end / 12000.0f));
+                soft[i] = std::min({ 9000.0f, 0.35f * end, 2500.0f + 0.5f * u * length }) / ds;
             }
-            for (int i = 0; i <= kN; ++i) {   // round: a mean over a sixth of the way
+            need[kN] = to[2];
+            for (int i = 0; i <= kN; ++i) {
+                top[i] = need[i];
+                const int r = (int)std::ceil(2.0f * soft[i]);
+                for (int k = std::max(0, i - r); k <= std::min(kN, i + r); ++k) { top[i] = std::max(top[i], need[k]); }
+            }
+            low = 1e9f;
+            for (int i = 0; i <= kN; ++i) {
                 float sum = 0.0f, w = 0.0f;
-                for (int k = -8; k <= 8; ++k) { const float g = 1.0f - std::fabs((float)k) / 9.0f; sum += g * raw[std::clamp(i + k, 0, kN)]; w += g; }
-                z[i] = sum / w * ease((float)i / 8.0f) * ease((float)(kN - i) / 8.0f);
+                const int r = (int)soft[i];
+                for (int k = -r; k <= r; ++k) { const float g = 1.0f - std::fabs((float)k) / (soft[i] + 1.0f); sum += g * top[std::clamp(i + k, 0, kN)]; w += g; }
+                z[i] = sum / w;
+                low = std::min(low, z[i] - land01[i]);
             }
-            gone = speed = clock = wait = turned = turning = 0.0f; rise = std::max(0.3f, s.start);
+            z[kN] = to[2];
+            lift = z[0] - from[2]; lifting = std::clamp(lift / 900.0f, 1.5f, 4.5f);   // up from the vista before it goes
+            gone = speed = clock = turned = turning = 0.0f; wait = lift > 100.0f ? 0.6f * lifting : 0.0f; rise = std::max(0.3f, s.start);
         }
         // Morrowind's own world takes the camera over here, this far from the end: whole, and too far away to see it change.
         float gate() const { return length - std::min(2.5f * 8192.0f, 0.45f * length); }
@@ -128,12 +149,15 @@ namespace FlyBy {
             turning += std::clamp(std::min(most, 5.0f * (to - turned)) - turning, -4.0f * most * dt, 2.5f * most * dt);
             turned = std::clamp(turned + turning * dt, 0.0f, 1.0f);
         }
+        // Level ground for a picture that is shown from a little beside where it was taken: the highest land here, and never close under the
+        // camera (too low only shifts it too little, too high tears it).
+        float ground(float eyeZ) const { return std::min(land01[std::clamp((int)(kN * gone / std::max(1.0f, length)), 0, kN)], eyeZ - 1200.0f); }
         void at(float eye[3], float& yaw, float& pitch, float& landing) const {
             const float u = length > 0.0f ? gone / length : 1.0f;
-            for (int i = 0; i < 3; ++i) { eye[i] = from[i] + (to[i] - from[i]) * u; }
+            for (int i = 0; i < 2; ++i) { eye[i] = from[i] + (to[i] - from[i]) * u; }
             const float k = std::clamp(u, 0.0f, 1.0f) * kN;
             const int i = std::min(kN - 1, (int)k);
-            eye[2] += z[i] + (z[i + 1] - z[i]) * (k - (float)i);
+            eye[2] = z[i] + (z[i + 1] - z[i]) * (k - (float)i) - lift * (1.0f - ease(clock / lifting));
             const float out = turned;
             landing = ease((u - 0.6f) / 0.4f);
             yaw = yaw0 + turnTo(yaw0, course) * out;

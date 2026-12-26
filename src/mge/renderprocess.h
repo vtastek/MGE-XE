@@ -400,7 +400,7 @@ namespace RenderProcess {
     void noteUpload(std::uint8_t cat, std::uint32_t bytes);
     // A sky shape's bytes as uploaded (GeomVertexWire): kept so a main menu vista can be saved with its sky (vista.h).
     // The fly-by (flyby.h): a save load from the menu, out of the vista to where the player will stand. Main thread, before the load.
-    void flyLight(float hour, int weather, float days);   // before flyTo: the save's own
+    void flyLight(float hour, int weather, float days, int next, float ofNext);   // before flyTo: the save's own
     bool flyTo(const float player[3], float yaw);
     void voyagePart(const float* v, int nv, const unsigned short* idx, int ni, const char* texture, float alphaRef, bool coloured);   // a new game
     void newGame();   // New was pressed: no vista behind what follows
@@ -410,6 +410,8 @@ namespace RenderProcess {
     void voyageSound(const char* id, float moons, float storm, float hit, float faster);
     int flyState(float out[7]);   // 0 none, 1 under way, 2 the world gets ready, 3 the world shows, 4 there; out: the camera now, yaw, pitch, 0..1 of the way down, distance from the player
     void flyAim(const float eye[3], float yaw, float pitch, const float open[6]);   // every world frame: the player's own view, the room behind them (FlyBy::Way::open)
+    void flyBefore();             // a hidden world frame is about to be asked for, and has been: the flight comes first
+    void flyAfter();
     void flyWorldFrame();         // a world frame begins: the flight ends first
     bool noWorldYet();   // the main menu, its vistas, a flight out of it: no world picture has been kept, a screenshot is the picture itself
     // What a screenshot says about itself: Location, Position, Looking, Time, Weather, Description (all of it in a line).

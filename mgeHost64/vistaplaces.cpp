@@ -1,5 +1,6 @@
 #include "vistaplaces.h"
 #include "terrain.h"
+#include "ipc/loadscreenlink.h"
 #include "support/log.h"
 
 #ifndef NOMINMAX
@@ -18,6 +19,7 @@
 
 namespace VistaPlaces {
     static std::vector<Place> s_places;
+    static std::vector<std::uint8_t> s_rise;
     static std::atomic<bool> s_ready{ false };
 
     struct Vec { float x, y, z; };
@@ -57,7 +59,45 @@ namespace VistaPlaces {
     }
 
     // Each model's bound radius and centre height (static_meshes, some hundred MB: mapped, so only its headers are read).
-    static bool modelBounds(std::vector<float>& radius, std::vector<float>& centreZ, std::vector<unsigned char>& type, std::uint32_t n) {
+    struct Box { float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f }; };
+
+    // How high things reach, for the fly-by to keep off them.
+    static void raise(float x0, float y0, float x1, float y1, float top) {
+        constexpr float tile = 2048.0f;
+        constexpr int span = LoadScreenLink::kRiseSpan, half = span / 2;
+        const int a = std::max(0, (int)std::floor(x0 / tile) + half), b = std::min(span - 1, (int)std::floor(x1 / tile) + half);
+        const int c = std::max(0, (int)std::floor(y0 / tile) + half), d = std::min(span - 1, (int)std::floor(y1 / tile) + half);
+        const std::uint8_t h = (std::uint8_t)std::clamp(std::ceil(top / 128.0f), 0.0f, 255.0f);
+        for (int y = c; y <= d; ++y) for (int x = a; x <= b; ++x) { std::uint8_t& t = s_rise[(std::size_t)y * span + x]; t = std::max(t, h); }
+    }
+    static void raiseLand() {
+        for (std::uint32_t i = 0; i < Terrain::defaultSlot() && i < Terrain::cellCount(); ++i) {
+            const Terrain::LandCell& c = Terrain::cells()[i];
+            for (int q = 0; q < 16; ++q) {
+                float top = 0.0f;
+                for (int y = 0; y <= 16; ++y) for (int x = 0; x <= 16; ++x) {
+                    top = std::max(top, c.height[(q / 4 * 16 + y) * Terrain::kCellVerts + q % 4 * 16 + x] * Terrain::kHeightScale);
+                }
+                const float x = c.cellX * 8192.0f + (q % 4 + 0.5f) * 2048.0f, y = c.cellY * 8192.0f + (q / 4 + 0.5f) * 2048.0f;
+                raise(x, y, x, y, top);
+            }
+        }
+    }
+    // A placed model's box, turned as forgerender.cpp turns it: RotZ(-roll) * RotY(-pitch) * RotX(-yaw), row vectors.
+    static void raiseModel(const Box& b, const float p[3], const float turn[3], float scale) {
+        if (b.lo[0] > b.hi[0]) { return; }
+        const float cz = std::cos(turn[2]), sz = -std::sin(turn[2]), cy = std::cos(turn[1]), sy = -std::sin(turn[1]), cx = std::cos(turn[0]), sx = -std::sin(turn[0]);
+        float lo[2] = { 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+        for (int k = 0; k < 8; ++k) {
+            const float x = scale * (k & 1 ? b.hi : b.lo)[0], y = scale * (k & 2 ? b.hi : b.lo)[1], z = scale * (k & 4 ? b.hi : b.lo)[2];
+            const float x1 = x * cz - y * sz, y1 = x * sz + y * cz, x2 = x1 * cy + z * sy, z2 = z * cy - x1 * sy;
+            const float o[3] = { p[0] + x2, p[1] + y1 * cx - z2 * sx, p[2] + y1 * sx + z2 * cx };
+            for (int i = 0; i < 3; ++i) { hi[i] = std::max(hi[i], o[i]); if (i < 2) { lo[i] = std::min(lo[i], o[i]); } }
+        }
+        raise(lo[0], lo[1], hi[0], hi[1], hi[2]);
+    }
+
+    static bool modelBounds(std::vector<float>& radius, std::vector<float>& centreZ, std::vector<unsigned char>& type, std::vector<Box>& boxes, std::uint32_t n) {
         HANDLE f = CreateFileA("Data Files\\distantland\\statics\\static_meshes", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE) { return false; }
         LARGE_INTEGER size = {};
@@ -74,10 +114,14 @@ namespace VistaPlaces {
             std::memcpy(&subsets, p + at, 4); std::memcpy(b, p + at + 4, 16);
             radius.push_back(b[0]); centreZ.push_back(b[3]); type.push_back((unsigned char)p[at + 20]);
             at += 21;
+            boxes.emplace_back();
             for (std::uint32_t k = 0; ok && k < subsets; ++k) {
                 std::int32_t v, t;
                 std::uint16_t name;
                 if (at + 48 > end) { ok = false; break; }
+                float own[6];                       // (its sphere, then its box)
+                std::memcpy(own, p + at + 16, 24);
+                for (int c = 0; c < 3; ++c) { boxes.back().lo[c] = std::min(boxes.back().lo[c], own[c]); boxes.back().hi[c] = std::max(boxes.back().hi[c], own[3 + c]); }
                 std::memcpy(&v, p + at + 40, 4); std::memcpy(&t, p + at + 44, 4);
                 at += 48 + (std::uint64_t)v * 20 + (std::uint64_t)t * 6 + 2;
                 if (v < 0 || t < 0 || at + 2 > end) { ok = false; break; }
@@ -102,7 +146,8 @@ namespace VistaPlaces {
         if (at + 4 + (std::uint64_t)placed * 34 > usage.size()) { return false; }
         std::vector<float> radius, centreZ;
         std::vector<unsigned char> type;
-        if (!modelBounds(radius, centreZ, type, models)) { return false; }
+        std::vector<Box> boxes;
+        if (!modelBounds(radius, centreZ, type, boxes, models)) { return false; }
         std::vector<char> door(models, 0);
         const std::vector<char> names = readFile("Data Files\\distantland\\statics\\nifmap.txt");   // one model a line
         std::size_t from = 0;
@@ -122,6 +167,9 @@ namespace VistaPlaces {
             const std::uint64_t k = key(bin(p[0]), bin(p[1]));
             if (door[id]) { w.homes[k].insert(w.homes[k].end(), 2, Vec{ p[0], p[1], p[2] }); }
             const float rad = radius[id] * scale;
+            float turn[3];
+            std::memcpy(turn, r + 18, 12);
+            raiseModel(boxes[id], p, turn, scale);
             if (rad > 100.0f) { w.solids[k].push_back({ p[0], p[1], p[2] + centreZ[id] * scale + 0.7f * rad, rad }); }
         }
         const std::vector<char> lamps = readFile("Data Files\\distantland\\lights.data");
@@ -378,6 +426,8 @@ namespace VistaPlaces {
         if (!Terrain::waitLoaded(600000) || !Terrain::cellCount()) { s_ready = true; return; }
         const ULONGLONG t1 = GetTickCount64();
         World w;
+        s_rise.assign((std::size_t)LoadScreenLink::kRiseSpan * LoadScreenLink::kRiseSpan, 0);
+        raiseLand();
         if (!readWorld(w)) { LOG::logline("!! [vista] no places: the distant land files cannot be read"); s_ready = true; return; }
         std::vector<Subject> subjects = towns(w);
         const std::size_t nTowns = subjects.size();
@@ -410,6 +460,7 @@ namespace VistaPlaces {
     }
     bool ready() { return s_ready; }
     int count() { return (int)s_places.size(); }
+    const std::vector<std::uint8_t>& rise() { return s_rise; }
     const Place& place(int i) { return s_places[(std::size_t)i]; }
 
     int census() {

@@ -3771,7 +3771,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         if (atmosHazeOn() > 0.0f) { c.rgb *= atmosHazeT(In.WorldDir); }
     } else if (cls ==  2u  && gShadowParams.toneParams.y > 0.5f) {
-#line 276 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 278 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+        c.rgb *= In.MatDiffuse;
         float3 anchor = f3(gSkyView.elemRadiance.y);
         if (gSkyView.elemRadiance.z > 0.0f) {
             anchor += gSkyView.elemRadiance.z * atmosSunBeamAt(gSkyView.elemRadiance.w);
@@ -3794,7 +3795,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         c.rgb = liftInPass(c.rgb) * gShadowParams.sunny16.y;
     }
-#line 340 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
+#line 343 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sky.frag.fsl"
     if (waterFogCameraSubmerged()) {
         float3 skyRel = normalize(In.WorldDir) * 1.0e5f;
         c.rgb = waterFogBlend(c.rgb, c.rgb, skyRel, waterFogSample(skyRel));
