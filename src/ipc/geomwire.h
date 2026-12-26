@@ -333,7 +333,8 @@ namespace IPC {
         // Texture2DArray this slice belongs to. Every slice of a bucket carries the SAME value, so
         // the host can create the array from whichever slice arrives first and validate the rest —
         // no separate declaration record, no ordering requirement, no multi-batch state machine.
-        // 0 for ordinary 2D uploads.
+        // 0 for ordinary 2D uploads. On the STREAM lane a non-zero value is the slot this texture replaces in another size
+        // (renderprocess.cpp mipShip): its alpha class is taken over, not read again from coarser texels.
         std::uint32_t arraySize;
     };
 

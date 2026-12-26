@@ -1546,9 +1546,9 @@ namespace {
     // The small end of a DDS (compressed, whole mip chain) as a DDS of its own, malloc'd: what a texture without a distant-land
     // copy shows until its full file has streamed. False = small already, or not a file this can cut.
     constexpr std::uint32_t kTexTailWidth = 512;
-    bool cutTexTail(const void* dds, unsigned size, void** outData, unsigned* outSize) {
-        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_TEX_TAIL", v, sizeof v) || v[0] != '0'; }();   // 0 = full files at first sight, as before
-        if (!s_on || !dds || size <= 128) { return false; }
+    // The same DDS without its first mips (largest side <= maxSide), malloc'd.
+    bool cutTopMips(const void* dds, unsigned size, std::uint32_t maxSide, void** outData, unsigned* outSize) {
+        if (!dds || size <= 128) { return false; }
         const auto* b = static_cast<const std::uint8_t*>(dds);
         auto rd = [&](unsigned off) { std::uint32_t v; std::memcpy(&v, b + off, 4); return v; };
         constexpr std::uint32_t kDxt1 = 0x31545844u, kDxt3 = 0x33545844u, kDxt5 = 0x35545844u;
@@ -1556,7 +1556,7 @@ namespace {
         std::uint32_t h = rd(12), w = rd(16), drop = 0;
         if (rd(0) != 0x20534444u || !(rd(80) & 0x4u) || (cc != kDxt1 && cc != kDxt3 && cc != kDxt5) || (rd(112) & 0x200u /*cube*/)) { return false; }
         std::uint64_t off = 128;
-        while (std::max(w, h) > kTexTailWidth) {
+        while (std::max(w, h) > maxSide) {
             off += (std::uint64_t)((w + 3) / 4) * ((h + 3) / 4) * (cc == kDxt1 ? 8u : 16u);
             w = std::max(w / 2, 1u); h = std::max(h / 2, 1u);
             ++drop;
@@ -1572,6 +1572,10 @@ namespace {
         *outData = out;
         *outSize = 128 + rest;
         return true;
+    }
+    bool cutTexTail(const void* dds, unsigned size, void** outData, unsigned* outSize) {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_TEX_TAIL", v, sizeof v) || v[0] != '0'; }();   // 0 = full files at first sight, as before
+        return s_on && cutTopMips(dds, size, kTexTailWidth, outData, outSize);
     }
     // resolveTextureSlotEx's first-sight read, factored out so it can run on any thread: the
     // placeholder decision (deferAllowed) is made by the caller under the residency lock and carried.
@@ -1618,6 +1622,7 @@ namespace {
         Kind              kind = kFull;
         bool              dataTexture = false;   // kFirstSight only
         bool              deferAllowed = false;  // kFirstSight only: the decision the read was made under
+        std::uint32_t     maxSide = 0;           // kFull only: leave out the mips above this size (0 = the whole file)
         FirstSightBytes   r;                     // kFull: data/size/found only
         std::atomic<bool> done{ false };
         ~TexIoRead();
@@ -1650,12 +1655,14 @@ namespace {
             if (m_thread.joinable()) { m_thread.detach(); }
         }
         // Queue a read. With the thread off, read it now (MGE_TEX_IO_THREAD=0: today's inline reads).
-        TexIoHandle submit(std::string name, TexIoRead::Kind kind, bool dataTexture = false, bool deferAllowed = false) {
+        TexIoHandle submit(std::string name, TexIoRead::Kind kind, bool dataTexture = false, bool deferAllowed = false,
+                           std::uint32_t maxSide = 0) {
             auto h = std::make_shared<TexIoRead>();
             h->name = std::move(name);
             h->kind = kind;
             h->dataTexture = dataTexture;
             h->deferAllowed = deferAllowed;
+            h->maxSide = maxSide;
             if (!on()) {
                 read(*h);
                 return h;
@@ -1682,6 +1689,13 @@ namespace {
             if (q.kind == TexIoRead::kFull) {
                 q.r.found = BSA::loadFileBytes(q.name.c_str(), &q.r.data, &q.r.size, true) && q.r.data && q.r.size > 0;
                 if (!q.r.found && q.r.data) { std::free(q.r.data); q.r.data = nullptr; q.r.size = 0; }
+                void* cut = nullptr;
+                unsigned cutSize = 0;
+                if (q.r.found && q.maxSide && cutTopMips(q.r.data, q.r.size, q.maxSide, &cut, &cutSize)) {
+                    std::free(q.r.data);
+                    q.r.data = cut;
+                    q.r.size = cutSize;
+                }
             } else {
                 q.r = readFirstSight(q.name, q.dataTexture, q.deferAllowed);
             }
@@ -1757,6 +1771,10 @@ namespace {
         TexIoHandle   io;     // its full-file read, once the stream lane has asked for it (P1)
         std::uint32_t born = 0;       // g_frame of the first sight
         double        seenMs = 0.0;   // a picture has used its small stand-in since then (0 = not yet)
+        // MIP STREAMING (mipShip): the slot already shows this texture and changes its size.
+        enum Remip : std::uint8_t { kNone, kDown, kUp };
+        Remip         remip = kNone;
+        std::uint32_t maxSide = 0;    // largest side to ship (0 = the whole file)
     };
     std::deque<TexStreamJob>                  g_texStreamQueue;
     // Mip streaming meter (tasks/forge-mip-streaming.md): the top-mip width and mip count of every texture whose FULL
@@ -1840,7 +1858,23 @@ namespace {
         std::uint32_t size;
         bool          data;
         double        seenMs;    // TexStreamJob's
+        TexStreamJob::Remip remip = TexStreamJob::kNone;
+        std::uint32_t maxSide = 0;
     };
+    // The parts, seen from the camera, per texture slot (meterMipNeed fills it over several frames; produce side).
+    struct MipScan {
+        std::vector<float>        dist, raw, down, up;
+        std::vector<std::uint8_t> keep;
+        std::size_t               bucket = 0, buckets = 0;
+        std::uint32_t             start = 0;
+        int                       phase = 0;
+        void moved(std::uint32_t from, std::uint32_t to) {
+            if (dist.size() <= std::max(from, to)) { return; }
+            dist[to] = dist[from]; raw[to] = raw[from]; down[to] = down[from]; up[to] = up[from]; keep[to] = keep[from];
+        }
+    } g_mipScan;
+    std::vector<std::uint32_t> g_slotBorn;   // g_frame a name was given this slot at first sight: a scan begun before knows only some of its parts
+    std::unordered_set<std::string> g_mipNoCut;   // files cutTopMips cannot cut (not DXT): they stay whole
     bool                                      g_texStreamAsync = true;   // MGE_TEX_STREAM_ASYNC
     std::optional<IPC::VecView<IPC::GeomChunk>> g_texStreamVec;         // the stream lane's window
     std::vector<TexStreamFlight>              g_texStreamFlight;          // under g_texResidencyMx
@@ -3977,6 +4011,8 @@ namespace {
             }
         }
         g_slotLastUsed[slot] = g_frame;
+        if (g_slotBorn.size() != IPC::kMaxTextures) { g_slotBorn.assign(IPC::kMaxTextures, 0u); }
+        g_slotBorn[slot] = g_frame;
         g_slotBytes[slot] = size;
         if (!deferred) { noteFullDims(name, data, size); }
         noteSlotW(slot, data, size);   // the placeholder's width when deferred
@@ -4407,6 +4443,7 @@ namespace {
     // g_keySlot is produce-owned, and both callers run in the produce.
     void retargetMovedSlots(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& moved) {
         if (moved.empty()) { return; }
+        for (const auto& mv : moved) { g_mipScan.moved(mv.first, mv.second); }
         for (auto& kv : g_keySlot) {
             SlotInfo& si = kv.second;
             for (const auto& mv : moved) {
@@ -4613,7 +4650,7 @@ namespace {
                 notReady = true;
                 for (auto it = g_texStreamFlight.rbegin(); it != g_texStreamFlight.rend(); ++it) {
                     unreserveStreamSlot(it->newSlot, false);
-                    g_texStreamQueue.push_front(TexStreamJob{ it->oldSlot, std::move(it->name), it->data });
+                    g_texStreamQueue.push_front(TexStreamJob{ it->oldSlot, std::move(it->name), it->data, {}, g_frame, it->seenMs, it->remip, it->maxSide });
                 }
             } else {
                 for (std::size_t i = 0; i < g_texStreamFlight.size(); ++i) {
@@ -4623,14 +4660,14 @@ namespace {
                     if (landed && live) {
                         g_texSlot[f.name] = f.newSlot;
                         g_slotName[f.newSlot] = f.name;
-                        g_slotLastUsed[f.newSlot] = g_frame;
+                        g_slotLastUsed[f.newSlot] = f.remip == TexStreamJob::kDown ? g_slotLastUsed[f.oldSlot] : g_frame;   // (made smaller is not used)
                         g_slotBytes[f.newSlot] = f.size;
                         g_slotName[f.oldSlot].clear();
                         g_slotLastUsed[f.oldSlot] = 0xFFFFFFFFu;   // pinned out of the LRU until it retires
                         g_texRetireSlots.push_back(TexSlotRetire{ f.oldSlot, g_frame });
                         s_moved.emplace_back(f.oldSlot, f.newSlot);
                         ++confirmed;
-                        if (f.seenMs != 0.0) { s_seenN++; s_seenMax = std::max(s_seenMax, nowMs() - f.seenMs); s_seenSum += nowMs() - f.seenMs; }
+                        if (f.seenMs != 0.0 && f.remip == TexStreamJob::kNone) { s_seenN++; s_seenMax = std::max(s_seenMax, nowMs() - f.seenMs); s_seenSum += nowMs() - f.seenMs; }
                         ++g_texFreshStreams;
                         ++g_texStreamed;
                         g_texStreamedBytes += f.size;
@@ -4657,7 +4694,7 @@ namespace {
         // --- What the picture uses goes first: the rest was asked for ahead of time (prefetchGridTextures). ---
         std::size_t waiting = 0;
         for (TexStreamJob& job : g_texStreamQueue) {
-            if (job.seenMs == 0.0 && job.slot < g_slotLastUsed.size() && g_slotName[job.slot] == job.name
+            if (job.seenMs == 0.0 && job.remip != TexStreamJob::kDown && job.slot < g_slotLastUsed.size() && g_slotName[job.slot] == job.name
                 && g_slotLastUsed[job.slot] > job.born) { job.seenMs = nowMs(); }
             if (job.seenMs != 0.0) { ++waiting; }
         }
@@ -4674,7 +4711,7 @@ namespace {
             std::size_t n = 0;
             for (TexStreamJob& job : g_texStreamQueue) {
                 if (n++ >= kStreamReadAhead) { break; }
-                if (!job.io) { job.io = g_texIo.submit(job.name, TexIoRead::kFull); }
+                if (!job.io) { job.io = g_texIo.submit(job.name, TexIoRead::kFull, false, false, job.maxSide); }
             }
         }
 
@@ -4697,10 +4734,19 @@ namespace {
                     // read — consuming it before `done` read found=false and dropped a file that exists,
                     // leaving its LOD placeholder for good. With the thread off it reads inline, as before P1.
                     MGE_ZoneScopedN("tex:stream read");
-                    head.io = g_texIo.submit(head.name, TexIoRead::kFull);
+                    head.io = g_texIo.submit(head.name, TexIoRead::kFull, false, false, head.maxSide);
                 }
                 if (!head.io->done.load(std::memory_order_acquire)) {
-                    break;   // its read is still running: the batch goes with what is ready, in order
+                    // Its read is still running: the first one behind it that is finished goes instead. Waiting for the head
+                    // can last for ever: finished reads count against kTexIoMaxHeldBytes, and a job put in front of them
+                    // (mipShip, or one that came into view) is not read until they are gone (12-26: 12 jobs stuck for 40 s).
+                    std::size_t at = 1;
+                    while (at < g_texStreamQueue.size() && !(g_texStreamQueue[at].io && g_texStreamQueue[at].io->done.load(std::memory_order_acquire))) { ++at; }
+                    if (at >= g_texStreamQueue.size()) { break; }   // the batch goes with what is ready
+                    TexStreamJob ready = std::move(g_texStreamQueue[at]);
+                    g_texStreamQueue.erase(g_texStreamQueue.begin() + (std::ptrdiff_t)at);
+                    g_texStreamQueue.push_front(std::move(ready));
+                    continue;
                 }
                 TexStreamJob job = std::move(head);
                 g_texStreamQueue.pop_front();
@@ -4715,6 +4761,11 @@ namespace {
                     continue;
                 }
                 const void* data = job.io->r.data;
+                if (job.remip == TexStreamJob::kDown && ddsWidth(data, size) > job.maxSide) {
+                    g_mipNoCut.insert(job.name);
+                    ++dropped;
+                    continue;
+                }
                 const std::size_t entryBytes = sizeof(IPC::TexUploadWire) + size;
                 if (windowUsed + entryBytes > windowBytes) {
                     // The window is full: this one (and its finished read) leads the next batch.
@@ -4734,6 +4785,10 @@ namespace {
                 if (slot == 0 && g_nextTexSlot < cap && slotIsCold(g_nextTexSlot)) {
                     slot = g_nextTexSlot++;
                 }
+                if (slot == 0 && job.remip != TexStreamJob::kNone) {
+                    ++dropped;   // no fresh slot to spare: it keeps the size it has (mipShip asks again)
+                    continue;
+                }
                 if (slot == 0) {
                     // No fresh slot to spare: replace the placeholder in place on the SYNC path, as
                     // before — never out of band (see g_texStreamFlight).
@@ -4752,12 +4807,13 @@ namespace {
                     continue;   // the read's bytes go with its handle
                 }
                 const IPC::TexUploadWire hdr{ slot | (job.data ? IPC::kTexUploadData : 0u)
-                                              | IPC::kTexUploadCold, size, 0u };
-                noteFullDims(job.name, data, size);
+                                              | IPC::kTexUploadCold, size,
+                                              job.remip != TexStreamJob::kNone ? job.slot : 0u };   // (keeps the alpha class of the slot it replaces)
+                if (job.maxSide == 0) { noteFullDims(job.name, data, size); }
                 noteSlotW(slot, data, size);
                 s_entries.push_back(BatchEntry{ hdr, job.io });
                 g_slotLastUsed[slot] = 0xFFFFFFFFu;   // RESERVED: no name, out of the free list and the LRU
-                g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data, job.seenMs });
+                g_texStreamFlight.push_back(TexStreamFlight{ job.slot, slot, std::move(job.name), size, job.data, job.seenMs, job.remip, job.maxSide });
                 windowUsed += entryBytes;
                 staged += size;
                 ++shipped;
@@ -4796,7 +4852,8 @@ namespace {
                     TexStreamFlight& f = g_texStreamFlight[i];
                     unreserveStreamSlot(f.newSlot, false);
                     g_texStreamQueue.push_front(TexStreamJob{ f.oldSlot, std::move(f.name), f.data,
-                                                              i < s_entries.size() ? s_entries[i].io : TexIoHandle{} });
+                                                              i < s_entries.size() ? s_entries[i].io : TexIoHandle{},
+                                                              g_frame, f.seenMs, f.remip, f.maxSide });
                 }
                 g_texStreamFlight.clear();
                 static std::uint32_t s_kickLogged = 0;
@@ -5314,45 +5371,248 @@ namespace {
     // cached part naming a full-file texture, the coarsest mip that still out-resolves the screen at the part's
     // nearest point, with one mip of margin; per texture the finest any part needs. Logs what the full-file textures
     // hold against what they would hold at their needed level. Unknown density (skinned, no UVs) needs mip 0.
+    // MIP STREAMING, PHASE 2 (12-26). The meter's two numbers, both looked at from closer by, decide how large a texture has to
+    // be: what the GPU sampled in the last 5-10 s, and what the nearest part naming it could need (seen or not: the camera
+    // turns). "Closer by" = the player walks g_mipDownAhead towards it, so there is time to bring the rest in before it shows.
+    //   smaller: only while the card is over kMipDownUse, only what has been seen for 5 s, and never a texture with a skinned part, an
+    //            overlay or a shadow caster that reads it (host caster records keep the slot they were built with);
+    //   larger:  at once, before anything else in the stream, as soon as g_mipUpAhead would need more than it holds.
+    // MGE_TEX_MIPS=0 = everything whole, as before.
+    float g_mipDownAhead = 400.0f, g_mipUpAhead = 200.0f;   // MGE_TEX_MIPS_AHEAD = the first; the second is half of it
+    double g_mipMeterMs = 0.0;   // slowest meter pass since the last [mip-ship] line
+    constexpr float  kMipDownUse = 0.80f;
+    constexpr std::uint32_t kMipMinSide = 512;
+    constexpr std::uint32_t kMipDownMinBytes = 1u << 20;
+    constexpr std::size_t   kMipDownPassBytes = 24u << 20;   // files read per pass
+    struct MipSeen { std::uint16_t cur = 0, prev = 0; double first = 0.0, turn = 0.0, last = 0.0; };
+    std::unordered_map<std::string, MipSeen> g_mipSeen;   // by name: it outlives the slot (produce side)
+    // How many times finer than the nearest part's calculated need the GPU has ever sampled it (trim strips, cards, tiled UVs: up to 50x).
+    // Nothing is made smaller before it has been seen for 5 s, so this is known by the time a load puts the player beside it.
+    std::unordered_map<std::string, float> g_mipFiner;
+    std::uint64_t g_mipDowns = 0, g_mipUps = 0;
+    // Coarsest level that still has twice the texels of the screen, for `ratio` = mip-0 texels per pixel.
+    inline int mipLevelFor(float ratio) { return ratio >= 4.0f ? (int)std::floor(std::log2(ratio)) - 1 : 0; }
+    inline float mipAhead(float d, float ahead) { return d > ahead + 1.0f ? (d - ahead) / d : 0.0f; }
+
+    // Under g_texResidencyMx. dist / downR / upR: per slot the nearest part, and the smallest texels-per-pixel ratio (x texture width)
+    // of any part from g_mipDownAhead / g_mipUpAhead closer; keep: bit 0 = never made smaller,
+    // bit 1 = a material map (_paramh).
+    void mipShip(const std::uint16_t* gpuW, bool newWindow, const std::vector<float>& dist, const std::vector<float>& downR,
+                 const std::vector<float>& upR, const std::vector<std::uint8_t>& keep) {
+        static const bool s_on = [] { char v[8] = {}; return !GetEnvironmentVariableA("MGE_TEX_MIPS", v, sizeof v) || v[0] != '0'; }();
+        const double now = nowMs();
+        static double s_away = 0.0;   // the last time a load or a flight had the picture: what was sampled there says nothing about here
+        if (g_loadHoldT0 || LoadPicture::up() || RenderProcess::flyCovers()) { s_away = now; g_mipSeen.clear(); }
+        if (newWindow && now - s_away > 3000.0) {
+            for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
+                if (!gpuW[sl] || g_slotName[sl].empty()) { continue; }
+                MipSeen& m = g_mipSeen[g_slotName[sl]];
+                if (m.first == 0.0 || now - m.last > 15000.0) { m = MipSeen{}; m.first = m.turn = now; }
+                if (now - m.turn > 5000.0) { m.prev = m.cur; m.cur = 0; m.turn = now; }
+                m.cur = std::max(m.cur, gpuW[sl]);
+                m.last = now;
+                const float raw = g_mipScan.raw[sl];
+                if (raw > 0.0f && raw != FLT_MAX && raw * gpuW[sl] > 1.0f) {
+                    float& c = g_mipFiner[g_slotName[sl]];
+                    c = std::max(c, raw * gpuW[sl]);
+                }
+            }
+        }
+        if (g_slotCurW.size() != IPC::kMaxTextures) { return; }
+        static std::vector<std::uint8_t> s_busy;
+        s_busy.assign(IPC::kMaxTextures, 0u);
+        std::size_t downQueued = 0;
+        for (const TexStreamJob& j : g_texStreamQueue) {
+            if (j.slot < IPC::kMaxTextures) { s_busy[j.slot] = 1u; }
+            if (j.remip == TexStreamJob::kDown) { ++downQueued; }
+        }
+        for (const TexStreamFlight& f : g_texStreamFlight) { if (f.oldSlot < IPC::kMaxTextures) { s_busy[f.oldSlot] = 1u; } }
+
+        struct Down { std::uint32_t slot, side, saved; };
+        static std::vector<Down> s_down;
+        s_down.clear();
+        struct Up { std::uint32_t slot, side; float dist; };
+        static std::vector<Up> s_up;
+        s_up.clear();
+        unsigned nSmall = 0, nKeep = 0, nNear = 0, nUnseen = 0;
+        double savedMB = 0.0, couldMB = 0.0, keepMB = 0.0, nearMB = 0.0, unseenMB = 0.0;
+        for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
+            if (g_slotName[sl].empty() || !g_slotCurW[sl]) { continue; }
+            if (gpuW[sl] > g_slotCurW[sl] && !s_busy[sl]) {   // sampled finer than it holds: whatever the parts say (some draws name no part)
+                const auto fd = g_texFullDims.find(g_slotName[sl]);
+                const std::uint32_t full = fd != g_texFullDims.end() ? std::max(fd->second.w, fd->second.h) : 0u;
+                if (full > g_slotCurW[sl]) {
+                    std::uint32_t side = full;
+                    while (side / 2 >= 2u * gpuW[sl] && side / 2 >= kMipMinSide) { side /= 2; }
+                    s_up.push_back({ sl, side, -1.0f });
+                    static int s_told = 0;
+                    if (s_told++ < 40) {
+                        LOG::logline("-- [mip-ship] seen short: %s holds %u of %u, sampled at %u | nearest part %.0f, ratio up %.3f, keep %u, scan %u, slot born %u",
+                                     g_slotName[sl].c_str(), g_slotCurW[sl], full, gpuW[sl], dist[sl] == FLT_MAX ? -1.0f : dist[sl],
+                                     upR[sl] == FLT_MAX ? -1.0f : upR[sl] * (float)full, keep[sl], g_mipScan.start, g_slotBorn.size() > sl ? g_slotBorn[sl] : 0u);
+                    }
+                    continue;
+                }
+            }
+            if (dist[sl] == FLT_MAX) { continue; }
+            if (g_slotBorn.size() == IPC::kMaxTextures && g_slotBorn[sl] >= g_mipScan.start) { continue; }
+            const auto fd = g_texFullDims.find(g_slotName[sl]);
+            if (fd == g_texFullDims.end() || !fd->second.w) { continue; }
+            const std::uint32_t full = std::max(fd->second.w, fd->second.h);
+            const std::uint32_t held = g_slotCurW[sl];
+            const bool small_ = held < full;
+            if (!small_ && g_slotBytes[sl] < kMipDownMinBytes) { continue; }
+            if (small_ && s_busy[sl]) { continue; }
+            const double mb = (double)g_slotBytes[sl] / (1024.0 * 1024.0);
+            const auto seen = g_mipSeen.find(g_slotName[sl]);
+            const float gw = seen != g_mipSeen.end() ? (float)std::max(seen->second.cur, seen->second.prev) : 0.0f;
+            auto sideFor = [&](const std::vector<float>& cpu, float ahead) {
+                if (keep[sl] & 1u) { return full; }
+                float r = cpu[sl] * (float)full;
+                const auto finer = g_mipFiner.find(g_slotName[sl]);
+                if (finer != g_mipFiner.end()) { r /= std::max(1.0f, finer->second); }
+                if (gw > 0.0f) { r = std::min(r, (float)full / gw * mipAhead(dist[sl], ahead)); }
+                int k = std::min(mipLevelFor(r), (int)fd->second.mips - 1);
+                while (k > 0 && ((full >> k) < kMipMinSide || (std::min(fd->second.w, fd->second.h) >> k) < 4)) { --k; }
+                return full >> k;
+            };
+            if (small_) {
+                ++nSmall;
+                savedMB += mb * ((double)full * full / ((double)held * held) - 1.0);
+                if (sideFor(upR, g_mipUpAhead) > held) { s_up.push_back({ sl, sideFor(downR, g_mipDownAhead), dist[sl] }); }
+                continue;
+            }
+            if (keep[sl] & 1u) { ++nKeep; keepMB += mb; continue; }
+            const std::uint32_t side = sideFor(downR, g_mipDownAhead);
+            if (side >= held) { ++nNear; nearMB += mb; continue; }
+            const double save = mb * (1.0 - (double)side * side / ((double)held * held));
+            if (g_mipNoCut.count(g_slotName[sl])) { continue; }
+            if (gw <= 0.0f || now - seen->second.first < 5000.0) { ++nUnseen; unseenMB += save; continue; }
+            couldMB += save;
+            if (!s_busy[sl]) { s_down.push_back({ sl, side, (std::uint32_t)(save * 1024.0) }); }
+        }
+        auto queue = [&](std::uint32_t sl, std::uint32_t side, TexStreamJob::Remip how) {
+            const auto fd = g_texFullDims.find(g_slotName[sl]);
+            const std::uint32_t full = std::max(fd->second.w, fd->second.h);
+            TexStreamJob j{ sl, g_slotName[sl], (keep[sl] & 2u) != 0u || g_slotName[sl].find("_paramh") != std::string::npos, {}, g_frame, how == TexStreamJob::kUp ? now : 0.0, how, side >= full ? 0u : side };
+            if (how == TexStreamJob::kUp) { g_texStreamQueue.push_front(std::move(j)); ++g_mipUps; }
+            else { g_texStreamQueue.push_back(std::move(j)); ++g_mipDowns; }
+        };
+        // Larger: the nearest ends up first.
+        std::sort(s_up.begin(), s_up.end(), [](const Up& a, const Up& b) { return a.dist > b.dist; });
+        for (const Up& u : s_up) { queue(u.slot, u.side, TexStreamJob::kUp); }
+        // Smaller: only while the card is filling up, with nothing better to stream, and never while a load is being waited for.
+        if (s_on && g_texStreamAsync && g_texStreamVec && g_lastHostTimings.vramUseFrac >= kMipDownUse && g_loadHoldT0 == 0
+            && downQueued == 0 && s_up.empty() && g_texStreamQueue.empty()) {
+            std::sort(s_down.begin(), s_down.end(), [](const Down& a, const Down& b) { return a.saved > b.saved; });
+            std::size_t bytes = 0;
+            for (const Down& d : s_down) {
+                if (bytes && bytes + g_slotBytes[d.slot] > kMipDownPassBytes) { break; }
+                bytes += g_slotBytes[d.slot];
+                queue(d.slot, d.side, TexStreamJob::kDown);
+            }
+        }
+        static double s_said = 0.0;
+        if (now - s_said > 5000.0) {
+            s_said = now;
+            LOG::logline(">> [mip-ship] smaller now: %u textures, %.0f MB less | could still: %.0f MB | whole because near %u (%.0f MB),"
+                         " shadow/skinned/overlay %u (%.0f MB), not seen yet %u (-%.0f MB) | session: %llu made smaller, %llu larger again"
+                         " | card %.0f%% | check %.2f ms%s", nSmall, savedMB, couldMB, nNear, nearMB, nKeep, keepMB, nUnseen, unseenMB,
+                         (unsigned long long)g_mipDowns, (unsigned long long)g_mipUps, g_lastHostTimings.vramUseFrac * 100.0f, g_mipMeterMs, s_on ? "" : " | OFF");
+            g_mipMeterMs = 0.0;
+        }
+    }
+
     void meterMipNeed() {
-        static std::uint32_t s_last = 0;
-        if (g_frame - s_last < 60) { return; }
-        s_last = g_frame;
+        static const bool s_env = [] {
+            char v[16] = {};
+            if (GetEnvironmentVariableA("MGE_TEX_MIPS_AHEAD", v, sizeof v)) { g_mipDownAhead = (float)std::atof(v); g_mipUpAhead = 0.5f * g_mipDownAhead; }
+            return true;
+        }();
+        (void)s_env;
+        struct Took { double t0 = nowMs(); ~Took() { g_mipMeterMs = std::max(g_mipMeterMs, nowMs() - t0); } } took;
+        MGE_ZoneScopedN("tex:mip need");
         const float f = DistantLand::mwProj._22 * 0.5f * (float)g_rh;   // pixels per world unit at distance 1
         if (!(f > 0.0f)) { return; }
-        const float ex = DistantLand::eyePos.x, ey = DistantLand::eyePos.y, ez = DistantLand::eyePos.z;
-        static std::vector<std::uint8_t> s_need;   // per slot: finest level needed (255 = no part)
-        s_need.assign(IPC::kMaxTextures, 255u);
-        const auto& cacheMap = MGE::GeometryCache::cache();
-        // Pass 1 without the lock: per part, the ratio of mip-0 texels to screen pixels per model unit.
-        struct Need { std::uint32_t slot; float ratio; };   // ratio <= 0 = needs mip 0
-        static std::vector<Need> s_parts;
-        s_parts.clear();
-        for (const auto& kv : g_keySlot) {
-            const SlotInfo& si = kv.second;
-            if (si.baseSlot == 0 && si.paramSlot == 0) { continue; }
-            const auto it = cacheMap.find(kv.first);
-            if (it == cacheMap.end()) { continue; }
-            const auto& e = it->second;
-            const float* m = e.worldTransformD3D;
-            const float scale = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-            const float cx = e.boundsCenter[0] * m[0] + e.boundsCenter[1] * m[4] + e.boundsCenter[2] * m[8] + m[12];
-            const float cy = e.boundsCenter[0] * m[1] + e.boundsCenter[1] * m[5] + e.boundsCenter[2] * m[9] + m[13];
-            const float cz = e.boundsCenter[0] * m[2] + e.boundsCenter[1] * m[6] + e.boundsCenter[2] * m[10] + m[14];
-            const float dx = cx - ex, dy = cy - ey, dz = cz - ez;
-            const float d = std::sqrt(dx * dx + dy * dy + dz * dz) - e.boundsRadius * scale;
-            // texels per pixel at mip 0 = (uvDensity * W) / (f * scale / d); W is applied per slot below
-            const float r = (e.uvDensity > 0.0f && scale > 0.0f && d > 1.0f) ? e.uvDensity * d / (f * scale) : 0.0f;
-            if (si.baseSlot && si.baseSlot < IPC::kMaxTextures)   { s_parts.push_back({ si.baseSlot, r }); }
-            if (si.paramSlot && si.paramSlot < IPC::kMaxTextures) { s_parts.push_back({ si.paramSlot, r }); }
+        // Spread over frames (4-5 ms in one of them with a town loaded): the parts by hash bucket, a time slice a frame; then a
+        // frame that decides; then one that counts for the log.
+        MipScan& sc = g_mipScan;
+        if (sc.phase == 0) {
+            const float ex = DistantLand::eyePos.x, ey = DistantLand::eyePos.y, ez = DistantLand::eyePos.z;
+            const auto& cacheMap = MGE::GeometryCache::cache();
+            if (sc.bucket == 0 || sc.buckets != g_keySlot.bucket_count()) {   // (a rehash moves the parts between buckets: again)
+                sc.bucket = 0;
+                sc.buckets = g_keySlot.bucket_count();
+                sc.start = g_frame;
+                sc.dist.assign(IPC::kMaxTextures, FLT_MAX); sc.raw.assign(IPC::kMaxTextures, FLT_MAX);
+                sc.down.assign(IPC::kMaxTextures, FLT_MAX); sc.up.assign(IPC::kMaxTextures, FLT_MAX);
+                sc.keep.assign(IPC::kMaxTextures, 0u);
+            }
+            // Per slot: the nearest part and the smallest ratio of mip-0 texels to screen pixels (x texture width); 0 = needs mip 0.
+            auto note = [&](std::uint32_t slot, float ratio, float d, std::uint8_t keep) {
+                if (slot == 0 || slot >= IPC::kMaxTextures) { return; }
+                sc.dist[slot] = std::min(sc.dist[slot], d);
+                sc.raw[slot]  = std::min(sc.raw[slot], ratio);
+                sc.down[slot] = std::min(sc.down[slot], ratio * mipAhead(d, g_mipDownAhead));
+                sc.up[slot]   = std::min(sc.up[slot], ratio * mipAhead(d, g_mipUpAhead));
+                sc.keep[slot] |= keep;
+            };
+            const double sliceMs = g_loadHoldT0 ? 1.0 : 0.25;
+            for (unsigned n = 0; sc.bucket < sc.buckets; ++sc.bucket) {
+                if ((++n & 63u) == 0 && nowMs() - took.t0 > sliceMs) { break; }
+                for (auto kv = g_keySlot.cbegin(sc.bucket); kv != g_keySlot.cend(sc.bucket); ++kv) {
+                    const SlotInfo& si = kv->second;
+                    if (si.baseSlot == 0 && si.paramSlot == 0 && si.ovSlot == 0) { continue; }
+                    const auto it = cacheMap.find(kv->first);
+                    if (it == cacheMap.end()) { continue; }
+                    const auto& e = it->second;
+                    const float* m = e.worldTransformD3D;
+                    const float scale = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+                    const float cx = e.boundsCenter[0] * m[0] + e.boundsCenter[1] * m[4] + e.boundsCenter[2] * m[8] + m[12];
+                    const float cy = e.boundsCenter[0] * m[1] + e.boundsCenter[1] * m[5] + e.boundsCenter[2] * m[9] + m[13];
+                    const float cz = e.boundsCenter[0] * m[2] + e.boundsCenter[1] * m[6] + e.boundsCenter[2] * m[10] + m[14];
+                    const float dx = cx - ex, dy = cy - ey, dz = cz - ez;
+                    float d = std::sqrt(dx * dx + dy * dy + dz * dz) - e.boundsRadius * scale;
+                    if (!e.isSkinned && scale > 0.0f) {   // the box is tighter than the sphere on walls and houses
+                        const float rx = ex - m[12], ry = ey - m[13], rz = ez - m[14];
+                        float b2 = 0.0f;
+                        for (int a = 0; a < 3; ++a) {
+                            const float l = (rx * m[a * 4] + ry * m[a * 4 + 1] + rz * m[a * 4 + 2]) / (scale * scale);
+                            const float o = std::max(0.0f, std::max(e.aabbMin[a] - l, l - e.aabbMax[a]));
+                            b2 += o * o;
+                        }
+                        d = std::max(d, std::sqrt(b2) * scale);
+                    }
+                    // texels per pixel at mip 0 = (uvDensity * W) / (f * scale / d); W is applied per slot below
+                    const float r = (e.uvDensity > 0.0f && scale > 0.0f && d > 1.0f) ? e.uvDensity * d / (f * scale) : 0.0f;
+                    const bool unknown = !(e.uvDensity > 0.0f && scale > 0.0f);
+                    note(si.baseSlot, r, d, (std::uint8_t)(unknown || si.casterSamples ? 1u : 0u));
+                    note(si.paramSlot, r, d, (std::uint8_t)(unknown ? 3u : 2u));
+                    note(si.ovSlot, 0.0f, d, 1u);
+                }
+            }
+            if (sc.bucket >= sc.buckets) { sc.bucket = 0; sc.phase = 1; }
+            return;
         }
+        static std::vector<std::uint8_t> s_need;   // per slot: finest level needed (255 = no part)
         // The GPU's answer (bridge.h mipFeedbackW): the width each slot was actually sampled at.
         static std::uint16_t s_gpuW[IPC::kMipFeedbackSlots] = {};
         static std::uint32_t s_gpuSerial = 0;
         static_assert(IPC::kMipFeedbackSlots == IPC::kMaxTextures, "mip feedback covers every slot");
         const std::uint32_t gs = g_client ? g_client->mipFeedback(s_gpuSerial, s_gpuW) : 0u;
-        const bool haveGpu = gs != 0u;
+        const bool haveGpu = gs != 0u, newWindow = haveGpu && gs != s_gpuSerial;
         s_gpuSerial = gs;
+        static bool s_window = false;   // a new answer since the last report
+        s_window = s_window || newWindow;
+        if (sc.phase == 1) {
+            sc.phase = s_window ? 2 : 0;
+            std::lock_guard<std::mutex> lk(g_texResidencyMx);
+            if (g_slotName.size() == IPC::kMaxTextures) { mipShip(s_gpuW, newWindow, sc.dist, sc.down, sc.up, sc.keep); }
+            return;
+        }
+        sc.phase = 0;
+        s_window = false;
+        s_need.assign(IPC::kMaxTextures, 255u);
         unsigned nGpu = 0, nLow = 0, nUnsafe = 0;
         double gpuFullMB = 0.0, gpuNeedMB = 0.0;   // sampled full-file slots: as held vs at the GPU's level + 1 mip margin
         float worstLow = 0.0f, worstUnsafe = 0.0f;
@@ -5362,17 +5622,11 @@ namespace {
         {
             std::lock_guard<std::mutex> lk(g_texResidencyMx);
             if (g_slotName.size() != IPC::kMaxTextures) { return; }
-            for (const Need& p : s_parts) {
-                const std::string& n = g_slotName[p.slot];
-                if (n.empty()) { continue; }
-                const auto d = g_texFullDims.find(n);
+            for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {
+                if (sc.raw[sl] == FLT_MAX || g_slotName[sl].empty()) { continue; }
+                const auto d = g_texFullDims.find(g_slotName[sl]);
                 if (d == g_texFullDims.end() || d->second.w == 0) { continue; }
-                std::uint8_t lvl = 0;
-                const float ratio = p.ratio * (float)std::max(d->second.w, d->second.h);
-                if (ratio >= 4.0f) {   // floor(log2(ratio)) - 1 margin, so level >= 1 needs ratio >= 4
-                    lvl = (std::uint8_t)std::min<int>((int)std::floor(std::log2(ratio)) - 1, d->second.mips - 1);
-                }
-                if (lvl < s_need[p.slot]) { s_need[p.slot] = lvl; }
+                s_need[sl] = (std::uint8_t)std::min(mipLevelFor(sc.raw[sl] * (float)std::max(d->second.w, d->second.h)), d->second.mips - 1);
             }
             if (haveGpu && g_slotCurW.size() == IPC::kMaxTextures) {
                 for (std::uint32_t sl = 1; sl < IPC::kMaxTextures; ++sl) {

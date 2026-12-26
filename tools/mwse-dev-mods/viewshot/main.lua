@@ -8,6 +8,7 @@
 local kDir = "Data Files\\MWSE\\mods\\mgexe\\viewshot\\"
 local f = io.open(kDir .. "ACTIVE", "r")
 if not f then return end
+local kHour = tonumber((f:read("*a") or ""):match("hour=([%d%.]+)"))   -- `hour=13` in ACTIVE: that hour, clear sky, from the load on
 f:close()
 
 mwse.log("[viewshot] ARMED - this session holds the camera")
@@ -19,8 +20,17 @@ local kGap   = 3      -- s between shots
 local hold, t0, n = nil, nil, 0
 
 event.register(tes3.event.simulate, function()
+    if kHour and hold and not tes3.player.cell.isInterior then   -- the game rolls its own weather: held clear
+        local wc = tes3.worldController.weatherController
+        if wc.nextWeather or wc.currentWeather.index ~= tes3.weather.clear then wc:switchImmediate(tes3.weather.clear) end
+    end
     if not hold then
         tes3.runLegacyScript({ command = "ToggleGodMode" })
+        if kHour then
+            tes3.findGlobal("GameHour").value = kHour
+            local wc = tes3.worldController.weatherController
+            if wc and not tes3.player.cell.isInterior then wc:switchImmediate(tes3.weather.clear); wc:updateVisuals() end
+        end
         hold = { pos = tes3.player.position:copy(), ori = tes3.player.orientation:copy() }
         t0 = os.time()
         mwse.log("[viewshot] holding at (%.0f, %.0f, %.0f) ori (%.3f, %.3f, %.3f)", hold.pos.x, hold.pos.y, hold.pos.z,

@@ -64984,7 +64984,7 @@ void destroyHostWindow(Renderer* R);
     //
     // The client only sends FRESH slots it has reserved (no draw names them, no sync traffic for them
     // is unshipped), so installing them out of band is safe and every bind is cold.
-    struct StreamIn  { uint32_t slot; bool dataTex; bool cold; const uint8_t* dds; uint32_t len; };
+    struct StreamIn  { uint32_t slot; bool dataTex; bool cold; const uint8_t* dds; uint32_t len; uint8_t kind; bool hasKind; };
     struct StreamOut { Texture* tex; uint32_t landed; uint8_t kind; bool ok; };
     struct TexStreamWorker {
         std::thread       th;
@@ -65081,7 +65081,7 @@ void destroyHostWindow(Renderer* R);
                 continue;
             }
             t0 = hostNowMs();
-            o.kind = e.dataTex ? (uint8_t)kTexAlphaOpaque : classifyAlpha(e.dds, e.len, info, "stream");
+            o.kind = e.dataTex ? (uint8_t)kTexAlphaOpaque : e.hasKind ? e.kind : classifyAlpha(e.dds, e.len, info, "stream");
             g_ts.msClassify += hostNowMs() - t0;
 
             Texture* tex = nullptr;
@@ -65310,6 +65310,8 @@ void destroyHostWindow(Renderer* R);
             e.slot = slot;
             e.dds = dds;
             e.len = hdr.byteLen;
+            e.hasKind = hdr.arraySize != 0 && hdr.arraySize < kMaxTextures;   // another size of what that slot holds (geomwire.h)
+            if (e.hasKind) { e.kind = g_texAlphaKind[hdr.arraySize]; }
             if (g_sceneExport) { sxKeepTex(slot, dds, hdr.byteLen); }   // here, while the window is in hand
         }
         g_ts.count = count;
