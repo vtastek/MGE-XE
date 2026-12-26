@@ -14742,7 +14742,7 @@ namespace RenderProcess {
         std::uint32_t slot = 0;
         if (!sky.empty()) { f.skyVec->assign_bytes(sky.data(), (std::uint32_t)(sky.size() * sizeof(IPC::SkyDrawWire))); }
         // (the last: ms since the way's picture before this one, for the blur)
-        float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, 0, v.fwd[0], v.fwd[1], v.fwd[2], (float)step };
+        float w[16] = { f.ink, 1.0f, s_vistaSeed, v.zNear, 0, 0, 0, v.water[0] - v.eye[2], 0, 0, 0, -(f.dawn.on ? f.dawn.part() : FlyBy::ease((float)f.alive / 3.0f)), v.fwd[0], v.fwd[1], v.fwd[2], (float)step };
         for (int i = 0; i < 3; ++i) { w[4 + i] = v.right[i] * aspect / v.scaleY; w[8 + i] = v.up[i] / v.scaleY; }
         g_client->setNextVista(w);
         waitCopyForSlotReuse();
@@ -15412,9 +15412,9 @@ namespace RenderProcess {
                 // (the first is not shown: it stands where the flight's last was, the second is the next one on the way)
                 const double at = after < 2 ? g_fly.head : std::max({ g_fly.head + 25.0, g_fly.clock + 60.0, g_fly.world.empty() ? 0.0 : g_fly.world.back().at + 25.0 });
                 for (double t = g_fly.head; t < at; t += 10.0) { w.step((float)(0.001 * std::min(10.0, at - t)), 0.0f, true, false); }
-                if (g_fly.close.load() && g_client) {   // (its blur: from the flight's last picture, [14] ms before it)
+                if (after >= 2 && g_client) {   // (its blur: from the flight's last picture, [14] ms before it; one nobody sees must not pass for the flight's, its light went to the next)
                     const bool first = after == 2;
-                    const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0, first ? (float)(at - g_fly.head) : 0.0f, 1.0f };
+                    const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,-1.0f, 0,0, first ? (float)(at - g_fly.head) : 0.0f, 1.0f };
                     g_client->setNextVista(film);
                 }
                 g_fly.world.push_back({ w, at, nowMs(), after });
@@ -15442,7 +15442,7 @@ namespace RenderProcess {
         if (f.state.load() == 3) {
             f.way.step((float)std::clamp((now - f.stepMs) * 0.001, 0.0, 0.1), 0.0f, true, true);
             if (f.way.x >= 1.0f) { f.state.store(4); }
-            const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0, 1.0f };
+            const float film[16] = { 0,0,0,0, 0,0,0,0, 0,0,0, FlyBy::ease(2.0f * f.way.x - 1.0f) - 1.0f, 0,0,0, 1.0f };   // ([11]: their eyes get used to the night on the last half of the way down)
             if (g_client) { g_client->setNextVista(film); }
         }
         f.stepMs = now;

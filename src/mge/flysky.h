@@ -40,6 +40,8 @@ namespace FlyBy {
             const char* w = static_cast<const char*>(weather(i));
             return !w || (i != 4 && i != 5) ? 0.0f : std::clamp((float)*reinterpret_cast<const int*>(w + (i == 4 ? 0x430 : 0x860)) / 650.0f, 0.0f, 1.0f);
         }
+        // Do the moons show in it? Not where the weather has no glare: Morrowind takes them away, and their light with them.
+        static float moonsIn(int i) { const void* w = weather(i); return w && at(w, 0x0C) > 0.01f ? 1.0f : 0.0f; }
         static const char* clouds(int i) { const void* w = weather(i); return w ? static_cast<const char*>(w) + 0x104 : ""; }
         static float luma(const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
         static float smooth(float x) { x = std::clamp(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); }
@@ -227,7 +229,7 @@ namespace FlyBy {
                 float shown = 0.0f;
                 int phase = 0;
                 // How much of their light is there: they go behind the clouds, or the vista's own go and the end's come.
-                const float lit = settled ? 1.0f - smooth((t - 0.1f) / 0.85f) : t < kMoonsPart ? 1.0f - smooth(t / kMoonsPart) : smooth((t - kMoonsPart) / (0.98f - kMoonsPart));
+                const float lit = settled ? 1.0f - smooth((t - 0.1f) / 0.85f) : t < kMoonsPart ? 1.0f - smooth(t / kMoonsPart) : smooth((t - kMoonsPart) / (0.98f - kMoonsPart)) * (moonsIn(will) + (after >= 0 ? (moonsIn(after) - moonsIn(will)) * u : 0.0f));
                 w.moonFlags = (w.moonFlags & 0xFFFF00FF) | ((std::uint32_t)((1.0f - lit) * 255.0f + 0.5f) << 8);
                 if (t < kMoonsPart && !settled) { continue; }   // (still the vista's own)
                 float md, mh;
@@ -272,7 +274,7 @@ namespace FlyBy {
                 float md, mh;
                 moonTime(md, mh);
                 moon(s.which, md, mh, dir, shown, phase);
-                d.matAlpha *= shown * (settled ? 1.0f : discs >= 0.0f ? discs : smooth((t - kMoonsPart) / 0.3f));
+                d.matAlpha *= shown * (settled ? 1.0f : discs >= 0.0f ? discs : smooth((t - kMoonsPart) / 0.3f) * (moonsIn(will) + (after >= 0 ? (moonsIn(after) - moonsIn(will)) * beyond() : 0.0f)));
                 // The whole shape turned from where it stood: both places are on the same circle through the zenith.
                 const float* a = s.from;
                 const float cr[3] = { a[1] * dir[2] - a[2] * dir[1], a[2] * dir[0] - a[0] * dir[2], a[0] * dir[1] - a[1] * dir[0] };

@@ -9433,6 +9433,11 @@ namespace {
     // Held rather than re-read, because the readback buffer is GPU_TO_CPU and skyPhysicalMeasure
     // runs at a completely different point in the frame — reading it there would race the copy.
     float    g_atmosShLast[kAtmosShUints] = {};
+    // A flight's pictures and the world's frames between them stand in different places, and a measurement lands two frames later:
+    // each kind keeps its own, or the other's lights one picture (user 12-26: "horizon flickered"). [1] = a flight's, and the world's
+    // on the way down after it, which go on from the same place; [0] = play, and the world's hidden ones while a flight is up.
+    float    g_atmosShOf[2][kAtmosShUints] = {};
+    bool     g_atmosShOfHas[2] = {};
     // Was the SH dispatch armed this frame? The drain has to know: a frame that did NOT dispatch
     // leaves the previous frame's bytes in the readback, and consuming those twice would silently
     // double-count nothing at all — harmless — but the `ran` tell would also be stale, which is the
@@ -22779,7 +22784,7 @@ namespace {
         bool     pending = false;        // submitted, readbacks not yet drained
         uint64_t sharedFenceValue = 0;   // the frame's shared-fence value (its frame-trace id)
         bool     phaseIssued[kGpuPhaseCount] = {};
-        bool     atmosShArmed = false;
+        bool     atmosShArmed = false, atmosShFlight = false;
         bool     hizTestOn = false;      // this frame's statics cull ran the Hi-Z test (hizParams.w = 1)
         bool     reflGpuCullRan = false;
         uint32_t reflCpuCull = 0;        // the frame's own CPU mirror-cull count (H2a parity)
@@ -26827,6 +26832,10 @@ namespace {
     // Ascadian night rendered in this install (2026-12-22). The level moonStops is stated against.
     float g_nightRefE    = 0.125f;   // knob nightRefE
     float g_moonNightC   = 0.1f;     // knob moonNightC
+    // A land without a moon, seen from a flight (user 12-26, on the way in to Old Ebonheart: "it becomes too lit", the terrain, not
+    // the lamps). On foot the same night stays as it is: there this left nothing of a street but its lamps. The drawn sky keeps its level.
+    float g_nightAirStops = -2.0f;   // knob nightAirStops
+    float fromTheAir() { return std::max(0.0f, std::min(1.0f, -g_vista[11])); }   // (bridge.h vista [11])
     float g_nightBlue    = 1.0f;     // knob nightBlue: the airglow's blue, as night vision reads it (0 = neutral); hue only
     float g_townBlue     = 0.3f;     // knob townBlue: how far the towns' glow leans to that same blue; the rest is the lamps' own warmth. Hue only
     float g_cityGlow     = 1.0f;     // knob cityGlow: x on the towns' light in the sky (0 = off)
@@ -29977,6 +29986,7 @@ namespace {
             { "moonNightC",         &g_moonNightC         },
             { "skyNightStops",      &g_skyNightStops      },
             { "skyMoonlessStops",   &g_skyMoonlessStops   },
+            { "nightAirStops",      &g_nightAirStops      },
             { "nightBlue",          &g_nightBlue          },
             { "townBlue",           &g_townBlue           },
             { "cityGlow",           &g_cityGlow           },
@@ -33610,6 +33620,7 @@ namespace {
           t.sliderF("MOON: real moons light the night (0 = MW's night sun) [moonLight]", &g_moonLight, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("NIGHT: how much darker a dim night gets (0 = never, 1 = physical) [moonNightC]", &g_moonNightC, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("NIGHT: the drawn sky against the light it gives, stops [skyNightStops]", &g_skyNightStops, -6.0f, 2.0f, 0.25f, "%.2f");
+          t.sliderF("NIGHT: the land with no moon, from a fly-by, stops [nightAirStops]", &g_nightAirStops, -6.0f, 0.0f, 0.25f, "%.2f");
           t.sliderF("NIGHT: ...and this much more with no moon, stops [skyMoonlessStops]", &g_skyMoonlessStops, -6.0f, 0.0f, 0.25f, "%.2f");
           t.sliderF("NIGHT: blue of the starlit sky (0 = neutral) [nightBlue]", &g_nightBlue, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("NIGHT: blue in the towns' glow (0 = lamp colour) [townBlue]", &g_townBlue, 0.0f, 1.0f, 0.05f, "%.2f");
@@ -40942,8 +40953,12 @@ void destroyHostWindow(Renderer* R);
     bool   g_flyPrevValid = false;
     float flyStepMs() { return g_vista[1] != 0.0f ? (g_vista[15] > 1.0f ? g_vista[15] : 0.0f) : g_vista[14]; }   // ([14]: the world's first picture after it)
     bool flyPicture() { return flyStepMs() > 0.0f; }
+    bool atmosShKind() { return g_vista[1] != 0.0f || g_vista[15] != 0.0f; }   // (g_atmosShOf)
     void setVista(const float v[16]) {
+        const bool wasDown = g_vista[1] == 0.0f && atmosShKind();
         std::memcpy(g_vista, v, sizeof g_vista);
+        if (wasDown && !atmosShKind() && g_atmosShOfHas[1]) { std::memcpy(g_atmosShOf[0], g_atmosShOf[1], sizeof g_atmosShOf[0]); g_atmosShOfHas[0] = true; }   // (landed)
+        if (const int kind = atmosShKind(); g_atmosShOfHas[kind]) { std::memcpy(g_atmosShLast, g_atmosShOf[kind], sizeof g_atmosShLast); }
         if (!flyPicture() || !g_flyPrevValid) { return; }
         std::memcpy(g_prevViewProj, g_flyPrevViewProj, sizeof g_prevViewProj);
         std::memcpy(g_prevBakeEye, g_flyPrevEye, sizeof g_prevBakeEye);
@@ -43036,7 +43051,7 @@ void destroyHostWindow(Renderer* R);
         // land and is seen direct, and seen direct it is 1 / albedo brighter than the land, a gray sheet over black hills.
         p.lightScale = toScene * std::max(0.0f, g_skyHwStrength);
         p.sceneScale = p.lightScale
-                     * ((g_moonLight > 0.5f) ? std::exp2((g_skyNightStops + g_skyMoonlessStops * (1.0f - g_nightShare[0])) * (1.0f - p.nightRamp)) : 1.0f);
+                     * ((g_moonLight > 0.5f) ? std::exp2((g_skyNightStops + (g_skyMoonlessStops - g_nightAirStops * fromTheAir()) * (1.0f - g_nightShare[0])) * (1.0f - p.nightRamp)) : 1.0f);
         // P2b — the STAR layer's radiance.
         // ⚠ NO g_skyHwStrength, which it DID carry until the first play session. That lane is the
         // atmosphere's A/B level; a star is not atmosphere. Coupling them meant the tuned star value
@@ -44125,9 +44140,10 @@ void destroyHostWindow(Renderer* R);
     void renderSkyVisMaps();     // Twister-style sky visibility: one direction's depth map per frame
     void rebuildSkyHeightMap();  // SH2: clear + statics raster + terrain compute, when the eye leaves its snap cell
     void rebuildSunOccMap(bool force);   // ...and the sun-BLOCKED height derived from it (sun motion / forced)
+    void cityGlowUpdate();
     void atmosDispatch(Cmd* C);          // S2: the atmosphere's four-pass LUT chain, every frame
     void atmosAerialDispatch(Cmd* C, const float* rzViewProj);   // S3.3: the camera's AP froxels
-    void atmosDrain(const uint32_t* ar); // S2: decode one landed SH readback (light, or a gate arm)
+    void atmosDrain(const uint32_t* ar, bool flight); // S2: decode one landed SH readback (light, or a gate arm)
     bool atmosBootstrapSync();           // the first exterior measurement, synchronously
     // S2b/S4a/S2l: the GATE, reported from settleFrameFence — one arm per forced frame.
     enum AtmosGateArm { kGateClear, kGateDeck, kGateHighSun };
@@ -44488,6 +44504,7 @@ void destroyHostWindow(Renderer* R);
         ss.sharedFenceValue = g_live.sharedFenceValue;
         std::memcpy(ss.phaseIssued, g_gpuPhaseIssued, sizeof(ss.phaseIssued));
         ss.atmosShArmed     = g_atmosShArmed;
+        ss.atmosShFlight    = atmosShKind();
         ss.reflGpuCullRan   = g_reflGpuCullRan;
         ss.reflCpuCull      = liveReflInstCount();
         ss.aplSplitRan      = g_aplSplitRan;
@@ -44632,7 +44649,7 @@ void destroyHostWindow(Renderer* R);
         // constant is far longer, so nothing downstream can resolve it.
         if (ss.atmosShArmed && g_live.pAtmosShReadback
             && fbr(g_live.pAtmosShReadback)) {
-            atmosDrain((const uint32_t*)rbLane(g_live.pAtmosShReadback));
+            atmosDrain((const uint32_t*)rbLane(g_live.pAtmosShReadback), ss.atmosShFlight);
         }
 
         // Stage B (B2): GPU cull counters. [0] = frustum survivors (compare to the CPU cull's
@@ -50918,11 +50935,13 @@ void destroyHostWindow(Renderer* R);
                     // raw light smoothly the other way, the whole picture swelled and dropped back 1.5% every few seconds, faster
                     // in flight (user 12-25: "the lighting is like breathing"). A changing weather rebuilds the chain anyway.
                     float full = 1.0f;
+                    cityGlowUpdate();   // (of THIS eye: a frame late, a flight's picture had the towns of the world's frame before it, and the sky flashed)
                     const float sum = nightSolve(&full);
                     const float sumScene = sum * (float)SceneCal::kNativeToScene * sunnyR();
                     if (eMw > 1.0e-20f) {
                         const float cN    = std::max(0.0f, std::min(1.0f, g_moonNightC));
-                        const float stops = std::log2(eMw / sumScene) + g_moonStops + cN * std::log2(sum / full);
+                        const float stops = std::log2(eMw / sumScene) + g_moonStops + cN * std::log2(sum / full)
+                                          + g_nightAirStops * fromTheAir() * (1.0f - g_nightShare[0]);
                         g_moonLift = std::exp2(std::round(std::max(-8.0f, std::min(24.0f, stops)) * 1024.0f) / 1024.0f);
                         g_moonEnvRaw = sumScene / eMw;
                     }
@@ -50991,17 +51010,18 @@ void destroyHostWindow(Renderer* R);
                 static unsigned s_n = 0;
                 if (!s_f && s_n == 0) {
                     s_f = std::fopen("lighttrace.csv", "w");
-                    if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze,gpuMs,sunShadowMs,bolt\n", s_f); }
+                    if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze,gpuMs,sunShadowMs,bolt,flight,skyScale,skyAmb,cloud,wx,moonRaw,night,air,kind,fly14\n", s_f); }
                 }
                 ++s_n;
                 if (s_f && s_n <= 40000u) {
-                    std::fprintf(s_f, "%u,%.1f,%.0f,%.0f,%.0f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4f,%.6g,%.3f,%.3f,%.3f\n",
+                    std::fprintf(s_f, "%u,%.1f,%.0f,%.0f,%.0f,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.6g,%.4f,%.6g,%.3f,%.3f,%.3f,%d,%.6g,%.6g,%.4f,%d,%.6g,%.4f,%.3f,%d,%.1f\n",
                                  g_renderFrame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                                  (double)g_eyeAbsShadow[0], (double)g_eyeAbsShadow[1], (double)g_eyeAbsShadow[2],
                                  (double)fd[20], (double)fd[21], (double)fd[22], (double)fd[24], (double)fd[25], (double)fd[26],
                                  (double)g_moonLift, (double)SceneCal::luma709(g_cityE), (double)g_moonEnvNow, (double)g_preExpP, g_exposure,
                                  (double)g_lastApl[0], (double)g_lastApl[1], (double)g_lastApl[2], (double)Atmosphere::live().transition, (double)g_fogHazeScale,
-                                 (double)g_lastGpuPhaseMs[kGpuPhaseFrame], (double)g_lastGpuPhaseMs[kGpuPhaseShadowSun], (double)bolt);
+                                 (double)g_lastGpuPhaseMs[kGpuPhaseFrame], (double)g_lastGpuPhaseMs[kGpuPhaseShadowSun], (double)bolt, (int)(g_vista[1] != 0.0f), (double)g_skyPhys.sceneScale,
+                                 (double)SceneCal::luma709(g_skyPhys.ambScene), (double)g_skyPhys.cloudScene, Atmosphere::live().cur * 100 + Atmosphere::live().next, (double)g_moonEnvRaw, (double)g_skyPhys.nightRamp, (double)fromTheAir(), (int)atmosShKind(), (double)(g_vista[1] != 0.0f ? 0.0f : g_vista[14]));
                     if (s_n % 300u == 0) { std::fflush(s_f); }
                 }
             }
@@ -79363,7 +79383,6 @@ namespace ForgeRender {
         }
         // The night sky's own light takes the night's lift over the same ramp (nightSolve: airglow + the towns).
         float glowC[4], glowD[3], glowAir;
-        cityGlowUpdate();
         {
             const float t = std::max(0.0f, std::min(1.0f, (0.02f - toSun[2]) / 0.06f));
             const bool  real = moonLightOn();
@@ -79781,7 +79800,7 @@ namespace ForgeRender {
     // Decode one landed SH readback. Called by settleFrameFence for a frame that dispatched, and by
     // atmosBootstrapSync for its own submit. A GATE arm's bytes go to g_atmosGateLast and are only
     // reported; every other readback is the LIGHT and goes to g_atmosShLast.
-    void atmosDrain(const uint32_t* ar)
+    void atmosDrain(const uint32_t* ar, bool flight)
     {
         if (!ar) { return; }
         // ⚠ THE GATE FRAME'S MEASUREMENT IS NOT THE FRAME'S LIGHT. The gate FORCES the reference
@@ -79790,8 +79809,9 @@ namespace ForgeRender {
         // kept apart; the light waits for a measurement taken under the weather actually outside.
         const bool gateBytes = (g_atmosGateState == 1 || g_atmosGateState == 3
                                 || g_atmosGateState == 5);
-        float* dst = gateBytes ? g_atmosGateLast : g_atmosShLast;
+        float* dst = gateBytes ? g_atmosGateLast : g_atmosShOf[flight];
         const uint32_t ran = ar[kAtmosShRan];
+        if (!gateBytes) { g_atmosShOfHas[flight] = ran == 1u; }
         if (gateBytes) { g_atmosGateRan = ran; } else { g_atmosShLastRan = ran; }
         // Decoded ONCE, here, into a held copy. skyPhysicalMeasure runs at a completely different
         // point in the frame and reading the GPU_TO_CPU buffer there would race the copy that fills it.
@@ -79818,6 +79838,7 @@ namespace ForgeRender {
         // black ambient and look exactly like midnight. Only a reported run arms the lane, so the
         // untouched case holds MW's authored lighting instead.
         if (ran == 1u && !gateBytes) {
+            if (flight == atmosShKind() || !g_atmosShValid) { std::memcpy(g_atmosShLast, dst, sizeof g_atmosShLast); }
             if (!g_atmosShValid) {
                 LOG::logline(">> [forge-atmos] first SH measurement landed (frame %u):"
                              " the sky-view LUT is now driving the ambient AND the sun."
@@ -79881,7 +79902,7 @@ namespace ForgeRender {
             waitForFences(R, 1, &g_live.pAuxFence);
             if (!armed) { break; }   // nothing dispatched (the cache skip may have re-armed the light)
             atmosDrain((const uint32_t*)((const uint8_t*)g_live.pAtmosShReadback->pCpuMappedAddress
-                                         + rbLaneOff()));
+                                         + rbLaneOff()), atmosShKind());
         }
         LOG::logline(">> [forge-atmos] bootstrap: %s in %u pass%s, %.2f ms (frame %u) — this frame is"
                      " lit by its own sky, not MW's placeholder",
