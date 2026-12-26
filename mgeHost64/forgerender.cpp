@@ -117,6 +117,7 @@ extern "C" void (*gHookAllocationTrack)(const char* pName, uint64_t bytes, int k
 static TextureCreationFlags streamedTexFlags(uint64_t ddsBytes) {
     return ddsBytes >= (256u << 10) ? TEXTURE_CREATION_FLAG_OWN_MEMORY_BIT : TEXTURE_CREATION_FLAG_NONE;
 }
+extern "C" void getTextureSizeAlign(Renderer* pRenderer, const TextureDesc* pDesc, ResourceSizeAlign* pOut);   // Direct3D12.c; not in IGraphics.h
 namespace vramledger {
 struct Entry {
     int64_t bytes = 0, count = 0;
@@ -3669,6 +3670,10 @@ namespace {
         Buffer*        pShadowFaceCbv[72 * 6] = {};       // per-face FrameData copies (512B, persistent-mapped); >= kShadowFaceCbvs
         DescriptorSet* pShadowFaceSet = nullptr;          // SrtData PerFrame, maxSets = kShadowFaceCbvs (instance = face)
         Texture*       pShadowMask = nullptr;             // R32G32B32A32_UINT screen-size mask (SRV|UAV, UAV/SRV ping-pong)
+        // SHARED MEMORY (aliasHeap): the DoF's rows live only inside its own passes at the end of the frame, on top of pictures the
+        // colour passes are done with by then and that the next frame writes whole before reading: [0] pShadowMask = pDofRe + pDofIm,
+        // [1] pShadowMask2 = pDofRe1 + pDofIm1, [2] pAO = pDofW, [3] pBentTmp = pDofNear. Null = off, each has its own.
+        ResourceHeap*  pAliasHeap[4] = {};
         Texture*       pShadowMask2 = nullptr;            // ...lanes 32-63 (64 lanes, 12-20): same format, written only while a lane >= 32 is in use
         Shader*        pShadowMaskShader = nullptr;       // shadowmask.comp (hot-reloadable)
         Shader*        pShadowOrgShader = nullptr;        // shadoworigin.comp (knob shadowOriginGap; not hot-reloaded)
@@ -12603,6 +12608,38 @@ namespace {
     // G7: bound into ONLY the two PerFrame sets a grass draw ever uses (main + every sun cascade),
     // unlike bindCausticField's seven — grass.vert is the sole reader and it lives only there.
     void bindGrassCrushField(Renderer* R, DescriptorSet* set, uint32_t index);
+    // One heap that holds `own` and, from its start on, `guests` textures like `guest` (LiveRenderer::pAliasHeap). Null when switched
+    // off (MGE_ALIAS=0) or refused: then every texture gets memory of its own.
+    ResourceHeap* aliasHeap(Renderer* R, const TextureDesc& own, const TextureDesc& guest, uint32_t guests, const char* name) {
+        char v[8] = {};
+        if (GetEnvironmentVariableA("MGE_ALIAS", v, sizeof v) && v[0] == '0') { return nullptr; }
+        ResourceSizeAlign a = {}, b = {};
+        getTextureSizeAlign(R, &own, &a);
+        getTextureSizeAlign(R, &guest, &b);
+        const uint64_t al = std::max<uint64_t>(65536u, std::max(a.mAlignment, b.mAlignment));
+        const uint64_t step = (b.mSize + al - 1u) / al * al;
+        ResourceHeapDesc d = {};
+        d.mSize = (std::max(a.mSize, step * guests) + al - 1u) / al * al;
+        d.mAlignment = al;
+        d.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+        d.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+        d.mFlags = RESOURCE_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+        d.pName = name;
+        ResourceHeap* h = nullptr;
+        addResourceHeap(R, &d, &h);
+        if (h && gHookAllocationTrack) { gHookAllocationTrack(name, d.mSize, 1, +1); }   // what is placed in it is not counted
+        LOG::logline("-- [alias] %s: %.1f MB, own %.1f, %u x %.1f of the DoF on top of it", name, d.mSize / 1048576.0, a.mSize / 1048576.0,
+                     guests, b.mSize / 1048576.0);
+        return h;
+    }
+    // The memory of pAliasHeap changes hands (every pair at once).
+    void aliasBarrier(Cmd* cmd) {
+        if (!g_live.pAliasHeap[0]) { return; }
+        D3D12_RESOURCE_BARRIER b = {};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+        cmd->mDx.pCmdList->ResourceBarrier(1, &b);
+    }
+
     bool buildOpaquePath(Renderer* R, uint32_t width, uint32_t height) {
         // VRAM phase marks (see vramMark). The first one is the BASELINE: everything the device,
         // the swapchain, the resource loader and the dev UI already hold before this function
@@ -12806,6 +12843,18 @@ namespace {
             ad.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
             ad.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
             ad.pName = "aoBuffer";
+            ResourcePlacement aliasAt[4] = {};
+            TextureDesc dofRow = {};   // as addDofSurface makes them
+            dofRow.mWidth = width; dofRow.mHeight = height; dofRow.mDepth = 1; dofRow.mArraySize = 1; dofRow.mMipLevels = 1;
+            dofRow.mSampleCount = SAMPLE_COUNT_1; dofRow.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;
+            dofRow.mStartState = RESOURCE_STATE_UNORDERED_ACCESS; dofRow.mDescriptors = DESCRIPTOR_TYPE_RW_TEXTURE;
+            g_live.pAliasHeap[2] = aliasHeap(R, ad, dofRow, 1u, "aliasAO");
+            g_live.pAliasHeap[3] = aliasHeap(R, ad, dofRow, 1u, "aliasBentTmp");
+            auto aliasPlace = [&](TextureDesc& d, int i) {
+                aliasAt[i].pHeap = g_live.pAliasHeap[i];
+                d.pPlacement = g_live.pAliasHeap[i] ? &aliasAt[i] : nullptr;
+            };
+            aliasPlace(ad, 2);
             TextureLoadDesc ald = {};
             ald.ppTexture = &g_live.pAO;
             ald.pDesc = &ad;
@@ -12815,6 +12864,7 @@ namespace {
             // sample THIS (not raw pAO) as gAO; pAO/pLinearDepth feed the blur as SRVs.
             TextureDesc abd = ad;             // same RGBA16F, SRV+UAV, starts UNORDERED_ACCESS
             abd.pName = "aoBlurBuffer";
+            abd.pPlacement = nullptr;
             TextureLoadDesc abld = {};
             abld.ppTexture = &g_live.pAOBlur;
             abld.pDesc = &abd;
@@ -12823,6 +12873,7 @@ namespace {
             // pBentTmp: the bent-normal smoothing's H->V intermediate. Same desc; rests UAV forever.
             TextureDesc btd = ad;
             btd.pName = "bentSmoothTmp";
+            aliasPlace(btd, 3);
             TextureLoadDesc btld = {};
             btld.ppTexture = &g_live.pBentTmp;
             btld.pDesc = &btd;
@@ -13404,9 +13455,18 @@ namespace {
             md.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
             md.pName = "shadowMask";
             TextureLoadDesc mld = {};
+            TextureDesc dofRow = {};   // as addDofSurface makes them
+            dofRow.mWidth = width; dofRow.mHeight = height; dofRow.mDepth = 1; dofRow.mArraySize = 1; dofRow.mMipLevels = 1;
+            dofRow.mSampleCount = SAMPLE_COUNT_1; dofRow.mFormat = TinyImageFormat_R16G16B16A16_SFLOAT;
+            dofRow.mStartState = RESOURCE_STATE_UNORDERED_ACCESS; dofRow.mDescriptors = DESCRIPTOR_TYPE_RW_TEXTURE;
+            g_live.pAliasHeap[0] = aliasHeap(R, md, dofRow, 2u, "aliasShadowMask");
+            g_live.pAliasHeap[1] = aliasHeap(R, md, dofRow, 2u, "aliasShadowMask2");
+            ResourcePlacement maskAt[2] = { { g_live.pAliasHeap[0], 0u }, { g_live.pAliasHeap[1], 0u } };
+            md.pPlacement = maskAt[0].pHeap ? &maskAt[0] : nullptr;
             mld.ppTexture = &g_live.pShadowMask;
             mld.pDesc = &md;
             addResource(&mld, nullptr);
+            md.pPlacement = maskAt[1].pHeap ? &maskAt[1] : nullptr;
             md.pName = "shadowMask2";                           // lanes 32-63, same format (shadowreceive.h.fsl shadowMaskNib)
             mld.ppTexture = &g_live.pShadowMask2;
             addResource(&mld, nullptr);
@@ -20354,8 +20414,9 @@ namespace {
                 // every read is a UAV load one dispatch after the write, sequenced by UAV barriers.
                 // ⚠ The tile surfaces are at least 2 texels tall: a height-1 Forge texture is
                 // TEXTURE1D and a 2D view of it is silently dead ([[project_forge_1x1_texture_is_1d]]).
+                // heap / nth: on top of a picture nobody needs any more by now (pAliasHeap).
                 auto addDofSurface = [&](Texture** pp, uint32_t w, uint32_t h, TinyImageFormat fmt,
-                                         const char* name) {
+                                         const char* name, int heap = -1, uint32_t nth = 0u) {
                     TextureDesc td = {};
                     td.mWidth = w; td.mHeight = std::max(2u, h); td.mDepth = 1;
                     td.mArraySize = 1; td.mMipLevels = 1;
@@ -20364,6 +20425,17 @@ namespace {
                     td.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
                     td.mDescriptors = DESCRIPTOR_TYPE_RW_TEXTURE;
                     td.pName = name;
+                    ResourcePlacement at = {};
+                    if (heap >= 0 && g_live.pAliasHeap[heap]) {
+                        ResourceSizeAlign sa = {};
+                        getTextureSizeAlign(R, &td, &sa);
+                        const uint64_t al = std::max<uint64_t>(65536u, sa.mAlignment);
+                        at.pHeap = g_live.pAliasHeap[heap];
+                        at.mOffset = nth * ((sa.mSize + al - 1u) / al * al);
+                        if (at.mOffset + sa.mSize <= at.pHeap->mSize) { td.pPlacement = &at; }   // (another size than expected: its own memory)
+                        else { LOG::logline("!! [alias] %s does not fit: %llu + %llu of %llu", name, (unsigned long long)at.mOffset,
+                                            (unsigned long long)sa.mSize, (unsigned long long)at.pHeap->mSize); }
+                    }
                     TextureLoadDesc tl = {};
                     tl.ppTexture = pp;
                     tl.pDesc = &td;
@@ -20376,17 +20448,17 @@ namespace {
                 addDofSurface(&g_live.pDofTile,   dofTilesW, dofTilesH, TinyImageFormat_R16G16_SFLOAT, "dofTile");
                 addDofSurface(&g_live.pDofTileNb, dofTilesW, dofTilesH, TinyImageFormat_R16G16_SFLOAT, "dofTileNb");
                 addDofSurface(&g_live.pDofRe,     g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofRe");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofRe", 0, 0u);
                 addDofSurface(&g_live.pDofIm,     g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofIm");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofIm", 0, 1u);
                 addDofSurface(&g_live.pDofRe1,    g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofRe1");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofRe1", 1, 0u);
                 addDofSurface(&g_live.pDofIm1,    g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofIm1");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofIm1", 1, 1u);
                 addDofSurface(&g_live.pDofW,      g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofW");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofW", 2, 0u);
                 addDofSurface(&g_live.pDofNear,   g_live.allocWidth, g_live.allocHeight,
-                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofNear");
+                              TinyImageFormat_R16G16B16A16_SFLOAT, "dofNear", 3, 0u);
                 addDofSurface(&g_live.pDofNearS,  g_live.allocWidth, g_live.allocHeight,
                               TinyImageFormat_R16_SFLOAT, "dofNearS");
 
@@ -55094,6 +55166,7 @@ void destroyHostWindow(Renderer* R);
         if (g_live.pComputePool[g_live.recSlot]) { resetCmdPool(R, g_live.pComputePool[g_live.recSlot]); }
         g_aoAsyncFrame = false;
         beginCmd(g_live.pCmd);
+        aliasBarrier(g_live.pCmd);   // the last frame's DoF is done with the shadow mask's and the AO's memory
         radScaleRecord();   // PRE-EXPOSURE: a step of P reaches the radiance stores before anything touches them
         // MIP FEEDBACK window (see g_mipFb): read a settled copy, then at a window boundary copy out and clear.
         if (g_mipFb && g_mipFbReset && g_mipFbRead) {
@@ -62407,6 +62480,7 @@ void destroyHostWindow(Renderer* R);
             const uint32_t dofInst = mbRan ? 2u : (upscaled ? 1u : 0u);
             gpuPhaseBegin(kGpuPhaseDof);
             cmdBeginDebugMarker(g_live.pCmd, 0.3f, 0.7f, 0.9f, "DEPTH OF FIELD");
+            aliasBarrier(g_live.pCmd);   // the colour passes are done with the shadow mask and the AO
             {
                 TextureBarrier tb = { g_live.pDof, RESOURCE_STATE_SHADER_RESOURCE,
                                       RESOURCE_STATE_UNORDERED_ACCESS };
@@ -90517,6 +90591,14 @@ namespace ForgeRender {
         if (g_live.pAOParamsCbv)    { removeFrameBuf(g_live.pAOParamsCbv); }
         if (g_live.pAOBlur)         { removeResource(g_live.pAOBlur); }
         if (g_live.pAO)             { removeResource(g_live.pAO); }
+        static const char* const kAliasNames[4] = { "aliasShadowMask", "aliasShadowMask2", "aliasAO", "aliasBentTmp" };
+        for (int i = 0; i < 4; ++i) {   // after everything placed in them
+            ResourceHeap*& h = g_live.pAliasHeap[i];
+            if (!h) { continue; }
+            if (gHookAllocationTrack) { gHookAllocationTrack(kAliasNames[i], h->mSize, 1, -1); }
+            removeResourceHeap(R, h);
+            h = nullptr;
+        }
         if (g_live.pLinearDepth)    { removeResource(g_live.pLinearDepth); }
         if (g_live.pMbVelocity)     { removeResource(g_live.pMbVelocity); g_live.pMbVelocity = nullptr; }
         if (g_live.pMotionVectors)  { removeResource(g_live.pMotionVectors); }
