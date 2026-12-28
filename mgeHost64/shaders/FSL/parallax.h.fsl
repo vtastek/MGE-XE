@@ -215,6 +215,23 @@ float parallaxSoftShadowLand(uint4 slots, float4 w, float invW, bool one, float2
     return min(1.0f, 1.0f - saturate((h0 - h) * soften));
 }
 
+// THE SAME SHADOW, CALCULATED (12-28). Once the march (0.55 * scale of the light's uv direction) is no longer than the
+// pixel's own footprint, the taps above read one filtered slope: max over the taps of H(uv + d) - H(uv) is the slope
+// toward the sun times the longest step. The bump step already has that slope, so the far ground needs no taps.
+// `dh` = dH/duv renormalised by the blend weight that carries a map. The 1.2: that slope is read one blur level coarser than
+// the anisotropic taps, so it is weaker by 0.87 (1 cell) to 0.67 (5 cells); measured against the trace at Caldera.
+float parallaxSlopeShadow(float2 dh, float2 Lts, float soften, float scale)
+{
+    return 1.0f - saturate(dot(dh, Lts) * (1.2f * 0.55f * scale * soften));
+}
+
+// ...and where it may take over: 0 = trace, 1 = calculate, by footprint against march length (both in uv).
+float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
+}
+
 // ─── D4: THE ADDITIVE HEIGHT BLEND, GENERALISED FROM 2 LAYERS TO 4 ──────────────────────────────
 // Sand settles into the cracks in stone instead of crossfading over them. The DX9 form
 // (XE FixedFuncEmu_PS.hlsl:240) is the canonical additive Witcher blend over TWO layers:

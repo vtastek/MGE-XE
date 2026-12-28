@@ -606,7 +606,7 @@ PSOut PS_MAIN( VSOutput In )
     const uint dbg = pgiOracleAsView((uint)(gFrameData.debugParams.x + 0.5f));   // the oracle's untinted views: no tint here
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
-        float g = saturate(dist * (1.0f / 8192.0f));
+        float g = dist * (1.0f / 8192.0f);   // not clamped: an HDR dump of this view is the distance itself
         Out.Color = float4(g, g, g, 1.0f);
         RETURN(Out);
     }

@@ -769,6 +769,8 @@ float4 PS_MAIN( VSOutput In )
     float  paraSh   = 1.0f;      // Drobot soft parallax shadow: 1 = nothing occludes this texel
     bool   paraLive = false;     // the OFFSET is live (not merely armed) — see `gradArmEff`
     bool   paraShOn = false;
+    float2 paraL    = float2(0.0f, 0.0f);   // the sun in the tangent frame, for the calculated shadow
+    float  paraCalc = 0.0f;                 // its share of paraSh (parallaxSlopeShadowWeight)
     if (pbrTerrainOn && !tcFull)
     {
 #ifdef TERRAIN_CACHE_BUILD
@@ -864,6 +866,12 @@ float4 PS_MAIN( VSOutput In )
             if (mw > 0.0f)
             {
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, normal);
+                paraL    = Lts.xy;
+                // parallax2.y: 1 = always trace, 2 = always calculate, 3 = by footprint.
+                paraCalc = (gShadowParams.parallax2.y < 1.5f) ? 0.0f
+                         : (gShadowParams.parallax2.y < 2.5f) ? 1.0f
+                         : parallaxSlopeShadowWeight(Lts.xy, duvdx, duvdy, gShadowParams.parallax2.w);
+                if (paraCalc < 1.0f)
                 paraSh = parallaxSoftShadowLand(uint4(ps00, ps10, ps01, ps11),
                                                 float4(w00, w10, w01, w11), 1.0f / mw,
                                                 oneSquare, uvS, Lts.xy, duvdx, duvdy,
@@ -1172,7 +1180,15 @@ float4 PS_MAIN( VSOutput In )
     // reaches the sun's diffuse and its specular lobe from one place. ⚠ The multiply is INSIDE the
     // branch rather than a `* 1.0` outside it: the house rule this file states for the W32 caustic
     // gobo, so "the arm off is bit-identical" is a property of the code and not a bet.
-    if (paraShOn) { sunVis *= paraSh; }
+    if (paraShOn)
+    {
+        if (paraCalc > 0.0f)
+        {
+            paraSh = lerp(paraSh, parallaxSlopeShadow(tDh / max(pbrCover, 1e-3f), paraL,
+                                                      gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraCalc);
+        }
+        sunVis *= paraSh;
+    }
     if (pbrLive)
     {
         {
@@ -1746,7 +1762,7 @@ float4 PS_MAIN( VSOutput In )
     if (dbg == PGI_ORACLE_SPEC) { RETURN(float4(dbgSpec, 1.0f)); }   // the oracle's spec view: the PBR addend alone
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
-        float g = saturate(dist * (1.0f / 8192.0f));
+        float g = dist * (1.0f / 8192.0f);   // not clamped: an HDR dump of this view is the distance itself
         RETURN(float4(g, g, g, 1.0f));
     }
     if (dbg == 19u) {   // mode 19: PBR material COVERAGE on the ground

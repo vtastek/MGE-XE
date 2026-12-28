@@ -2659,7 +2659,24 @@ float parallaxSoftShadowLand(uint4 slots, float4 w, float invW, bool one, float2
     h = min(h, 1.0f - parallaxLandHeight4(slots, w, invW, one, uv + 0.55f * lDir, dx, dy));
     return min(1.0f, 1.0f - saturate((h0 - h) * soften));
 }
-#line 263 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+
+
+
+
+
+
+float parallaxSlopeShadow(float2 dh, float2 Lts, float soften, float scale)
+{
+    return 1.0f - saturate(dot(dh, Lts) * (1.2f * 0.55f * scale * soften));
+}
+
+
+float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
+}
+#line 280 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -8452,7 +8469,7 @@ PSOut PS_MAIN( VSOutput In )
     const uint dbg = pgiOracleAsView((uint)(gFrameData.debugParams.x + 0.5f));
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
-        float g = saturate(dist * (1.0f / 8192.0f));
+        float g = dist * (1.0f / 8192.0f);
         Out.Color = float4(g, g, g, 1.0f);
         return (Out);
     }

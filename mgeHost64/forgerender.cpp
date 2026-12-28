@@ -2935,6 +2935,7 @@ namespace {
         QueryPool*      pGpuQueryPool[kFrameSlots] = {};   // GPU timestamp pool (per-phase 4ms breakdown)
         QueryPool*      pAlphaStatsPool[kFrameSlots] = {}; // pipeline statistics: alpha MM / list / hero (12-05, the orb)
         QueryPool*      pDlStatsPool[kFrameSlots] = {};    // pipeline statistics: the distant-land spans (kDlStat*, 12-14)
+        QueryPool*      pDlOccPool[kFrameSlots] = {};      // ...and the samples each of them put on the screen (12-28)
         uint32_t        recSlot = 0;               // slot of the frame being / last recorded
         double          gpuTickFreq = 0.0;         // timestamp ticks/sec (getTimestampFrequency)
         ID3D12Resource* pSharedRes = nullptr;   // owned by pRT (released on removeRenderTarget)
@@ -5402,7 +5403,8 @@ namespace {
     // ends (the timestamp pairs tolerate it) leaves the event stack unbalanced for that frame.
     // The distant-land pipeline-statistics queries (g_live.pDlStatsPool), one per span above.
     enum : uint32_t { kDlStatTerrain, kDlStatStatDepth, kDlStatStatColor, kDlStatGrass,
-                      kDlStatReflTerrain, kDlStatReflStatDepth, kDlStatReflStatics, kDlStatCount };
+                      kDlStatReflTerrain, kDlStatReflStatDepth, kDlStatReflStatics,
+                      kDlStatNear, kDlStatSkin, kDlStatMM, kDlStatCount };   // (the near colour spans: OVERSHADING, 12-28)
     // UNSIZED on purpose, with the static_assert below: a [kGpuPhaseCount] array zero-fills a missing
     // name, and kGpuPhaseHud shipped that way — every MGE_GPU_MARKERS run (= every Nsight capture)
     // then died on strlen(nullptr) in the first frame that drew the host UI.
@@ -11027,6 +11029,9 @@ namespace {
     // the ground — it traces the height-BLENDED surface (so a shadow follows the profile the eye
     // sees), which is five taps per covered layer and up to 20 where four land textures meet.
     bool     g_parallaxShadows      = true;
+    // The ground's bump shadow: 0 = traced (up to 20 taps), 1 = calculated from the bump slope everywhere, 2 = calculated
+    // where the trace is shorter than about a pixel (parallaxSlopeShadow).
+    uint32_t g_parallaxShadowCalc   = 2u;
     float    g_parallaxShadowSoften = 5.0f;    // DX9
     float    g_parallaxShadowScale  = 0.03f;   // DX9's 0.04 * 0.75
     // ─── The additive "Witcher" height blend, generalised from 2 layers to 4. TERRAIN ONLY ───────
@@ -21272,6 +21277,9 @@ namespace {
                 dd.pName = "DlPipelineStats";
                 dd.mQueryCount = kDlStatCount;
                 for (uint32_t s2 = 0; s2 < kFrameSlots; ++s2) { initQueryPool(R, &dd, &g_live.pDlStatsPool[s2]); }
+                dd.pName = "DlSamples";
+                dd.mType = QUERY_TYPE_OCCLUSION;
+                for (uint32_t s2 = 0; s2 < kFrameSlots; ++s2) { initQueryPool(R, &dd, &g_live.pDlOccPool[s2]); }
                 getTimestampFrequency(g_live.pQueue, &g_live.gpuTickFreq);
                 std::printf("[forge] GPU timestamp pool ready (%u phases, freq=%.0f ticks/s)\n",
                             (unsigned)kGpuPhaseCount, g_live.gpuTickFreq);
@@ -23856,17 +23864,19 @@ namespace {
     // Pipeline statistics of the distant-land spans last frame (exteriors pay for pixels, Phase A, 12-14).
     // Each query is resolved alone and only when it closed this frame (an unwritten query must not be
     // resolved), so a span that did not run reads 0, not the last frame that ran it.
-    uint64_t g_dlStatVS[kDlStatCount] = {}, g_dlStatPrim[kDlStatCount] = {}, g_dlStatPS[kDlStatCount] = {};
+    uint64_t g_dlStatVS[kDlStatCount] = {}, g_dlStatPrim[kDlStatCount] = {}, g_dlStatPS[kDlStatCount] = {}, g_dlStatOcc[kDlStatCount] = {};
     uint32_t g_dlStatOpenMask = 0;
     uint32_t g_dlStatResolvedMask[kFrameSlots] = {};
     void dlStatBegin(uint32_t q) {
         if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) { QueryDesc d = {}; d.mIndex = q; cmdBeginQuery(g_live.pCmd, sp, &d); }
+        if (QueryPool* sp = g_live.pDlOccPool[g_live.recSlot]) { QueryDesc d = {}; d.mIndex = q; cmdBeginQuery(g_live.pCmd, sp, &d); }
     }
     void dlStatEnd(uint32_t q) {
         if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) {
             QueryDesc d = {}; d.mIndex = q; cmdEndQuery(g_live.pCmd, sp, &d);
             g_dlStatOpenMask |= (1u << q);
         }
+        if (QueryPool* sp = g_live.pDlOccPool[g_live.recSlot]) { QueryDesc d = {}; d.mIndex = q; cmdEndQuery(g_live.pCmd, sp, &d); }
     }
     // Opacity at/above which an alpha pixel may write depth in that prepass (gFrameData.alphaParams.x).
     // 1.0 = only fully-opaque pixels occlude. Lower it if a solid cloth stops self-occluding; raise
@@ -28031,7 +28041,13 @@ namespace {
     // do — and every one of them is env-driven because the perf harness runs minimized.
     float g_reflFidelity = -1.0f;   // <0 = derive from the roughness; [0,1] pins it
     float g_reflDistScale = -1.0f;  // <0 = derive from the fidelity; >0 pins the tier multiplier
-    float g_reflLodBias   = -1.0f;  // <0 = derive from the fidelity; >=0 pins the terrain LOD steps
+    // 2 (12-28): the mirror is 1024 texels wide against the view's 2560, and at the camera's own rungs its land was ~2 pixels a
+    // triangle: 0.9 ms of 1.8 (sea view) was triangles, none of it shading. Same picture from the air and at the shore.
+    float g_reflLodBias   = 2.0f;   // <0 = derive from the fidelity; >=0 pins the terrain LOD steps
+    // Where EVERY statics tier stops in the water mirror, in cells. Numidium stops all of them at the near statics' end (4.8);
+    // 8 costs the same or less (statics hide mirrored land, which then has to be shaded) and keeps more.
+    // <0 = NearStaticEnd; 0 = each tier's own end, as the main view.
+    float g_reflStaticsEnd = 8.0f;
     // The water mirror's terrain is LODded by distance in SHADING too (user, 2026-10-07): near the shore
     // the reflection is seen right beside the real ground, so rungs [0, this) draw with the FULL main
     // shader (PBR, parallax, displacement); the coarser rungs — mid and far — with terrain_mirror
@@ -30752,6 +30768,7 @@ namespace {
             // frame at all, and that is the regression test for the whole of part 2's plumbing.
             { "reflFidelity",        &g_reflFidelity        },
             { "reflDistScale",       &g_reflDistScale       },
+            { "reflStaticsEnd",      &g_reflStaticsEnd      },   // cells; <0 = NearStaticEnd, 0 = per tier
             { "reflectSize",         &g_reflectSizeKnob     },
             { "reflHalfRateEps",     &g_reflHalfRateEps     },
             { "reflTerrainFullRungs", &g_reflTerrainFullRungs },
@@ -31210,6 +31227,7 @@ namespace {
             // The cost is exactly this many taps at every view angle, so it is also the independent
             // variable of the grazing-angle check that justifies not using POM.
             { "parallaxSteps", &g_parallaxSteps, 8u },
+            { "parallaxShadowCalc", &g_parallaxShadowCalc, 2u },
     };
     const SKnob sknobs[] = {
             // M1 4d: `passthrough` (default) or `ngx`. Read at INIT — it decides which object is
@@ -39895,6 +39913,67 @@ void destroyHostWindow(Renderer* R);
         LOG::flush();
     }
 
+    // KNOB SWEEP (dev): every arm of an A/B in ONE run on a held camera, because two launches differ by more than most
+    // terms cost. Only with MGE_KNOB_SWEEP=<settle frames> in the environment. A script writes knobsweep.txt beside the exe:
+    // line 1 = the base knobs, then one arm per line (applied over the base). Each arm settles, is averaged over 120
+    // frames into one log line per phase, and leaves an EXR. The file is deleted when the sweep ends.
+    void knobSweepStep() {
+        static const char* s_env = std::getenv("MGE_KNOB_SWEEP");
+        if (!s_env) { return; }
+        static const int s_settle = std::max(8, std::atoi(s_env));
+        static const char* kFile = "knobsweep.txt";
+        constexpr int kAvg = 120;
+        static std::vector<std::string> s_lines;
+        static size_t s_arm = 0;
+        static int    s_n = 0;
+        static double s_sum[kGpuPhaseCount] = {};
+        auto start = [&]() {
+            applyKnobSpec((s_lines[0] + "," + s_lines[s_arm]).c_str(), "sweep");
+            s_n = 0;
+            std::fill(std::begin(s_sum), std::end(s_sum), 0.0);
+        };
+        if (s_lines.empty()) {
+            if ((g_renderFrame % 15u) != 0u) { return; }
+            FILE* f = std::fopen(kFile, "r");
+            if (!f) { return; }
+            char b[1024];
+            while (std::fgets(b, sizeof(b), f)) {
+                std::string s(b);
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) { s.pop_back(); }
+                if (!s.empty()) { s_lines.push_back(s); }
+            }
+            std::fclose(f);
+            if (s_lines.size() < 2) { s_lines.clear(); return; }
+            s_arm = 1;
+            start();
+            return;
+        }
+        ++s_n;
+        if (s_n > s_settle && s_n <= s_settle + kAvg) {
+            for (uint32_t i = 0; i < kGpuPhaseCount; ++i) { s_sum[i] += g_lastGpuPhaseMs[i]; }
+        }
+        if (s_n == s_settle + kAvg) {
+            std::string out;
+            char b[96];
+            for (uint32_t i = 0; i < kGpuPhaseCount; ++i) {
+                if (s_sum[i] < 0.005 * kAvg) { continue; }
+                std::snprintf(b, sizeof(b), " %s=%.3f", kGpuPhaseNames[i], s_sum[i] / kAvg);
+                out += b;
+            }
+            LOG::logline(">> [sweep] arm %zu/%zu {%s}", s_arm, s_lines.size() - 1, s_lines[s_arm].c_str());
+            LOG::logline(">> [sweep-ms]%s", out.c_str());
+            armHdrDump();
+        }
+        if (s_n >= s_settle + kAvg + 6) {
+            if (++s_arm < s_lines.size()) { start(); return; }
+            applyKnobSpec(s_lines[0].c_str(), "sweep");
+            s_lines.clear();
+            DeleteFileA(kFile);
+            LOG::logline(">> [sweep] DONE");
+            LOG::flush();
+        }
+    }
+
     // The environment arm, unchanged in behaviour: read once at startup, logged so a run's log
     // carries the arm it was measured in.
     void applyEnvOverrides() {
@@ -44658,13 +44737,14 @@ void destroyHostWindow(Renderer* R);
                 for (uint32_t q = 0; q < 3u; ++q) { g_alphaStatPS[q] = 0; g_alphaStatPrim[q] = 0; }
             }
             for (uint32_t q = 0; q < kDlStatCount; ++q) {
-                g_dlStatVS[q] = g_dlStatPrim[q] = g_dlStatPS[q] = 0;
+                g_dlStatVS[q] = g_dlStatPrim[q] = g_dlStatPS[q] = g_dlStatOcc[q] = 0;
                 if (!g_live.pDlStatsPool[s] || !(g_dlStatResolvedMask[s] & (1u << q))) { continue; }
                 QueryData sd = {};
                 getQueryData(R, g_live.pDlStatsPool[s], q, &sd);
                 g_dlStatVS[q]   = sd.mPipelineStats.mVSInvocations;
                 g_dlStatPrim[q] = sd.mPipelineStats.mCPrimitives;
                 g_dlStatPS[q]   = sd.mPipelineStats.mPSInvocations;
+                if (g_live.pDlOccPool[s]) { QueryData od = {}; getQueryData(R, g_live.pDlOccPool[s], q, &od); g_dlStatOcc[q] = od.mOcclusionCounts; }
             }
             // Several lanes (pgiCapFaces): the phase is all of them, so per face it is the share.
             const double capPerFace = g_lastGpuPhaseMs[kGpuPhasePgiCap] / (double)std::max<uint8_t>(1u, ss.pgiCapN);
@@ -49556,6 +49636,17 @@ void destroyHostWindow(Renderer* R);
                              ppt(g_dlStatPS[kDlStatReflStatDepth], g_dlStatPrim[kDlStatReflStatDepth]), g_dlStatVS[kDlStatReflStatDepth] * 1e-6,
                              g_lastGpuPhaseMs[kGpuPhaseReflStatics], g_dlStatPS[kDlStatReflStatics] / scr,
                              ppt(g_dlStatPS[kDlStatReflStatics], g_dlStatPrim[kDlStatReflStatics]), g_dlStatVS[kDlStatReflStatics] * 1e-6);
+                // OVERSHADING (12-28): ps = shader runs, cov = samples written / MSAA, both in screens; ps / cov = runs per covered
+                // pixel, what a visibility buffer could at best bring down to ~1. (Coverage counts at EQUAL after a prepass.)
+                auto ov = [&](uint32_t q, uint32_t ph) {
+                    char b[96];
+                    const double ps = g_dlStatPS[q] / scr, cov = g_dlStatOcc[q] / scr / (double)std::max(1u, g_live.sampleCount);
+                    std::snprintf(b, sizeof(b), "%.2f(ps=%.2f cov=%.2f x%.2f pxt=%.1f)", g_lastGpuPhaseMs[ph], ps, cov, cov > 0.0 ? ps / cov : 0.0, ppt(g_dlStatPS[q], g_dlStatPrim[q]));
+                    return std::string(b);
+                };
+                LOG::logline(">> [forge-hb] overshade: near=%s skin=%s mm=%s terr=%s stcol=%s grass=%s", ov(kDlStatNear, kGpuPhaseColorNear).c_str(),
+                             ov(kDlStatSkin, kGpuPhaseColorSkin).c_str(), ov(kDlStatMM, kGpuPhaseColorMM).c_str(), ov(kDlStatTerrain, kGpuPhaseDlTerrain).c_str(),
+                             ov(kDlStatStatColor, kGpuPhaseDlStatColor).c_str(), ov(kDlStatGrass, kGpuPhaseGrassColor).c_str());
             }
             // ===== DOES THE FRAME ADD UP? THE LINE THAT MAKES THAT CHECKABLE ====================
             // `gpu split:` and `gpu color sub:` above print 30-odd phases and there is no way to
@@ -54557,7 +54648,7 @@ void destroyHostWindow(Renderer* R);
             // Clamped to the panel's own ceiling: the loop is `steps` taps on the surface that
             // covers the screen, so a typo in MGE_HOST_KNOBS must not be able to buy 500 of them.
             mp[kParallax2Float + 0] = (float)std::min(g_parallaxSteps, 8u);
-            mp[kParallax2Float + 1] = g_parallaxShadows ? 1.0f : 0.0f;
+            mp[kParallax2Float + 1] = g_parallaxShadows ? 1.0f + (float)std::min(g_parallaxShadowCalc, 2u) : 0.0f;
             mp[kParallax2Float + 2] = std::max(0.0f, g_parallaxShadowSoften);
             mp[kParallax2Float + 3] = std::max(0.0f, g_parallaxShadowScale);
             // An ENUM, not a bool: 0 = off, 1 = DX9's hard max() cut, 2 = the softmax. Every
@@ -57411,6 +57502,7 @@ void destroyHostWindow(Renderer* R);
         }
 
         gpuPhaseBegin(kGpuPhaseColorNear);
+        dlStatBegin(kDlStatNear);
 
         // Bind a pipeline FIRST — cmdBindPipeline establishes the root signature the descriptor
         // binds need. Start on the non-mirror colour pipeline; the loop switches per draw.
@@ -57516,8 +57608,10 @@ void destroyHostWindow(Renderer* R);
             cmdDrawIndexedInstanced(g_live.pCmd, m.indexCount, firstIndex, 1, firstVertex, local);
         }
 
+        dlStatEnd(kDlStatNear);
         gpuPhaseEnd(kGpuPhaseColorNear);
         gpuPhaseBegin(kGpuPhaseColorSkin);
+        dlStatBegin(kDlStatSkin);
 
         // --- M-Skinning: skinned draw loop (GPU palette skinning) --------------------
         // The blob is [SkinnedDrawWire][palette]* (palette = numBones * 64 bytes, each a
@@ -57678,8 +57772,10 @@ void destroyHostWindow(Renderer* R);
             g_lastSkinPipeSwitches = skinPipeSwitches;
         }
 
+        dlStatEnd(kDlStatSkin);
         gpuPhaseEnd(kGpuPhaseColorSkin);
         gpuPhaseBegin(kGpuPhaseColorMM);
+        dlStatBegin(kDlStatMM);
 
         // --- Tier 4: multi-map draw loop (dark/detail/glow) --------------------------
         // MultiMapDrawWire[]: each part writes its world into pMMWorldsBuf[idx] and its per-draw
@@ -57773,6 +57869,7 @@ void destroyHostWindow(Renderer* R);
             }
         }
 
+        dlStatEnd(kDlStatMM);
         gpuPhaseEnd(kGpuPhaseColorMM);
 
         // Clustered forward: build this frame's froxel light-mask (main view) BEFORE the DL colour
@@ -63065,7 +63162,7 @@ void destroyHostWindow(Renderer* R);
         }
         if (QueryPool* sp = g_live.pDlStatsPool[g_live.recSlot]) {
             for (uint32_t q = 0; q < kDlStatCount; ++q) {
-                if (g_dlStatOpenMask & (1u << q)) { cmdResolveQuery(g_live.pCmd, sp, q, 1); }
+                if (g_dlStatOpenMask & (1u << q)) { cmdResolveQuery(g_live.pCmd, sp, q, 1); if (g_live.pDlOccPool[g_live.recSlot]) { cmdResolveQuery(g_live.pCmd, g_live.pDlOccPool[g_live.recSlot], q, 1); } }
             }
             g_dlStatResolvedMask[g_live.recSlot] = g_dlStatOpenMask;
         }
@@ -63102,6 +63199,7 @@ void destroyHostWindow(Renderer* R);
         pgiPeekDumpStep();        // dev: the peek atlas once (pgiPeekDumpAt)
         giCaptureStep(g_dlExterior);   // dev: the GI capture (numpad 2): fields + state, then the frame under each flow view
         pgiThreadStep();               // dev: THE THREAD (pgiThreadView): wall map read back after a build, cut on a worker
+        knobSweepStep();               // dev: MGE_KNOB_SWEEP, arms timed and dumped in one run
         if (g_dumpAtFrame > 0.0f && g_renderFrame >= (uint32_t)g_dumpAtFrame) {
             g_dumpAtFrame = 0.0f;
             armHdrDump();
@@ -76036,6 +76134,7 @@ void destroyHostWindow(Renderer* R);
         // Per-VIEW, like everything else in this struct, and that is the point: the mirror may draw
         // less world than the camera does without either of them knowing about the other.
         float                  distScale;   // multiplies the three DL statics tier ends. 1 = the camera's.
+        float                  maxEnd;      // every tier ends here at the latest, world units. 0 = no limit.
         uint32_t               lodBias;     // ADDED to the terrain's per-cell LOD pick. 0 = the camera's.
         // PROBE-GI capture: the tier ranges are measured from the PROBE (rangeAt, absolute), not the
         // camera, and statics with a bound radius under minR are not drawn. CPU cull only.
@@ -76494,9 +76593,10 @@ void destroyHostWindow(Renderer* R);
         // it moves all three tiers together so the LOD ladder keeps its shape and only its reach
         // changes (a per-tier scale would re-order which proxy a distance picks).
         const float distK   = (T.distScale > 0.0f) ? T.distScale : 1.0f;
-        const float nearEnd = Configuration.DL.NearStaticEnd     * 8192.0f * distK;   // cell -> world distance
-        const float farEnd  = Configuration.DL.FarStaticEnd      * 8192.0f * distK;
-        const float vfarEnd = Configuration.DL.VeryFarStaticEnd  * 8192.0f * distK;
+        const float maxEnd  = (T.maxEnd > 0.0f) ? T.maxEnd : FLT_MAX;
+        const float nearEnd = std::min(maxEnd, Configuration.DL.NearStaticEnd     * 8192.0f * distK);   // cell -> world distance
+        const float farEnd  = std::min(maxEnd, Configuration.DL.FarStaticEnd      * 8192.0f * distK);
+        const float vfarEnd = std::min(maxEnd, Configuration.DL.VeryFarStaticEnd  * 8192.0f * distK);
         // (FarStaticMinSize/VeryFarStaticMinSize are now consumed at LOAD — tier is precomputed into
         //  g_cullInst.rangeEndIdx, so the per-frame hot loop no longer needs the MinSize thresholds.)
         // ---- Near/far OWNERSHIP -------------------------------------------------------------------
@@ -77021,6 +77121,9 @@ namespace ForgeRender {
         const bool pgiCap = g_capFace.active && g_capFace.pgi;
         T.distScale   = pgiCap ? std::clamp(g_pgiCapReach, 0.01f, 1.0f)
                       : g_capFace.active ? 1.0f : reflDistScale();   // axis A
+        if (!g_capFace.active) {
+            T.maxEnd = 8192.0f * ((g_reflStaticsEnd < 0.0f) ? Configuration.DL.NearStaticEnd : g_reflStaticsEnd);
+        }
         T.lodBias     = pgiCap ? kReflLodBiasMax : g_capFace.active ? 0u : reflLodBias();   // axis B
         // ...and what it sees must not depend on the CAMERA: its reach is measured from the probe, and
         // small statics stay out (user 2026-10-12: "small clutter doesn't need to be in probes").
@@ -90693,6 +90796,7 @@ namespace ForgeRender {
             if (g_live.pGpuQueryPool[s]) { exitQueryPool(R, g_live.pGpuQueryPool[s]); }
             if (g_live.pAlphaStatsPool[s]) { exitQueryPool(R, g_live.pAlphaStatsPool[s]); g_live.pAlphaStatsPool[s] = nullptr; }
             if (g_live.pDlStatsPool[s]) { exitQueryPool(R, g_live.pDlStatsPool[s]); g_live.pDlStatsPool[s] = nullptr; }
+            if (g_live.pDlOccPool[s]) { exitQueryPool(R, g_live.pDlOccPool[s]); g_live.pDlOccPool[s] = nullptr; }
         }
         if (g_live.pSemPreAO)     { exitSemaphore(R, g_live.pSemPreAO); }
         if (g_live.pSemAODone)    { exitSemaphore(R, g_live.pSemAODone); }
