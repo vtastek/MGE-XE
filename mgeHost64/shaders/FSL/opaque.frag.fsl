@@ -33,6 +33,7 @@
 #include "pgipoint.h.fsl"    // pgiPointLightRaw() — the relight's lanterns, for the oracle's code 70
 #include "shadowreceive.h.fsl" // shadowMaskPixel() — the mask texel that is actually OURS under MSAA
 #include "msmrecv.h.fsl"     // sunShadowVisibility() — MSM sun-shadow receiver
+#define PGI_TWO_DIR 1          // the ambient and the PBR environment from one probe lookup (skyAmbientPair)
 #include "skyamb.h.fsl"      // skyAmbFactor() — SH-L1 sky ambient (SH1) + sky AO (SH2)
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "tonemap.h.fsl"     // tonemap() — the shared semi-HDR curve (was six byte-identical copies)
@@ -434,9 +435,15 @@ float4 PS_MAIN( VSOutput In )
     // tasks/lighting.md SH1 before tuning.
     // (2026-11-16: the bend now lands HERE when the tick is on — it is the only place it means what
     // it measures. The double-count worry above is the A/B: tick off = the geometric normal, as before.)
-    float3 a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
-                                      : skyAmbientPx(bentOn ? Nbent : (pbrOn ? pbrNb : In.Normal),
-                                                     In.WorldPos, In.Position.xy);
+    // One near cube per object (skyamb.h.fsl sPgiNearObj): its origin, as giDebug reads it below. Skinned parts carry ~0.
+    if (In.DrawIdx != 0xFFFFFFFFu) {
+        const float4x4 oM = gBatch.worlds[In.DrawIdx];
+        sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
+    }
+    const float3 nAmb = bentOn ? Nbent : (pbrOn ? pbrNb : In.Normal);
+    float3 envPair;   // what the PBR branch below reflects (pbrRough is final here)
+    float3 a = skyAmbientPair(nAmb, reflect(-pbrV, pbrNb), pbrRough, pbrOn, skyAOTermPxOrArms(nAmb, In.WorldPos, In.Position.xy), In.WorldPos, envPair);
+    if ((aoFlags & 4u) != 0u) { a = float3(1.0f, 1.0f, 1.0f); }
     // (PBR draws take the height-derived normal here — a relief that only the sun can see flattens
     // the moment the surface is in shadow. It is the UNBENT one, so the bend's double-count argument
     // above still holds.)
@@ -732,11 +739,6 @@ float4 PS_MAIN( VSOutput In )
     // specVisNear: SPECVIS's rays start at the contact, so its swap owns the near range and the GTAO /
     // GTSO multiplies below stand down wherever it runs (specvis.h.fsl AO_FLAG_SV_NEAR).
     const bool svNear = (aoFlags & (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR)) == (AO_FLAG_SPECVIS | AO_FLAG_SV_NEAR) && aoValid;
-    // One near cube per object (skyamb.h.fsl sPgiNearObj): its origin, as giDebug reads it below. Skinned parts carry ~0.
-    if (In.DrawIdx != 0xFFFFFFFFu) {
-        const float4x4 oM = gBatch.worlds[In.DrawIdx];
-        sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
-    }
 #if OPAQUE_SPECVIS
     if ((aoFlags & AO_FLAG_SPECVIS) != 0u && aoValid)
     {
@@ -841,7 +843,7 @@ float4 PS_MAIN( VSOutput In )
         // so the two cannot drift apart. L1 is blurry by nature — right for rough surfaces, soft for
         // polished ones — which is the honest limit of reflecting a probe that has no sharper term.
         const float3 R = reflect(-pbrV, pbrNb);
-        float3 env = skyAmbientSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * pbrTAmb * gFrameData.dbgScales.x;
+        float3 env = envPair * pbrTAmb * gFrameData.dbgScales.x;
         // SPECVIS: what the mirror ray hit past the AO radius replaces the probe along it
         // (specvis.h.fsl) — BEFORE GTSO, which owns the range inside the radius and multiplies on top.
 #if OPAQUE_SPECVIS

@@ -34,6 +34,9 @@
 #include "parallax.h.fsl"  // parallaxOffsetUVLand / parallaxHeightBlend4 (tasks/forge-parallax.md)
 #include "msmrecv.h.fsl"   // sunShadowVisibility() — MSM sun-shadow receiver
 #include "shadowreceive.h.fsl" // shadowMaskPixel() — the mask texel that is actually OURS under MSAA
+#if !defined(TERRAIN_FAR) && !defined(TERRAIN_NO_PBR) && !defined(TERRAIN_NO_SKYAO) && !defined(TERRAIN_CACHE_BUILD)
+#define PGI_TWO_DIR 1   // the ambient and the PBR environment from one probe lookup (skyAmbientPair)
+#endif
 #include "skyamb.h.fsl"    // skyAmbFactor() — SH-L1 sky ambient (SH1) + sky AO (SH2)
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "tonemap.h.fsl"   // tonemap() — the shared semi-HDR curve (was six byte-identical copies)
@@ -1323,6 +1326,14 @@ float4 PS_MAIN( VSOutput In )
 #endif
 #ifdef TERRAIN_FAR
     float3 amb = gFrameData.lodSunAmb.rgb * skyAmbFactorAOpOld(normal, skyAOpx, In.WorldPos);
+#elif PGI_TWO_DIR
+    float3 envPair;   // what the PBR branch below reflects
+    float3 amb = skyAmbientPair(normal, reflect(-pbrV, nShade), pbrRough, pbrLive, skyAOpx, In.WorldPos, envPair);
+    {
+        const float3 toLod = gFrameData.lodSunAmb.rgb / max(gFrameData.ambCol.rgb, f3(1.0e-4f));   // as skyAmbFactorAOpW: a factor on ambCol
+        amb = ((tCut & 1u) != 0u) ? gFrameData.lodSunAmb.rgb : amb * toLod;
+        envPair *= toLod;
+    }
 #else
     float3 amb = gFrameData.lodSunAmb.rgb
 #if defined(TERRAIN_NO_SKYAO)
@@ -1708,6 +1719,8 @@ float4 PS_MAIN( VSOutput In )
         const float3 R = reflect(-pbrV, nShade);
 #ifdef TERRAIN_FAR
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecOpen(R, pbrRough, In.WorldPos, skyAOpx) * tAmbW;
+#elif PGI_TWO_DIR
+        float3 env = envPair * tAmbW;
 #elif defined(TERRAIN_NO_SKYAO)
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;
 #else
