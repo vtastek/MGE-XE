@@ -963,10 +963,12 @@ bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now) {
 }
 
 // MGE_LOADSCREEN_DUMP=<n>: every nth loading picture as mge3\\loadscreens\\shot<k>.bmp, 24 at most (tests: works minimized or covered).
+// MGE_LOADSCREEN_DUMP_FROM=<k>: only from the kth on (sixty a second; the first change while the player is away is near 750).
 static void dumpLoadPicture(ID3D11Texture2D* bb) {
     static const int every = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_LOADSCREEN_DUMP", v, sizeof v) ? std::atoi(v) : 0; }();
+    static const int from = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_LOADSCREEN_DUMP_FROM", v, sizeof v) ? std::atoi(v) : 0; }();
     static int s_n = 0, s_shot = 0;
-    if (every <= 0 || s_n++ % every || s_shot >= 24) { return; }
+    if (every <= 0 || s_n++ < from || s_n % every || s_shot >= 24) { return; }
     char name[64];
     std::snprintf(name, sizeof name, "mge3\\loadscreens\\shot%02d.bmp", s_shot++);
     saveBmp(bb, name);

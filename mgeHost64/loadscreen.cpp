@@ -1931,6 +1931,8 @@ namespace LoadScreen {
                     LOG::logline(">> [loadscreen] nobody there: on to %s (%.0f ms)", lastScreen.c_str(), 1000.0 * (double)(z.QuadPart - a.QuadPart) / (double)freq.QuadPart);
                     if (!loaded) { InterlockedExchange(&b->ready, 0); SetEvent(evDone); return; }
                     since = clock;
+                    r.from(nullptr, 1, 1);   // only the load's first screen comes out of the vista, this one out of the paper
+                    from = Kept();
                     r.late(0.3f);
                     leave = clock + kStay;
                     r.prompt((float)(promptAt - since));
