@@ -1057,7 +1057,15 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
     // slices, so it read as the caustics PAUSING at a distance (sheogorad causticsstop, 12-19).
     float  pdFar  = gShadowParams.waterCaustic2.y * max(gFrameData.lodParams.w, 4096.0f);
     float  pdfade = (pdFar > 0.0f) ? 1.0f - smoothstep(0.5f * pdFar, pdFar, length(worldPosRel)) : 1.0f;
-    float  k = saturate(strength) * tir * cdecay * pdfade;
+    // THE PATTERN'S ENLARGEMENT on the receiver. The surface is projected from the lamp's image, so the pattern grows by
+    // 1 / t = 1 + receiver distance / lamp distance (both from the plane): a lamp just under the surface threw one 10-15x
+    // too large up whole buildings (user 12-28). It fades to plain light from 0.4 of the largest allowed (.w) up.
+    const float maxMag = gShadowParams.waterCausticProj.w;
+    float mfade = (maxMag > 0.0f) ? 1.0f - smoothstep(0.4f * maxMag, maxMag, 1.0f / max(t, 1.0e-4f)) : 1.0f;
+    // ON DRY WALLS it is a detail of standing beside the water: its own, much shorter camera distance.
+    const float dryFar = gShadowParams.waterCaustic3.w;
+    if (!fragBelow && dryFar > 0.0f) { mfade *= 1.0f - smoothstep(0.5f * dryFar, dryFar, length(worldPosRel)); }
+    float  k = saturate(strength) * tir * cdecay * pdfade * mfade;
     if (k <= 0.0f) { return 1.0f; }
 
     // The three layers compose by multiplication, starting at the identity, exactly as the sun's do:

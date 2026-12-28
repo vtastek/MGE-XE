@@ -9,7 +9,8 @@
 // weights summed per texel are separable — 1-f, then 1 for every inner texel, then f — over a
 // (2R+2)^2 block, which (R+1)^2 2x2 gathers cover exactly.
 //
-// Output (vis, distance, coverage, 0). distance is the reconstructed point's distance from the
+// Output (vis, distance, coverage, age). age = frames this value has been carried over (svReuse), 0 = computed now.
+// distance is the reconstructed point's distance from the
 // camera: a lit fragment reads this texture only where ITS distance matches, so a surface that was
 // not in the prepass (alpha, water, another camera) never borrows the value of what is behind it.
 // coverage = the fraction of the maps whose box holds the point; the fragment hands the rest to the
@@ -109,13 +110,68 @@ float2 svVisAt(float3 p)
     return float2((covW > 1.0e-4f) ? sumL / covW : 1.0f, cov / max(float(K), 1.0f));
 }
 
+// LAST FRAME'S VALUE AT THE SAME WORLD POINT. vis and coverage are functions of world position alone (the maps hold
+// the STATIC world), so what matters is not which object is at p but whether last frame's texel lay on the surface
+// through p: its plane distance to (p, n). No motion vectors, and a moving thing cannot drag a value along.
+// Returns (vis, coverage, age, matched share of the bilinear weight).
+#define SV_MAX_AGE 6.0f
+float4 svReuse(float3 p, float3 n)
+{
+    const float3 q = p + gSkyVisParams.reuse.xyz;            // relative to last dispatch's eye
+    const float4 c = mul(gSkyVisParams.prevViewProj, float4(q, 1.0f));
+    if (c.w <= 1.0e-4f) { return f4(0.0f); }
+    const float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f);
+    if (any(uv <= f2(0.0f)) || any(uv >= f2(1.0f))) { return f4(0.0f); }
+    const float2 dimF = gSkyVisParams.dims.xy;
+    const int2   mxH  = int2(gSkyVisParams.dims.zw) - int2(1, 1);
+    const float2 hc = (uv * dimF - 0.5f) * 0.5f;             // half texel h stands for full pixel 2h
+    const int2   i0 = int2(floor(hc));
+    const float2 fr = hc - float2(i0);
+    const float  D  = length(q);
+    const float  tol = 1.0f + 0.003f * D;                    // the stored distance is fp16: D / 1024 a step
+    const float  pd = dot(n, q);
+    float w = 0.0f, v = 0.0f, cv = 0.0f, age = 0.0f;
+    UNROLL for (int k = 0; k < 4; ++k)
+    {
+        const int2   o  = int2(k & 1, k >> 1);
+        const float  wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        const int2   t  = clamp(i0 + o, int2(0, 0), mxH);
+        const float4 s  = LoadTex2D(gSvHist, NO_SAMPLER, t, 0);
+        const float2 tuv = (float2(t * 2) + 0.5f) / dimF;
+        const float4 r4 = mul(gSkyVisParams.prevInvViewProj, float4(tuv.x * 2.0f - 1.0f, 1.0f - tuv.y * 2.0f, 0.5f, 1.0f));
+        // The texel's own point: along its view ray from the camera to where the distance from the EYE is the stored one.
+        const float3 e  = gSkyVisParams.prevCam.xyz;
+        const float3 rd = normalize(r4.xyz / r4.w - e);
+        const float  er = dot(e, rd);
+        const float3 hp = e + rd * (sqrt(max(er * er + s.y * s.y - dot(e, e), 0.0f)) - er);
+        if (s.y > 0.0f && wb > 0.004f && abs(dot(n, hp) - pd) <= tol && abs(s.y - D) <= 8.0f + 0.04f * D)
+        {
+            w += wb; v += wb * s.x; cv += wb * s.z; age = max(age, s.w);
+        }
+    }
+    if (w <= 0.0f) { return f4(0.0f); }
+    return float4(v / w, cv / w, age, w);
+}
+
+// THE WORK LIST. A wave runs the 32-map loop for as long as ONE of its lanes needs it, so with reuse deciding per
+// pixel a moving camera saved nothing: every wave held a freshly uncovered edge. Each 16x16 group first settles what
+// last frame answers, then runs the loop over the rest packed together (n / 32 waves instead of all 8).
+#define SV_GROUP 16
+GroupShared(uint,   g_svN[1]);
+GroupShared(uint,   g_svPx[SV_GROUP * SV_GROUP + 1]);     // x | y << 16; SV_EYE = the eye texel
+GroupShared(float4, g_svPt[SV_GROUP * SV_GROUP + 1]);     // the receiver point (offset along its normal), distance
+#define SV_EYE 0xFFFFFFFFu
+
 ROOT_SIGNATURE(ComputeRootSignature)
-NUM_THREADS(8, 8, 1)
-void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+NUM_THREADS(SV_GROUP, SV_GROUP, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint3) GroupThreadID )
 {
     INIT_MAIN;
-    int2   h    = int2(DispatchThreadID.xy);
-    float4 dims = gSkyVisParams.dims;
+    const int2   h    = int2(DispatchThreadID.xy);
+    const float4 dims = gSkyVisParams.dims;
+    const uint   ti   = GroupThreadID.y * SV_GROUP + GroupThreadID.x;
+    if (ti == 0u) { g_svN[0] = 0u; }
+    GroupMemoryBarrier();
     // THE EYE TEXEL (gSvEye -> opaque.srt.h gSkyVisEye): the same visibility at the CAMERA, for the
     // first-person meshes. They are in no prepass, so this screen texture never holds them, and the
     // height-map march they fell back to hands a roofed point back to OPEN sky (its overhang
@@ -124,31 +180,36 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // low-frequency answer. (vis, -1, coverage, 1): distance -1, like a texel with no surface.
     if (h.x == 0 && h.y == 0)
     {
-        float2 e = svVisAt(f3(0.0f));
-        Write2D(gSvEye, int2(0, 0), float4(e.x, -1.0f, e.y, 1.0f));
-    }    // RETURN() on its own line: fsl.py rewrites it line by line (see skyheight.comp.fsl).
-    if (h.x >= (int)dims.z || h.y >= (int)dims.w)
-    {
-        RETURN();
+        uint e = 0u;
+        AtomicAdd(g_svN[0], 1u, e);
+        g_svPx[e] = SV_EYE;
+        g_svPt[e] = float4(0.0f, 0.0f, 0.0f, -1.0f);
     }
-    // This half-res texel stands for full-res pixel 2h (the fragment side maps back the same way).
-    int2  f  = min(h * 2, int2(dims.xy) - int2(1, 1));
-    float dz = LoadTex2D(gSvDepth, NO_SAMPLER, f, 0).r;
-    float4 o = float4(1.0f, -1.0f, 0.0f, 0.0f);   // no surface: distance -1 matches nothing
-    if (dz > 0.0f)
+    if (h.x < (int)dims.z && h.y < (int)dims.w)
     {
-        float2 uv = (float2(f) + 0.5f) / dims.xy;
-        float4 p4 = mul(gSkyVisParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, dz, 1.0f));
-        float3 p  = p4.xyz / p4.w;
-        float  dist = length(p);
-        o.y = dist;
-        if (dist < gSkyVisParams.params2.x)
+        // This half-res texel stands for full-res pixel 2h (the fragment side maps back the same way).
+        const int2  f  = min(h * 2, int2(dims.xy) - int2(1, 1));
+        const float dz = LoadTex2D(gSvDepth, NO_SAMPLER, f, 0).r;
+        float4 o = float4(1.0f, -1.0f, 0.0f, 0.0f);   // no surface: distance -1 matches nothing
+        bool   todo = false;
+        float3 p = f3(0.0f);
+        if (dz > 0.0f)
+        {
+            const float2 uv = (float2(f) + 0.5f) / dims.xy;
+            const float4 p4 = mul(gSkyVisParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, dz, 1.0f));
+            p = p4.xyz / p4.w;
+            o.y = length(p);
+            todo = o.y < gSkyVisParams.params2.x;
+        }
+        if (todo)
         {
             // NORMAL OFFSET (params3.x): the compare at the point itself SELF-SHADOWS — each of the 32 rotated map
             // grids leaves its own texel line on a curved surface, and together they hatch rocks with diamonds (user
             // 12-16: "a bit diamondy on close ups, doesn't smooth as cleanly"; 11-01: ~0.17 of open ground's loss was
             // the ground shading itself). The geometric normal from the full-res depth (the flatter neighbour per
             // axis, so a silhouette does not tilt it), facing the camera; the receiver moves off its surface along it.
+            const float3 pSurf = p;
+            float3 nSurf = f3(0.0f);
             if (gSkyVisParams.params3.x > 0.0f)
             {
                 const int2 mxF = int2(dims.xy) - int2(1, 1);
@@ -171,14 +232,51 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                     n /= nl;
                     if (dot(n, p) > 0.0f) { n = -n; }
                     p += n * gSkyVisParams.params3.x;
+                    nSurf = n;
                 }
             }
-            float2 vc = svVisAt(p);
-            o.x = vc.x;
+            // One 8x8 tile in four is computed afresh each frame; the others take last frame's value where the same
+            // surface was visible, and compute where it was not or is too old.
+            const int phase = (h.x >> 3 & 1) | ((h.y >> 3 & 1) << 1);
+            if (gSkyVisParams.reuse.w > 0.5f && phase != (int)(gSkyVisParams.reuse.w - 0.5f) && dot(nSurf, nSurf) > 0.5f)
+            {
+                const float4 old = svReuse(pSurf, nSurf);
+                if (old.w > 0.4f && old.z < SV_MAX_AGE)
+                {
+                    o = float4(old.x, o.y, old.y, old.z + 1.0f);
+                    todo = false;
+                }
+            }
+        }
+        if (todo)
+        {
+            uint e = 0u;
+            AtomicAdd(g_svN[0], 1u, e);
+            g_svPx[e] = (uint)h.x | ((uint)h.y << 16);
+            g_svPt[e] = float4(p, o.y);
+        }
+        else { Write2D(gSvOut, h, o); }
+    }
+    GroupMemoryBarrier();
+    // One lane more than the group can hold at most: the eye texel's group with every pixel to compute. Thread 0
+    // takes the extra one, so the loop is a single pass everywhere else.
+    const uint n = g_svN[0];
+    for (uint i = ti; i < n; i += SV_GROUP * SV_GROUP)
+    {
+        const uint   px = g_svPx[i];
+        const float3 p  = g_svPt[i].xyz;
+        const float  dist = g_svPt[i].w;
+        const float2 vc = svVisAt(p);
+        if (px == SV_EYE)
+        {
+            Write2D(gSvEye, int2(0, 0), float4(vc.x, -1.0f, vc.y, 1.0f));
+        }
+        else
+        {
             // The reach fades too. It is a distance from the EYE, so from a high camera it crossed ground the maps
             // still cover and the sky AO stepped to the march there; a redraw only eased the step in time (the seam
             // at the crosshair, 6007 u up, user 2026-10-30, ibobalmorabrigthwline).
-            o.z = vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x);
+            float4 o = float4(vc.x, dist, vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x), 0.0f);
             // DIAGNOSTIC (params2.w = k + 1): replace (vis, coverage) by map k's STORED depth at this
             // point's texel and the point's own REFERENCE depth (bias included), both reverse-Z map
             // units (x 2*depthHalf = world units, larger = nearer the sky). Read by terrain mode 30.
@@ -199,8 +297,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 o.x = stored;
                 o.z = dc.z + gSkyVisParams.params.z;
             }
+            Write2D(gSvOut, int2(int(px & 0xFFFFu), int(px >> 16)), o);
         }
     }
-    Write2D(gSvOut, h, o);
     RETURN();
 }

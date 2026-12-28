@@ -4491,6 +4491,7 @@ namespace {
         // ...and the SCREEN pass that averages them once per half-res pixel (skyvis.comp):
         // (vis, distance, coverage, 0), read by the main camera's lit frags as gSkyVisScreen.
         Texture*       pSvmScreen = nullptr;
+        Texture*       pSvmHist = nullptr;           // ...as the last dispatch left it (skyvis.comp svReuse)
         Shader*        pSkyVisShader = nullptr;
         Pipeline*      pSkyVisPipeline = nullptr;
         Buffer*        pSkyVisParamsCbv = nullptr;   // gSkyVisParams (matrix, dims, knobs, tiles)
@@ -8611,6 +8612,12 @@ namespace {
     // +0.5 ms of screen pass — the user's call.
     float    g_svmNormalOffset = 24.0f;
     float    g_svmFade         = 0.5f;
+    // The screen pass keeps last frame's value where the same surface was visible, and computes one 8x8 tile in four
+    // plus whatever is new to the view. The value is a function of world position over a static world.
+    bool     g_svmReuse        = true;
+    // EXPERIMENT, off: drop sun casters whose swept shadow cannot reach the view cone. The probes read the sun map
+    // off-screen too, so this alone would leak sun into them.
+    bool     g_sunViewCull     = false;
     float    g_svmDepthHalf = 16384.0f;      // half the depth slab (D16: 0.5 u steps)
     float    g_svmMinRadius = 0.0f;          // statics with a smaller bound radius do not cast
     // 1 = when the maps are incomplete (exterior entry, layout change) draw ALL of them in that one
@@ -8626,6 +8633,7 @@ namespace {
     float    g_skyAOFloorAmb = 0.0f;
     float    g_skyAOFloorMax = 0.5f;
     uint32_t g_svmNext      = 0;             // round-robin cursor
+    uint32_t g_svmFills     = 0;             // whole-set redraws so far: each is a new world for the reuse
     uint32_t g_svmDrawn     = 0;             // tiles drawn since the last layout change
     float    g_svmBuilt[4]  = {};            // K, res, extent, depthHalf the tiles were drawn with
     // Per tile: the matrix it was drawn with and the eye it was camera-relative to. A receiver
@@ -13123,6 +13131,13 @@ namespace {
                     sld.ppTexture = &g_live.pSvmScreen;
                     sld.pDesc = &sd;
                     addResource(&sld, nullptr);
+                    sd.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+                    sd.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+                    sd.pName = "skyVisHist";
+                    sld.ppTexture = &g_live.pSvmHist;
+                    addResource(&sld, nullptr);
+                    sd.mStartState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    sd.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
                     // NOT 1x1: Forge creates a texture with mHeight == 1 as TEXTURE1D (Direct3D12.c), and
                     // the shaders declare it Tex2D/WTex2D — the mismatch dropped every write and read,
                     // silently, and the eye lane never ran (FP took the open-sky march: "fp is glowing",
@@ -13154,9 +13169,11 @@ namespace {
                     }
                     DescriptorSetDesc vset = SRT_SET_DESC(SkyVisSrtData, PerBatch, 1, 0);
                     addDescriptorSet(R, &vset, &g_live.pSkyVisSet);
-                    if (g_live.pSvmScreen && g_live.pSvmEye && g_live.pSkyVisParamsCbv && g_live.pSkyVisPipeline
+                    if (g_live.pSvmScreen && g_live.pSvmHist && g_live.pSvmEye && g_live.pSkyVisParamsCbv && g_live.pSkyVisPipeline
                         && g_live.pSkyVisSet) {
-                        DescriptorData d[5] = {};
+                        DescriptorData d[6] = {};
+                        d[5].mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvHist);
+                        d[5].mCount = 1; d[5].ppTextures = &g_live.pSvmHist;
                         d[0].mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSkyVisParams);
                         d[0].ppBuffers = &g_live.pSkyVisParamsCbv;
                         d[1].mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvDepth);
@@ -13167,7 +13184,7 @@ namespace {
                         d[3].mCount = 1; d[3].ppTextures = &g_live.pSvmScreen;
                         d[4].mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvEye);
                         d[4].mCount = 1; d[4].ppTextures = &g_live.pSvmEye;
-                        updateDescriptorSet(R, 0, g_live.pSkyVisSet, 5, d);
+                        updateDescriptorSet(R, 0, g_live.pSkyVisSet, 6, d);
                         g_live.skyVisReady = true;
                     } else {
                         std::printf("[forge][svm] screen pass pipeline/set FAILED — lit paths keep the march\n");
@@ -22639,6 +22656,7 @@ namespace {
     unsigned  g_lastShadowActive = 0;
     unsigned  g_lastShadowDyn    = 0;
     double    g_lastGpuPhaseMs[kGpuPhaseCount] = {};
+    double    g_lastGpuPhaseAt[kGpuPhaseCount] = {};   // its start, ms from the frame's first timestamp (the knob sweep's strip)
     // ===== THE STALL LATCH ==============================================================
     // ⚠ THE HEARTBEAT PRINTS ONE FRAME OUT OF 300 AND THAT CANNOT CHARACTERISE A BURSTY
     // COST. Measured 2026-09-06: an exterior frame that costs 13.5 ms was sampled at 13.53,
@@ -24082,6 +24100,10 @@ namespace {
     // gate open over an entire inland view — but what that costs in fidelity is a LOOK call, so the
     // shipped default makes no such trade and the measurement below says whether one is needed.
     float    g_reflWaterGateRange = 0.0f;
+    // The same answer for the CAUSTIC maps (0.5 ms, Old Ebonheart street 12-28). Its own latch: it holds with the
+    // reflection gate disarmed, and it only stops the maps being rebuilt, so a late re-open shows a pattern a moment old.
+    bool     g_causticViewGate = true;
+    bool     g_waterOutOfView  = false;
     // World units added to the water plane before the compare, biasing toward "there is water" — the
     // direction this test has to err in, and slack for the mesh/mirror/clip disagreement about where
     // MW's surface actually is (see waterHeightReadout: mesh = W∓5, underwater trip = W−1).
@@ -28241,6 +28263,12 @@ namespace {
     // energy and adding it would move the frame's level and set the exposure servo working. 0 is the
     // A/B and is bit-identical to the pre-W32 build. See causticProjector in waterfog.h.fsl.
     float g_causticProjStr   = 1.0f;
+    // How much a lamp may enlarge the surface's pattern before it has faded to plain light (from 0.4 of this on). A lamp
+    // d from the surface enlarges it by 1 + (receiver distance / d), so shallow lamps drew it huge, and high up. 0 = no limit.
+    float g_causticProjMaxMag = 3.0f;
+    // Camera distance (world units) at which a lamp's caustic on something ABOVE the water has faded out, from half of it
+    // on. 0 = no rule of its own: the submerged ones' distance.
+    float g_causticDryFar     = 0.0f;
     // ─── W33: THE OTHER HALF OF THAT LAMP'S OUTPUT, WHICH LIGHTS WHAT IS ABOVE THE WATER ────────
     // *"caustics are visible underwater. but I want them for above water too."* Same lamp, same
     // surface, the complementary half of its upward output: rays leaving it WITHIN 48.6 deg of
@@ -30198,6 +30226,8 @@ namespace {
             // bit-identity A/B at 0 and the mean-1 check (WATER lvl in the apl split must not move
             // between 0 and 1), both of which the minimized harness has to run without a click.
             { "causticProjStr",        &g_causticProjStr        },
+            { "causticProjMaxMag",     &g_causticProjMaxMag     },
+            { "causticDryFar",         &g_causticDryFar         },
             { "causticProjAbove",      &g_causticProjAbove      },
             { "causticProjFromAir",    &g_causticProjFromAir    },
             { "calInteriorFloor",      &g_calInteriorFloor      },
@@ -31044,6 +31074,9 @@ namespace {
             { "shadowEnable",       &g_shadowEnable       },
             { "drawWater",          &g_drawWater          },   // F7 / "Draw: water" — 0 reads the seabed bare
             { "waterFog",           &g_waterFog           },   // the unified water fog (view path + light model)
+            { "sunViewCull",        &g_sunViewCull        },   // EXPERIMENT: sun casters whose shadow misses the view
+            { "svmReuse",           &g_svmReuse           },   // last frame's sky visibility where the surface was visible
+            { "causticGate",        &g_causticViewGate    },   // no caustic map while no water can be seen
             { "svmSnell",           &g_svmSnell           },   // underwater Snell window in the direction maps
             { "drawReflect",        &g_drawReflect        },
             { "drawReflectGeo",     &g_drawReflectGeo     },
@@ -34628,6 +34661,8 @@ namespace {
           // i.e. the sun's own constant, so this reads the ladder over its native 32..1250 units.
           // No sphere-plane test: the per-fragment geometry answers the same question exactly, and
           // the [caustic-lanes] log counts the sphere hits so a null result stays diagnosable.
+          t.sliderF("Caustics: lamp pattern's largest enlargement (0 = no limit)", &g_causticProjMaxMag, 0.0f, 20.0f, 0.5f, "%.01f");
+          t.sliderF("Caustics: on dry walls, seen from up to (0 = as under water)", &g_causticDryFar, 0.0f, 16384.0f, 256.0f, "%.0f");
           t.sliderF("Caustics: lamp ABOVE water onto the bottom (refracted in)",
                     &g_causticProjFromAir, 0.0f, 1.0f, 0.05f, "%.02f");
           // ⚠ W25 — HOW TO ISOLATE A LAYER, spelled out here because the levers are three
@@ -34747,6 +34782,7 @@ namespace {
           // The Twister maps (tasks/forge-skyao-oracle.md): live A/B against the march above, and the
           // compare filter — 1 = 3x3 taps (4 gathers per map), 2 = 5x5 (9 gathers, the oracle look).
           t.checkbox("Sky AO: direction MAPS (off = the height-map march)", &g_svm);
+          t.checkbox("Sky AO: keep last frame's value where it still holds", &g_svmReuse);
           t.sliderF("Sky AO maps: filter radius (1 = 3x3, 2 = 5x5)", &g_svmPcf, 1.0f, 2.0f, 1.0f, "%.0f");
           t.sliderF("Sky AO maps: fill all in the entry frame (0 = one per frame)", &g_svmFill, 0.0f, 1.0f, 1.0f, "%.0f");
           t.sliderF("Sky AO floor: interior ambient (authored grey, 0 = pitch black)", &g_skyAOFloorAmb, 0.0f, 0.5f, 0.01f);
@@ -39934,10 +39970,15 @@ void destroyHostWindow(Renderer* R);
         static size_t s_arm = 0;
         static int    s_n = 0;
         static double s_sum[kGpuPhaseCount] = {};
+        static double s_t0 = 0.0;
+        static double   s_at[kGpuPhaseCount] = {};    // THE STRIP: where each pass starts in the frame, over the frames it ran in
+        static uint32_t s_ran[kGpuPhaseCount] = {};
         auto start = [&]() {
             applyKnobSpec((s_lines[0] + "," + s_lines[s_arm]).c_str(), "sweep");
             s_n = 0;
             std::fill(std::begin(s_sum), std::end(s_sum), 0.0);
+            std::fill(std::begin(s_at), std::end(s_at), 0.0);
+            std::fill(std::begin(s_ran), std::end(s_ran), 0u);
         };
         if (s_lines.empty()) {
             if ((g_renderFrame % 15u) != 0u) { return; }
@@ -39956,8 +39997,12 @@ void destroyHostWindow(Renderer* R);
             return;
         }
         ++s_n;
+        if (s_n == s_settle) { s_t0 = hostNowMs(); }
         if (s_n > s_settle && s_n <= s_settle + kAvg) {
-            for (uint32_t i = 0; i < kGpuPhaseCount; ++i) { s_sum[i] += g_lastGpuPhaseMs[i]; }
+            for (uint32_t i = 0; i < kGpuPhaseCount; ++i) {
+                s_sum[i] += g_lastGpuPhaseMs[i];
+                if (g_lastGpuPhaseMs[i] > 0.0) { s_at[i] += g_lastGpuPhaseAt[i]; ++s_ran[i]; }
+            }
         }
         if (s_n == s_settle + kAvg) {
             std::string out;
@@ -39968,7 +40013,17 @@ void destroyHostWindow(Renderer* R);
                 out += b;
             }
             LOG::logline(">> [sweep] arm %zu/%zu {%s}", s_arm, s_lines.size() - 1, s_lines[s_arm].c_str());
+            // Wall = frame to frame over the averaged span: with frames overlapping, the per-frame GPU timer is not the rate.
+            std::snprintf(b, sizeof(b), " Wall=%.3f", (hostNowMs() - s_t0) / kAvg);
+            out += b;
             LOG::logline(">> [sweep-ms]%s", out.c_str());
+            out.clear();   // name=start:length:frames it ran in (of kAvg), ms
+            for (uint32_t i = 0; i < kGpuPhaseCount; ++i) {
+                if (!s_ran[i] || i == kGpuPhaseFrame) { continue; }
+                std::snprintf(b, sizeof(b), " %s=%.3f:%.3f:%u", kGpuPhaseNames[i], s_at[i] / s_ran[i], s_sum[i] / s_ran[i], s_ran[i]);
+                out += b;
+            }
+            LOG::logline(">> [sweep-strip]%s", out.c_str());
             armHdrDump();
         }
         if (s_n >= s_settle + kAvg + 6) {
@@ -44732,6 +44787,7 @@ void destroyHostWindow(Renderer* R);
                 if (FrameTrace::enabled() && e > b) { traceGpuPhase(i, b, e, ss.sharedFenceValue); }
                 if (i == kGpuPhaseFrame) { paceAnchor(ss.serial, b, e); frameB = b; frameE = e; } else if (e > b) { s_spans.push_back({ b, e, i }); }
             }
+            for (const auto& sp : s_spans) { g_lastGpuPhaseAt[sp[2]] = ((double)sp[0] - (double)frameB) / g_live.gpuTickFreq * 1000.0; }
             if (g_lastGpuPhaseMs[kGpuPhaseFrame] > 30.0) { gpuHole(s_spans, frameB, frameE); }
             if (g_live.pAlphaStatsPool[s] && g_alphaStatResolved[s]) {
                 for (uint32_t q = 0; q < 3u; ++q) {
@@ -52592,7 +52648,7 @@ void destroyHostWindow(Renderer* R);
                 // W27e — the wake depth-scale pin. See g_causticWakePin: a diagnostic that makes
                 // "the map is empty" and "the map is scaled to nothing" tell themselves apart.
                 cp[kWaterCaustic3Float + 2] = std::max(0.0f, std::min(g_causticWakePin, 1.0f));
-                cp[kWaterCaustic3Float + 3] = 0.0f;
+                cp[kWaterCaustic3Float + 3] = std::max(0.0f, g_causticDryFar);
                 // W32 — the submerged-lamp projector's strength, WITH THE GENERATOR'S OWN ARMING
                 // CONDITION FOLDED IN. It reads the same static/ripple/wake slices the sun path
                 // does, so it must go dark under exactly the conditions that stop those slices from
@@ -52613,7 +52669,7 @@ void destroyHostWindow(Renderer* R);
                 cp[kWaterCausticProjFloat + 1] = projOn ? std::max(0.0f, g_causticProjAbove) : 0.0f;
                 // W34 — the ABOVE-water LAMP refracting down onto the bottom, same gate again.
                 cp[kWaterCausticProjFloat + 2] = projOn ? std::max(0.0f, g_causticProjFromAir) : 0.0f;
-                cp[kWaterCausticProjFloat + 3] = 0.0f;
+                cp[kWaterCausticProjFloat + 3] = std::max(0.0f, g_causticProjMaxMag);
                 // W27c VERIFICATION — the four lanes that decide whether each layer reaches the
                 // screen, printed together. "Wave amplitude still kills the wake" is a claim about
                 // exactly these numbers, and reading them is the only way to say whether the defect
@@ -55045,6 +55101,7 @@ void destroyHostWindow(Renderer* R);
                                  && g_reflDryFrames >= (uint32_t)std::max(1.0f, g_reflWaterGateHold);
             // The probe oracle re-aims the mirror away from the water entirely, so its frames need the
             // pass whether or not any water is on screen.
+            g_waterOutOfView   = waterParams && (dryTerrain || dryScreen);
             g_reflWaterGateOff = waterParams && g_reflWaterGate && (dryTerrain || dryScreen)
                               && !probeOracleActive();
             // THE MIRROR SKY STREAK (skymip.srt.h), pre-record for the same reason as the mask below (the
@@ -55809,8 +55866,42 @@ void destroyHostWindow(Renderer* R);
                     causticInReach = !(dFar > 0.0f && eyeAbove > dFar);
                 }
             }
+            // OUT OF VIEW: a submerged fragment is only seen through the water surface, so with none on screen the maps
+            // have no reader. Except a lamp UNDER the water, whose light carries the pattern up onto dry walls (the W33
+            // projector). And never before every static slice has been built once: an unbuilt slice reads as gain 0.
+            static uint32_t s_causticBuilt = 0;
+            bool causticUnseen = false;
+            if (g_causticViewGate && g_waterOutOfView && s_causticBuilt >= 2u * kCausticSlices) {
+                causticUnseen = true;
+                static bool s_lampUnder = false;
+                const float* lcv = (g_live.pLightCbv && fbr(g_live.pLightCbv)) ? (const float*)fbr(g_live.pLightCbv) : nullptr;
+                const float* fcv = (g_live.pFrameCbv && fbr(g_live.pFrameCbv)) ? (const float*)fbr(g_live.pFrameCbv) : nullptr;
+                if ((g_renderFrame & 7u) == 0u && lcv && fcv && waterParams) {   // every 8th frame: write-combined reads
+                    const float planeRel = waterTrueLevel(waterParams[0]) - fcv[58];
+                    const uint32_t nL = std::min((uint32_t)lcv[0], (uint32_t)kMaxPointLights);
+                    s_lampUnder = false;
+                    // Only a lamp whose light rises above the surface AND reaches into the view: its sphere against the
+                    // four side planes (row vector x matrix, like the unprojections in this file).
+                    const float reachK = lcv[1];
+                    for (uint32_t i = 0; i < nL && !s_lampUnder; ++i) {
+                        const float L[4] = { lcv[4 + i * 12], lcv[4 + i * 12 + 1], lcv[4 + i * 12 + 2], lcv[4 + i * 12 + 3] * reachK };
+                        if (L[2] >= planeRel || L[2] + L[3] <= planeRel) { continue; }
+                        const float near2 = L[3] + g_causticDryFar;   // past it nothing the lamp lights is close enough
+                        bool seen = !(g_causticDryFar > 0.0f && L[0] * L[0] + L[1] * L[1] + L[2] * L[2] > near2 * near2);
+                        for (int k = 0; k < 4 && seen; ++k) {
+                            const float sg = (k & 1) ? -1.0f : 1.0f;
+                            float pl[4];
+                            for (int r = 0; r < 4; ++r) { pl[r] = rzViewProj[r * 4 + 3] + sg * rzViewProj[r * 4 + (k >> 1)]; }
+                            const float len = std::sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
+                            seen = pl[0] * L[0] + pl[1] * L[1] + pl[2] * L[2] + pl[3] > -L[3] * len;
+                        }
+                        s_lampUnder = seen;
+                    }
+                }
+                if (g_causticProjAbove > 0.0f && s_lampUnder) { causticUnseen = false; }
+            }
             const bool causticGate = g_live.causticReady && g_causticOn && g_causticStrength > 0.0f
-                                   && !g_waterFlatTest && causticInReach;
+                                   && !g_waterFlatTest && causticInReach && !causticUnseen;
             // The STATIC (calm-water) layer, on the same surface slope gain the strength lane
             // published from. At gain 0 the generator would spend its 0.19 ms building a field of
             // zeros for a consumer that is already skipping it — and skipping it here is what makes
@@ -55832,6 +55923,7 @@ void destroyHostWindow(Renderer* R);
             // gate now that any single layer can be off on its own. All three off and the block
             // below is skipped whole, barrier pair included.
             const bool causticArmed = statArmed || ripArmed || wakeArmed;
+            if (statArmed && s_causticBuilt < 1000u) { ++s_causticBuilt; }
 
             // ── THE CONSUMER LANES, written UNCONDITIONALLY and from HERE rather than from the
             // shadowparams block a couple of thousand lines above. Two reasons, and both are hard
@@ -77486,6 +77578,30 @@ namespace ForgeRender {
     // on the camera, nearCut=0, tier ranges huge, Hi-Z off) → its own pSunArgs/pSunInstOut. So DL
     // statics cast into the near scene AND from off-screen, which the camera-culled A1 set can't.
     // Pure compute; runs in the cull phase after the camera cull.
+    // The camera planes that still bound a SHADOW: sweeping a caster along the light only ever leaves a plane whose
+    // inward normal the light runs against; one it runs along can always be entered further down. Up to two go into
+    // `out` (over the depth-slab faces, which only bound the map's depth range).
+    void sunViewPlanes(const float* sunDir, float* out) {
+        if (!g_sunViewCull || !g_live.pCullParamsCbv || !fbr(g_live.pCullParamsCbv)) { return; }
+        float cp[24];
+        std::memcpy(cp, fbr(g_live.pCullParamsCbv), sizeof(cp));
+        uint32_t n = 0;
+        bool used[6] = {};
+        while (n < 2) {
+            int best = -1;
+            for (int i = 0; i < 6; ++i) {
+                const float* q = cp + 4 * i;
+                if (used[i] || std::fabs(q[3]) > 64.0f || q[0] * sunDir[0] + q[1] * sunDir[1] + q[2] * sunDir[2] > 0.0f) { continue; }
+                if (best < 0 || std::fabs(q[2]) < std::fabs(cp[4 * best + 2])) { best = i; }
+            }
+            if (best < 0) { break; }
+            used[best] = true;
+            std::memcpy(out + 4 * n++, cp + 4 * best, 4 * sizeof(float));
+        }
+        static uint32_t s_log = 0;
+        if ((s_log++ % 600u) == 0u) { LOG::logline(">> [sun-view-cull] %u view planes in use", n); }
+    }
+
     void dispatchSunCull() {
         // No sun map this frame = no consumer (renderSunShadow exits on the same flag). The lane cost
         // 0.4-1.0 ms on the RTX box with the sun shadow off. Its args keep their state flag, so the
@@ -77522,6 +77638,7 @@ namespace ForgeRender {
         sp[12]=ya[0];  sp[13]=ya[1];  sp[14]=ya[2];  sp[15]=range;
         sp[16]=-za[0]; sp[17]=-za[1]; sp[18]=-za[2]; sp[19]=depthHalf;
         sp[20]=za[0];  sp[21]=za[1];  sp[22]=za[2];  sp[23]=depthHalf;
+        sunViewPlanes(&mfd[16], sp + 16);
         sp[28]=1e18f; sp[29]=1e18f; sp[30]=1e18f; sp[31]=0.0f;   // tier ranges huge, nearCut²=0
         sp[55]=0.0f;                                             // hizParams.w=0 → Hi-Z off
         // Near/far ownership OFF for shadows, deliberately — the same reason nearCut² is 0 here.
@@ -78543,6 +78660,48 @@ namespace ForgeRender {
             if (-dir[2] >= 0.6612f) { ++g_svmInWindow; }
         }
 
+        // REUSE of the last dispatch. Whatever the value depends on besides the world position must be what it was then:
+        // the knobs, the water plane, the maps' layout. A refill (new world), a jump of the eye and a gap start over.
+        {
+            static float    s_vp[16], s_inv[16];
+            static double   s_eye[3];
+            static uint32_t s_frame = 0, s_fill = 0;
+            static float    s_key[12];
+            static bool     s_have = false;
+            const float key[12] = { f[16], f[17], f[20], f[21], f[22], f[23], f[24], f[26], f[26] > 0.5f ? g_waterFogZ : 0.0f,
+                                    f[27], f[28 + 32 * 16 + 0], f[28 + 32 * 16 + 1] };
+            const double mv[3] = { (double)g_dlEye[0] - s_eye[0], (double)g_dlEye[1] - s_eye[1], (double)g_dlEye[2] - s_eye[2] };
+            const bool ok = g_svmReuse && s_have && g_live.svmScreenInSR && g_svmDebugMap <= 0.0f
+                         && std::memcmp(key, s_key, sizeof(key)) == 0 && s_fill == g_svmFills
+                         && g_renderFrame - s_frame <= 30u
+                         && mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2] < 1024.0 * 1024.0;
+            std::memcpy(&sp->prevViewProj, s_vp, sizeof(s_vp));
+            std::memcpy(&sp->prevInvViewProj, s_inv, sizeof(s_inv));
+            float* ru = (float*)&sp->reuse;
+            for (int i = 0; i < 3; ++i) { ru[i] = (float)mv[i]; }
+            // The camera = the point all rays share: the unprojection's own w = 0 row (z axis) of last dispatch's inverse.
+            float* pc = (float*)&sp->prevCam;
+            for (int i = 0; i < 4; ++i) { pc[i] = (i < 3 && std::fabs(s_inv[11]) > 1.0e-12f) ? s_inv[8 + i] / s_inv[11] : 0.0f; }
+            static uint32_t s_phase = 0;
+            static const float kOrder[4] = { 0.0f, 3.0f, 1.0f, 2.0f };
+            ru[3] = ok ? 1.0f + kOrder[s_phase++ & 3u] : 0.0f;
+            std::memcpy(s_vp, rzViewProj, sizeof(s_vp));
+            std::memcpy(s_inv, invVP, sizeof(s_inv));
+            for (int i = 0; i < 3; ++i) { s_eye[i] = (double)g_dlEye[i]; }
+            std::memcpy(s_key, key, sizeof(key));
+            s_frame = g_renderFrame; s_fill = g_svmFills; s_have = true;
+            if (ok) {
+                TextureBarrier hb[2] = {};
+                hb[0].pTexture = g_live.pSvmScreen; hb[1].pTexture = g_live.pSvmHist;
+                hb[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; hb[0].mNewState = RESOURCE_STATE_COPY_SOURCE;
+                hb[1].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; hb[1].mNewState = RESOURCE_STATE_COPY_DEST;
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, hb, 0, nullptr);
+                g_live.pCmd->mDx.pCmdList->CopyResource(g_live.pSvmHist->mDx.pResource, g_live.pSvmScreen->mDx.pResource);
+                for (TextureBarrier& b : hb) { b.mCurrentState = b.mNewState; b.mNewState = RESOURCE_STATE_SHADER_RESOURCE; }
+                cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, hb, 0, nullptr);
+            }
+        }
+
         cmdBeginDebugMarker(g_live.pCmd, 0.5f, 0.8f, 0.9f, "SKY-VISIBILITY SCREEN");
         // The screen texture and its eye texel move together (one dispatch writes both).
         TextureBarrier tb[2] = {};
@@ -78557,7 +78716,7 @@ namespace ForgeRender {
         }
         cmdBindPipeline(g_live.pCmd, g_live.pSkyVisPipeline);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pSkyVisSet);
-        cmdDispatch(g_live.pCmd, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
+        cmdDispatch(g_live.pCmd, (hw + 15u) / 16u, (hh + 15u) / 16u, 1);   // skyvis.comp SV_GROUP
         for (TextureBarrier& b : tb) {
             b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
             b.mNewState     = RESOURCE_STATE_SHADER_RESOURCE;
@@ -78685,6 +78844,7 @@ namespace ForgeRender {
         g_svmDrawn = fill ? ((drawnNow == K) ? K : g_svmDrawn) : g_svmDrawn + drawnNow;
 
         if (fill) {
+            ++g_svmFills;
             LOG::logline(">> [svm] FILL: drew %u/%u directions in one frame (res=%u ext=%.0f) —"
                          " the maps are armed from this frame", drawnNow, K, res, ext);
         }
@@ -87729,6 +87889,7 @@ namespace ForgeRender {
             // carves at 128 u while the camera carves at 8 u, so a shadow can disagree with its
             // own geometry by at most `displacementScale`: the same bounded disagreement 4a
             // already ships, and cheap next to what removing the floor would cost.
+            sunViewPlanes(&mfd[16], &planes[4][0]);
             terrainCullAndBuild(g_terrainSun, /*primary*/false, planes, eye, /*nearCut*/0.0f,
                                 /*lodBias*/0u, /*lodFloor*/kTerrainBaseLod);
         }
@@ -90532,6 +90693,7 @@ namespace ForgeRender {
         if (g_live.pSkyVisShader)        { removeShader(R, g_live.pSkyVisShader); g_live.pSkyVisShader = nullptr; }
         if (g_live.pSkyVisParamsCbv)     { removeFrameBuf(g_live.pSkyVisParamsCbv); g_live.pSkyVisParamsCbv = nullptr; }
         if (g_live.pSvmScreen)           { removeResource(g_live.pSvmScreen); g_live.pSvmScreen = nullptr; }
+        if (g_live.pSvmHist)             { removeResource(g_live.pSvmHist); g_live.pSvmHist = nullptr; }
         if (g_live.pSvmEye)              { removeResource(g_live.pSvmEye); g_live.pSvmEye = nullptr; }
         g_live.svmEyeBoundFP = nullptr;
         if (g_live.pBoltPipeline) { removePipeline(R, g_live.pBoltPipeline); g_live.pBoltPipeline = nullptr; }

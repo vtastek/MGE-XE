@@ -974,7 +974,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 11 "FSL/shaders.list"
 #line 1192 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
-#line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
+#line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
 STRUCT(SkyVisParams)
@@ -989,7 +989,13 @@ STRUCT(SkyVisParams)
 
 
     float4 params3;
-#line 27
+
+
+    float4x4 prevViewProj;
+    float4x4 prevInvViewProj;
+    float4 reuse;
+    float4 prevCam;
+#line 33
 };
 
         CBUFFER(SkyVisParams) gSkyVisParams :  register(b0,space2);
@@ -999,7 +1005,8 @@ STRUCT(SkyVisParams)
 
 
         WTex2D(float4) gSvEye :  register(u4,space2);
-#line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
+        Tex2D(float4) gSvHist :  register(t5,space2);
+#line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 
 
 
@@ -1082,13 +1089,74 @@ float2 svVisAt(float3 p)
     return float2((covW > 1.0e-4f) ? sumL / covW : 1.0f, cov / max(float(K), 1.0f));
 }
 
+
+
+
+
+
+float4 svReuse(float3 p, float3 n)
+{
+    const float3 q = p + gSkyVisParams.reuse.xyz;
+    const float4 c = mul(gSkyVisParams.prevViewProj, float4(q, 1.0f));
+    if (c.w <= 1.0e-4f) { return f4(0.0f); }
+    const float2 uv = float2(c.x / c.w * 0.5f + 0.5f, 0.5f - c.y / c.w * 0.5f);
+    if (any(uv <= f2(0.0f)) || any(uv >= f2(1.0f))) { return f4(0.0f); }
+    const float2 dimF = gSkyVisParams.dims.xy;
+    const int2 mxH = int2(gSkyVisParams.dims.zw) - int2(1, 1);
+    const float2 hc = (uv * dimF - 0.5f) * 0.5f;
+    const int2 i0 = int2(floor(hc));
+    const float2 fr = hc - float2(i0);
+    const float D = length(q);
+    const float tol = 1.0f + 0.003f * D;
+    const float pd = dot(n, q);
+    float w = 0.0f, v = 0.0f, cv = 0.0f, age = 0.0f;
+    UNROLL for (int k = 0; k < 4; ++k)
+    {
+        const int2 o = int2(k & 1, k >> 1);
+        const float wb = ((o.x == 1) ? fr.x : 1.0f - fr.x) * ((o.y == 1) ? fr.y : 1.0f - fr.y);
+        const int2 t = clamp(i0 + o, int2(0, 0), mxH);
+        const float4 s = LoadTex2D(gSvHist, NO_SAMPLER, t, 0);
+        const float2 tuv = (float2(t * 2) + 0.5f) / dimF;
+        const float4 r4 = mul(gSkyVisParams.prevInvViewProj, float4(tuv.x * 2.0f - 1.0f, 1.0f - tuv.y * 2.0f, 0.5f, 1.0f));
+
+        const float3 e = gSkyVisParams.prevCam.xyz;
+        const float3 rd = normalize(r4.xyz / r4.w - e);
+        const float er = dot(e, rd);
+        const float3 hp = e + rd * (sqrt(max(er * er + s.y * s.y - dot(e, e), 0.0f)) - er);
+        if (s.y > 0.0f && wb > 0.004f && abs(dot(n, hp) - pd) <= tol && abs(s.y - D) <= 8.0f + 0.04f * D)
+        {
+            w += wb; v += wb * s.x; cv += wb * s.z; age = max(age, s.w);
+        }
+    }
+    if (w <= 0.0f) { return f4(0.0f); }
+    return float4(v / w, cv / w, age, w);
+}
+
+
+
+
+
+#define srt_g_svN g_svN
+#line 160
+groupshared uint g_svN[1];
+#define srt_g_svPx g_svPx
+#line 161
+groupshared uint g_svPx[ 16  *  16  + 1];
+#define srt_g_svPt g_svPt
+#line 162
+groupshared float4 g_svPt[ 16  *  16  + 1];
+
+
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
-NUM_THREADS(8, 8, 1)
-void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
+NUM_THREADS( 16 ,  16 , 1)
+void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID : SV_GROUPTHREADID )
 {
     INIT_MAIN;
-    int2 h = int2(DispatchThreadID.xy);
-    float4 dims = gSkyVisParams.dims;
+    const int2 h = int2(DispatchThreadID.xy);
+    const float4 dims = gSkyVisParams.dims;
+    const uint ti = GroupThreadID.y *  16  + GroupThreadID.x;
+    if (ti == 0u) { g_svN[0] = 0u; }
+    GroupMemoryBarrier();
 
 
 
@@ -1097,31 +1165,36 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
     if (h.x == 0 && h.y == 0)
     {
-        float2 e = svVisAt(f3(0.0f));
-        Write2D(gSvEye, int2(0, 0), float4(e.x, -1.0f, e.y, 1.0f));
+        uint e = 0u;
+        AtomicAdd(g_svN[0], 1u, e);
+        g_svPx[e] =  0xFFFFFFFFu ;
+        g_svPt[e] = float4(0.0f, 0.0f, 0.0f, -1.0f);
     }
-    if (h.x >= (int)dims.z || h.y >= (int)dims.w)
+    if (h.x < (int)dims.z && h.y < (int)dims.w)
     {
-        return;
-    }
 
-    int2 f = min(h * 2, int2(dims.xy) - int2(1, 1));
-    float dz = LoadTex2D(gSvDepth, NO_SAMPLER, f, 0).r;
-    float4 o = float4(1.0f, -1.0f, 0.0f, 0.0f);
-    if (dz > 0.0f)
-    {
-        float2 uv = (float2(f) + 0.5f) / dims.xy;
-        float4 p4 = mul(gSkyVisParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, dz, 1.0f));
-        float3 p = p4.xyz / p4.w;
-        float dist = length(p);
-        o.y = dist;
-        if (dist < gSkyVisParams.params2.x)
+        const int2 f = min(h * 2, int2(dims.xy) - int2(1, 1));
+        const float dz = LoadTex2D(gSvDepth, NO_SAMPLER, f, 0).r;
+        float4 o = float4(1.0f, -1.0f, 0.0f, 0.0f);
+        bool todo = false;
+        float3 p = f3(0.0f);
+        if (dz > 0.0f)
+        {
+            const float2 uv = (float2(f) + 0.5f) / dims.xy;
+            const float4 p4 = mul(gSkyVisParams.invViewProj, float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, dz, 1.0f));
+            p = p4.xyz / p4.w;
+            o.y = length(p);
+            todo = o.y < gSkyVisParams.params2.x;
+        }
+        if (todo)
         {
 
 
 
 
 
+            const float3 pSurf = p;
+            float3 nSurf = f3(0.0f);
             if (gSkyVisParams.params3.x > 0.0f)
             {
                 const int2 mxF = int2(dims.xy) - int2(1, 1);
@@ -1144,14 +1217,51 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     n /= nl;
                     if (dot(n, p) > 0.0f) { n = -n; }
                     p += n * gSkyVisParams.params3.x;
+                    nSurf = n;
                 }
             }
-            float2 vc = svVisAt(p);
-            o.x = vc.x;
+
+
+            const int phase = (h.x >> 3 & 1) | ((h.y >> 3 & 1) << 1);
+            if (gSkyVisParams.reuse.w > 0.5f && phase != (int)(gSkyVisParams.reuse.w - 0.5f) && dot(nSurf, nSurf) > 0.5f)
+            {
+                const float4 old = svReuse(pSurf, nSurf);
+                if (old.w > 0.4f && old.z <  6.0f )
+                {
+                    o = float4(old.x, o.y, old.y, old.z + 1.0f);
+                    todo = false;
+                }
+            }
+        }
+        if (todo)
+        {
+            uint e = 0u;
+            AtomicAdd(g_svN[0], 1u, e);
+            g_svPx[e] = (uint)h.x | ((uint)h.y << 16);
+            g_svPt[e] = float4(p, o.y);
+        }
+        else { Write2D(gSvOut, h, o); }
+    }
+    GroupMemoryBarrier();
+
+
+    const uint n = g_svN[0];
+    for (uint i = ti; i < n; i +=  16  *  16 )
+    {
+        const uint px = g_svPx[i];
+        const float3 p = g_svPt[i].xyz;
+        const float dist = g_svPt[i].w;
+        const float2 vc = svVisAt(p);
+        if (px ==  0xFFFFFFFFu )
+        {
+            Write2D(gSvEye, int2(0, 0), float4(vc.x, -1.0f, vc.y, 1.0f));
+        }
+        else
+        {
 
 
 
-            o.z = vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x);
+            float4 o = float4(vc.x, dist, vc.y * saturate((gSkyVisParams.params2.x - dist) * 4.0f / gSkyVisParams.params2.x), 0.0f);
 
 
 
@@ -1172,9 +1282,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 o.x = stored;
                 o.z = dc.z + gSkyVisParams.params.z;
             }
+            Write2D(gSvOut, int2(int(px & 0xFFFFu), int(px >> 16)), o);
         }
     }
-    Write2D(gSvOut, h, o);
     return;
 }
 #line 1193 "FSL/shaders.list"

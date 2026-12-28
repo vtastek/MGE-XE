@@ -24,6 +24,12 @@ STRUCT(SkyVisParams)
     // x = receiver NORMAL OFFSET, world units (0 = the oracle's point compare); y = the share of each map's box,
     // from its edge inward, over which it fades into the march (the old 1/16 = 0.0625); zw spare.
     DATA(float4,   params3,     None);
+    // REUSE (skyvis.comp svReuse). The visibility belongs to a WORLD position, so last frame's value of the same
+    // point is this frame's. prevInvViewProj / prevViewProj = last dispatch's matrices, relative to ITS eye.
+    DATA(float4x4, prevViewProj,    None);
+    DATA(float4x4, prevInvViewProj, None);
+    DATA(float4,   reuse,       None);   // xyz = this eye - last eye; w = 0 off, else 1 + the 8x8 tile phase (0..3) to refresh
+    DATA(float4,   prevCam,     None);   // xyz = where last dispatch's view rays start, relative to ITS eye (not 0 in motion)
 };
 
 BEGIN_SRT(SkyVisSrtData)
@@ -35,5 +41,6 @@ BEGIN_SRT(SkyVisSrtData)
         // 1x1: the same visibility at the CAMERA, (vis, -1, coverage, 1) — the first-person meshes'
         // (skyvis.comp's eye texel; read as opaque.srt.h gSkyVisEye). Appended last.
         DECL_RWTEXTURE(PerBatch, WTex2D(float4),        gSvEye)
+        DECL_TEXTURE  (PerBatch, Tex2D(float4),         gSvHist)    // gSvOut as the last dispatch left it (w = age)
     END_SRT_SET(PerBatch)
 END_SRT(SkyVisSrtData)
