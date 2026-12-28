@@ -8000,7 +8000,7 @@ STRUCT(VSOutput)
     DATA(CENTROID(float3), SunLight, TEXCOORD6);
 #line 67
 };
-#line 82 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 88 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 STRUCT(PSOut)
 {
     DATA(float4, Color, SV_Target0);
@@ -8009,7 +8009,7 @@ STRUCT(PSOut)
 
 
     DATA(uint, Coverage, SV_Coverage);
-#line 90
+#line 96
 };
 
 
@@ -8036,7 +8036,7 @@ float4 sampleStaticsParam(uint slot, float2 uv)
     return SampleTex2DArray(gStaticsParamArrays[bucket], gSamplerAnisotropic,
                             float3(uv, (float)layer));
 }
-#line 129 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 135 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 float2 staticsParamDims(uint bucket)
 {
     uint w, h, e;
@@ -8051,10 +8051,10 @@ float staticsHeightLvl(uint slot, float2 uv, float lvl)
     uint bucket = slot >> 16u;
     uint layer = slot & 0xFFFFu;
     return  gStaticsParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, (float)layer), lvl) .
-#line 143 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 149 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 a;
 }
-#line 156 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 162 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 float2 staticsGradCdblur(uint slot, float2 uv, float2 duvdx, float2 duvdy, float radius)
 {
     const float2 size0 = staticsParamDims(slot >> 16u);
@@ -8141,6 +8141,7 @@ PSOut PS_MAIN( VSOutput In )
 
 
 
+
     {
         const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
         if (capDbg ==  64u  ||  ((capDbg) == 65u || (capDbg) == 66u || (capDbg) == 67u ) ) {
@@ -8154,6 +8155,7 @@ PSOut PS_MAIN( VSOutput In )
             return (C);
         }
     }
+
     weatherApply(tex.rgb, normalize(In.WorldNormal), In.WorldPos,
                  ((In.Flags & 0x2u) != 0u) ? 0.3f : 1.0f);
 
@@ -8173,14 +8175,14 @@ PSOut PS_MAIN( VSOutput In )
 
     float3 tSun, tAmb;
     waterLightTransmit(In.WorldPos, tSun, tAmb);
-#line 285 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 293 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
     const float3 pbrDPdx = ddx(In.WorldPos);
     const float3 pbrDPdy = ddy(In.WorldPos);
     const float2 pbrDUVdx = ddx(In.Uv);
     const float2 pbrDUVdy = ddy(In.Uv);
 
     float3 nShade = nGeom;
-#line 319 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
     const bool sunPerPixel = (gShadowParams.pbrStatics.z != 0.0f);
     const float sunNdl = sunPerPixel ? saturate(dot(nGeom, -gFrameData.sunDir.xyz)) : 1.0f;
     float3 sunTerm = In.SunLight * sunNdl;
@@ -8202,7 +8204,7 @@ PSOut PS_MAIN( VSOutput In )
 
 
     if (false)
-#line 343 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 351 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
     {
         const uint pslot = staticsParamSlot(bucket, layer);
         pbrLive = (pslot != 0u);
@@ -8212,6 +8214,7 @@ PSOut PS_MAIN( VSOutput In )
 
 
             float2 pUv = In.Uv;
+
             const float paraW = (gShadowParams.parallax.x != 0.0f) ? staticsParallaxWeight(In.WorldPos) : 0.0f;
             if (paraW > 0.0f)
             {
@@ -8233,13 +8236,11 @@ PSOut PS_MAIN( VSOutput In )
                                                                gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraW);
                 }
             }
+
             pbrMat = sampleStaticsParam(pslot, pUv);
             const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
-
-
-
-
+#line 399 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
             nShade = pbrPerturb((uint)gShadowParams.pbrParams.y, nGeom, pbrDPdx, pbrDPdy,
                                    pbrDUVdx, pbrDUVdy, dh, gShadowParams.pbrStatics.y);
             pbrRough = pbrRoughness(pbrMat);
@@ -8365,7 +8366,9 @@ PSOut PS_MAIN( VSOutput In )
                 att *= fixtureGoboVis(toL, fo.w, lc4.w);
 
 
+
                 if (gFrameData.alphaShadowParams.y > 0.5f) { att *= capSlotVisibility(In.WorldPos, nGeom, posR.xyz); }
+
                 float lambert = saturate(dot(N, toL) * invD);
 
 
@@ -8439,7 +8442,11 @@ PSOut PS_MAIN( VSOutput In )
         const float3 R = reflect(-pbrV, nShade);
 
 
+
+
+
         const float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmb;
+
         const float3 specAdd = (f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
         result += specAdd;
         dbgSpec += specAdd;
@@ -8466,6 +8473,7 @@ PSOut PS_MAIN( VSOutput In )
 
 
 
+
     const uint dbg = pgiOracleAsView((uint)(gFrameData.debugParams.x + 0.5f));
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
@@ -8486,7 +8494,7 @@ PSOut PS_MAIN( VSOutput In )
     if (dbg == 7u) { Out.Color = float4(In.Color.rgb, 1.0f); RETURN(Out); }
     if (dbg ==  71u ) { Out.Color = float4(dbgSpec, 1.0f); RETURN(Out); }
     if (dbg == 19u) {
-#line 639 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 665 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
         const float3 srcCol = pbrLive ? float3(0.06f, 1.00f, 0.18f) : float3(0.10f, 0.10f, 0.11f);
 
 
@@ -8494,6 +8502,7 @@ PSOut PS_MAIN( VSOutput In )
         Out.Color = float4(srcCol * (0.55f + 0.45f * saturate(dot(nGeom, vDir))), 1.0f);
         return (Out);
     }
+
     Out.Color = float4(result, 1.0f);
     return (Out);
 }

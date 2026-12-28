@@ -76,6 +76,12 @@ STRUCT(VSOutput)
 // shaded. It still exports the same SV_Coverage + discard (see PSOut: without them coplanar fragments
 // differed); with depth-write off they do not defer the depth test. Without the pair (the original)
 // this pass exports them with depth-write ON = late-Z, every layer of every distant static fully shaded.
+// STATICS_FAR (statics_far.frag, host knob staticsFar): the main view's distant statics while the handover plane is armed. They
+// all stand past MW's reach (~0.9 cell) and the probe volume + near cubes end at half a cell, so that lookup was dead here and
+// still sized every pixel's registers: the world probe answers, as it did. Also out: the capture outputs, the debug views, the
+// sky AO screen term (the march alone). Same picture, 4.02 -> 2.72 ms over Balmora (2026-12-28).
+// STATICS_FAR_RELIEF (staticsFar 2) = ...and the calculated bump shadow at every distance instead of the parallax offset and its
+// trace fading out by twice the reach: rocks and walls keep their relief. A LOOK change.
 #ifndef STATICS_EARLY_Z
 #define STATICS_EARLY_Z 0
 #endif
@@ -239,6 +245,7 @@ PSOut PS_MAIN( VSOutput In )
     // parallax, fog. Uniform per draw (a cbuffer lane). BLENDED subsets (0x20) are captured OPAQUE (no
     // blend, user 2026-10-23: "no alpha blending") and without the back-face flag, like cut-outs (0x2):
     // discarded, a probe saw through a pane into the back of the house behind it (magenta).
+#ifndef STATICS_FAR
     {
         const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
         if (capDbg == PGI_CAPTURE_DBG || PGI_IS_EMIS(capDbg)) {
@@ -252,6 +259,7 @@ PSOut PS_MAIN( VSOutput In )
             RETURN(C);
         }
     }
+#endif
     weatherApply(tex.rgb, normalize(In.WorldNormal), In.WorldPos,
                  ((In.Flags & 0x2u) != 0u) ? 0.3f : 1.0f);   // wetness + snow (identity when dry); cutout = foliage
 
@@ -349,6 +357,7 @@ PSOut PS_MAIN( VSOutput In )
             // which was sampled (and weathered) above; at parallaxScale 0.008 x a fading weight the colour's own shift
             // is sub-texel on a LOD texture. The self-shadow multiplies sunVis below, as opaque.frag does.
             float2 pUv = In.Uv;
+#ifndef STATICS_FAR_RELIEF
             const float paraW = (gShadowParams.parallax.x != 0.0f) ? staticsParallaxWeight(In.WorldPos) : 0.0f;
             if (paraW > 0.0f)
             {
@@ -370,9 +379,19 @@ PSOut PS_MAIN( VSOutput In )
                                                                gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraW);
                 }
             }
+#endif
             pbrMat = sampleStaticsParam(pslot, pUv);
             const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
+#ifdef STATICS_FAR_RELIEF
+            if (gShadowParams.parallax.x != 0.0f && gShadowParams.parallax2.y != 0.0f)
+            {
+                float3 T, B;
+                pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);
+                const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, nGeom);
+                sunVis *= parallaxSlopeShadow(dh, Lts.xy, gShadowParams.parallax2.z, gShadowParams.parallax2.w);
+            }
+#endif
             // pbrFrameMode is honoured so a mesh and its own distant LOD resolve relief the same way
             // — which is the entire point of this pass having a material at all. The DEPTH is the
             // statics lane, not the mesh one: the LOD is a downsample, so less |dH/duv| survives out
@@ -502,7 +521,9 @@ PSOut PS_MAIN( VSOutput In )
                 att *= fixtureGoboVis(toL, fo.w, lc4.w);
                 // PROBE CAPTURE VIEWS: the world's point shadow, from the atlas directly. Here a static is
                 // the tunnel's own rock as often as MW's set is, and an unshadowed lantern lit through it.
+#ifndef STATICS_FAR
                 if (gFrameData.alphaShadowParams.y > 0.5f) { att *= capSlotVisibility(In.WorldPos, nGeom, posR.xyz); }
+#endif
                 float lambert = saturate(dot(N, toL) * invD);
                 // geom_vis (pbr.hlsl): a light behind the REAL surface must not light a bump facing
                 // it. Off the geometric normal, which is what makes it a visibility and not a second
@@ -576,7 +597,11 @@ PSOut PS_MAIN( VSOutput In )
         const float3 R = reflect(-pbrV, nShade);
         // ...and through the same water column as that ambient (tAmb == statics.vert's
         // waterAmbTransmit; opaque.frag's pbrTAmb does the same for the near mesh).
+#ifdef STATICS_FAR
+        const float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecOpen(R, pbrRough, In.WorldPos, skyAOTerm(nGeom, In.WorldPos)) * tAmb;
+#else
         const float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmb;
+#endif
         const float3 specAdd = (f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
         result  += specAdd;
         dbgSpec += specAdd;
@@ -603,6 +628,7 @@ PSOut PS_MAIN( VSOutput In )
 
     // F12 distance grayscale parity (debugParams.x 1/2) with distantland.frag + opaque.frag.
     // (Probe captures never reach here: they leave at the top, PROBE CAPTURE, LEAN.)
+#ifndef STATICS_FAR
     const uint dbg = pgiOracleAsView((uint)(gFrameData.debugParams.x + 0.5f));   // the oracle's untinted views: no tint here
     if (dbg == 1u || dbg == 2u) {
         float dist = length(In.WorldPos - gFrameData.eyePos.xyz);
@@ -643,6 +669,7 @@ PSOut PS_MAIN( VSOutput In )
         Out.Color = float4(srcCol * (0.55f + 0.45f * saturate(dot(nGeom, vDir))), 1.0f);
         RETURN(Out);
     }
+#endif
     Out.Color = float4(result, 1.0f);
     RETURN(Out);
 }

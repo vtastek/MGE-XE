@@ -11182,6 +11182,7 @@ namespace {
     // terraindisp.h.fsl). Only with the near rung at 0 (it adds exactly one step) and only while D1 is
     // inside the fade end (past it there is nothing displaced to step). 0 = off.
     float    g_terrainPatchStep  = 800.0f;
+    float    g_staticsFar = 2.0f;            // distant statics' own program (staticsEqPipeline): 1 = statics_far, 2 = statics_far_relief, 0 = off
     float    g_terrainFarRung = 5.0f;        // whole cells at or past this rung (5 = centred past 3 cells) draw terrain_far; 0 = off
     float    g_terrainFarNoPbrRung = 0.0f;   // cost probe (terrainRecord): cell rungs >= this draw no-PBR
     // Weather surface state (weather.h.fsl): wetness + snow cover from MW's precipitation counters.
@@ -30332,7 +30333,7 @@ namespace {
             { "terrainDispLod",      &g_terrainDispLod      },
             { "terrainPatchRung",    &g_terrainPatchRung    },
             { "terrainPatchStep",    &g_terrainPatchStep    },
-            { "terrainFarRung", &g_terrainFarRung },
+            { "staticsFar", &g_staticsFar }, { "terrainFarRung", &g_terrainFarRung },
             { "terrainFarNoPbrRung", &g_terrainFarNoPbrRung },
             { "giGain",              &g_giGain              },
             { "weatherWetSec",       &g_weatherWetSec       },
@@ -65754,6 +65755,8 @@ void destroyHostWindow(Renderer* R);
     Pipeline* g_pStaticsDepthPipeline    = nullptr;
     Shader*   g_pStaticsShaderEQ         = nullptr;
     Pipeline* g_pStaticsPipelineEQ       = nullptr;
+    Shader*   g_pStaticsShaderFar[2]     = {};
+    Pipeline* g_pStaticsPipelineFar[2]   = {};
     Shader*   g_pStaticsShaderNoPbrEQ    = nullptr;
     Pipeline* g_pStaticsPipelineNoPbrEQ  = nullptr;
     // staticsLateZ: the same depth + coverage half on the COLOUR pass's target set (scene colour, writes masked off).
@@ -70027,6 +70030,14 @@ void destroyHostWindow(Renderer* R);
             eg.pRasterizerState = &rs;
             if (g_pStaticsShaderEQ)    { eg.pShaderProgram = g_pStaticsShaderEQ;    addPipeline(R, &epd, &g_pStaticsPipelineEQ); }
             if (g_pStaticsShaderNoPbrEQ) { eg.pShaderProgram = g_pStaticsShaderNoPbrEQ; addPipeline(R, &epd, &g_pStaticsPipelineNoPbrEQ); }
+            for (int i = 0; i < 2; ++i) {
+                const char* fn[2] = { "statics_far.frag", "statics_far_relief.frag" };
+                ShaderLoadDesc fd = {};
+                fd.mVert.pFileName = "statics.vert";
+                fd.mFrag.pFileName = fn[i];
+                addShader(R, &fd, &g_pStaticsShaderFar[i]);
+                if (g_pStaticsShaderFar[i]) { eg.pShaderProgram = g_pStaticsShaderFar[i]; addPipeline(R, &epd, &g_pStaticsPipelineFar[i]); }
+            }
             // staticsLateZ: the depth half on the colour pass's targets — pd's own depth state (GEQUAL + write), the
             // scene colour bound but masked off (the shader writes no SV_Target).
             {
@@ -77349,6 +77360,11 @@ namespace ForgeRender {
     // staticsPrepass: the colour PSO the pair uses (PBR-off build when that variant is in use).
     Pipeline* staticsEqPipeline() {
         const bool np = !g_pbrStatics && g_debugMode == 0u && g_pStaticsPipelineNoPbr;
+        // The far program holds no probe volume: only while every distant static stands past the handover plane, and the plane
+        // past the volume's corner.
+        const int fv = (int)g_staticsFar - 1;
+        if (!np && fv >= 0 && fv < 2 && g_pStaticsPipelineFar[fv] && g_debugMode == 0u && !g_capFace.active && dlCellOwnActive()
+            && g_nearCellReach > std::max(g_pgi.volVox, g_pgiVoxel) * 0.5f * (float)kPgiVX * 1.4143f) { return g_pStaticsPipelineFar[fv]; }
         return np ? g_pStaticsPipelineNoPbrEQ : g_pStaticsPipelineEQ;
     }
 
@@ -90127,6 +90143,10 @@ namespace ForgeRender {
         if (g_pStaticsShaderNoPbr) { removeShader(R, g_pStaticsShaderNoPbr); g_pStaticsShaderNoPbr = nullptr; }
         for (Pipeline** pp : { &g_pStaticsDepthPipeline, &g_pStaticsPipelineEQ, &g_pStaticsPipelineNoPbrEQ, &g_pStaticsDepthColorPipeline, &g_pStaticsDepthColorPipelineCW, &g_pStaticsPipelineNoPbrEQCW }) {
             if (*pp) { removePipeline(R, *pp); *pp = nullptr; }
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (g_pStaticsPipelineFar[i]) { removePipeline(R, g_pStaticsPipelineFar[i]); g_pStaticsPipelineFar[i] = nullptr; }
+            if (g_pStaticsShaderFar[i])   { removeShader(R, g_pStaticsShaderFar[i]);     g_pStaticsShaderFar[i] = nullptr; }
         }
         for (Shader** sp : { &g_pStaticsDepthShader, &g_pStaticsShaderEQ, &g_pStaticsShaderNoPbrEQ, &g_pStaticsDepthShaderC }) {
             if (*sp) { removeShader(R, *sp); *sp = nullptr; }

@@ -527,6 +527,20 @@
 #include "statics.frag.fsl"
 #end
 
+// ...and the DISTANT statics' own program: without what is dead past MW's reach (statics.frag.fsl STATICS_FAR).
+#frag statics_far.frag
+#define STATICS_FAR
+#define STATICS_EARLY_Z 1
+#include "statics.frag.fsl"
+#end
+
+#frag statics_far_relief.frag
+#define STATICS_FAR
+#define STATICS_FAR_RELIEF
+#define STATICS_EARLY_Z 1
+#include "statics.frag.fsl"
+#end
+
 #frag statics_nopbr_eq.frag
 #define STATICS_NO_PBR
 #define STATICS_EARLY_Z 1
