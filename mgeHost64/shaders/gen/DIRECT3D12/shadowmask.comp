@@ -1379,6 +1379,7 @@ STRUCT(ShadowMaskParams)
 
 
 
+
     float4x4 contactVP;
     float4 contactParams;
 
@@ -1465,7 +1466,7 @@ STRUCT(ShadowMaskParams)
     float4 boltFoot;
     float4 boltTop;
     float4 boltLook;
-#line 1275
+#line 1276
 };
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 
@@ -1588,7 +1589,7 @@ float4 goboQuatUnpack(uint p)
     return float4(s.x, s.y, s.z, m);
 }
 #line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
-#line 102 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 119 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
 static int2 s_dynOff = int2(0, 0);
 float shadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot)
 {
@@ -1733,7 +1734,7 @@ float shadowCasterTMap(float3 d, float4 tile, float uvScale, float nearZ, float 
     }
     return lerp(lerp(tq[0], tq[1], fr.x), lerp(tq[2], tq[3], fr.x), fr.y);
 }
-#line 261 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 278 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
 float shadowGrid(float2 ap, int2 tmin, int2 tmax, float thresh, uint dynSlot, int R)
 {
     float2 fp = ap - 0.5f;
@@ -1824,7 +1825,7 @@ bool contactBlocked(float3 O, float3 L, float cLen, float2 invScreen)
     }
     return false;
 }
-#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 497 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
@@ -1850,22 +1851,59 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+
+    uint2 waveSome = uint2(0u, 0u), waveWhole = uint2(0u, 0u);
+    const bool hasP = deviceZ > 0.0f;
+    float3 Pw = f3(0.0f);
+    if (hasP) { Pw = reconstructWorldPx(px, deviceZ, invScreen); }
+    if ( (((activeBits).x | (activeBits).y) != 0u)  && prof != 1u)
+    {
+        const float3 pLo = WaveActiveMin(hasP ? Pw : f3( 1.0e30f));
+        const float3 pHi = WaveActiveMax(hasP ? Pw : f3(-1.0e30f));
+        const uint nLane = WaveGetLaneCount();
+        LOOP for (uint l = WaveGetLaneIndex(); l < 64u; l += nLane)
+        {
+            if ( (((((l) < 32u) ? (activeBits).x : (activeBits).y) >> ((l) & 31u)) & 1u)  == 0u) { continue; }
+            const float4 pr =  (((l) < 32u) ? gShadowMaskParams.slotPosRad[(l) & 31u] : gShadowMaskParams.slotPosRadHi[(l) & 31u]) ;
+            const float rr = gShadowMaskParams.maskParams.x * pr.w;
+            const float3 dn = max(pLo - pr.xyz, -(pHi - pr.xyz));
+            const float3 df = max(abs(pLo - pr.xyz), abs(pHi - pr.xyz));
+
+            const float rb = rr *  (gShadowMaskParams.contactParams.w * 1.02f) ;
+            const float3 d0 = max(dn, f3(0.0f));
+            if (dot(d0, d0) < rb * rb) {  { if ((l) < 32u) { (waveSome).x |= (1u << (l)); } else { (waveSome).y |= (1u << ((l) - 32u)); } } ; }
+            if (dot(df, df) < rb * rb) {  { if ((l) < 32u) { (waveWhole).x |= (1u << (l)); } else { (waveWhole).y |= (1u << ((l) - 32u)); } } ; }
+#line 548 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+        }
+        waveSome = WaveActiveBitOr(waveSome);
+        waveWhole = WaveActiveBitOr(waveWhole);
+    }
+
+
+
+
+
     if (deviceZ > 0.0f &&  (((activeBits).x | (activeBits).y) != 0u)  && prof != 1u)
     {
-        float3 P = reconstructWorldPx(px, deviceZ, invScreen);
-#line 529 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+
+        float3 P = Pw;
+#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         float rangeK = gShadowMaskParams.maskParams.x;
-        uint2 rangeBits = uint2(0u, 0u);
-        uint nInRange = 0u;
-        uint2 scan = activeBits;
+
+        uint2 rangeBits = waveWhole;
+        uint nInRange = countbits(waveWhole.x) + countbits(waveWhole.y);
+        uint2 scan = waveSome & ~waveWhole;
+#line 595 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         while ( (((scan).x | (scan).y) != 0u) )
         {
             uint rs;
             { if ((scan).x != 0u) { rs = firstbitlow((scan).x); (scan).x &= (scan).x - 1u; } else { rs = 32u + firstbitlow((scan).y); (scan).y &= (scan).y - 1u; } } ;
             float4 pr =  (((rs) < 32u) ? gShadowMaskParams.slotPosRad[(rs) & 31u] : gShadowMaskParams.slotPosRadHi[(rs) & 31u]) ;
-            float3 adr = abs(P - pr.xyz);
-            float mar = max(adr.x, max(adr.y, adr.z));
-            if (mar < rangeK * pr.w) {  { if ((rs) < 32u) { (rangeBits).x |= (1u << (rs)); } else { (rangeBits).y |= (1u << ((rs) - 32u)); } } ; ++nInRange; }
+
+            const float3 dr = P - pr.xyz;
+            const float rb = rangeK * pr.w *  (gShadowMaskParams.contactParams.w * 1.02f) ;
+            if (dot(dr, dr) < rb * rb) {  { if ((rs) < 32u) { (rangeBits).x |= (1u << (rs)); } else { (rangeBits).y |= (1u << ((rs) - 32u)); } } ; ++nInRange; }
+#line 609 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         }
         if (dbg != 0u) { rangeBits = activeBits; }
 
@@ -1877,7 +1915,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (prof != 4u) { Write2D(gShadowMaskOut, px, mask); if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); } }
             return;
         }
-#line 566 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 634 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         int2 scr = int2(gShadowMaskParams.screenParams.xy);
         int2 pR = min(px + int2(1, 0), scr - int2(1, 1));
         int2 pL = max(px - int2(1, 0), int2(0, 0));
@@ -1924,7 +1962,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); }
             return;
         }
-#line 626 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 694 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         uint2 budgetFull = rangeBits;
         uint fadeSlot = 0xFFFFFFFFu;
         float fadeT = 1.0f;
@@ -2025,7 +2063,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
             float texelW = 2.0f * ma0 / max(tile.z * uvScale, 1.0f);
             float3 Poff = P + N * (normalOffsetK * sinT * texelW);
-#line 737 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 805 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float texelAngle = texelW / eyeDist;
             float gridMix = saturate((texelAngle -  0.001f  *  0.5f )
                                         / ( 0.001f  * (1.0f -  0.5f )));
@@ -2042,12 +2080,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             gridMix *= budgetW;
 
             float3 d = Poff - posRad.xyz;
-#line 764 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 832 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float visSteady = 1.0f, visDummy = 1.0f;
             uint2 flickerBits =  uint2(gShadowMaskParams.slotBits.z, gShadowMaskParams.slotBitsHi.z) ;
             if ( (((((s) < 32u) ? (flickerBits).x : (flickerBits).y) >> ((s) & 31u)) & 1u)  != 0u)
             {
-#line 779 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 847 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float3 wvec = float3(flick.x, flick.y, flick.w);
 
 
@@ -2058,7 +2096,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 float horiz = length(d.xy) / max(length(d), 1e-4f);
                 wvec.x *= horiz;
                 wvec.y *= horiz;
-#line 851 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 919 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float3 dRot = d + cross(wvec, d);
 
 
@@ -2117,7 +2155,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
                 float2 fuv = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
                 float2 ap = faceOrg + fuv * tile.z;
-#line 922 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 990 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float vis = 1.0f;
 
 
@@ -2153,7 +2191,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     vis = (gridMix >= 1.0f) ? g
                                             : lerp(shadowBilinear(ap, tmin, tmax, thresh, dynSlot), g, gridMix);
                 }
-#line 988 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 1056 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float cLen = gShadowMaskParams.contactParams.x;
                 if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f)
                 {

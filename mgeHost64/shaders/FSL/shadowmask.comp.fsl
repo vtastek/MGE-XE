@@ -74,6 +74,23 @@
 // NOT DONE (2026-11-07): skipping the filter where the depth normal faces away from the light. alpha.frag lights two-sided
 // cutouts with abs(N.L) plus transmission, so a backlit leaf or banner needs the mask's answer while facing away.
 
+// THE WAVE SORTS THE LANES (12-28; exact, same nibbles; tasks/forge-shadow-demand.md). A define, so it can be priced as its own build.
+//   MASK_WAVE_SCAN  a wave (an 8x4 block) tests the lanes against its own bounds once, one or two lanes per thread; a pixel then
+//                   tests only the lanes whose range ends inside its block. It walked every active lane (Fortuna: ~60, 1 ms).
+// Tried beside it: the budget's ranking culled the same way (no gain), the filter's and the contact march's loads issued in
+// batches (slower in both rooms, +0.25 / +0.6 ms).
+#ifndef MASK_WAVE_SCAN
+#define MASK_WAVE_SCAN 1
+#endif
+
+// THE LIGHT'S BALL, NOT ITS BOX (12-28). Every frag fades a point light to exactly 0 at reachFrac * rangeK * r, a BALL; the range test is
+// the cube face's own box of half-size rangeK * r. Between them (60% of the box) the nibble is multiplied by 0. Those lanes stay lit and
+// take no rank in the budget either. 1.02 = slack for the MSAA edge pixels that borrow a neighbour's mask.
+#ifndef MASK_BALL
+#define MASK_BALL 1
+#endif
+#define MASK_BALL_REACH (gShadowMaskParams.contactParams.w * 1.02f)   // the host's g_lightReachFrac, live
+
 #ifndef SHADOW_FLICK_PARALLAX
 #define SHADOW_FLICK_PARALLAX 0
 #endif
@@ -499,12 +516,51 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     uint   filtForce  = (uint)gShadowMaskParams.maskProf.z;
     float  deviceZ    = LoadTex2D(gShadowLinDepth, NO_SAMPLER, px, 0).r;
 
+#if MASK_WAVE_SCAN
+    // THE WAVE'S LANES. Outside every branch on purpose: all its threads take part. some = lanes whose range box touches the bounds of
+    // this wave's receivers, whole = lanes whose range box holds all of them. Subtraction rounds monotonically, so both agree with the
+    // per-pixel test exactly.
+    uint2  waveSome = uint2(0u, 0u), waveWhole = uint2(0u, 0u);
+    const bool hasP = deviceZ > 0.0f;
+    float3 Pw = f3(0.0f);
+    if (hasP) { Pw = reconstructWorldPx(px, deviceZ, invScreen); }
+    if (ANY64(activeBits) && prof != 1u)
+    {
+        const float3 pLo = WaveActiveMin(hasP ? Pw : f3( 1.0e30f));
+        const float3 pHi = WaveActiveMax(hasP ? Pw : f3(-1.0e30f));
+        const uint nLane = WaveGetLaneCount();
+        LOOP for (uint l = WaveGetLaneIndex(); l < 64u; l += nLane)
+        {
+            if (BIT64(activeBits, l) == 0u) { continue; }
+            const float4 pr = SLOT_POSRAD(gShadowMaskParams, l);
+            const float  rr = gShadowMaskParams.maskParams.x * pr.w;
+            const float3 dn = max(pLo - pr.xyz, -(pHi - pr.xyz));        // nearest point of the bounds, per axis (< 0 inside)
+            const float3 df = max(abs(pLo - pr.xyz), abs(pHi - pr.xyz)); // farthest
+#if MASK_BALL
+            const float  rb = rr * MASK_BALL_REACH;
+            const float3 d0 = max(dn, f3(0.0f));
+            if (dot(d0, d0) < rb * rb) { SET64(waveSome, l); }
+            if (dot(df, df) < rb * rb) { SET64(waveWhole, l); }
+#else
+            if (max(dn.x, max(dn.y, dn.z)) < rr) { SET64(waveSome, l); }
+            if (max(df.x, max(df.y, df.z)) < rr) { SET64(waveWhole, l); }
+#endif
+        }
+        waveSome  = WaveActiveBitOr(waveSome);
+        waveWhole = WaveActiveBitOr(waveWhole);
+    }
+#endif
+
     // Reverse-Z far/cleared = 0.0 (sky / no geometry) → leave fully lit.
     // prof 1 = THE FLOOR: one depth load and one 16-byte write per pixel, nothing else. Everything
     // this pass could ever cost above that number is work we have some control over.
     if (deviceZ > 0.0f && ANY64(activeBits) && prof != 1u)
     {
+#if MASK_WAVE_SCAN
+        float3 P = Pw;                                           // camera-relative world position
+#else
         float3 P = reconstructWorldPx(px, deviceZ, invScreen);   // camera-relative world position
+#endif
 
         // PIXEL-LEVEL range cull. The mask's dominant cost is per-pixel, not per-slot
         // (instrumentation: ~2ms flat at 15/16/18 active slots): the 5-unproject normal
@@ -527,17 +583,29 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // the two loops below whose mask is wave-uniform that is a uniform trip count as well.
         // Same idiom as pointlights.h.fsl.
         float rangeK    = gShadowMaskParams.maskParams.x;
+#if MASK_WAVE_SCAN
+        uint2 rangeBits = waveWhole;
+        uint  nInRange  = countbits(waveWhole.x) + countbits(waveWhole.y);
+        uint2 scan      = waveSome & ~waveWhole;
+#else
         uint2 rangeBits = uint2(0u, 0u);
         uint  nInRange  = 0u;
         uint2 scan      = activeBits;
+#endif
         while (ANY64(scan))
         {
             uint rs;
             POP_LOW64(scan, rs);
             float4 pr  = SLOT_POSRAD(gShadowMaskParams, rs);
+#if MASK_BALL
+            const float3 dr = P - pr.xyz;
+            const float  rb = rangeK * pr.w * MASK_BALL_REACH;
+            if (dot(dr, dr) < rb * rb) { SET64(rangeBits, rs); ++nInRange; }
+#else
             float3 adr = abs(P - pr.xyz);
             float  mar = max(adr.x, max(adr.y, adr.z));
             if (mar < rangeK * pr.w) { SET64(rangeBits, rs); ++nInRange; }
+#endif
         }
         if (dbg != 0u) { rangeBits = activeBits; }
         // prof 2 = floor + the range scan. (The K-strongest cap below is counted with stage 3; it

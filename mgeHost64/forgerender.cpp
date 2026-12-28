@@ -52322,7 +52322,7 @@ void destroyHostWindow(Renderer* R);
             cp[kContactFloat + 16] = std::max(0.0f, g_contactShadow);
             cp[kContactFloat + 17] = g_contactSteps;
             cp[kContactFloat + 18] = g_contactThick;
-            cp[kContactFloat + 19] = 0.0f;
+            cp[kContactFloat + 19] = std::min(std::max(g_lightReachFrac, 0.05f), 1.0f);   // lightParams.y's fraction
             // P2 — the MAIN view's gSkyView, published from the same inverse and in the same breath,
             // so the two cannot describe different frames. The mirror's twin is published beside
             // mirrorVP in the reflect pass, which is the only other place that matrix exists.

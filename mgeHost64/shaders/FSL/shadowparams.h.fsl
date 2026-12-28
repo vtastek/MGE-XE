@@ -1184,7 +1184,8 @@ STRUCT(ShadowMaskParams)
     // is wanted this frame (bits, as a float of a 24-bit-safe count: slots 0-23 in x, 24-31 in y). zw reserved. Appended last.
     DATA(float4,   shadowOrg,        None);
     // CONTACT SHADOWS (knob contactShadow; shadowmask.comp.fsl): the camera's FORWARD reverse-Z viewProj (camera-relative, the
-    // matrix invViewProj inverts), and contactParams x = march length (u, 0 = off), y = steps, z = thickness (u), w reserved.
+    // matrix invViewProj inverts), and contactParams x = march length (u, 0 = off), y = steps, z = thickness (u),
+    // w = the lights' reach as a fraction of the test range (g_lightReachFrac; shadowmask.comp MASK_BALL).
     // Appended last.
     DATA(float4x4, contactVP,        None);
     DATA(float4,   contactParams,    None);

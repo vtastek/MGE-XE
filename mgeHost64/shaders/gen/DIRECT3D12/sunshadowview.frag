@@ -1379,6 +1379,7 @@ STRUCT(ShadowMaskParams)
 
 
 
+
     float4x4 contactVP;
     float4 contactParams;
 
@@ -1465,7 +1466,7 @@ STRUCT(ShadowMaskParams)
     float4 boltFoot;
     float4 boltTop;
     float4 boltLook;
-#line 1275
+#line 1276
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
