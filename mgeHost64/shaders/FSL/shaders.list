@@ -451,6 +451,12 @@
 #include "terrain.frag.fsl"
 #end
 
+// ...and the FAR LAND: whole cells centred past 3 cells, without what is dead there (terrain.frag.fsl TERRAIN_FAR).
+#frag terrain_far.frag
+#define TERRAIN_FAR
+#include "terrain.frag.fsl"
+#end
+
 // TERRAIN MATERIAL CACHE builder (tasks/forge-terrain.md T6): the ground's own material code, run once per
 // cache texel into three targets (albedo+height AO, height gradient, _paramh material+coverage).
 #vert terraincache.vert

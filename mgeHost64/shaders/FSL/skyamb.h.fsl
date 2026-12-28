@@ -2793,4 +2793,33 @@ float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 #endif
 }
 
+#ifdef TERRAIN_FAR
+// OPEN LAND PAST THE PROBE WINDOW (terrain_far): what skyAmbSpecPxAO comes to there. No probe of the volume reaches
+// (its window is half a cell), no near cube either, so the world probe's SH answers and its cube refines a smooth lobe
+// (pgiHiSpec's world half). The diffuse twin is skyAmbFactorAOpOld(N, ao).
+float3 skyAmbSpecOpen(float3 R, float rough, float3 worldPosRel, float ao)
+{
+    const float3 f   = skyAmbFactorAOpOld(R, ao, worldPosRel);
+    const float4 H   = gShadowParams.pgiSpec;
+    const float  cut = max(H.z, 0.05f);
+    const float  rw  = saturate(1.0f - rough / cut);
+    if (rw > 0.0f && H.y > 0.0f && gShadowParams.pgiParams0.x > 0.0f && gShadowParams.pgiParams2.w > 0.5f)
+    {
+        float valid = 0.0f;
+        const float3 Ew = pgiWorldE(R, f3(1.0f), valid);
+        if (valid >= 1.0e-3f)
+        {
+            const float3 amb = max(gFrameData.ambCol.rgb, f3(1.0e-4f));
+            const float  lod = pgiCubeLod(rough, cut);
+            const float4 L0  = SampleLvlTexCube(gPgiWorldCube, gSamplerTrilinearClamp, R, lod);
+            const float3 L   = (L0.a >= 0.999f) ? L0.rgb
+                             : lerp(SampleLvlTexCube(gPgiWorldCube, gSamplerTrilinearClamp, R, lod + 2.0f).rgb, L0.rgb, saturate(L0.a));
+            const float3 ratio = lerp(f3(1.0f), min(f * amb / max(Ew, f3(1.0e-4f)), f3(8.0f)), saturate(H.w));
+            return lerp(f, L * ratio / amb, rw * H.y * saturate(valid));
+        }
+    }
+    return f;
+}
+#endif
+
 #endif // SKY_AMB_H

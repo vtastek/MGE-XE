@@ -11182,6 +11182,7 @@ namespace {
     // terraindisp.h.fsl). Only with the near rung at 0 (it adds exactly one step) and only while D1 is
     // inside the fade end (past it there is nothing displaced to step). 0 = off.
     float    g_terrainPatchStep  = 800.0f;
+    float    g_terrainFarRung = 5.0f;        // whole cells at or past this rung (5 = centred past 3 cells) draw terrain_far; 0 = off
     float    g_terrainFarNoPbrRung = 0.0f;   // cost probe (terrainRecord): cell rungs >= this draw no-PBR
     // Weather surface state (weather.h.fsl): wetness + snow cover from MW's precipitation counters.
     // Identity in dry weather (both 0), so the dry look is untouched.
@@ -30331,6 +30332,7 @@ namespace {
             { "terrainDispLod",      &g_terrainDispLod      },
             { "terrainPatchRung",    &g_terrainPatchRung    },
             { "terrainPatchStep",    &g_terrainPatchStep    },
+            { "terrainFarRung", &g_terrainFarRung },
             { "terrainFarNoPbrRung", &g_terrainFarNoPbrRung },
             { "giGain",              &g_giGain              },
             { "weatherWetSec",       &g_weatherWetSec       },
@@ -66928,6 +66930,9 @@ void destroyHostWindow(Renderer* R);
     Shader*   g_pTerrainShaderNoPbr     = nullptr;
     Pipeline* g_pTerrainPipelineNoPbr   = nullptr;
     Pipeline* g_pTerrainPipelineEQNoPbr = nullptr;
+    Shader*   g_pTerrainShaderFar       = nullptr;
+    Pipeline* g_pTerrainPipelineFar     = nullptr;
+    Pipeline* g_pTerrainPipelineEQFar   = nullptr;
     Shader*   g_pTerrainShaderLite      = nullptr;
     Pipeline* g_pTerrainPipelineLite    = nullptr;
     Pipeline* g_pTerrainPipelineEQLite  = nullptr;
@@ -67237,6 +67242,7 @@ void destroyHostWindow(Renderer* R);
             g.pShaderProgram = g_pTerrainShader;
         };
         addTerrainVariant("terrain_nopbr.frag", &g_pTerrainShaderNoPbr, &g_pTerrainPipelineNoPbr, &g_pTerrainPipelineEQNoPbr);
+        addTerrainVariant("terrain_far.frag",   &g_pTerrainShaderFar,   &g_pTerrainPipelineFar,   &g_pTerrainPipelineEQFar);
         addTerrainVariant("terrain_lite.frag",  &g_pTerrainShaderLite,  &g_pTerrainPipelineLite,  &g_pTerrainPipelineEQLite);
 
         // Mirror twin for the reflect-geo pass. CULL_MODE_NONE, deliberately, and NOT the CW winding
@@ -69472,6 +69478,12 @@ void destroyHostWindow(Renderer* R);
         // or a rung cannot desynchronise them.
         uint32_t firstInstance = 0;
         Pipeline* boundMirror = pso;
+        // THE FAR LAND's own program (terrain.frag.fsl TERRAIN_FAR). It holds neither the near light list nor the probe volume, so
+        // it stays off while either reaches a far cell's near corner (centre 3 cells away, less half a diagonal).
+        const float farNear = kTerrainLodDist[kTerrainBaseLod] * 8192.0f - 5793.0f;
+        const bool  farOk   = g_dlHandoverR < farNear && std::max(g_pgi.volVox, g_pgiVoxel) * 0.5f * (float)kPgiVX < farNear;
+        Pipeline* const farPso = (pso == mainPso && !dbgVar && !noPbr && farOk && g_terrainFarRung >= 1.0f)
+                               ? ((mainPso == eqPso) ? g_pTerrainPipelineEQFar : g_pTerrainPipelineFar) : nullptr;
         for (uint32_t f = 0; f < kTerrainFamilies; ++f) {
             for (uint32_t l = 0; l < kTerrainLods; ++l) {
                 const uint32_t n = V.drawCounts[f][l];
@@ -69494,6 +69506,10 @@ void destroyHostWindow(Renderer* R);
                     && g_pTerrainPipelineNoPbr && g_pTerrainPipelineEQNoPbr) {
                     Pipeline* farPso = (mainPso == eqPso) ? g_pTerrainPipelineEQNoPbr : g_pTerrainPipelineNoPbr;
                     Pipeline* want = ((float)l >= g_terrainFarNoPbrRung) ? farPso : mainPso;
+                    if (want != boundMirror) { cmdBindPipeline(cmd, want); boundMirror = want; }
+                }
+                else if (farPso) {
+                    Pipeline* want = (f == kTerrainFamCell && l > kTerrainBaseLod && (float)l >= g_terrainFarRung) ? farPso : mainPso;
                     if (want != boundMirror) { cmdBindPipeline(cmd, want); boundMirror = want; }
                 }
                 cmdDrawIndexedInstanced(cmd, rg.indexCount, rg.firstIndex, n, rg.firstVertex, firstInstance);
@@ -89787,9 +89803,11 @@ namespace ForgeRender {
         if (g_pTerrainDepthShader)   { removeShader(R, g_pTerrainDepthShader);     g_pTerrainDepthShader = nullptr; }
         if (g_pTerrainPipelineEQDbg) { removePipeline(R, g_pTerrainPipelineEQDbg); g_pTerrainPipelineEQDbg = nullptr; }
         for (Pipeline** pp : { &g_pTerrainPipelineNoPbr, &g_pTerrainPipelineEQNoPbr,
+                               &g_pTerrainPipelineFar,   &g_pTerrainPipelineEQFar,
                                &g_pTerrainPipelineLite,  &g_pTerrainPipelineEQLite }) {
             if (*pp) { removePipeline(R, *pp); *pp = nullptr; }
         }
+        if (g_pTerrainShaderFar)     { removeShader(R, g_pTerrainShaderFar);     g_pTerrainShaderFar = nullptr; }
         if (g_pTerrainShaderNoPbr)   { removeShader(R, g_pTerrainShaderNoPbr);   g_pTerrainShaderNoPbr = nullptr; }
         if (g_pTerrainShaderLite)    { removeShader(R, g_pTerrainShaderLite);    g_pTerrainShaderLite = nullptr; }
         if (g_pTerrainPipelineDbg)   { removePipeline(R, g_pTerrainPipelineDbg);   g_pTerrainPipelineDbg = nullptr; }

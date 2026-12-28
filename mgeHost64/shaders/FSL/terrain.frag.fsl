@@ -56,6 +56,12 @@
 #define TC_READ 1
 #endif
 
+// TERRAIN_FAR (terrain_far.frag, host knob terrainFarRung): whole cells centred past 3 cells. A program of its own because the
+// pass is register-bound: what is dead at that range still sized every pixel's registers. OUT: the parallax march, its traced
+// shadow (parallaxSlopeShadow answers), height AO, the NEAR light list, caustic projectors, and the probe VOLUME with the near
+// cubes, whose window is half a cell (two inlined lookups, 145 of 290 KB of DXIL): the world probe answers here, as it did.
+// IN: albedo, material, slope, height blend, EON, sun + sky shadow, world probe, far lights. Same picture: within 0.011 stop
+// (p95) of the full shader, 4.0 -> 3.05 ms of land over Balmora (2026-12-28).
 #define TERRAIN_VERTS   65
 #define TERRAIN_QUADS   64
 #define TERRAIN_TSTRIDE 256u   // uints per cell in gTerrainTex — ONE texture slot per square
@@ -778,7 +784,11 @@ float4 PS_MAIN( VSOutput In )
 #else
         const bool paraArm   = (gShadowParams.parallax.y != 0.0f);
 #endif
+#ifdef TERRAIN_FAR
+        const uint paraSteps = 0u;
+#else
         const uint paraSteps = (uint)gShadowParams.parallax2.x;
+#endif
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && (gShadowParams.parallax2.y != 0.0f);
         // The SIGN-CORRECT cotangent frame, shared with the mesh path (pbrTangentFrame). On
@@ -868,6 +878,9 @@ float4 PS_MAIN( VSOutput In )
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, normal);
                 paraL    = Lts.xy;
                 // parallax2.y: 1 = always trace, 2 = always calculate, 3 = by footprint.
+#ifdef TERRAIN_FAR
+                paraCalc = 1.0f;
+#else
                 paraCalc = (gShadowParams.parallax2.y < 1.5f) ? 0.0f
                          : (gShadowParams.parallax2.y < 2.5f) ? 1.0f
                          : parallaxSlopeShadowWeight(Lts.xy, duvdx, duvdy, gShadowParams.parallax2.w);
@@ -877,6 +890,7 @@ float4 PS_MAIN( VSOutput In )
                                                 oneSquare, uvS, Lts.xy, duvdx, duvdy,
                                                 gShadowParams.parallax2.z,
                                                 gShadowParams.parallax2.w);
+#endif
             }
         }
     }
@@ -886,7 +900,11 @@ float4 PS_MAIN( VSOutput In )
     // picks a mip and an anisotropic footprint for the wrong quantity. Arm 0 is a historical A/B
     // (the pre-fix image — see g_terrainTexGrad); parallax simply is not available inside it.
     // `paraLive` is cbuffer-driven and so uniform across the draw, like `gradArm` itself.
+#ifdef TERRAIN_FAR
+    const bool gradArmEff = true;
+#else
     const bool gradArmEff = gradArm || paraLive;
+#endif
 
     float3 albedo;
     if (tcFull) {
@@ -1053,7 +1071,11 @@ float4 PS_MAIN( VSOutput In )
     // pixel gets when the knob is off or the ground has no `_paramh` — so the term drops out of the
     // arithmetic exactly rather than nearly (pbrHeightAO saturates for the same reason).
     float  pbrHeightVis = 1.0f;
+#ifdef TERRAIN_FAR   // it has faded itself out by here (landHeightAOx's absolute level)
+    const bool  pbrHAO    = false;
+#else
     const bool  pbrHAO    = (gShadowParams.pbrTerrainAO.x != 0.0f);
+#endif
     const float pbrHAOStr = gShadowParams.pbrTerrainAO.y;
     const float pbrHAOLvl = gShadowParams.pbrTerrainAO.z;
     // THE GRADIENT RADIUS, shared with the mesh path so the ground and the meshes standing on it
@@ -1292,13 +1314,21 @@ float4 PS_MAIN( VSOutput In )
 #if !defined(TERRAIN_NO_SKYAO)
     // ONE sky-AO term for the diffuse ambient here and the PBR environment below (skyAmbSpecPxAO): it is a
     // property of the point, not the direction, and two calls were two lookups.
+#ifdef TERRAIN_FAR   // the height map's march alone: the screen term's maps end long before
+    const float skyAOpx = skyAOTerm(normal, In.WorldPos);
+#else
     const float skyAOpx = skyAOTermPxOrArms(normal, In.WorldPos, In.Position.xy);
 #endif
+#endif
+#ifdef TERRAIN_FAR
+    float3 amb = gFrameData.lodSunAmb.rgb * skyAmbFactorAOpOld(normal, skyAOpx, In.WorldPos);
+#else
     float3 amb = gFrameData.lodSunAmb.rgb
 #if defined(TERRAIN_NO_SKYAO)
                * skyAmbFactorAO(normal, 1.0f);   // terrain_lite.frag: SH sky kept, its occlusion out
 #else
                * (((tCut & 1u) != 0u) ? 1.0f : skyAmbFactorAOp(normal, skyAOpx, In.WorldPos));
+#endif
 #endif
     // "AO enable" tick (debugParams.w bit0), through the shared multi-bounce term.
     // ⚠ TERRAIN IS THE SURFACE THIS MATTERS MOST ON, and it is the one that prompted it. G1f made
@@ -1356,7 +1386,11 @@ float4 PS_MAIN( VSOutput In )
     // W32 — a submerged lamp is a caustic PROJECTOR (waterfog.h.fsl). Hoisted out of BOTH light
     // loops below: above water this is one cbuffer compare for the whole fragment instead of one
     // call per light. The seabed is terrain, so this is the surface the whole feature is aimed at.
+#ifdef TERRAIN_FAR
+    const bool causProj = false;
+#else
     bool causProj = ((tCut & 128u) == 0u) && causticProjectorActive(In.WorldPos);
+#endif
     // Sun N.L on the SHADING normal, hoisted out of the `result` expression because the PBR sun
     // specular below needs exactly this number (the lobe and the diffuse must agree on N.L, or a
     // highlight can sit where the surface is already dark). Identical arithmetic when pbrLive is
@@ -1444,7 +1478,11 @@ float4 PS_MAIN( VSOutput In )
     {
         // cost probe: no point lights
     }
+#ifdef TERRAIN_FAR
+    else if (false)
+#else
     else if (length(In.WorldPos) < gFrameData.lodParams.x)
+#endif
     {
         // NEAR live lights — opaque.frag's inlined body, clustered through the NEAR grid
         // (froxelDimsNear + gFroxelMaskNear), which is where froxelassign.comp bins these lights.
@@ -1667,7 +1705,9 @@ float4 PS_MAIN( VSOutput In )
         // mirror direction — so what lights the ground and what it reflects cannot drift apart.
         // lodSunAmb, not ambCol: that is terrain's own ambient source (see `amb` above).
         const float3 R = reflect(-pbrV, nShade);
-#if defined(TERRAIN_NO_SKYAO)
+#if defined(TERRAIN_FAR)
+        float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecOpen(R, pbrRough, In.WorldPos, skyAOpx) * tAmbW;
+#elif defined(TERRAIN_NO_SKYAO)
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;
 #else
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPxAO(R, pbrRough, In.WorldPos, skyAOpx) * tAmbW;
