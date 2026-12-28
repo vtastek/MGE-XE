@@ -2676,7 +2676,16 @@ float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
 }
-#line 280 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+
+
+
+
+float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
+}
+#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -8240,7 +8249,7 @@ PSOut PS_MAIN( VSOutput In )
             pbrMat = sampleStaticsParam(pslot, pUv);
             const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
-#line 399 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 401 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
             nShade = pbrPerturb((uint)gShadowParams.pbrParams.y, nGeom, pbrDPdx, pbrDPdy,
                                    pbrDUVdx, pbrDUVdy, dh, gShadowParams.pbrStatics.y);
             pbrRough = pbrRoughness(pbrMat);
@@ -8494,7 +8503,7 @@ PSOut PS_MAIN( VSOutput In )
     if (dbg == 7u) { Out.Color = float4(In.Color.rgb, 1.0f); RETURN(Out); }
     if (dbg ==  71u ) { Out.Color = float4(dbgSpec, 1.0f); RETURN(Out); }
     if (dbg == 19u) {
-#line 665 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 667 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
         const float3 srcCol = pbrLive ? float3(0.06f, 1.00f, 0.18f) : float3(0.10f, 0.10f, 0.11f);
 
 

@@ -11183,7 +11183,7 @@ namespace {
     // inside the fade end (past it there is nothing displaced to step). 0 = off.
     float    g_terrainPatchStep  = 800.0f;
     float    g_staticsFar = 2.0f;            // distant statics' own program (staticsEqPipeline): 1 = statics_far, 2 = statics_far_relief, 0 = off
-    float    g_terrainFarRung = 5.0f;        // whole cells at or past this rung (5 = centred past 3 cells) draw terrain_far; 0 = off
+    float    g_terrainFar = 1.0f;            // land outside every probe and near light draws terrain_far (TerrainView::openCounts); 0 = off
     float    g_terrainFarNoPbrRung = 0.0f;   // cost probe (terrainRecord): cell rungs >= this draw no-PBR
     // Weather surface state (weather.h.fsl): wetness + snow cover from MW's precipitation counters.
     // Identity in dry weather (both 0), so the dry look is untouched.
@@ -30333,7 +30333,7 @@ namespace {
             { "terrainDispLod",      &g_terrainDispLod      },
             { "terrainPatchRung",    &g_terrainPatchRung    },
             { "terrainPatchStep",    &g_terrainPatchStep    },
-            { "staticsFar", &g_staticsFar }, { "terrainFarRung", &g_terrainFarRung },
+            { "staticsFar", &g_staticsFar }, { "terrainFar", &g_terrainFar },
             { "terrainFarNoPbrRung", &g_terrainFarNoPbrRung },
             { "giGain",              &g_giGain              },
             { "weatherWetSec",       &g_weatherWetSec       },
@@ -66883,6 +66883,7 @@ void destroyHostWindow(Renderer* R);
         // a pure function of (patch, eye, disc), so nothing needs storing per patch.
         std::vector<uint32_t> visible;    // slots surviving the cull, this frame
         uint32_t              drawCounts[kTerrainFamilies][kTerrainLods] = {};   // per-(family,rung) ROW count
+        uint32_t              openCounts[kTerrainFamilies][kTerrainLods] = {};   // ...of them, the LAST rows: outside every probe and near light (main view)
         Buffer*               instRing = nullptr;             // per-frame instance rows (CPU_TO_GPU)
         uint32_t              cells = 0;                       // = visible.size(), for the record gate
         uint32_t              maxRows = kTerrainMaxRows;       // instRing capacity in rows (the bound checks)
@@ -69034,6 +69035,7 @@ void destroyHostWindow(Renderer* R);
                              uint32_t lodBias, uint32_t lodFloor) {
         V.cells = 0;
         std::memset(V.drawCounts, 0, sizeof(V.drawCounts));
+        std::memset(V.openCounts, 0, sizeof(V.openCounts));
         if (primary) {
             g_lastTerrainCells = 0;
             g_lastTerrainTris  = 0;
@@ -69144,6 +69146,19 @@ void destroyHostWindow(Renderer* R);
         // terrainPatchStep (D1): inside the disc, a rung-0 patch whose NEAREST point (XY — never more
         // than any vertex's 3D distance, which is what the shader's morph runs on) is past D1 takes
         // rung 1. The shader has every vertex of it fully morphed by D1, so the flip is invisible.
+        // OPEN LAND (terrain_far): a drawn unit whose nearest point is past the near-light handover and the probe volume's corner.
+        // Those rows go LAST in their (family, rung), so terrainRecord draws them with a program that holds neither.
+        const float volHalf = std::max(g_pgi.volVox, g_pgiVoxel) * 0.5f * (float)kPgiVX;
+        const float openR   = primary ? std::max(g_dlHandoverR, volHalf * 1.5f + std::max(g_pgi.volVox, g_pgiVoxel)) : 1.0e9f;
+        const float openPad = std::fabs(g_terrainDispScale) + 16.0f;
+        auto isOpen = [&](const TerrainCellCull& t, uint32_t ox, uint32_t oy, float size) -> bool {
+            const float x0 = (float)t.gx * Terrain::kCellSize + (float)ox * Terrain::kVertSpacing;
+            const float y0 = (float)t.gy * Terrain::kCellSize + (float)oy * Terrain::kVertSpacing;
+            const float nx = std::clamp(eye[0], x0, x0 + size) - eye[0];
+            const float ny = std::clamp(eye[1], y0, y0 + size) - eye[1];
+            const float nz = std::clamp(eye[2], t.zLo - openPad, 2.0f * t.cz - t.zLo + openPad) - eye[2];
+            return nx * nx + ny * ny + nz * nz > openR * openR;
+        };
         const float patchStep = terrainPatchStepActive();
         auto patchRungAt = [&](const TerrainCellCull& t, uint32_t ox, uint32_t oy) -> uint32_t {
             const float px0 = (float)t.gx * Terrain::kCellSize + (float)ox * Terrain::kVertSpacing;
@@ -69263,12 +69278,14 @@ void destroyHostWindow(Renderer* R);
                 for (uint32_t py = 0; py < kTerrainPatchSide; ++py) {
                     for (uint32_t px = 0; px < kTerrainPatchSide; ++px) {
                         if (!patchVisible(t, px * kTerrainPatchQuads, py * kTerrainPatchQuads)) { continue; }
-                        ++V.drawCounts[kTerrainFamPatch]
-                                      [patchRungAt(t, px * kTerrainPatchQuads, py * kTerrainPatchQuads)];
+                        const uint32_t pr = patchRungAt(t, px * kTerrainPatchQuads, py * kTerrainPatchQuads);
+                        ++V.drawCounts[kTerrainFamPatch][pr];
+                        if (isOpen(t, px * kTerrainPatchQuads, py * kTerrainPatchQuads, patchSize)) { ++V.openCounts[kTerrainFamPatch][pr]; }
                     }
                 }
             } else {
                 ++V.drawCounts[kTerrainFamCell][lod];
+                if (isOpen(t, 0u, 0u, Terrain::kCellSize)) { ++V.openCounts[kTerrainFamCell][lod]; }
             }
         }
         // Cull funnel, per frame (not one-shot): "why is the host drawing so few cells" has three
@@ -69285,12 +69302,13 @@ void destroyHostWindow(Renderer* R);
         // run, so each pair is one instanced draw with its own index range. The walk order here and
         // in terrainRecord is the SAME nested loop — family outer, rung inner — which is what makes
         // `firstInstance` there agree with these run starts without either side naming a layout.
-        uint32_t cursor[kTerrainFamilies][kTerrainLods] = {};
+        uint32_t cursor[kTerrainFamilies][kTerrainLods] = {}, cursorOpen[kTerrainFamilies][kTerrainLods] = {};
         uint32_t running = 0;
         for (uint32_t f = 0; f < kTerrainFamilies; ++f) {
             for (uint32_t l = 0; l < kTerrainLods; ++l) {
                 cursor[f][l] = running;
                 running += V.drawCounts[f][l];
+                cursorOpen[f][l] = running - V.openCounts[f][l];
             }
         }
         uint8_t* dst = (uint8_t*)fbwRange(V.instRing, 0,
@@ -69304,7 +69322,7 @@ void destroyHostWindow(Renderer* R);
         // silent. If the two ever disagree, this drops rows instead of corrupting the heap.
         auto emit = [&](const TerrainCellCull& t, uint32_t fam, uint32_t rung,
                         uint32_t nbrRungs, uint32_t ox, uint32_t oy) {
-            uint32_t& cur = cursor[fam][rung];
+            uint32_t& cur = (isOpen(t, ox, oy, (fam == kTerrainFamPatch) ? patchSize : Terrain::kCellSize) ? cursorOpen : cursor)[fam][rung];
             if (cur >= V.maxRows) { return; }
             uint8_t* row = dst + (size_t)(cur++) * kTerrainInstStride;
             const float originRel[2] = { (float)((double)t.gx * Terrain::kCellSize - (double)eye[0]),
@@ -69481,11 +69499,8 @@ void destroyHostWindow(Renderer* R);
         // or a rung cannot desynchronise them.
         uint32_t firstInstance = 0;
         Pipeline* boundMirror = pso;
-        // THE FAR LAND's own program (terrain.frag.fsl TERRAIN_FAR). It holds neither the near light list nor the probe volume, so
-        // it stays off while either reaches a far cell's near corner (centre 3 cells away, less half a diagonal).
-        const float farNear = kTerrainLodDist[kTerrainBaseLod] * 8192.0f - 5793.0f;
-        const bool  farOk   = g_dlHandoverR < farNear && std::max(g_pgi.volVox, g_pgiVoxel) * 0.5f * (float)kPgiVX < farNear;
-        Pipeline* const farPso = (pso == mainPso && !dbgVar && !noPbr && farOk && g_terrainFarRung >= 1.0f)
+        // THE FAR LAND's own program (terrain.frag.fsl TERRAIN_FAR), for the rows outside every probe and near light.
+        Pipeline* const farPso = (pso == mainPso && !dbgVar && !noPbr && g_terrainFar >= 1.0f && g_terrainFarNoPbrRung < 1.0f)
                                ? ((mainPso == eqPso) ? g_pTerrainPipelineEQFar : g_pTerrainPipelineFar) : nullptr;
         for (uint32_t f = 0; f < kTerrainFamilies; ++f) {
             for (uint32_t l = 0; l < kTerrainLods; ++l) {
@@ -69511,11 +69526,14 @@ void destroyHostWindow(Renderer* R);
                     Pipeline* want = ((float)l >= g_terrainFarNoPbrRung) ? farPso : mainPso;
                     if (want != boundMirror) { cmdBindPipeline(cmd, want); boundMirror = want; }
                 }
-                else if (farPso) {
-                    Pipeline* want = (f == kTerrainFamCell && l > kTerrainBaseLod && (float)l >= g_terrainFarRung) ? farPso : mainPso;
-                    if (want != boundMirror) { cmdBindPipeline(cmd, want); boundMirror = want; }
+                // The rows outside every probe and near light, last in the range (terrainCullAndBuild), draw terrain_far.
+                const uint32_t no = farPso ? V.openCounts[f][l] : 0u;
+                if (farPso && n > no && boundMirror != mainPso) { cmdBindPipeline(cmd, mainPso); boundMirror = mainPso; }
+                if (n > no) { cmdDrawIndexedInstanced(cmd, rg.indexCount, rg.firstIndex, n - no, rg.firstVertex, firstInstance); }
+                if (no) {
+                    if (boundMirror != farPso) { cmdBindPipeline(cmd, farPso); boundMirror = farPso; }
+                    cmdDrawIndexedInstanced(cmd, rg.indexCount, rg.firstIndex, no, rg.firstVertex, firstInstance + n - no);
                 }
-                cmdDrawIndexedInstanced(cmd, rg.indexCount, rg.firstIndex, n, rg.firstVertex, firstInstance);
                 firstInstance += n;
             }
         }

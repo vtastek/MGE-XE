@@ -56,12 +56,13 @@
 #define TC_READ 1
 #endif
 
-// TERRAIN_FAR (terrain_far.frag, host knob terrainFarRung): whole cells centred past 3 cells. A program of its own because the
+// TERRAIN_FAR (terrain_far.frag, host knob terrainFar): every patch or cell whose nearest point is past the near-light
+// handover and the probe volume's corner (~0.8 cell; terrainCullAndBuild isOpen). A program of its own because the
 // pass is register-bound: what is dead at that range still sized every pixel's registers. OUT: the parallax march, its traced
-// shadow (parallaxSlopeShadow answers), height AO, the NEAR light list, caustic projectors, and the probe VOLUME with the near
+// shadow (parallaxSlopeShadow answers), height AO (both sub-pixel by then), the NEAR light list, caustic projectors, and the probe VOLUME with the near
 // cubes, whose window is half a cell (two inlined lookups, 145 of 290 KB of DXIL): the world probe answers here, as it did.
-// IN: albedo, material, slope, height blend, EON, sun + sky shadow, world probe, far lights. Same picture: within 0.011 stop
-// (p95) of the full shader, 4.0 -> 3.05 ms of land over Balmora (2026-12-28).
+// IN: albedo, material, slope, height blend, EON, sun + sky shadow, world probe, far lights. Same picture: within 0.03 stop
+// (p95) of the full shader, 4.0 -> 2.4 ms of land over Balmora (2026-12-28).
 #define TERRAIN_VERTS   65
 #define TERRAIN_QUADS   64
 #define TERRAIN_TSTRIDE 256u   // uints per cell in gTerrainTex — ONE texture slot per square
@@ -1206,7 +1207,7 @@ float4 PS_MAIN( VSOutput In )
     {
         if (paraCalc > 0.0f)
         {
-            paraSh = lerp(paraSh, parallaxSlopeShadow(tDh / max(pbrCover, 1e-3f), paraL,
+            paraSh = lerp(paraSh, parallaxSlopeShadow(tDh * (parallaxSlopeGain(paraL, pbrDUVdx, pbrDUVdy, gShadowParams.parallax2.w) / max(pbrCover, 1e-3f)), paraL,
                                                       gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraCalc);
         }
         sunVis *= paraSh;
@@ -1705,7 +1706,7 @@ float4 PS_MAIN( VSOutput In )
         // mirror direction — so what lights the ground and what it reflects cannot drift apart.
         // lodSunAmb, not ambCol: that is terrain's own ambient source (see `amb` above).
         const float3 R = reflect(-pbrV, nShade);
-#if defined(TERRAIN_FAR)
+#ifdef TERRAIN_FAR
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecOpen(R, pbrRough, In.WorldPos, skyAOpx) * tAmbW;
 #elif defined(TERRAIN_NO_SKYAO)
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;

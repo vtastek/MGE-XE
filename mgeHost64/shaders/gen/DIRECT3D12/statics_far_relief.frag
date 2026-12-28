@@ -2676,7 +2676,16 @@ float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
 }
-#line 280 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+
+
+
+
+float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
+}
+#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -8235,7 +8244,9 @@ PSOut PS_MAIN( VSOutput In )
                 float3 T, B;
                 pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, nGeom);
-                sunVis *= parallaxSlopeShadow(dh, Lts.xy, gShadowParams.parallax2.z, gShadowParams.parallax2.w);
+
+
+                sunVis *= parallaxSlopeShadow(dh * 1.2f, Lts.xy, gShadowParams.parallax2.z, gShadowParams.parallax2.w);
             }
 
 
@@ -8365,7 +8376,7 @@ PSOut PS_MAIN( VSOutput In )
                 att *= 1.0f - smoothstep( 0.75f  * reach, reach, d);
 
                 att *= fixtureGoboVis(toL, fo.w, lc4.w);
-#line 527 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 529 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
                 float lambert = saturate(dot(N, toL) * invD);
 
 
@@ -8441,7 +8452,7 @@ PSOut PS_MAIN( VSOutput In )
 
 
         const float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecOpen(R, pbrRough, In.WorldPos, skyAOTerm(nGeom, In.WorldPos)) * tAmb;
-#line 605 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 607 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
         const float3 specAdd = (f0 * pbrSpecA + pbrSpecB) + env * pbrEnvBRDF(f0, pbrNoV, pbrRough);
         result += specAdd;
         dbgSpec += specAdd;
@@ -8465,7 +8476,7 @@ PSOut PS_MAIN( VSOutput In )
 
     PSOut Out;
     Out.Coverage = cov;
-#line 673 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
+#line 675 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
     Out.Color = float4(result, 1.0f);
     return (Out);
 }

@@ -389,7 +389,9 @@ PSOut PS_MAIN( VSOutput In )
                 float3 T, B;
                 pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, nGeom);
-                sunVis *= parallaxSlopeShadow(dh, Lts.xy, gShadowParams.parallax2.z, gShadowParams.parallax2.w);
+                // 1.2: against the trace at full weight, unboosted, objects lost 2-5% of their fine contrast at 0.8-2 cells
+                // (Caldera, Balmora, 12-28; the land has parallaxSlopeGain).
+                sunVis *= parallaxSlopeShadow(dh * 1.2f, Lts.xy, gShadowParams.parallax2.z, gShadowParams.parallax2.w);
             }
 #endif
             // pbrFrameMode is honoured so a mesh and its own distant LOD resolve relief the same way

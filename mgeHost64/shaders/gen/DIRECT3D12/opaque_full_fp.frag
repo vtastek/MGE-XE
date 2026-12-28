@@ -2807,7 +2807,16 @@ float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
 }
-#line 280 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+
+
+
+
+float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
+}
+#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);

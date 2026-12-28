@@ -451,7 +451,7 @@
 #include "terrain.frag.fsl"
 #end
 
-// ...and the FAR LAND: whole cells centred past 3 cells, without what is dead there (terrain.frag.fsl TERRAIN_FAR).
+// ...and the FAR LAND: what stands outside every probe and near light, without what is dead there (terrain.frag.fsl TERRAIN_FAR).
 #frag terrain_far.frag
 #define TERRAIN_FAR
 #include "terrain.frag.fsl"

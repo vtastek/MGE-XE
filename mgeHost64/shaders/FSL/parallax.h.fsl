@@ -232,6 +232,15 @@ float parallaxSlopeShadowWeight(float2 Lts, float2 dx, float2 dy, float scale)
     return smoothstep(0.35f, 0.7f, max(length(dx), length(dy)) / march);
 }
 
+// ...and its GAIN past the march's length. The slope comes one blur level coarser than the anisotropic taps, and what that
+// level loses grows with the footprint: unboosted, land at 2-5 cells lost 3-6.5% of its fine contrast against the trace
+// ("we lost some relief strength", user 12-28).
+float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
+{
+    const float march = max(0.55f * scale * length(Lts), 1e-6f);
+    return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
+}
+
 // ─── D4: THE ADDITIVE HEIGHT BLEND, GENERALISED FROM 2 LAYERS TO 4 ──────────────────────────────
 // Sand settles into the cracks in stone instead of crossfading over them. The DX9 form
 // (XE FixedFuncEmu_PS.hlsl:240) is the canonical additive Witcher blend over TWO layers:
