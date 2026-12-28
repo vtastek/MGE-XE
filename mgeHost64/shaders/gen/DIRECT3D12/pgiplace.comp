@@ -3124,7 +3124,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 240 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 247 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiTerrainHeight(float2 w)
 {
     const float4 g = gPgiParams.terrain;

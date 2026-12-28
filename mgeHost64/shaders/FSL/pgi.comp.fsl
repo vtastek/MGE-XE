@@ -134,6 +134,13 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
 
+// THE PROBES' SH, READ. The splat reads it as a TEXTURE: it only reads it, and as a UAV the state change after it held back the side
+// selection, which reads the same SH and shares nothing else with it (host knob pgiSplatOverlap; 12-28).
+#if defined(PGI_SPLAT)
+#define PGIV_SH(at) gPgiSHIn.Load(int4((at), 0))
+#else
+#define PGIV_SH(at) LoadRWTex3D(gPgiSHOut, (at))
+#endif
 #if defined(PGI_VISLIST) || defined(PGI_SPLAT)
 // THE GROUP'S CANDIDATES (knob pgiSlotCull, terrain.y in the splat / vislist cbuffer; 2026-12-04). Both passes walked all 2 G^2
 // pool slots for every voxel they rebuilt (vein, 1280x800: splat 0.63 ms, vislist 0.33). Each 4 x 4 x 4 group now bounds the
@@ -153,8 +160,8 @@ bool pgiCandUsable(uint p, uint G)
     const float4 pr = gPgiProbes[p];
     if (pr.w < 0.5f || pr.w > 2.5f) { return false; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
+    if (PGIV_SH(int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
+    if (PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
     return true;
 }
 float pgiBoxDistMin(float3 P, float3 lo, float3 hi) { return length(max(max(lo - P, P - hi), f3(0.0f))); }
@@ -2313,9 +2320,9 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
     const float dd = dot(d, d);
     if (dd >= R * R) { return 0.0f; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    meta = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
+    meta = PGIV_SH(int3((int)cx, (int)cy, (int)(14u + layer)));
     if (meta.y < 1.0e-3f) { return 0.0f; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return 0.0f; }   // rejected
+    if (PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return 0.0f; }   // rejected
     float k1 = 1.0f - dd / (R * R);
     float wgt = k1 * k1;
     // VISIBILITY: the probe's captured hit distance toward the voxel. Shorter than the voxel by more
@@ -2375,7 +2382,7 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 float pgiProbeLum(uint p, uint G, float4 meta)
 {
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    const float4 dc = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))) / max(meta.y, 1.0e-3f);
+    const float4 dc = PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u))) / max(meta.y, 1.0e-3f);
     return max(dot(dc.xyz, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
 }
 
@@ -2545,11 +2552,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint
             // The planes are premultiplied by the probe's validity (meta.y): summing wgt x plane and
             // wgt x meta.y gives the validity-weighted mean, and a fading-in probe counts partly.
             UNROLL for (uint k = 0u; k < 7u; ++k) {
-                acc[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+                acc[k] += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u + k)));
             }
             sumW += wgt * meta.y;
-            accV += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;   // premultiplied like the planes
-            accL += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));      // the lanterns' L0, likewise
+            accV += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(16u + layer))).x;   // premultiplied like the planes
+            accL += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(18u + layer)));      // the lanterns' L0, likewise
             accD += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));                 // where this voxel's light stands (skyamb.h pgiDirGate)
         }
     }
@@ -2591,11 +2598,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint
                 if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
                 const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
                 UNROLL for (uint k = 0u; k < 7u; ++k) {
-                    accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+                    accF[k] += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u + k)));
                 }
                 sumF += wgt * meta.y;
-                accVF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
-                accLF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
+                accVF += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(16u + layer))).x;
+                accLF += wgt * PGIV_SH(int3((int)cx, (int)cy, (int)(18u + layer)));
                 accDF += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
             }
         }
@@ -2665,7 +2672,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         float4 o0 = f4(0.0f), o1 = f4(0.0f);
         const float4 pr = gPgiProbes[p];
         const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-        const bool rej = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f;   // inside geometry: its hits are not surfaces
+        const bool rej = PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f;   // inside geometry: its hits are not surfaces
         if (pr.w >= 0.5f && pr.w <= 2.5f && ((uint)(frac(pr.w) * 128.0f + 0.5f) & 63u) == 63u && !rej) {
             o1.w = 1.0f;
             const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
@@ -2852,7 +2859,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     if (wgt > 0.0f) {
         const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
         lum = pgiProbeLum(p, G, meta);
-        const float4 sv = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))) / max(meta.y, 1.0e-3f);
+        const float4 sv = PGIV_SH(int3((int)cx, (int)cy, (int)(16u + layer))) / max(meta.y, 1.0e-3f);
         pv = sv.x; pa = sv.z;
         float dA = 0.0f, lA = -1.0f;
         if (gPgiParams.capMisc.w > 0.0f) { pgiRepelAnchor(X, R, G, dA, lA); }
@@ -2867,8 +2874,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const float4 pr = gPgiProbes[p];
         if (pr.w >= 0.5f && pr.w <= 2.5f) {
             const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-            const float4 mq = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
-            if (mq.y >= 1.0e-3f) { dcRgb = max(LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))).xyz / mq.y, f3(0.0f)); }
+            const float4 mq = PGIV_SH(int3((int)cx, (int)cy, (int)(14u + layer)));
+            if (mq.y >= 1.0e-3f) { dcRgb = max(PGIV_SH(int3((int)cx, (int)cy, (int)(layer * 7u))).xyz / mq.y, f3(0.0f)); }
         }
     }
     gPgiBlameOut[2u * p + 1u] = (p == 0u) ? float4(X, pa) : float4(dcRgb, pa);   // w = the probe's sky share over all directions

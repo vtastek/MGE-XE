@@ -3124,7 +3124,7 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-#line 2307 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2314 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 {
     meta = f4(0.0f);
@@ -3134,9 +3134,9 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
     const float dd = dot(d, d);
     if (dd >= R * R) { return 0.0f; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    meta = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
+    meta =  LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(14u + layer)))) ;
     if (meta.y < 1.0e-3f) { return 0.0f; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return 0.0f; }
+    if ( LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(layer * 7u + 6u)))) .w > 0.5f) { return 0.0f; }
     float k1 = 1.0f - dd / (R * R);
     float wgt = k1 * k1;
 
@@ -3196,7 +3196,7 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 float pgiProbeLum(uint p, uint G, float4 meta)
 {
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    const float4 dc = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))) / max(meta.y, 1.0e-3f);
+    const float4 dc =  LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(layer * 7u))))  / max(meta.y, 1.0e-3f);
     return max(dot(dc.xyz, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
 }
 
@@ -3274,7 +3274,7 @@ bool pgiLinkedBoth(uint a, uint b, uint G)
     const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
     return ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
 }
-#line 2651 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2658 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(64, 1, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
@@ -3292,7 +3292,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         float4 o0 = f4(0.0f), o1 = f4(0.0f);
         const float4 pr = gPgiProbes[p];
         const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-        const bool rej = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f;
+        const bool rej =  LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(layer * 7u + 6u)))) .w > 0.5f;
         if (pr.w >= 0.5f && pr.w <= 2.5f && ((uint)(frac(pr.w) * 128.0f + 0.5f) & 63u) == 63u && !rej) {
             o1.w = 1.0f;
             const int VX = (int)gPgiParams.vol3.y, VZ = (int)gPgiParams.vol3.z;
@@ -3479,7 +3479,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     if (wgt > 0.0f) {
         const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
         lum = pgiProbeLum(p, G, meta);
-        const float4 sv = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))) / max(meta.y, 1.0e-3f);
+        const float4 sv =  LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(16u + layer))))  / max(meta.y, 1.0e-3f);
         pv = sv.x; pa = sv.z;
         float dA = 0.0f, lA = -1.0f;
         if (gPgiParams.capMisc.w > 0.0f) { pgiRepelAnchor(X, R, G, dA, lA); }
@@ -3494,8 +3494,8 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         const float4 pr = gPgiProbes[p];
         if (pr.w >= 0.5f && pr.w <= 2.5f) {
             const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-            const float4 mq = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
-            if (mq.y >= 1.0e-3f) { dcRgb = max(LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))).xyz / mq.y, f3(0.0f)); }
+            const float4 mq =  LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(14u + layer)))) ;
+            if (mq.y >= 1.0e-3f) { dcRgb = max( LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(layer * 7u)))) .xyz / mq.y, f3(0.0f)); }
         }
     }
     gPgiBlameOut[2u * p + 1u] = (p == 0u) ? float4(X, pa) : float4(dcRgb, pa);

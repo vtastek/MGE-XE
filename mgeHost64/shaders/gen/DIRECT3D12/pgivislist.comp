@@ -3124,27 +3124,18 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-
-
-
-
-
-
-
-
-
-
+#line 153 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #define srt_g_candBits g_candBits
-#line 146
+#line 153
 groupshared uint g_candBits[ 64u ];
 #define srt_g_candBox g_candBox
-#line 147
+#line 154
 groupshared int g_candBox[6];
 #define srt_g_candHist g_candHist
-#line 148
+#line 155
 groupshared uint g_candHist[ 64u ];
 #define srt_g_candLim g_candLim
-#line 149
+#line 156
 groupshared float g_candLim;
 
 bool pgiCandUsable(uint p, uint G)
@@ -3152,8 +3143,8 @@ bool pgiCandUsable(uint p, uint G)
     const float4 pr = gPgiProbes[p];
     if (pr.w < 0.5f || pr.w > 2.5f) { return false; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
+    if ( LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(14u + layer)))) .y < 1.0e-3f) { return false; }
+    if ( LoadRWTex3D(gPgiSHOut, (int3((int)cx, (int)cy, (int)(layer * 7u + 6u)))) .w > 0.5f) { return false; }
     return true;
 }
 float pgiBoxDistMin(float3 P, float3 lo, float3 hi) { return length(max(max(lo - P, P - hi), f3(0.0f))); }
@@ -3231,7 +3222,7 @@ void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, 
     }
     GroupMemoryBarrier();
 }
-#line 588 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 595 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 uint pgiVisWalk(float3 X, uint G, bool full, out float dk[ 8u ], out uint ik[ 8u ])
 {
     UNROLL for (uint k = 0u; k <  8u ; ++k) { dk[k] = 1.0e30f; ik[k] =  2047u ; }

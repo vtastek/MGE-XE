@@ -3124,27 +3124,18 @@ float3 pgiCapNormal(int2 p, float d, float zv, float fx, float fy, uint res, flo
     n /= nl;
     return (dot(n, P0) > 0.0f) ? -n : n;
 }
-
-
-
-
-
-
-
-
-
-
+#line 153 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #define srt_g_candBits g_candBits
-#line 146
+#line 153
 groupshared uint g_candBits[ 64u ];
 #define srt_g_candBox g_candBox
-#line 147
+#line 154
 groupshared int g_candBox[6];
 #define srt_g_candHist g_candHist
-#line 148
+#line 155
 groupshared uint g_candHist[ 64u ];
 #define srt_g_candLim g_candLim
-#line 149
+#line 156
 groupshared float g_candLim;
 
 bool pgiCandUsable(uint p, uint G)
@@ -3152,8 +3143,8 @@ bool pgiCandUsable(uint p, uint G)
     const float4 pr = gPgiProbes[p];
     if (pr.w < 0.5f || pr.w > 2.5f) { return false; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer))).y < 1.0e-3f) { return false; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return false; }
+    if ( gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(14u + layer))), 0)) .y < 1.0e-3f) { return false; }
+    if ( gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(layer * 7u + 6u))), 0)) .w > 0.5f) { return false; }
     return true;
 }
 float pgiBoxDistMin(float3 P, float3 lo, float3 hi) { return length(max(max(lo - P, P - hi), f3(0.0f))); }
@@ -3231,7 +3222,7 @@ void pgiCandNearest(uint li, uint G, bool cull, float3 lo, float3 hi, float vs, 
     }
     GroupMemoryBarrier();
 }
-#line 2307 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2314 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 {
     meta = f4(0.0f);
@@ -3241,9 +3232,9 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
     const float dd = dot(d, d);
     if (dd >= R * R) { return 0.0f; }
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    meta = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(14u + layer)));
+    meta =  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(14u + layer))), 0)) ;
     if (meta.y < 1.0e-3f) { return 0.0f; }
-    if (LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + 6u))).w > 0.5f) { return 0.0f; }
+    if ( gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(layer * 7u + 6u))), 0)) .w > 0.5f) { return 0.0f; }
     float k1 = 1.0f - dd / (R * R);
     float wgt = k1 * k1;
 
@@ -3303,7 +3294,7 @@ float pgiSplatWeight(uint p, float3 X, float R, uint G, out float4 meta)
 float pgiProbeLum(uint p, uint G, float4 meta)
 {
     const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
-    const float4 dc = LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u))) / max(meta.y, 1.0e-3f);
+    const float4 dc =  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(layer * 7u))), 0))  / max(meta.y, 1.0e-3f);
     return max(dot(dc.xyz, float3(0.2126f, 0.7152f, 0.0722f)), 0.0f);
 }
 
@@ -3325,7 +3316,7 @@ void pgiRepelAnchor(float3 X, float R, uint G, out float dA, out float lA)
         while (bits != 0u) {
             const uint q = wi * 32u + firstbitlow(bits);
             bits &= bits - 1u;
-#line 2404 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2411 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
             float4 mq;
             const float wq = pgiSplatWeight(q, X, R, G, mq) * mq.y;
             if (wq > best) { best = wq; dA = length(X - gPgiProbes[q].xyz); lA = pgiProbeLum(q, G, mq); }
@@ -3378,7 +3369,7 @@ bool pgiLinkedBoth(uint a, uint b, uint G)
     const uint wa = (uint)ra[(b / 16u) % 4u], wb = (uint)rb[(a / 16u) % 4u];
     return ((wa >> (b % 16u)) & 1u) != 0u && ((wb >> (a % 16u)) & 1u) != 0u;
 }
-#line 2470 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
+#line 2477 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 NUM_THREADS(4, 4, 4)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID : SV_GROUPTHREADID )
@@ -3457,11 +3448,11 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID 
 
 
             UNROLL for (uint k = 0u; k < 7u; ++k) {
-                acc[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+                acc[k] += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(layer * 7u + k))), 0)) ;
             }
             sumW += wgt * meta.y;
-            accV += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
-            accL += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
+            accV += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(16u + layer))), 0)) .x;
+            accL += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(18u + layer))), 0)) ;
             accD += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
         }
     }
@@ -3503,11 +3494,11 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID 
                 if (A0 > 0u && p + 1u != A0 && !pgiLinkedBoth(A0 - 1u, p, G)) { continue; }
                 const uint layer = p / (G * G), slot = p % (G * G), cx = slot % G, cy = slot / G;
                 UNROLL for (uint k = 0u; k < 7u; ++k) {
-                    accF[k] += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(layer * 7u + k)));
+                    accF[k] += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(layer * 7u + k))), 0)) ;
                 }
                 sumF += wgt * meta.y;
-                accVF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(16u + layer))).x;
-                accLF += wgt * LoadRWTex3D(gPgiSHOut, int3((int)cx, (int)cy, (int)(18u + layer)));
+                accVF += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(16u + layer))), 0)) .x;
+                accLF += wgt *  gPgiSHIn.Load(int4((int3((int)cx, (int)cy, (int)(18u + layer))), 0)) ;
                 accDF += wgt * meta.y * normalize(gPgiProbes[p].xyz - X + f3(1.0e-3f));
             }
         }

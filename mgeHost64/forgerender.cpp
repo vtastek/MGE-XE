@@ -7538,6 +7538,8 @@ namespace {
     float g_pgiBalls     = 1.0f;    // knob pgiBalls: 1 = ball placement + volume (0 = the columns, A/B;
                                     // they show the tunnel bright spots again since captures drop MW's set)
     float g_pgiVolTau    = 0.5f;    // knob pgiVolTau: the volume's temporal smoothing (s)
+    float g_pgiSplatOverlap = 1.0f; // knob pgiSplatOverlap: the side selection is recorded beside the splat, no barrier between (they share only the SH, which both read): the splat is a few long serial walks on an idle card
+    float g_pgiVisListRun = 0.0f;   // knob pgiVisListRun: build the voxels' probe lists. Their only reader is skyamb.h.fsl pgiVisLookup, compiled out (PGI_VIS_RECV 0): set 1 with a build that has it
     float g_pgiVolPeriod = 4.0f;    // knob pgiVolPeriod: each voxel re-splatted every N frames
     float g_pgiSlotCull = 1.0f;     // knob pgiSlotCull: the splat + vislist groups walk only the pool slots their box can reach (same answer, bit for bit; pgi.comp.fsl pgiCandBox). 0 = every slot per voxel
     float g_pgiBlame     = 0.0f;    // knob pgiBlame (debug): rank the probes lighting the crosshair's point; worst = magenta ball
@@ -30521,6 +30523,8 @@ namespace {
             { "pgiVoidBack",         &g_pgiVoidBack         },
             { "pgiVolTau",           &g_pgiVolTau           },
             { "pgiVolPeriod",        &g_pgiVolPeriod        },
+            { "pgiVisListRun",       &g_pgiVisListRun       },
+            { "pgiSplatOverlap",     &g_pgiSplatOverlap     },
             { "pgiSlotCull",         &g_pgiSlotCull         },
             { "pgiKernK",            &g_pgiKernK            },
             { "pgiRecvVis",          &g_pgiRecvVis          },
@@ -83008,6 +83012,11 @@ namespace ForgeRender {
             for (DescriptorData& x : ld) { x.mCount = 1; }
             updateDescriptorSet(R, i, g_pgi.set, 4, ld);
         }
+        for (uint32_t i = 0; g_pgi.sh && i < kPgiSetN; ++i) {   // the SH as a texture: the splat's (PGIV_SH) and the side selection's
+            DescriptorData hd = {};
+            hd.mIndex = SRT_RES_IDX(PgiSrtData, PerBatch, gPgiSHIn); hd.ppTextures = &g_pgi.sh; hd.mCount = 1;
+            updateDescriptorSet(R, i, g_pgi.set, 1, &hd);
+        }
         // ONE PROBE PER SIDE's selection pass: its inputs (the frame's own side words, grid map, probes, SH; the prepass normal) and
         // its record, in every instance (only kPgiSideResInst dispatches it); the record to the three receiver sets.
         if (g_pgi.pSideRes && g_pgi.sideRes0 && g_pgi.sideRes1 && g_pgi.sideRes2 && g_pgi.sideRes3 && g_pgi.sideResM && g_pgi.sideCell
@@ -86209,6 +86218,56 @@ namespace ForgeRender {
         gpuPhaseBeginG(kGpuPhasePgi);   // place + relight + splat + balls; the capture's gather is not in it
         Cmd* cmd = g_live.pCmd;
         ID3D12GraphicsCommandList* cl = cmd->mDx.pCmdList;
+        // ONE PROBE PER SIDE's SELECTION, once per half-res texel (tasks/forge-gi-side-perf.md step 1): after the grid map and this
+        // frame's relight, with the SH readable, before the colour pass reads the record (skyamb.h.fsl pgiSideFetch).
+        bool sideDone = false, sideUav = false;
+        TextureBarrier rb[5] = {};
+        // Its record -> writable. BEFORE the splat's dispatch when the two run side by side: a barrier between them would wait for the splat.
+        auto sideOpen = [&]() {
+            if (sideUav) { return; }
+            Texture* rt[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
+            for (int k = 0; k < 5; ++k) {
+                rb[k].pTexture = rt[k]; rb[k].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb[k].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+            }
+            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
+            sideUav = true;
+        };
+        auto recordSide = [&]() {
+            if (sideDone || !pgiSideResWanted() || !g_pgi.shInSR) { return; }
+            sideDone = true;
+            PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiSideResInst]);
+            std::memset(P, 0, sizeof(PgiParams));
+            P->capPos = float4(fcbvR[56], fcbvR[57], fcbvR[58], 0.0f);   // the frame's lodEye: the frags' camera-relative origin
+            P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, (float)(g_pgi.sideGen & 0xFFFFFFu),
+                                g_pgiSelCache > 0.5f ? 1.0f : 0.0f);   // the scan cache's stamp (exact in a float to 2^24) + on
+            sideOpen();
+            cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI side selection");
+            gpuPhaseBeginG(kGpuPhasePgiSide);
+            // The default lane word, no debug 5/6, no eye offset: the variant with the word compiled in (kPgiSelLaneDefault).
+            const float sideDbg = std::floor(g_pgiVisDebug);
+            const bool sideConst = pgiSelLaneWord() == kPgiSelLaneDefault && g_pgiSelEyeOff == 0.0f && sideDbg != 5.0f && sideDbg != 6.0f;
+            const bool verSide = pgiVerifyFrame(cl);   // TEST (MGE_PGI_VERIFY): the original kernel first, its record kept aside
+            if (verSide) {
+                cmdBindPipeline(cmd, g_pgiVer.pSide);
+                cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
+                cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
+                pgiVerifyCopySide(cl, 0u);
+            }
+            cmdBindPipeline(cmd, (pgiRefMode() && g_pgiVer.pSide) ? g_pgiVer.pSide   // TEST (MGE_PGI_REF): the original kernel
+                                 : (sideConst || !g_pgi.pSideResVar) ? g_pgi.pSideRes : g_pgi.pSideResVar);
+            cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
+            cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
+            if (verSide) { pgiVerifyCopySide(cl, 1u); g_pgiVer.sideDone = true; }
+            else if (g_pgiSideDumpAt > 0.0f && !g_pgiVer.dumpArmed && g_renderFrame >= (uint64_t)g_pgiSideDumpAt && !g_pgiVer.armed
+                     && pgiVerifyEnsure(cl)) {   // DEBUG (pgiSideDumpAt): this frame's record, read back 3 frames on
+                pgiVerifyCopySide(cl, 1u); g_pgiVer.dumpArmed = true; g_pgiVer.dumpFrame = g_renderFrame; g_pgiSideDumpAt = 0.0f;
+            }
+            gpuPhaseEndG(kGpuPhasePgiSide);
+            cmdEndDebugMarker(cmd);
+            for (int k = 0; k < 5; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
+            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
+            ++g_pgi.sideResN;
+        };
         cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI place + relight");
         // --- place
         {
@@ -86872,7 +86931,7 @@ namespace ForgeRender {
                     gpuPhaseBeginG(kGpuPhasePgiVisList);
                     cmdBindPipeline(cmd, g_pgi.pVisList);
                     cmdBindDescriptorSet(cmd, 4, g_pgi.set);
-                    cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u);
+                    if (g_pgiVisListRun > 0.5f) { cmdDispatch(cmd, kPgiVX / 4u, kPgiVX / 4u, kPgiVZ / 4u); }
                     gpuPhaseEndG(kGpuPhasePgiVisList);
                     lt[0].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; lt[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
                     lt[1].mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; lt[1].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
@@ -86880,6 +86939,17 @@ namespace ForgeRender {
                     g_pgi.visListInSR = true;
                     g_pgi.visLive = true;
                 }
+                // The splat and the side selection only read the SH, as a texture (pgi.comp.fsl PGIV_SH).
+                {
+                    TextureBarrier sb = {};
+                    sb.pTexture = g_pgi.sh; sb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; sb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
+                    cmdResourceBarrier(cmd, 0, nullptr, 1, &sb, 0, nullptr);
+                    g_pgi.shInSR = true;
+                }
+                // BLAME (debug) and THE LINK GATE's table still read the SH as a UAV, after the splat.
+                const bool shBack = g_pgiBlame > 0.5f || g_pgiCover > 0.5f || g_pgiLinkGate > 0.5f;
+                const bool sideBeside = g_pgiSplatOverlap > 0.5f && !shBack && pgiSideResWanted();
+                if (sideBeside) { sideOpen(); }
                 TextureBarrier vb = {};
                 vb.pTexture = g_pgi.vol;
                 vb.mCurrentState = g_pgi.volInSR ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS;
@@ -86915,6 +86985,13 @@ namespace ForgeRender {
                     fw.init = fw.live = true;
                 } else {
                     fw.init = fw.live = false;
+                }
+                if (sideBeside) { recordSide(); }   // beside the splat: no barrier has been set since its dispatch
+                if (shBack) {
+                    TextureBarrier sb = {};
+                    sb.pTexture = g_pgi.sh; sb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; sb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                    cmdResourceBarrier(cmd, 0, nullptr, 1, &sb, 0, nullptr);
+                    g_pgi.shInSR = false;
                 }
                 // BLAME (debug, pgiBlame): the same parameters, scored at the crosshair's point.
                 if ((g_pgiBlame > 0.5f || g_pgiCover > 0.5f) && g_pgi.pBlame && g_pgi.blameBuf && g_pgi.blameRb) {
@@ -86959,7 +87036,7 @@ namespace ForgeRender {
                 g_pgi.fineWin.live = g_pgi.fineWin.init = false;
             }
             tb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; tb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
-            cmdResourceBarrier(cmd, 0, nullptr, 1, &tb, 0, nullptr);
+            if (!g_pgi.shInSR) { cmdResourceBarrier(cmd, 0, nullptr, 1, &tb, 0, nullptr); }   // the splat's branch did it already
             g_pgi.shInSR = true;
             // probeOracleAtProbes: the field -> its readback lane, for the oracle's sidecar.
             if ((g_probeOracleAtProbes > 0.5f || g_pgiTrace > 0.5f) && g_pgi.shRb) {
@@ -87129,47 +87206,7 @@ namespace ForgeRender {
         pgiVoxFrameRecord(fcbvR);   // the voxel cache (knob pgiDdgi): clear, hole measure, stats, readable for its view
         if (!pgiVoxWanted()) { pgiEyeVisRecord(fcbvR); }   // the link gate's masks without the cache (pgiEyeVis off)
         gpuPhaseEndG(kGpuPhasePgiVox);
-        // ONE PROBE PER SIDE's SELECTION, once per half-res texel (tasks/forge-gi-side-perf.md step 1): after the grid map and this
-        // frame's relight, with the SH readable, before the colour pass reads the record (skyamb.h.fsl pgiSideFetch).
-        if (pgiSideResWanted() && g_pgi.shInSR) {
-            PgiParams* P = (PgiParams*)fbw(g_pgi.cbv[kPgiSideResInst]);
-            std::memset(P, 0, sizeof(PgiParams));
-            P->capPos = float4(fcbvR[56], fcbvR[57], fcbvR[58], 0.0f);   // the frame's lodEye: the frags' camera-relative origin
-            P->capTile = float4((float)g_pgi.sideResW, (float)g_pgi.sideResH, (float)(g_pgi.sideGen & 0xFFFFFFu),
-                                g_pgiSelCache > 0.5f ? 1.0f : 0.0f);   // the scan cache's stamp (exact in a float to 2^24) + on
-            TextureBarrier rb[5] = {};
-            Texture* rt[5] = { g_pgi.sideRes0, g_pgi.sideRes1, g_pgi.sideRes2, g_pgi.sideRes3, g_pgi.sideResM };
-            for (int k = 0; k < 5; ++k) {
-                rb[k].pTexture = rt[k]; rb[k].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE; rb[k].mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
-            }
-            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
-            cmdBeginDebugMarker(cmd, 0.9f, 0.7f, 0.3f, "PGI side selection");
-            gpuPhaseBeginG(kGpuPhasePgiSide);
-            // The default lane word, no debug 5/6, no eye offset: the variant with the word compiled in (kPgiSelLaneDefault).
-            const float sideDbg = std::floor(g_pgiVisDebug);
-            const bool sideConst = pgiSelLaneWord() == kPgiSelLaneDefault && g_pgiSelEyeOff == 0.0f && sideDbg != 5.0f && sideDbg != 6.0f;
-            const bool verSide = pgiVerifyFrame(cl);   // TEST (MGE_PGI_VERIFY): the original kernel first, its record kept aside
-            if (verSide) {
-                cmdBindPipeline(cmd, g_pgiVer.pSide);
-                cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
-                cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
-                pgiVerifyCopySide(cl, 0u);
-            }
-            cmdBindPipeline(cmd, (pgiRefMode() && g_pgiVer.pSide) ? g_pgiVer.pSide   // TEST (MGE_PGI_REF): the original kernel
-                                 : (sideConst || !g_pgi.pSideResVar) ? g_pgi.pSideRes : g_pgi.pSideResVar);
-            cmdBindDescriptorSet(cmd, kPgiSideResInst, g_pgi.set);
-            cmdDispatch(cmd, (g_pgi.sideResW + 7u) / 8u, (g_pgi.sideResH + 7u) / 8u, 1);
-            if (verSide) { pgiVerifyCopySide(cl, 1u); g_pgiVer.sideDone = true; }
-            else if (g_pgiSideDumpAt > 0.0f && !g_pgiVer.dumpArmed && g_renderFrame >= (uint64_t)g_pgiSideDumpAt && !g_pgiVer.armed
-                     && pgiVerifyEnsure(cl)) {   // DEBUG (pgiSideDumpAt): this frame's record, read back 3 frames on
-                pgiVerifyCopySide(cl, 1u); g_pgiVer.dumpArmed = true; g_pgiVer.dumpFrame = g_renderFrame; g_pgiSideDumpAt = 0.0f;
-            }
-            gpuPhaseEndG(kGpuPhasePgiSide);
-            cmdEndDebugMarker(cmd);
-            for (int k = 0; k < 5; ++k) { std::swap(rb[k].mCurrentState, rb[k].mNewState); }
-            cmdResourceBarrier(cmd, 0, nullptr, 5, rb, 0, nullptr);
-            ++g_pgi.sideResN;
-        }
+        recordSide();   // not beside the splat this frame (no splat, or pgiSplatOverlap 0)
         gpuPhaseEndG(kGpuPhasePgi);
         pgiGbufState(((int)g_pgiDebug & (4 | 64)) != 0);
         pgiPeekState(((int)g_pgiDebug & 8) != 0);
