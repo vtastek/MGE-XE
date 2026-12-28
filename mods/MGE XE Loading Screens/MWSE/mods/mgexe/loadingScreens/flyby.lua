@@ -2,14 +2,14 @@
 	A save loaded from the main menu, not too near and not too far from the vista behind it: MGE XE turns its hour and
 	weather to the save's, flies there while Morrowind loads, and
 	goes slowly around the player until the world shows. Then Morrowind's own camera takes the rest of that way: down in a spiral, behind
-	the player, who stands there in the third person until the camera is in their head.
+	the player, who stands there in the third person until the camera is in their head. (A save in the third person: to its own camera.)
 ]]
 local config = require("mgexe.loadingScreens.config")
 local interop = require("mgexe.loadingScreens.interop")
 local flyby = {}
 
 local NONE, SHOWN, THERE = 0, 3, 4
-local landing   -- { own = the save is in the first person, open = room(...) }
+local landing   -- { own = the save is in the first person (nil until its first frame), open = room(...) }
 local INSIDE = 45   -- units from the eye: from here on the body would be in the way
 
 -- Right, forward and up of a level view, as the columns of a matrix.
@@ -43,13 +43,13 @@ event.register(tes3.event.uiObjectTooltip, function(e) if landing then e.tooltip
 
 event.register(tes3.event.loaded, function()
 	if interop.flight() == NONE then return end
-	landing = { own = not tes3.is3rdPerson() }
+	landing = {}
 	menus(false)
-	if landing.own then tes3.force3rdPerson() end
 end, { priority = 1000 })
 
 -- The arms of the first person stay out of the picture until the camera is where they belong.
 local function hands(shown)
+	if not landing.own then return end
 	local arms = tes3.player1stPerson and tes3.player1stPerson.sceneNode
 	if arms and arms.appCulled == shown then arms.appCulled = not shown end
 end
@@ -57,8 +57,8 @@ end
 local function landed()
 	menus(true)
 	if landing.own then tes3.force1stPerson() end
-	landing = nil
 	hands(true)
+	landing = nil
 end
 
 -- How far the camera may be behind the player at each slope without a wall or a hill between them; further out also beside that,
@@ -82,11 +82,22 @@ local OPEN = { 1e6, 1e6, 1e6, 1e6, 1e6, 1e6 }
 
 event.register(tes3.event.cameraControl, function(e)
 	if not landing then return end
+	if landing.own == nil then   -- (when the save has just loaded Morrowind says first person whatever it is)
+		landing.own = not tes3.is3rdPerson()
+		if landing.own then tes3.force3rdPerson() end
+	end
 	local own = tes3.is3rdPerson() and e.cameraTransform or e.armCameraTransform
-	local eye = landing.own and tes3.getPlayerEyePosition() or own.translation
+	-- Down to the player's head, around which there is room. In the third person the last third of it, where the camera would go in, leads
+	-- over to Morrowind's own camera instead (that one may stand under a roof).
+	local eye = tes3.getPlayerEyePosition()
+	if not landing.own then
+		local t = math.clamp(((landing.done or 0) - 0.66) / 0.34, 0, 1)
+		eye = eye:lerp(own.translation, t * t * t * (t * (6 * t - 15) + 10))   -- (flyby.h far(): the two make one straight line)
+	end
 	local look = tes3.getPlayerEyeVector()
 	local yaw, pitch = math.atan2(look.x, look.y), math.asin(math.clamp(look.z, -1, 1))
 	local state, at = interop.flyAim(eye, yaw, pitch, landing.open or OPEN)
+	landing.done = at.done
 	if not landing.open and state ~= NONE then landing.open = room(eye, yaw, at) end
 	if state == NONE or state == THERE then return landed() end   -- there, or the loading screen took over
 	menus(false)   -- (the game shows them again after a load)
