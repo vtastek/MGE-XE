@@ -527,6 +527,10 @@ uint pgiOracleAsView(uint d) { return (d == PGI_ORACLE_LIGHT || d == PGI_ORACLE_
 #define PGI_SIDE_RECV 1
 #endif
 #endif
+//   PGI_SIDE_FIRST: 1 = that record is read before the volume, which is skipped where the record answers in full (12-28; 0 = the A/B).
+#ifndef PGI_SIDE_FIRST
+#define PGI_SIDE_FIRST 1
+#endif
 #ifndef PGI_NEAR_MARCH
 #define PGI_NEAR_MARCH 0
 #endif
@@ -1845,6 +1849,29 @@ float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool 
 // ddgiR2.x > 0 (knob pgiDdgiSpec); else it stays the volume's.
 float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr, bool spec)
 {
+#if PGI_SIDE_RECV && PGI_SIDE_FIRST
+    // THE RECORD FIRST (12-28). Where it answers in full, the volume under it is multiplied by 0: 20-60 samples of the flow field per
+    // pixel, thrown away. Read it before, and skip the volume there. vis and lan are the volume's and have one reader, the receivers'
+    // sky gate (giDebug.z), which is off in an interior, where the flow field lives; the window's edge is the field's own.
+    const bool sideOn = gShadowParams.ddgiR2.y > 0.5f && gShadowParams.ddgiR2.z > 0.5f;
+    float4 V = f4(0.0f);
+    float3 eS = f3(0.0f);
+    if (sideOn) {
+        V = pgiSideFetch(N, worldAbs, bw, eS, spec);
+        if (V.a >= 0.999f && gShadowParams.pgiFine1.z > 0.0f && gShadowParams.pgiFine1.w < 0.5f + 4.0f * floor(gShadowParams.pgiFine1.w * 0.25f)
+            && gShadowParams.giDebug.z <= 0.0f) {
+            vis = 1.0f; lan = f3(0.0f); eIrr = eS;
+            const float VX = gShadowParams.pgiParams2.y, VZ = gShadowParams.pgiParams2.z;
+            const float3 r = worldAbs * gShadowParams.pgiParams2.x - gShadowParams.pgiParams3.xyz;
+            const float3 e = min(r, float3(VX, VX, VZ) - r);
+            sPgiVolEdge = min(saturate((min(e.x, e.y) - 1.0f) / PGI_EDGE_VOX), saturate(e.z * 2.0f - 1.0f));   // as pgiFlowWindow
+            return float4(V.rgb, 1.0f);
+        }
+    }
+#if PGI_TWO_DIR
+    const float3 E2S = sPgiE2, I2S = sPgiI2;
+#endif
+#endif
     float4 C = pgiVolCascades(N, worldAbs, vis, lan, bw, eIrr);
 #if PGI_VIS_RECV
     if (gShadowParams.pgiVis0.x > 0.5f) {
@@ -1858,7 +1885,17 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
         }
     }
 #endif
-#if PGI_SIDE_RECV
+#if PGI_SIDE_RECV && PGI_SIDE_FIRST
+    if (V.a > 0.0f) {
+        C.rgb = lerp(C.rgb, V.rgb, V.a);
+        eIrr  = lerp(eIrr, eS, V.a);
+        C.a   = max(C.a, V.a);
+#if PGI_TWO_DIR
+        sPgiE2 = lerp(sPgiE2, E2S, V.a);
+        sPgiI2 = lerp(sPgiI2, I2S, V.a);
+#endif
+    }
+#elif PGI_SIDE_RECV
     // ONE PROBE PER SIDE: where its probes answer they win over the volume (and the grid / vis lookups above).
     // ...read from the half-res record (ddgiR2.z: the selection pass ran this frame).
     if (gShadowParams.ddgiR2.y > 0.5f && gShadowParams.ddgiR2.z > 0.5f) {
