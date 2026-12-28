@@ -2898,7 +2898,18 @@ namespace MGEgui.DistantLand {
                                 }
                                 ld.VisIndex = (lightDvg != null) ? lightDvg.Index : 0;
                             }
-                            LightDefs[name] = ld;
+                            // A script that can disable the light, and no vis group that says when: left out, by the
+                            // rule (and with the exceptions) of the statics below. Else it shines from afar over a
+                            // place where the game has it switched off (Bloodmoon's burning lake, 2026-12-28).
+                            bool scriptHides = ld.VisIndex == 0 && script != null && DisableScripts.ContainsKey(script)
+                                && !(ld.HasMesh && overrideList != null && overrideList.ContainsKey(model) && overrideList[model].NoScript)
+                                && !(namedObjectDisables != null && namedObjectDisables.ContainsKey(name) && !namedObjectDisables[name]);
+                            if (scriptHides) {
+                                LightDefs.Remove(name);     // (an earlier plugin's definition may have had no such script)
+                                lightsSkippedFlagged++;
+                            } else {
+                                LightDefs[name] = ld;
+                            }
                         } else {
                             lightsSkippedFlagged++;
                         }

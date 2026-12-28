@@ -47,6 +47,7 @@ fm_boat_island=disable
 :     <unique object edid> = unique_object [ 0 - 8 additional object edids ]
 
 GhostfenceScript  = journal C3_DestroyDagoth 0-20
+GhostfenceGlowScript = journal C3_DestroyDagoth 0-20
 
 Strong1           = global Stronghold 1-10
 Strong1_Complete  = global Stronghold 2-10
@@ -91,6 +92,7 @@ Colony_E_3_F      = global ColonyState 20-100
 Colony_E_4_M      = global ColonyState 22-30
 Colony_E_4_F      = global ColonyState 30-100
 Colony_first_boat = global ColonyState 3-100
+Colony_E_torch    = global ColonyState 30-34
 
 ColonyFactor1_D     = global ColonyState 0-30 32-34 35-100
 ColonyFactor1_Mid   = global ColonyState 31
@@ -119,6 +121,8 @@ ColonyServTraderDisable = global ColonyService 0-4 5
 
 fortDisableScript  = journal BM_Smugglers 0-93
 fortEnableScript   = journal BM_Smugglers 93-1000
+fireenableScript   = journal BM_BearHunt2 10-100
+lakefireScript     = journal BM_WildHunt 10-100
 glendoor2Script    = journal BM_Wind 10-1000
 glendoorScript     = journal BM_Wind 0-10
 karstcavdoorScript = journal BM_FrostGiant1 0-30
