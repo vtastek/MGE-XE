@@ -6636,6 +6636,27 @@ namespace {
         }
     }
 
+    // THE SAME TEMPLATES FOR PICTURES WITH NO WORLD IN THEM (a menu's view, the fly-by): without them the host draws no ghostfence, no
+    // lava crust, no far fire (user 12-28). Packed on the main thread; whoever draws such a picture copies them into lists of its own.
+    struct HeroLists { std::vector<std::uint8_t> bytes[3]; std::uint32_t count[3] = {}, version = 0; };   // opaque, multi-map, alpha
+    std::mutex g_heroListsMx;
+    HeroLists g_heroLists;
+    std::optional<IPC::VecView<IPC::GeomChunk>> g_heroVec[3];   // what a picture ships them in (vistaKick)
+    void packHeroLists() {
+        std::uint32_t n[3] = {};
+        static std::vector<std::uint8_t> own[3];   // (cleared, not freed)
+        for (auto& o : own) { o.clear(); }
+        const auto turn = [] { g_drawScratch.swap(own[0]); g_multiMapScratch.swap(own[1]); g_alphaScratch.swap(own[2]); };
+        turn();
+        emitLiveHeroProtos(n[0], n[1], true, true);
+        emitHeroProtos(n[2]);
+        turn();
+        std::lock_guard<std::mutex> l(g_heroListsMx);
+        if (own[0] == g_heroLists.bytes[0] && own[1] == g_heroLists.bytes[1] && own[2] == g_heroLists.bytes[2]) { return; }
+        for (int i = 0; i < 3; ++i) { g_heroLists.bytes[i] = own[i]; g_heroLists.count[i] = n[i]; }
+        ++g_heroLists.version;
+    }
+
     // AT3: emit one captured blended DIP as a sentinel-slot AlphaDrawWire. Unlike emitAlphaDraw
     // there is no uploaded mesh slot — slot = kAlphaSlotCaptured and vertexBase/indexBase/indexCount
     // locate the geometry in the shared captured VB/IB the kickoff ships. Camera-relative world
@@ -7450,6 +7471,7 @@ namespace {
 
         // Far hero protos first (Phase 6): the host pulls them off the head of the list before it draws.
         const std::size_t heroProtoCount = emitHeroProtos(alphaCount);
+        if (RenderProcess::flyCovers()) { packHeroLists(); }   // (a texture may have moved while the world comes in)
         // AT1/AT3: back-to-front (descending view depth — farthest drawn first, MW's sort) then pack.
         if (!alphaCands.empty()) {
             std::sort(alphaCands.begin(), alphaCands.end(),
@@ -14555,11 +14577,33 @@ namespace RenderProcess {
         g_client->setWeather(v.weather);
         g_client->setNextKeepFrame(0u);
         const auto none = IPC::InvalidVector;
+        // The far ghostfence, lava and fires. (Their lists are this function's: one picture at a time, and the last one is finished.)
+        static std::uint32_t s_heroHave = 0, s_heroN[3] = {}, s_heroBytes[3] = {};
+        if (!draws) {
+            std::lock_guard<std::mutex> l(g_heroListsMx);
+            if (s_heroHave != g_heroLists.version) {
+                s_heroHave = g_heroLists.version;
+                for (int i = 0; i < 3; ++i) {
+                    const auto& b = g_heroLists.bytes[i];
+                    if (!b.empty() && !g_heroVec[i]) { if (auto own = g_client->allocVecBlocking<IPC::GeomChunk>(1, 1, 1)) { g_heroVec[i].emplace(std::move(*own)); } }
+                    const bool ok = !b.empty() && g_heroVec[i] && g_heroVec[i]->assign_bytes(b.data(), (std::uint32_t)b.size());
+                    s_heroN[i] = ok ? g_heroLists.count[i] : 0;
+                    s_heroBytes[i] = ok ? (std::uint32_t)b.size() : 0;
+                }
+                static std::uint32_t s_said = 0;   // (a live one's pose changes the lists every frame)
+                const std::uint32_t all = s_heroN[0] + s_heroN[1] + s_heroN[2];
+                if (all != s_said) { s_said = all; LOG::logline(">> [vista] far heroes for its pictures: %u opaque, %u multi-map, %u blended", s_heroN[0], s_heroN[1], s_heroN[2]); }
+            }
+        }
+        const auto hero = [&](int i) { return !draws && s_heroN[i] && g_heroVec[i] ? g_heroVec[i]->id() : none; };
+        const auto heroN = [&](int i) { return draws ? 0u : s_heroN[i]; };
+        const auto heroBytes = [&](int i) { return draws ? 0u : s_heroBytes[i]; };
         // The (empty) sky list makes it a world frame for the host.
-        if (!g_client->renderSceneKickoff(g_frame, vp, v.light, draws ? g_drawVec->id() : none, draws, draws * (std::uint32_t)sizeof(IPC::DrawItemWire), none, 0, 0, none, 0, 0,
+        if (!g_client->renderSceneKickoff(g_frame, vp, v.light, draws ? g_drawVec->id() : hero(0), draws ? draws : heroN(0), draws ? draws * (std::uint32_t)sizeof(IPC::DrawItemWire) : heroBytes(0),
+                                                       none, 0, 0, hero(1), heroN(1), heroBytes(1),
                                                        lights ? g_lightVec->id() : none, lights, lights * (std::uint32_t)sizeof(IPC::PointLightWire),
                                                        skyVec->id(), skyCount, skyCount * (std::uint32_t)sizeof(IPC::SkyDrawWire),
-                                                       none, 0, 0, none, 0, 0, 0, nullptr, v.water, v.waterOn)) { return false; }
+                                                       hero(2), heroN(2), heroBytes(2), none, 0, 0, 0, nullptr, v.water, v.waterOn)) { return false; }
         IPC::HostFrameTimings ht{};
         double ms = 0.0;
         if (!g_client->renderSceneFinish(hostMs ? hostMs : &ms, &ht, fence, slot)) { return false; }
@@ -14606,6 +14650,11 @@ namespace RenderProcess {
         }
         if (!g_skyVec) { return false; }
         const std::uint32_t skyCount = vistaSky(v, alive);
+        const double hero0 = nowMs();
+        MGE::GeometryCache::refreshHeroes(MGE::SceneGraph::getDataHandler());
+        flushGeometry();
+        packHeroLists();
+        if (nowMs() - hero0 > 20.0) { LOG::logline(">> [vista] the far heroes took %.0f ms", nowMs() - hero0); }
         {
             const double back = t - kVistaFull - s_vistaStay;   // > 0: on the way back
             const float ink = (float)std::min(std::clamp((t - kVistaColour) / (kVistaFull - kVistaColour), 0.0, 1.0),
@@ -17184,6 +17233,8 @@ namespace RenderProcess {
         g_skyVec.reset();
         g_fly.skyVec.reset();
         g_alphaVec.reset();
+        for (auto& v : g_heroVec) { v.reset(); }
+        { std::lock_guard<std::mutex> l(g_heroListsMx); ++g_heroLists.version; }   // shipped anew
         g_fpDrawVec.reset();
         g_fpSkinnedVec.reset();
         g_fpAlphaVec.reset();

@@ -22729,6 +22729,8 @@ namespace {
     float     g_wbMaxStops  = 1.0f;
     float     g_wbGain[3]   = { 1.0f, 1.0f, 1.0f };
     double    g_wbLastMs    = 0.0;
+    float     g_flyEyes     = 0.08f;   // knob flyEyes: seconds for exposure and white balance while a fly-by turns the hour
+    bool      skyTurns();
     void wbStep(const float* apl) {
         if (g_wbAuto <= 0.0f) { g_wbGain[0] = g_wbGain[1] = g_wbGain[2] = 1.0f; return; }
         const float s = std::min(g_wbAuto, 1.0f);
@@ -22744,7 +22746,7 @@ namespace {
         const double now = hostNowMs();
         const double dt  = (g_wbLastMs > 0.0) ? std::clamp((now - g_wbLastMs) * 1.0e-3, 0.0, 0.25) : 0.25;
         g_wbLastMs = now;
-        const float k = 1.0f - (float)std::exp(-dt / 1.0);   // tau 1 s
+        const float k = 1.0f - (float)std::exp(-dt / (skyTurns() ? std::max(0.05, 1.5 * (double)g_flyEyes) : 1.0));   // tau 1 s
         for (int i = 0; i < 3; ++i) { g_wbGain[i] += (std::clamp(t[i] * n, 1.0f / gMax, gMax) - g_wbGain[i]) * k; }   // the cap AFTER the luminance norm: it is the residual's guarantee
     }
     double    g_aplPctAccum[3] = { 0.0, 0.0, 0.0 };     // S3a: p10 / p50 / p90 display levels
@@ -26908,6 +26910,14 @@ namespace {
     // the lamps). On foot the same night stays as it is: there this left nothing of a street but its lamps. The drawn sky keeps its level.
     float g_nightAirStops = -2.0f;   // knob nightAirStops
     float fromTheAir() { return std::max(0.0f, std::min(1.0f, -g_vista[11])); }   // (bridge.h vista [11])
+    // A fly-by's clock is on its way from the vista's hour to the save's (or was just now): hours in seconds, a dozen stops. Eyes
+    // that take their usual second and a half see a black land until the night's own floor catches them (user 12-28).
+    bool skyTurns() {
+        static double s_last = -1.0e9;
+        const double now = hostNowMs();
+        if (g_vista[1] != 0.0f && fromTheAir() > 0.0f && fromTheAir() < 0.999f) { s_last = now; }
+        return now - s_last < 500.0;
+    }
     float g_nightBlue    = 1.0f;     // knob nightBlue: the airglow's blue, as night vision reads it (0 = neutral); hue only
     float g_townBlue     = 0.3f;     // knob townBlue: how far the towns' glow leans to that same blue; the rest is the lamps' own warmth. Hue only
     float g_cityGlow     = 1.0f;     // knob cityGlow: x on the towns' light in the sky (0 = off)
@@ -30059,6 +30069,7 @@ namespace {
             { "skyNightStops",      &g_skyNightStops      },
             { "skyMoonlessStops",   &g_skyMoonlessStops   },
             { "nightAirStops",      &g_nightAirStops      },
+            { "flyEyes",            &g_flyEyes            },
             { "nightBlue",          &g_nightBlue          },
             { "townBlue",           &g_townBlue           },
             { "cityGlow",           &g_cityGlow           },
@@ -43778,7 +43789,7 @@ void destroyHostWindow(Renderer* R);
                 }
             }
         }
-        const double tau = std::max(0.01, (double)((Lw < L) ? g_expTauFall : g_expTauRise));
+        const double tau = std::max(0.01, (double)(skyTurns() ? g_flyEyes : (Lw < L) ? g_expTauFall : g_expTauRise));
         L += (Lw - L) * (1.0 - std::exp(-dt / tau));
         g_exposure = std::exp2(L);
         if (s_trace > 0) {
@@ -84573,8 +84584,10 @@ namespace ForgeRender {
                 const double dt = (s_lightT > 0.0) ? std::clamp(now - s_lightT, 0.0, 1.0) : 0.0;
                 s_lightT = now;
                 if (g_pgi.lightRef <= 0.0) { g_pgi.lightRef = Lnow; }
-                if (g_pgiResetStops > 0.0f && std::fabs(std::log2(Lnow / g_pgi.lightRef)) > (double)g_pgiResetStops) {
-                    LOG::logline(">> [pgi] LIGHT EVENT: light %.4g -> %.4g (%+.2f stops): field rebuilt from the new light",
+                // (While a fly-by turns the hour it goes up or down a dozen stops at once: in steps too small to see, not a stop at a time.)
+                const bool turns = skyTurns();
+                if (g_pgiResetStops > 0.0f && std::fabs(std::log2(Lnow / g_pgi.lightRef)) > (turns ? std::min(0.08, (double)g_pgiResetStops) : (double)g_pgiResetStops)) {
+                    if (!turns) LOG::logline(">> [pgi] LIGHT EVENT: light %.4g -> %.4g (%+.2f stops): field rebuilt from the new light",
                                  g_pgi.lightRef, Lnow, std::log2(Lnow / g_pgi.lightRef));
                     g_pgi.lightRef = Lnow;
                     g_pgi.resetFrames = 1;

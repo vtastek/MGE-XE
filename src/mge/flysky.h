@@ -248,12 +248,19 @@ namespace FlyBy {
             static const char* const n[8] = { "new", "one_wax", "half_wax", "three_wax", "full", "three_wan", "half_wan", "one_wan" };
             return n[phase & 7];
         }
+        // How much of the stars is there: as much as the weather has glare (starprobe: all in clear and cloudy, 0.25 in fog, else none).
+        static float starsIn(int i) { const void* w = weather(i); return w ? std::clamp(at(w, 0x0C), 0.0f, 1.0f) : 1.0f; }
+        float opens(float t) const {
+            const float then = starsIn(will) + (after >= 0 ? (starsIn(after) - starsIn(will)) * beyond() : 0.0f);
+            return starsIn(was) + (then - starsIn(was)) * t;
+        }
         // false = nothing to draw now.
         bool shape(const Shape& s, IPC::SkyDrawWire& d) const {
             const float t = weathered(), h = hour();
             d = s.draw;
             if (settled && (s.kind == kStar || s.kind == kMoonOf)) { d.matAlpha *= 1.0f - smooth((t - 0.5f) / 0.5f); }   // (behind the clouds)
             if (s.kind == kStar) { d.matAlpha *= settled ? stars : 1.0f + (stars - 1.0f) * t; }
+            if (s.kind == kStar && !settled) { d.matAlpha *= opens(t); }   // (they went out where Morrowind's own sky took over, 12-28)
             if (s.kind == kStar) { d.matAlpha *= std::max(smooth((h - 18.7f) / 0.8f), 1.0f - smooth((h - 5.6f) / 0.8f)); }
             else if (s.kind == kCloudWas) { d.matAlpha *= (1.0f - t) * (settled ? thin : 1.0f); }
             else if (s.kind == kCloudWill && settled) {   // three decks, one after the other, each on its own way: they close in, they do not just appear

@@ -649,6 +649,7 @@ namespace MGE::GeometryCache {
         uint8_t  lodGroup = 0;   // IPC::kHeroLodGroupShift: the anchor node (a billboard's LOD follows its geometry)
     };
     const std::vector<HeroProto>& heroProtos();
+    void refreshHeroes(void* dataHandler);   // main thread, at the main menu, where no world frame does it
     const std::unordered_set<uint32_t>& fpKeys();
     // FP2: this frame's OFF-VIEW body shapes (the hidden 1st-person body, walked only while an MWSE
     // mod poses it), in walk order. Rebuilt every frame; empty in 3rd person, with no posing mod,

@@ -5635,6 +5635,8 @@ namespace MGE::GeometryCache {
         }
     }
 
+    void refreshHeroes(void* dataHandler) { if (g_device && dataHandler && Configuration.UseSceneGraphSnapshot) { refreshHeroProtos(dataHandler); } }
+
     void onFrameReady(void* dataHandler, const float* gateEye, float gateRadius, bool liveDrawBuild) {
         if (!g_device || !dataHandler) return;
         if (!Configuration.UseSceneGraphSnapshot) return;

@@ -29,9 +29,22 @@ function flyby.start(place)
 	end
 end
 
+-- Bars, map and crosshair belong to the player's own eyes: away until the camera is there.
+local function menus(shown)
+	local menu = tes3ui.findMenu("MenuMulti")
+	if not menu then return end
+	if shown then
+		if landing.menus then menu.visible = true end
+	elseif menu.visible then
+		landing.menus, menu.visible = true, false
+	end
+end
+event.register(tes3.event.uiObjectTooltip, function(e) if landing then e.tooltip.visible = false end end)
+
 event.register(tes3.event.loaded, function()
 	if interop.flight() == NONE then return end
 	landing = { own = not tes3.is3rdPerson() }
+	menus(false)
 	if landing.own then tes3.force3rdPerson() end
 end, { priority = 1000 })
 
@@ -42,6 +55,7 @@ local function hands(shown)
 end
 
 local function landed()
+	menus(true)
 	if landing.own then tes3.force1stPerson() end
 	landing = nil
 	hands(true)
@@ -75,6 +89,7 @@ event.register(tes3.event.cameraControl, function(e)
 	local state, at = interop.flyAim(eye, yaw, pitch, landing.open or OPEN)
 	if not landing.open and state ~= NONE then landing.open = room(eye, yaw, at) end
 	if state == NONE or state == THERE then return landed() end   -- there, or the loading screen took over
+	menus(false)   -- (the game shows them again after a load)
 	if landing.own and state == SHOWN and at.done > 0.5 and at.away < INSIDE and tes3.is3rdPerson() then tes3.force1stPerson() end
 	hands(at.away < 12 and not tes3.is3rdPerson())
 
@@ -86,7 +101,7 @@ event.register(tes3.event.cameraControl, function(e)
 	end
 end, { priority = -1000 })
 event.register(tes3.event.load, function()
-	if landing then hands(true) end
+	if landing then hands(true) menus(true) end
 	landing = nil
 end)
 
