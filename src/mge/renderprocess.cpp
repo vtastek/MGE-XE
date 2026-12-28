@@ -10645,12 +10645,20 @@ namespace RenderProcess {
             }
             if (with < without || ++g_ka.pendFrames > 5 || g_ka.baseEpoch != g_cellEpoch) { g_ka.pendFrames = 0; g_ka.pend[0] = g_ka.pend[1] = g_ka.pend[2] = 0.0; }
         }
+        // A SWITCH OF THE VIEW (1st <-> 3rd person) is a cut: the camera is elsewhere, and nothing of the old view's place or speed goes on.
+        // (12-28: the repeated picture at a switch counted as a stop. The new view began at the old one's place and glided over.)
+        static bool s_was3rd = false;
+        static int s_cut = 0;
+        if (const bool third = MWBridge::get()->is3rdPerson(); third != s_was3rd) { s_was3rd = third; s_cut = 2; }   // (the camera may follow a frame later)
+        const bool cut = s_cut > 0;
+        if (cut) { --s_cut; g_ka.eyes.clear(); g_ka.catchUp = false; g_ka.owedS = 0.0; }
         double eye[3];
         for (int i = 0; i < 3; ++i) { g_ka.mwRaw[i] = raw[i]; g_ka.eyeNow[i] = eye[i] = raw[i] + g_ka.pend[i]; }
         const double fireMs = nowMs(), dFire = std::min((fireMs - g_ka.fireMs) * 0.001, 0.25);
         g_ka.mwSim = mw;
         g_ka.fireMs = fireMs;
-        if (dMw > 0.0 && dMw < 0.002) {}   // a sliver of its clock says nothing of its speed: the last one stands
+        if (cut) {}   // (the way between the two views is no speed)
+        else if (dMw > 0.0 && dMw < 0.002) {}   // a sliver of its clock says nothing of its speed: the last one stands
         else if (dMw > 0.0) { for (int i = 0; i < 3; ++i) { g_ka.mwV[i] = (eye[i] - g_ka.mwEye[i]) / dMw; } }
         else if (g_ka.high.on && !MWBridge::get()->IsMenu()) {}   // its clock stands at some borders too: no pause
         else if (!(g_ka.resume ? g_ka.crossing : g_ka.catchUp && g_ka.owedS > 0.0)) { g_ka.mwV[0] = g_ka.mwV[1] = g_ka.mwV[2] = 0.0; }   // a pause
@@ -10671,7 +10679,7 @@ namespace RenderProcess {
             const double wall = std::max((fireMs - g_ka.baseKickMs) * 0.001, g_ka.shownS + 0.001 * g_ka.intervalMs);
             const bool paused = dMw <= 0.0 && !g_ka.crossing;   // (at a border with MW's loading bar its clock stands too, and the late step follows)
             g_ka.clockOfs = std::max(0.0, g_ka.baseSim + (paused ? g_ka.shownS : wall) - mw);
-            const bool same = g_ka.baseEpoch == g_cellEpoch;   // not through a door
+            const bool same = g_ka.baseEpoch == g_cellEpoch && !cut;   // not through a door
             g_ka.owedS = same && !paused ? std::max(0.0, (g_ka.catchUp ? g_ka.owedS : 0.0) + wall - dMw) : 0.0;
             g_ka.owedFrames = 0;
             g_ka.catchUp = same;
@@ -10683,7 +10691,7 @@ namespace RenderProcess {
                 }
             }
             LOG::logline(">> [keepalive] MW is back from a %s: its clock moved %.1f ms over %.1f ms | %.1f ms to catch up, %.1f units ahead",
-                         !same ? "door" : g_ka.crossing ? "border" : paused ? "pause" : "load", 1000.0 * dMw, 1000.0 * wall,
+                         cut ? "switch of the view" : !same ? "door" : g_ka.crossing ? "border" : paused ? "pause" : "load", 1000.0 * dMw, 1000.0 * wall,
                          1000.0 * g_ka.owedS, std::sqrt(lead2));
             return;
         }
