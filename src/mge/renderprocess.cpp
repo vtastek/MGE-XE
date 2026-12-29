@@ -389,6 +389,7 @@ namespace {
     // see MGE::GeometryCache::offViewBodyKeys). The three emit helpers OR their list's OffView bit
     // in, so those parts reach the host's casters and reflections and never its main view.
     bool g_emitOffView = false;
+    bool g_emitViewOnly = false;   // FP3: the leant copy of it for the player's own view
     // Sky/FP membership-set drift validation (panel): run the old full-cache scans alongside
     // the set-driven consumers and log !! [memb-cmp] on any kept-key mismatch. DEFAULT OFF.
     bool g_membershipValidate = false;
@@ -6288,7 +6289,8 @@ namespace {
                              | (e.isClutter ? IPC::kDrawClutter : 0u)
                              | (e.isFlora ? IPC::kDrawFlora : 0u)
                              | portalFlags
-                             | (g_emitOffView ? IPC::kDrawOffView : 0u);   // FP2 off-view tail
+                             | (g_emitOffView ? IPC::kDrawOffView : 0u)    // FP2 off-view tail
+                             | (g_emitViewOnly ? IPC::kDrawViewOnly : 0u);
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
             // CAMERA-RELATIVE rendering: subtract the camera world position from the world
             // translation so vertices reach the shader near the origin. At MW's exterior
@@ -6322,7 +6324,7 @@ namespace {
             }
             // A NIF fog map reaches this shape: its overlay joins the sorted alpha list (main pass only —
             // the probe/FP scratches have no alpha stage of their own for it, and a portal role is not a view).
-            if (e.fogMap && &dst == &g_drawScratch && portalFlags == 0u) { g_fogCands.push_back({ &si, &e }); }
+            if (e.fogMap && &dst == &g_drawScratch && portalFlags == 0u && !g_emitViewOnly) { g_fogCands.push_back({ &si, &e }); }
             ++count;
     }
 
@@ -6365,7 +6367,8 @@ namespace {
                             | (e.twoSided     ? IPC::kSkinFlagTwoSided  : 0u)
                             | (e.alphaTest    ? IPC::kSkinFlagAlphaTest : 0u)
                             | (e.alphaAnimated? IPC::kSkinFlagAlphaAnim : 0u)
-                            | (g_emitOffView  ? IPC::kSkinFlagOffView   : 0u);   // FP2 off-view tail
+                            | (g_emitOffView  ? IPC::kSkinFlagOffView   : 0u)    // FP2 off-view tail
+                            | (g_emitViewOnly ? IPC::kSkinFlagViewOnly  : 0u);
             item.matAlpha   = e.matDiffuse[3];   // FFE per-draw fade (same source as emitAlphaDraw)
             item.srcBlend   = e.srcBlend;
             item.destBlend  = e.destBlend;
@@ -6478,6 +6481,7 @@ namespace {
                             | (e.isClutter ? IPC::kMMDrawFlagClutter : 0u)
                             | (e.isFlora ? IPC::kMMDrawFlagFlora : 0u)
                             | (g_emitOffView ? IPC::kMMDrawFlagOffView : 0u)    // FP2 off-view tail
+                            | (g_emitViewOnly ? IPC::kMMDrawFlagViewOnly : 0u)
                             // Route C blend pair + cull, as emitAlphaDraw ships them on AlphaDrawWire.
                             | ((blended && e.srcBlend == 5u /*SRCALPHA*/ && e.destBlend == 2u /*ONE*/)
                                    ? IPC::kMMDrawFlagAdditive : 0u)
@@ -7557,6 +7561,58 @@ namespace {
         {
             static std::uint32_t s_lastSk = ~0u, s_lastMM = ~0u, s_lastSt = ~0u;
             std::uint32_t nSk = 0, nMM = 0, nSt = 0;
+            // FP3 (user 2026-12-29: the body in your own view, CS2 style): first a copy of every part but the head and the arms, for the
+            // main view alone. It LEANS BACK: each point goes backwards by `lean` for every unit it is above the feet. The feet stay
+            // where they are, so nothing moves when the view switches; the hips go ~35 back, which shows the feet past them; the chest
+            // goes far enough to be out of sight and its belly closes the waist. One shear for the whole body, so no joint opens.
+            // The real body follows it upright, for the shadows and the reflections. MGE_FP_LEAN=<slope>, 0 = nothing of it in view.
+            static const float s_lean = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_LEAN", v, sizeof v) ? (float)std::atof(v) : 0.5f; }();
+            constexpr float kArmsBack = 40.0f;   // a robe's sleeves: this much further, or the hands would show beside the hips
+            float at[3], fwd[2];
+            const bool seen = s_lean > 0.0f && MGE::GeometryCache::offViewBodyFrame(at, fwd);
+            const float feetZ = seen ? (float)((double)at[2] - MGE::ExactPos::eye()[2]) : 0.0f;
+            auto leanBack = [&](float* m, float more) {   // a shipped row-major world, camera-relative
+                for (int r = 0; r < 4; ++r) {
+                    const float d = s_lean * (r == 3 ? m[14] - feetZ : m[r * 4 + 2]) + (r == 3 ? more : 0.0f);
+                    m[r * 4] -= fwd[0] * d; m[r * 4 + 1] -= fwd[1] * d;
+                }
+            };
+            std::uint32_t nSeen = 0;
+            if (seen) {
+                g_emitViewOnly = true;
+                for (std::uint32_t key : MGE::GeometryCache::offViewBodyKeys()) {
+                    auto cit = cacheMap.find(key);
+                    if (cit == cacheMap.end()) continue;
+                    const auto& e = cit->second;
+                    if (e.offViewFrame != g_buildCacheFrame || e.isFP || e.isSky || !e.offViewSeen || e.isPickRoot) continue;
+                    auto ks = g_keySlot.find(key);
+                    if (ks == g_keySlot.end()) continue;
+                    if (e.isSkinned) {
+                        const std::size_t was = g_skinnedScratch.size();
+                        if (wantSkinned) { emitSkinnedDraw(ks->second, e, skinnedCount); }
+                        if (g_skinnedScratch.size() == was) continue;
+                        float* pal = reinterpret_cast<float*>(g_skinnedScratch.data() + was + sizeof(IPC::SkinnedDrawWire));
+                        for (std::uint32_t b = 0; b < e.numBones; ++b) {
+                            const bool arm = b < 128u && (e.offViewArmBones[b >> 6] >> (b & 63u) & 1ull) != 0;
+                            leanBack(pal + b * 16, arm ? kArmsBack : 0.0f);
+                        }
+                    } else if (e.blendEnable) {
+                        continue;
+                    } else if (hasBaseTex(e) && isMultiMapTex(e)) {
+                        const std::size_t was = g_multiMapScratch.size();
+                        if (wantMM) { emitMultiMapDraw(ks->second, e, multiMapCount, g_multiMapScratch, /*blended=*/false); }
+                        if (g_multiMapScratch.size() == was) continue;
+                        leanBack(reinterpret_cast<IPC::MultiMapDrawWire*>(g_multiMapScratch.data() + was)->world, 0.0f);
+                    } else {
+                        const std::size_t was = g_drawScratch.size();
+                        if (wantStatic) { emitStaticDraw(ks->second, e, drawCount); }
+                        if (g_drawScratch.size() == was) continue;
+                        leanBack(reinterpret_cast<IPC::DrawItemWire*>(g_drawScratch.data() + was)->world, 0.0f);
+                    }
+                    ++nSeen;
+                }
+                g_emitViewOnly = false;
+            }
             g_emitOffView = true;
             for (std::uint32_t key : MGE::GeometryCache::offViewBodyKeys()) {
                 auto cit = cacheMap.find(key);
@@ -7595,8 +7651,8 @@ namespace {
             }
             g_emitOffView = false;
             if (nSk != s_lastSk || nMM != s_lastMM || nSt != s_lastSt) {
-                LOG::logline("[fp2] off-view body shipped: skinned=%u multimap=%u static=%u (keys=%zu)",
-                             nSk, nMM, nSt, MGE::GeometryCache::offViewBodyKeys().size());
+                LOG::logline("[fp2] off-view body shipped: skinned=%u multimap=%u static=%u, %u leant copies in view (keys=%zu)",
+                             nSk, nMM, nSt, nSeen, MGE::GeometryCache::offViewBodyKeys().size());
                 s_lastSk = nSk; s_lastMM = nMM; s_lastSt = nSt;
             }
         }

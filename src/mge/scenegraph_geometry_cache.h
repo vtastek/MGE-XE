@@ -379,6 +379,10 @@ namespace MGE::GeometryCache {
         // buildGeometryDrawLists' off-view tail, with the kDraw/kSkin/kMMDrawFlag OffView bits; every
         // ordinary emit path skips it, so it can never reach the main view.
         uint64_t offViewFrame = 0;
+        // FP3: the player sees this part in their own view (everything but the head, the arms and what they hold), and which bones of
+        // such a skinned part are arm or head bones (a robe's sleeves: moved out of sight).
+        bool     offViewSeen = false;
+        uint64_t offViewArmBones[2] = {};
         // Nearest NiSwitchNode ancestor at capture (null for the overwhelming majority of
         // entries), plus the index of the switch child this shape hangs under. A NiSwitchNode
         // displays ONLY the child at switchIndex — Glow in the Dahrk's "NightDaySwitch" flips
@@ -655,6 +659,8 @@ namespace MGE::GeometryCache {
     // mod poses it), in walk order. Rebuilt every frame; empty in 3rd person, with no posing mod,
     // or with MGE_FP2_BODY=0. Every key's entry carries offViewFrame == currentFrame().
     const std::vector<uint32_t>& offViewBodyKeys();
+    // Where that body stands (world) and which way it faces, from the last walk that found it; false = never.
+    bool offViewBodyFrame(float pos[3], float fwd[2]);
 
     // Keys carrying a stencil "fake hole" PORTAL role (CachedGeometry::stencilRole). Same
     // incremental-maintenance pattern as the sets above, and by far the smallest of them: the whole

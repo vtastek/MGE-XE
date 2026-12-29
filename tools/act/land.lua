@@ -1,0 +1,2 @@
+return { every = 0.15, start = function() for _, sl in ipairs({ tes3.clothingSlot.robe, tes3.clothingSlot.skirt }) do tes3.mobilePlayer:unequip({ type = tes3.objectType.clothing, clothingSlot = sl }) end end,
+ {"stand",75,0.3},{"run",75,1.2,keys={forward=true}},{"stop",75,0.5},{"side",75,0.7,keys={left=true}},{"back",75,0.7,keys={back=true}},{"jump",75,0.4,keys={jump=true}},{"land",75,0.8},{"sneakI",75,0.8,keys={sneak=true}},{"sneakF",75,0.8,keys={forward=true}} }

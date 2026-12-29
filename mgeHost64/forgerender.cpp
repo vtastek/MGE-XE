@@ -22360,7 +22360,26 @@ namespace {
     static inline bool mmStaticCaster(const IPC::MultiMapDrawWire& mi) {
         return g_shadowMMStatic
             && !(mi.drawFlags & (IPC::kMMDrawFlagActorPart | IPC::kMMDrawFlagBlended | IPC::kMMDrawFlagHeroFar
-                                 | IPC::kMMDrawFlagOffView));
+                                 | IPC::kMMDrawFlagOffView | IPC::kMMDrawFlagViewOnly));
+    }
+
+    // One near part drawn inline, from the shared arena or its own buffers.
+    static inline void drawNearInline(HostMesh& m, uint32_t batch, uint32_t local, uint32_t vStride, uint32_t iStride) {
+        Buffer*  vbs[2]     = { m.inArena ? g_live.pArenaVB : m.vb, g_live.pInstanceBuf[batch] };
+        uint32_t strides[2] = { vStride, iStride };
+        cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+        cmdBindIndexBuffer(g_live.pCmd, m.inArena ? g_live.pArenaIB : m.ib, INDEX_TYPE_UINT16, 0);
+        cmdDrawIndexedInstanced(g_live.pCmd, m.indexCount, m.inArena ? (uint32_t)(m.ibOff / sizeof(uint16_t)) : 0u, 1,
+                                m.inArena ? (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire)) : 0u, local);
+    }
+
+    // FP3 view-only copy: its slot's pose record is the upright body's. Give last frame's pose this frame's lean, so what is left
+    // is the body's own motion. `pw` = that record, camera-relative; `world` = the leant pose being drawn.
+    static inline void leanPrevPose(float* pw, const HostMesh& m, const float* world) {
+        for (int e = 0; e < 15; ++e) {
+            const float now = e < 12 ? m.lastWorld[e] : m.lastWorld[e] - g_eyeAbsShadow[e - 12];
+            pw[e] = m.prevWorld[e] == m.lastWorld[e] ? world[e] : pw[e] + (world[e] - now);
+        }
     }
 
     // C3: shared caster-record refresh — the items[] static loop and the cached-alpha cutout
@@ -47606,12 +47625,7 @@ void destroyHostWindow(Renderer* R);
                     preBound = prePSO[mirror][at];
                 }
                 cmdBindDescriptorSet(g_live.pCmd, batch, g_live.pPerBatchSet);
-                HostMesh& m = g_meshes[slot];
-                Buffer*  vbs[2]     = { m.vb, g_live.pInstanceBuf[batch] };
-                uint32_t strides[2] = { vStride, iStride };
-                cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
-                cmdBindIndexBuffer(g_live.pCmd, m.ib, INDEX_TYPE_UINT16, 0);
-                cmdDrawIndexedInstanced(g_live.pCmd, m.indexCount, 0, 1, 0, local);
+                drawNearInline(g_meshes[slot], batch, local, vStride, iStride);
             }
 
             // --- BISECT: skinned Z-prepass (depth-only). Fill bone+instance buffers and draw
@@ -50216,7 +50230,7 @@ void destroyHostWindow(Renderer* R);
         CreateDirectoryA(path, nullptr);
 
         // ---- the draw set ----
-        constexpr uint32_t kSkipFlags = IPC::kDrawPortalMask | IPC::kDrawPortalHull | IPC::kDrawOffView;
+        constexpr uint32_t kSkipFlags = IPC::kDrawPortalMask | IPC::kDrawPortalHull | IPC::kDrawOffView | IPC::kDrawViewOnly;
         std::vector<const IPC::DrawItemWire*> draws;
         std::vector<uint8_t> drawFromCell;
         std::unordered_set<uint32_t> seen;
@@ -50266,7 +50280,7 @@ void destroyHostWindow(Renderer* R);
         std::vector<const IPC::MultiMapDrawWire*> mms;
         std::vector<uint8_t> mmFromCell;
         for (uint32_t i = 0; i < mmHave; ++i) {
-            if (mmItems[i].drawFlags & IPC::kMMDrawFlagOffView) { ++nSkipFlag; continue; }
+            if (mmItems[i].drawFlags & (IPC::kMMDrawFlagOffView | IPC::kMMDrawFlagViewOnly)) { ++nSkipFlag; continue; }
             if (seen.insert(mmItems[i].slot).second) { mms.push_back(&mmItems[i]); mmFromCell.push_back(0); }
         }
         for (uint32_t i = 0; g_pgiEmitMMItems && i < g_pgiEmitMMCount; ++i) {
@@ -52122,6 +52136,7 @@ void destroyHostWindow(Renderer* R);
                 const uint32_t ms = mi.slot;
                 if (ms >= g_meshHigh || !g_meshes[ms].valid || !g_meshes[ms].multimap) { continue; }
                 if (mi.drawFlags & IPC::kMMDrawFlagHeroFar) { continue; }   // Phase 7: copies share one slot's record
+                if (mi.drawFlags & IPC::kMMDrawFlagViewOnly) { continue; }  // FP3: the upright body owns the record
                 // A static set piece (shadowMMStatic) is a static caster: refreshCasterRecord keeps the same pose
                 // record (carry-before-overwrite, absolute fold) AND its shadow-cache invalidation, and sets
                 // everMoved on a real move (> kCasterMoveEps), so the candidacy below has its flag either way.
@@ -52268,6 +52283,7 @@ void destroyHostWindow(Renderer* R);
             // Phase 7 far hero copies share their proto's mesh slot, and a caster record is PER SLOT: N copies would
             // fight over one record. They cast nothing (as DL's model did not in the cached tiles either).
             if (items[i].casterFlags & IPC::kDrawHeroFar) continue;
+            if (items[i].casterFlags & IPC::kDrawViewOnly) continue;   // FP3: the upright body casts
             // shadowSkinned 0 drops the whole player body: the hidden 1P body's rigid parts too (FP2 off-view).
             if ((!g_shadowSkinnedCasters || !g_shadowPlayer) && (items[i].casterFlags & IPC::kDrawOffView)) continue;
             const float* em = items[i].matEmissive;
@@ -53025,6 +53041,7 @@ void destroyHostWindow(Renderer* R);
                     const uint32_t bones = (item.numBones < kMaxBonesPerPart) ? item.numBones : kMaxBonesPerPart;
                     uint32_t packBase = 0;
                     if (!skinPackNext(bones, kMaxBatches, packWin, packCur, packBase)) { continue; }
+                    if (item.blendFlags & IPC::kSkinFlagViewOnly) { ++idx; continue; }   // FP3: the upright body casts (idx stays in step)
                     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
                     for (uint32_t bb = 0; bb < bones; ++bb) {
                         const float* m = (const float*)(palette + (size_t)bb * 64);
@@ -53144,6 +53161,7 @@ void destroyHostWindow(Renderer* R);
                     if (it.drawFlags & IPC::kMMDrawFlagBlended) { continue; }   // Route C: blended glow glass never casts
                     const uint32_t mslot = it.slot;
                     if (mslot >= g_meshHigh || !g_meshes[mslot].valid || !g_meshes[mslot].multimap) { continue; }
+                    if (it.drawFlags & IPC::kMMDrawFlagViewOnly) { ++idxMM; continue; }   // FP3: the upright body casts
                     const HostMesh& hm = g_meshes[mslot];
                     const float* w = it.world;   // camera-relative
                     const float cx = hm.localCenter[0]*w[0] + hm.localCenter[1]*w[4] + hm.localCenter[2]*w[8]  + w[12];
@@ -56469,6 +56487,8 @@ void destroyHostWindow(Renderer* R);
                 continue;
             }
             nearIndexSum += m.indexCount;
+            // FP3: inline, so the mirror, which replays the indirect groups, can leave it out.
+            if (items[i].casterFlags & IPC::kDrawViewOnly) { s_dynamic.push_back(i); continue; }
             // Portal members bypass BOTH the arena groups and the dynamic list (see s_portal).
             // Gated on the PSOs existing: with no gate RT there is nothing to confine the hull's
             // erasure, so the whole object stays on the ordinary path and renders as it does today.
@@ -57689,12 +57709,7 @@ void destroyHostWindow(Renderer* R);
                 boundMirror = mirror;
             }
             cmdBindDescriptorSet(g_live.pCmd, batch, g_live.pPerBatchSet);
-            HostMesh& m = g_meshes[slot];
-            Buffer*  vbs[2]     = { m.vb, g_live.pInstanceBuf[batch] };
-            uint32_t strides[2] = { vStride, iStride };
-            cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
-            cmdBindIndexBuffer(g_live.pCmd, m.ib, INDEX_TYPE_UINT16, 0);
-            cmdDrawIndexedInstanced(g_live.pCmd, m.indexCount, 0, 1, 0, local);
+            drawNearInline(g_meshes[slot], batch, local, vStride, iStride);
         }
 
         // --- STENCIL "FAKE HOLE" PORTALS, colour half (see s_portal) --------------------------
@@ -59023,6 +59038,7 @@ void destroyHostWindow(Renderer* R);
                         pw[12] = m.prevWorld[12] - g_eyeAbsShadow[0];
                         pw[13] = m.prevWorld[13] - g_eyeAbsShadow[1];
                         pw[14] = m.prevWorld[14] - g_eyeAbsShadow[2];
+                        if (it.casterFlags & IPC::kDrawViewOnly) { leanPrevPose(pw, m, it.world); }
 
                         // ⚠⚠ AND IF IT DID NOT MOVE, THE TWO MATRICES MUST BE THE SAME BYTES — not
                         // merely the same to within rounding. The record went out to ABSOLUTE world
@@ -59149,6 +59165,7 @@ void destroyHostWindow(Renderer* R);
                             pw[12] = m.prevWorld[12] - g_eyeAbsShadow[0];
                             pw[13] = m.prevWorld[13] - g_eyeAbsShadow[1];
                             pw[14] = m.prevWorld[14] - g_eyeAbsShadow[2];
+                            if (it.drawFlags & IPC::kMMDrawFlagViewOnly) { leanPrevPose(pw, m, it.world); }
 
                             // The still-snap, for the rigid lane's reason exactly: the absolute round
                             // trip is lossy, so a stationary part's rebased pose differs from the pose
@@ -83770,7 +83787,7 @@ namespace ForgeRender {
         for (uint32_t i = 0; items && i < count; ++i) {
             const uint32_t slot = items[i].slot;
             if (slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
-            if (items[i].casterFlags & IPC::kDrawPortalAny) { continue; }
+            if (items[i].casterFlags & (IPC::kDrawPortalAny | IPC::kDrawViewOnly)) { continue; }
             pgiActSphereWorld(items[i].world, g_meshes[slot], c, r);
             if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
             // The near grid's candidates: what can reflect, small enough to have a side, near the camera.
@@ -83792,6 +83809,7 @@ namespace ForgeRender {
                 const uint32_t slot = item.slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid || !g_meshes[slot].skinned) { continue; }
                 const uint32_t bones = (item.numBones < kMaxBonesPerPart) ? item.numBones : kMaxBonesPerPart;
+                if (item.blendFlags & IPC::kSkinFlagViewOnly) { continue; }
                 pgiActSphereSkin(palette, bones, c, r);
                 if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
             }
@@ -83805,6 +83823,7 @@ namespace ForgeRender {
                 if (it.drawFlags & IPC::kMMDrawFlagBlended) { continue; }
                 const uint32_t slot = it.slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid || !g_meshes[slot].multimap) { continue; }
+                if (it.drawFlags & IPC::kMMDrawFlagViewOnly) { continue; }
                 pgiActSphereWorld(it.world, g_meshes[slot], c, r);
                 if (R > 0.0f && pgiActNear(c, r, R)) { push(c, r); }
             }
@@ -88903,7 +88922,7 @@ namespace ForgeRender {
             for (uint32_t i = 0; i < in.itemCount; ++i) {
                 const uint32_t slot = in.items[i].slot;
                 if (slot >= g_meshHigh || !g_meshes[slot].valid) { continue; }
-                if (in.items[i].casterFlags & IPC::kDrawPortalAny) { continue; }
+                if (in.items[i].casterFlags & (IPC::kDrawPortalAny | IPC::kDrawViewOnly)) { continue; }
                 float c[3], r;
                 pgiActSphereWorld(in.items[i].world, g_meshes[slot], c, r);
                 if (!pgiActNear(c, r, in.keepR)) { continue; }
@@ -88953,6 +88972,7 @@ namespace ForgeRender {
         const uint32_t dynN = keep ? 0u : in.dynamicCount;
         for (uint32_t k = 0; k < dynN; ++k) {
             const uint32_t i     = in.dynamic[k];
+            if (in.items[i].casterFlags & IPC::kDrawViewOnly) { continue; }   // FP3: the upright body is reflected (offView below)
             const uint32_t slot  = in.items[i].slot;
             const uint32_t batch = i / kBatchSize;
             const uint32_t local = i % kBatchSize;
@@ -89056,6 +89076,7 @@ namespace ForgeRender {
                 const uint32_t window = packWin;
                 // H2-A: a part beyond keepR is skipped AFTER the cursor moved, keeping the lockstep.
                 if (keep && !pgiActKeepSkin(palette, bones, in.keepR)) { ++skinDrawn; continue; }
+                if (item.blendFlags & IPC::kSkinFlagViewOnly) { ++skinDrawn; continue; }   // FP3: the upright body is reflected
                 // A blended part MUST NOT go through skinPSO here: those are skinned.vert +
                 // opaque.frag, and its instance entry carries the blend bit, which makes
                 // skinned.vert forward matAlpha through OverlayIndex — opaque.frag would read that
@@ -89183,6 +89204,7 @@ namespace ForgeRender {
                 // H2-A: beyond keepR — skipped after taking its index, as the cursor requires.
                 if (keep && !pgiActKeepWorld(it.world, g_meshes[slot], in.keepR)) { ++mmDrawn; continue; }
                 if (in.noBodies && (it.drawFlags & IPC::kMMDrawFlagOffView)) { ++mmDrawn; continue; }
+                if (it.drawFlags & IPC::kMMDrawFlagViewOnly) { ++mmDrawn; continue; }   // FP3: the upright body is reflected
 
                 // Winding is picked from the part's own world determinant and then swapped, the
                 // same way the opaque walk picks it — NOT copied from the main pass's choice.

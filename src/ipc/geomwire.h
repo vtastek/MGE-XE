@@ -196,6 +196,10 @@ namespace IPC {
     // skip the draw without moving any other part's slot. One bit per list:
     // kDrawOffView (casterFlags), kSkinFlagOffView (blendFlags), kMMDrawFlagOffView (drawFlags).
     constexpr std::uint32_t kDrawOffView      = 0x20;
+    // FP3 VIEW-ONLY: the opposite. A second copy of the same body part, leant back for the player's own eyes (the body you see looking
+    // down): the main view draws it, no caster, reflection, probe, export or pose record does. It shares its mesh slot with the off-view
+    // copy, which owns the slot's records. Emitted just BEFORE the off-view parts. kDrawViewOnly / kSkinFlagViewOnly / kMMDrawFlagViewOnly.
+    constexpr std::uint32_t kDrawViewOnly     = 0x200;
     // A part of an NPC or creature, rigid or not (the wall map leaves them out, it keeps doors). casterFlags.
     constexpr std::uint32_t kDrawActorPart    = 0x40;
     // CLUTTER (the wall map leaves it out under host knob pgiWallClutter; user 2026-11-14: "remove clutter without removing walls"):
@@ -423,6 +427,7 @@ namespace IPC {
     constexpr std::uint32_t kSkinFlagAlphaTest = 1u << 2;
     constexpr std::uint32_t kSkinFlagAlphaAnim = 1u << 3;
     constexpr std::uint32_t kSkinFlagOffView   = 1u << 4;   // FP2: casters + reflections only (see kDrawOffView)
+    constexpr std::uint32_t kSkinFlagViewOnly  = 1u << 5;   // FP3: main view only (see kDrawViewOnly)
 
     // M-Skinning per-frame draw item: which uploaded skinned mesh (slot) to draw, the
     // part's bone count, and its mirror flag (left-side parts reuse the right mesh via a
@@ -516,6 +521,7 @@ namespace IPC {
     // drawFlags instead; the host relays it into the multimap instance Meta word.
     constexpr std::uint32_t kMMDrawFlagEnchantGlow = 2u;   // drawFlags bit1
     constexpr std::uint32_t kMMDrawFlagOffView     = 4u;   // drawFlags bit2 — FP2, see kDrawOffView
+    constexpr std::uint32_t kMMDrawFlagViewOnly    = 512u; // drawFlags bit9: FP3, see kDrawViewOnly
     constexpr std::uint32_t kMMDrawFlagClutter     = 16u;  // drawFlags bit4: see kDrawClutter
     constexpr std::uint32_t kMMDrawFlagFlora       = 32u;  // drawFlags bit5: see kDrawFlora
     constexpr std::uint32_t kMMDrawFlagActorPart   = 8u;   // drawFlags bit3 — see kDrawActorPart

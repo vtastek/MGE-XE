@@ -58,18 +58,55 @@ local function layerTime(armsAnim, bodyAnim, i)
 end
 
 local lastLog = 0
--- Step 5's horizontal shift, in the movement root's parent space, as applied last frame. Taken back
--- out before step 4 reads the root (or it would compound), and when 3rd person takes the body back.
-local headShift = nil
-local shiftedRoot = nil   -- the root it was given to: a load brings a new body, which never had it
+-- The skeleton node step 5 slid sideways, until 3rd person takes the body back. MW keeps that node's own x,y at exactly 0 (measured
+-- 2026-12-29 standing, running, sneaking), so the slide is always set from 0. It used to be added and taken back: MW zeroes the node
+-- itself when something is equipped, the slide was then taken back twice, and the eye point learned below hid the error by standing the
+-- body right under the camera until the next view switch (user 2026-12-29).
+local slidRoot = nil
 -- Where the eyes sit in the head bone's frame (step 5), learned while standing still on land.
 local eyeLocal = nil
 
-local function clearHeadShift(root)
-    if headShift and root and root == shiftedRoot then
-        root.translation = root.translation - headShift
+-- The node the skeleton hangs under. NOT AnimationData.movementRootNode ("MRT"): that one is an empty marker beside it, which MW reads
+-- the player's steps from. Until 2026-12-29 the shift went there: it moved nothing you could see, and MW walked it (see below).
+local function skeleton(body)
+    return body and body:getObjectByName("Bip01")
+end
+
+local function centre(root)
+    root.translation = tes3vector3.new(0, 0, root.translation.z)
+end
+
+-- The group the body's legs should play. The 1st-person arms know no crouching and no swimming idle: they report plain idle, and the
+-- body stood up straight in both (user 2026-12-29: "straight first, then the swimming pose"). MW's 3rd person plays these instead.
+local ag = tes3.animationGroup
+local function legsGroup(mobile, armsGroup)
+    local moving = mobile.isMovingForward or mobile.isMovingBack or mobile.isMovingLeft or mobile.isMovingRight
+    if mobile.isSwimming then
+        if armsGroup and armsGroup >= ag.swimWalkForward and armsGroup <= ag.swimTurnRight then return armsGroup end
+        if not moving then return ag.idleSwim end
+        local first = mobile.isRunning and ag.swimRunForward or ag.swimWalkForward   -- then: back, left, right
+        return first + (mobile.isMovingForward and 0 or mobile.isMovingBack and 1 or mobile.isMovingLeft and 2 or 3)
     end
-    headShift, shiftedRoot = nil, nil
+    if mobile.isSneaking and not moving and not mobile.isJumping and not mobile.isFalling then return ag.idleSneak end
+    return armsGroup
+end
+
+-- A clock for a group the arms are not playing: from its start, round and round its loop.
+local ownGroup, ownTime, ownLast = nil, 0, 0
+local function ownClock(mobile, bodyAnim, group)
+    local g = bodyAnim.animationGroups[group + 1]
+    local n = g and g.actionCount or 0
+    if n < 2 or not g.actionTimings then return nil end
+    local keys, now = g.actionTimings, os.clock()
+    if ownGroup ~= group then ownGroup, ownTime, ownLast = group, keys[1], now end
+    local speed = group ~= ag.idleSwim and group ~= ag.idleSneak and mobile.animationController.speedMultiplier or 1
+    ownTime = ownTime + math.clamp(now - ownLast, 0, 0.1) * (speed > 0 and speed or 1)
+    ownLast = now
+    local from, to = keys[1], keys[n]
+    if n >= 4 and keys[n - 1] - keys[2] > 0.01 then from, to = keys[2], keys[n - 1] end   -- start, loop start, loop stop, stop
+    if to - from < 0.01 then return from end
+    if ownTime > to then ownTime = from + (ownTime - from) % (to - from) end
+    return ownTime
 end
 
 -- The local transforms of a subtree (every node under `name`, inclusive) after posing the whole body at time t.
@@ -193,9 +230,10 @@ local function onSimulated()
         end
     end
     if not mobile or mobile.is3rdPerson then   -- 3rd person: MW animates the body itself
-        if headShift then
-            local a = tes3.player and tes3.player.attachments and tes3.player.attachments.animation
-            clearHeadShift(a and a.movementRootNode)
+        if slidRoot then
+            local root = skeleton(tes3.player and tes3.player.sceneNode)
+            if root and root == slidRoot then centre(root) end
+            slidRoot = nil
         end
         return
     end
@@ -206,20 +244,23 @@ local function onSimulated()
     local bodyAnim = tes3.player.attachments and tes3.player.attachments.animation
     if not armsAnim or not bodyAnim then return end
 
-    local tLower = layerTime(armsAnim, bodyAnim, 1)
+    local groups = armsAnim.currentAnimGroups
+    local legs = legsGroup(mobile, groups[1])
+    local tLower
+    if legs ~= groups[1] then tLower = ownClock(mobile, bodyAnim, legs) else ownGroup = nil end
+    local own = tLower ~= nil
+    tLower = tLower or layerTime(armsAnim, bodyAnim, 1)
     if not tLower then return end
-    local tUpper = layerTime(armsAnim, bodyAnim, 2) or tLower
-    local tLeft = layerTime(armsAnim, bodyAnim, 3) or tUpper
+    -- An arm layer that plays the same as the arms' legs goes with the body's legs; one with its own (a swing, a torch) keeps it.
+    local tUpper = not (own and groups[2] == groups[1]) and layerTime(armsAnim, bodyAnim, 2) or tLower
+    local tLeft = not (own and groups[3] == groups[1]) and layerTime(armsAnim, bodyAnim, 3) or tUpper
 
     -- The body's clocks follow the mapped times. MGE's draw gate reads exactly this ("did the
     -- body's clock move?"), and a switch to 3rd person resumes from a matching phase.
     local timings = bodyAnim.timings
     timings[1], timings[2], timings[3] = tLower, tUpper, tLeft
 
-    local root = bodyAnim.movementRootNode
-    clearHeadShift(root)
-    local rx, ry
-    if root then rx, ry = root.translation.x, root.translation.y end
+    local root = skeleton(body)
 
     -- Each layer posed at its own time. Updating the upper-body / left-arm subtree's controllers alone does NOTHING (measured
     -- 2026-12-07: the hand moved 0.00 u): the body's bones are driven by the animation controller at its root, from the
@@ -239,7 +280,7 @@ local function onSimulated()
     if torchArm and mwArm then applyArm(body) end
 
     if root then
-        root.translation = tes3vector3.new(rx, ry, root.translation.z)
+        centre(root)
         body:update()   -- re-propagate world transforms from the restored root (no controllers)
 
         -- 5. Head under the camera. The 1st-person camera sits over the actor's position, but the
@@ -259,12 +300,10 @@ local function onSimulated()
             local hw = head.worldTransform
             local h = hw.translation
             local e = cam.worldTransform.translation
-            local still = not mobile.isSwimming and not mobile.isMovingForward and not mobile.isMovingBack
+            local still = not own and not mobile.isSneaking and not mobile.isSwimming and not mobile.isMovingForward and not mobile.isMovingBack
                 and not mobile.isMovingLeft and not mobile.isMovingRight and not mobile.isJumping
                 and not mobile.isFalling
-            -- In the first frames after a load the camera is still elsewhere (at first: the world's origin). A shift taken
-            -- from there was the player's whole position; taken back from the next body it was a step of 146601 units, which
-            -- MW walked in the third person (2026-12-29: the path grid crash after loading twice).
+            -- In the first frames after a load the camera is still elsewhere (at first: the world's origin).
             if (e - h):length() > 300 then return end
             if still and hw.scale > 0 then
                 local l = (hw.rotation:transpose() * (e - h)) * (1 / hw.scale)
@@ -276,11 +315,14 @@ local function onSimulated()
             end
             local eye = h
             if eyeLocal then eye = h + (hw.rotation * eyeLocal) * hw.scale end
-            local d = tes3vector3.new(e.x - eye.x, e.y - eye.y, 0)
+            -- SWIMMING ONLY. On land the body stays where MW has it, feet and all: a slide shows as a jump at every view switch (user
+            -- 2026-12-29), and hiding the chest from the player's own view is MGE's work (it leans the copy drawn there, FP3).
+            -- The eye is over the player's position; the camera itself is a frame off the body in motion.
+            if not mobile.isSwimming then return end
             local pw = parent.worldTransform
-            local l = (pw.rotation:transpose() * d) * (1 / pw.scale)   -- world delta -> root's parent space
+            local l = (pw.rotation:transpose() * tes3vector3.new(pw.translation.x - eye.x, pw.translation.y - eye.y, 0)) * (1 / pw.scale)
             root.translation = root.translation + l
-            headShift, shiftedRoot = l, root
+            slidRoot = root
             body:update()
         end
     end
@@ -300,6 +342,6 @@ event.register("initialized", function()
     event.register("simulated", onSimulated)
     -- A loaded save may be another character (race, sex): forget the arm in memory; the file has it per key.
     event.register("loaded", function() mwArm, armLoadTried, torch3PSince = nil, nil, nil end)
-    event.register("load", function() headShift, shiftedRoot, eyeLocal = nil, nil, nil end)
+    event.register("load", function() slidRoot, eyeLocal, ownGroup = nil, nil, nil end)
     mwse.log("[FPBodyPose] initialized (enabled=%s)", tostring(config.enabled))
 end)

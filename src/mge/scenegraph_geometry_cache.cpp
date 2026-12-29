@@ -90,6 +90,8 @@ namespace MGE::GeometryCache {
         // shape visited is stamped offViewFrame and listed in g_offViewBodyKeys, in walk order.
         bool                  g_walkingOffViewBody = false;
         std::vector<uint32_t> g_offViewBodyKeys;
+        float                 g_offViewBodyAt[5] = {};   // where it stands, which way it faces (offViewBodyFrame)
+        bool                  g_offViewBodyKnown = false;
         // The body is LIVE (posed by an MWSE mod) this frame: its own AnimationData clock moved within
         // the last kOffViewLiveFrames. Decided in the FP0 block, read by the body walk.
         bool                  g_offViewBodyLive = false;
@@ -2861,6 +2863,34 @@ namespace MGE::GeometryCache {
         // per-vertex work. Assumes numBones <= kMaxBones (guarded at VB build).
         void buildD3DTransform(float out[16], const NI::TriBasedGeometry* geom);
 
+        // FP3: does this node move with an arm or the head? The nearest skeleton bone above it says so. -1 = no bone above it.
+        int armOrHead(const NI::AVObject* av) {
+            for (int guard = 0; av && guard < 64; ++guard, av = av->parentNode) {
+                const char* n = av->name;
+                if (!n) { continue; }
+                if (_stricmp(n, "Weapon Bone") == 0 || _stricmp(n, "Shield Bone") == 0) { return 1; }
+                if (_strnicmp(n, "Bip01 ", 6) != 0) { continue; }
+                n += 6;
+                if ((n[0] == 'L' || n[0] == 'R') && n[1] == ' ') { n += 2; }
+                for (const char* up : { "Clavicle", "UpperArm", "Forearm", "Hand", "Finger", "Neck", "Head" }) {
+                    if (_strnicmp(n, up, std::strlen(up)) == 0) { return 1; }
+                }
+                return 0;
+            }
+            return -1;
+        }
+        // Hidden: a part with no other bone. A robe or a cuirass has both kinds: seen, its arm bones marked.
+        void stampOffView(CachedGeometry& e, const NI::TriBasedGeometry* geom, const NI::SkinInstance* si, const NI::SkinData* sd) {
+            e.offViewFrame = g_frame;
+            e.offViewArmBones[0] = e.offViewArmBones[1] = 0;
+            if (!si || !sd) { e.offViewSeen = armOrHead(geom) == 0; return; }
+            e.offViewSeen = false;
+            for (uint32_t b = 0; b < sd->numBones && b < 128u; ++b) {
+                if (armOrHead(si->bones[b]) == 1) { e.offViewArmBones[b >> 6] |= 1ull << (b & 63u); }
+                else { e.offViewSeen = true; }
+            }
+        }
+
         void buildBonePalette(CachedGeometry& e, const NI::TriBasedGeometry* geom,
                               NI::SkinInstance* si, NI::SkinData* sd) {
             const uint32_t numBones = sd->numBones;
@@ -3696,7 +3726,7 @@ namespace MGE::GeometryCache {
                 { MGE_ZoneScopedN("GeomCache:cap.world"); captureWorld(e, geom); }  // bounds center
                 e.dynamicHint = (sk || inCharacter) ? 4 : 0;
                 e.lastFrame = g_frame;
-                if (g_walkingOffViewBody) { e.offViewFrame = g_frame; g_offViewBodyKeys.push_back(key); }
+                if (g_walkingOffViewBody) { stampOffView(e, geom, si, sd); g_offViewBodyKeys.push_back(key); }
                 e.homeInteriorCell = g_captureInteriorCell;         // cell-grid eviction home tag
                 e.isLandscape = g_walkingLandscape;
                 e.isPickRoot = g_walkingPick;
@@ -3744,7 +3774,7 @@ namespace MGE::GeometryCache {
             } else {
                 auto& e = it->second;
                 e.lastFrame = g_frame;
-                if (g_walkingOffViewBody) { e.offViewFrame = g_frame; g_offViewBodyKeys.push_back(key); }
+                if (g_walkingOffViewBody) { stampOffView(e, geom, si, sd); g_offViewBodyKeys.push_back(key); }
                 e.homeInteriorCell = g_captureInteriorCell;         // cell-grid eviction home tag
                 e.isLandscape = g_walkingLandscape;
                 e.isPickRoot = g_walkingPick;
@@ -6158,6 +6188,12 @@ namespace MGE::GeometryCache {
             static std::vector<uint32_t> s_lastBodyKeys;
             if (body) {
                 MGE_ZoneScopedN("GeomCache:walkOffViewBody");
+                {
+                    const auto& bw = body->worldTransform;
+                    g_offViewBodyAt[0] = bw.translation.x; g_offViewBodyAt[1] = bw.translation.y; g_offViewBodyAt[2] = bw.translation.z;
+                    g_offViewBodyAt[3] = bw.rotation.m0.y; g_offViewBodyAt[4] = bw.rotation.m1.y;   // its own +Y, the way it faces
+                    g_offViewBodyKnown = true;
+                }
                 g_walkingOffViewBody = true;
                 walk(body, /*inCharacter*/true, /*bypassCull*/true);
                 g_walkingOffViewBody = false;
@@ -6893,6 +6929,11 @@ namespace MGE::GeometryCache {
         return g_fpKeys;
     }
 
+    bool offViewBodyFrame(float pos[3], float fwd[2]) {
+        for (int i = 0; i < 3; ++i) { pos[i] = g_offViewBodyAt[i]; }
+        fwd[0] = g_offViewBodyAt[3]; fwd[1] = g_offViewBodyAt[4];
+        return g_offViewBodyKnown;
+    }
     const std::vector<uint32_t>& offViewBodyKeys() {
         return g_offViewBodyKeys;
     }
