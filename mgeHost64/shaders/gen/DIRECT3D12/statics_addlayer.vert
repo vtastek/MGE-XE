@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 684 "FSL/shaders.list"
+#line 690 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -5693,7 +5693,7 @@ VSOutput VS_MAIN( VSInput In )
     float3 n = normalize(2.0f * In.Normal.xyz - 1.0f);
     float3 nWorld = n.x * In.W0.xyz + n.y * In.W1.xyz + n.z * In.W2.xyz;
     Out.WorldNormal = nWorld;
-#line 162 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 167 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     float3 vcol = decodeAuthored(In.Color.rgb);
 
 
@@ -5702,7 +5702,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float emissive = decodeAuthored1(In.Normal.w) * gShadowParams.calParams.x;
-#line 187 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 192 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     float3 sunlit = gFrameData.sunCol.rgb * saturate(dot(nWorld, -gFrameData.sunDir.xyz));
 
 
@@ -5715,12 +5715,12 @@ VSOutput VS_MAIN( VSInput In )
     const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
     if (capDbg ==  65u ) { Out.Color.rgb = f3(emissive); }
     if (capDbg ==  66u ) { Out.Color.rgb = f3(gShadowParams.sunny16.y); }
-#line 226 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 231 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     const float vref = decodeAuthored1((float)((((uint)(In.InstParams.y + 0.5f) >> 9u) & 0x7Fu) * 2u) / 255.0f);
     const float3 vsun = vcol + vcolSplitLift(2u, vcol, vref, (uint)(gFrameData.debugParams.w + 0.5f));
     Out.SunLight = (gShadowParams.pbrStatics.z != 0.0f) ? (vsun * gFrameData.sunCol.rgb)
                                                        : (vsun * sunlit);
-#line 243 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 249 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     Out.TexIndex = (uint)(In.InstParams.x + 0.5f);
     Out.Flags = (uint)(In.InstParams.y + 0.5f);
     Out.Flags |= giTintCode(In.W3.xyz) << 28u;
@@ -5735,7 +5735,7 @@ VSOutput VS_MAIN( VSInput In )
     if ((Out.Flags & 0x4u) != 0u) {
         Out.Uv.y += frac(0.08f * gFrameData.timeParams.x);
     }
-#line 269 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 275 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     uint animSlot = (Out.Flags >> 16) & 0xFFu;
     if (animSlot != 0u) {
         float4 uvAnim = gFrameData.uvOffsets[animSlot - 1u];
@@ -5750,7 +5750,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float waterClip = dot(gFrameData.gReflWaterClip.xyz, worldPos.xyz) + gFrameData.gReflWaterClip.w;
-#line 312 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 318 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     float slabDepth = 0.0f;
     if (In.InstParams.w > 0.0f) {
         slabDepth = dot(handoverForward(), worldPos.xyz);
@@ -5759,7 +5759,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     if (In.InstParams.w > 0.0f) { Out.Position.z *= (1.0f -  4.0e-5f ); }
-#line 337 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 343 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     if ((Out.Flags & 0x18u) != 0u) {
         bool lit = (gFrameData.timeParams.z + In.InstParams.z) > 0.0f;
         bool want = lit ? ((Out.Flags & 0x8u) != 0u)
@@ -5775,9 +5775,9 @@ VSOutput VS_MAIN( VSInput In )
 
 
     if (layerOp != 3u) { Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f); }
-#line 359 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 365 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     bool heroBlend = (Out.Flags & 0x20u) != 0u;
-#line 381 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
+#line 387 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.vert.fsl"
     const uint heroGate = (uint)(gFrameData.timeParams.y + 0.5f);
     if ((heroBlend && (heroGate & 1u) != 0u) || ((Out.Flags & 0x1u) != 0u && (heroGate & 2u) != 0u)) {
         Out.Position = float4(1e9f, 1e9f, 1e9f, 1.0f);
@@ -5785,4 +5785,4 @@ VSOutput VS_MAIN( VSInput In )
 
     return (Out);
 }
-#line 685 "FSL/shaders.list"
+#line 691 "FSL/shaders.list"

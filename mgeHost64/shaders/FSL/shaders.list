@@ -603,6 +603,12 @@
 #include "statics.vert.fsl"
 #end
 
+// ...without the light: the sun and sky-visibility maps.
+#vert statics_caster.vert
+#define STATICS_CASTER
+#include "statics.vert.fsl"
+#end
+
 #frag statics.frag
 #include "statics.frag.fsl"
 #end

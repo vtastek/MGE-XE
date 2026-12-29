@@ -4524,7 +4524,7 @@ namespace {
         Texture*       pSvmEye = nullptr;
         DescriptorSet* svmEyeBoundFP = nullptr;      // the FP PerFrame set it was last bound into
         Texture*       pSunMomentsScratch = nullptr;        // separable-blur ping-pong, ONE TILE (kSunShadowRes²)
-        RenderTarget*  pSunMomentsRaw = nullptr;            // sunBlurFused: the caster's target; the blur writes pSunMoments
+        bool           sunDepthCast = false;                // sunBlurFused: the sun casters write depth only; the blur makes pSunMoments from it
         bool           sunBlurFused = false;                // the fused pass is live (pipeline + raw atlas + set)
         Buffer*        pSunBlurParamsCbv[2 * kSunCascades] = {};   // [2c] horizontal, [2c+1] vertical
         DescriptorSet* pSunBlurSet = nullptr;               // 2*kSunCascades instances, same order
@@ -11326,7 +11326,7 @@ namespace {
     // counts as open (giant mushroom undersides) while a tunnel stays closed. 0 = off.
     float    g_giLatRadius = 0.0f;   // OFF: per-pixel decision off a 64 u map leaks (768) and draws squares (any R)
     // sunBlurFused: the moments blur as ONE groupshared pass per cascade (sunblur2d.comp), caster ->
-    // pSunMomentsRaw -> blur -> pSunMoments, instead of H into a scratch tile and V back. Half the
+    // the casters' depth -> blur -> pSunMoments, instead of H into a scratch tile and V back. Half the
     // map traffic and no 16-bit rounding between the passes. Read at init. 0 = the two-pass original.
     // ⚠ DEFAULT OFF UNDER WINE: on the 1660S/Proton the fused pass measured 0.21-0.26 ms SLOWER than
     // the two-pass one (village replay, devkit cbea943), while the RTX/Windows gains 0.25. Resolved at
@@ -13092,13 +13092,8 @@ namespace {
                         LOG::logline(">> [forge][sun-shadow] Wine detected: two-pass moments blur (fused is slower there)");
                     }
                 }
-                if (g_sunBlurFused) {
-                    // The caster's own target: same format, same clear (the far-occluder moments), read
-                    // only by the fused blur. Rests SHADER_RESOURCE like pSunMoments.
-                    smd.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
-                    smd.pName = "sunMomentsRaw";
-                    addRenderTarget(R, &smd, &g_live.pSunMomentsRaw);
-                }
+                // The fused blur makes the moments from the casters' depth, so then the casters have no colour target.
+                g_live.sunDepthCast = g_sunBlurFused;
 
                 // Blur scratch — a plain texture (never a render target), same format, ONE TILE. The
                 // blur runs tile-at-a-time, so the scratch never needs the atlas's full width (which
@@ -13114,7 +13109,7 @@ namespace {
                 TextureLoadDesc sbl = {};
                 sbl.ppTexture = &g_live.pSunMomentsScratch;
                 sbl.pDesc = &sbd;
-                if (!g_live.pSunMomentsRaw) { addResource(&sbl, nullptr); }   // the fused blur needs no scratch
+                if (!g_live.sunDepthCast) { addResource(&sbl, nullptr); }   // the fused blur needs no scratch
 
                 // One tiny param cbuffer per blur dispatch (2 per cascade: H then V) — the set has
                 // that many INSTANCES and each binds its own, so every dispatch rides one descriptor
@@ -14132,8 +14127,8 @@ namespace {
                     rsPd.mType = PIPELINE_TYPE_GRAPHICS;
                     GraphicsPipelineDesc& rsg = rsPd.mGraphicsDesc;
                     rsg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
-                    rsg.mRenderTargetCount = 1;
-                    rsg.pColorFormats = &sunFmt;
+                    rsg.mRenderTargetCount = g_live.sunDepthCast ? 0 : 1;
+                    rsg.pColorFormats = g_live.sunDepthCast ? nullptr : &sunFmt;
                     rsg.mSampleCount = SAMPLE_COUNT_1;
                     rsg.mSampleQuality = 0;
                     rsg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -15124,8 +15119,8 @@ namespace {
                         ssPd.mType = PIPELINE_TYPE_GRAPHICS;
                         GraphicsPipelineDesc& ssg = ssPd.mGraphicsDesc;
                         ssg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
-                        ssg.mRenderTargetCount = 1;
-                        ssg.pColorFormats = &sunFmt;
+                        ssg.mRenderTargetCount = g_live.sunDepthCast ? 0 : 1;
+                        ssg.pColorFormats = g_live.sunDepthCast ? nullptr : &sunFmt;
                         ssg.mSampleCount = SAMPLE_COUNT_1;
                         ssg.mSampleQuality = 0;
                         ssg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -15609,8 +15604,8 @@ namespace {
                         msPd.mType = PIPELINE_TYPE_GRAPHICS;
                         GraphicsPipelineDesc& msg = msPd.mGraphicsDesc;
                         msg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
-                        msg.mRenderTargetCount = 1;
-                        msg.pColorFormats = &sunFmt;
+                        msg.mRenderTargetCount = g_live.sunDepthCast ? 0 : 1;
+                        msg.pColorFormats = g_live.sunDepthCast ? nullptr : &sunFmt;
                         msg.mSampleCount = SAMPLE_COUNT_1;
                         msg.mSampleQuality = 0;
                         msg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -21132,9 +21127,9 @@ namespace {
             // Instances rather than N sets is the same pattern the per-face shadow passes use, and it
             // keeps the ping-pong to one bind point. Created only if the sun RTs exist; failure just
             // leaves the blur off. ---
-            if (g_live.pSunMoments && (g_live.pSunMomentsScratch || g_live.pSunMomentsRaw)
+            if (g_live.pSunMoments && (g_live.pSunMomentsScratch || (g_live.sunDepthCast && g_live.pSunMomentsDepth))
                 && g_live.pSunBlurParamsCbv[0] && g_live.pSunBlurParamsCbv[2 * kSunCascades - 1]) {
-                const bool fused = g_sunBlurFused && g_live.pSunMomentsRaw;
+                const bool fused = g_live.sunDepthCast;
                 ShaderLoadDesc sbs = {};
                 sbs.mComp.pFileName = fused ? "sunblur2d.comp" : "sunblur.comp";
                 addShader(R, &sbs, &g_live.pSunBlurShader);
@@ -21154,9 +21149,9 @@ namespace {
                     d[2].mIndex = SRT_RES_IDX(SunBlurSrtData, PerFrame, gSunBlurDst);
                     d[2].mCount = 1;
                     for (uint32_t c = 0; fused && c < kSunCascades; ++c) {
-                        // sunBlurFused: instance 2c = the one pass, raw atlas (SRV) -> pSunMoments (UAV).
+                        // sunBlurFused: instance 2c = the one pass, the casters' depth (SRV) -> pSunMoments (UAV).
                         d[0].ppBuffers  = &g_live.pSunBlurParamsCbv[2 * c];
-                        d[1].ppTextures = &g_live.pSunMomentsRaw->pTexture;
+                        d[1].ppTextures = &g_live.pSunMomentsDepth->pTexture;
                         d[2].ppTextures = &g_live.pSunMoments->pTexture;
                         updateDescriptorSet(R, 2 * c, g_live.pSunBlurSet, 3, d);
                     }
@@ -67727,8 +67722,8 @@ void destroyHostWindow(Renderer* R);
                 spd.mType = PIPELINE_TYPE_GRAPHICS;
                 GraphicsPipelineDesc& sg = spd.mGraphicsDesc;
                 sg.mPrimitiveTopo      = PRIMITIVE_TOPO_TRI_LIST;
-                sg.mRenderTargetCount  = 1;
-                sg.pColorFormats       = &sunFmt;
+                sg.mRenderTargetCount  = g_live.sunDepthCast ? 0 : 1;
+                sg.pColorFormats       = g_live.sunDepthCast ? nullptr : &sunFmt;
                 sg.mSampleCount        = SAMPLE_COUNT_1;
                 sg.mSampleQuality      = 0;
                 sg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -70004,7 +69999,7 @@ void destroyHostWindow(Renderer* R);
         // skipped (g_pSunShadowStaticsPipeline stays null).
         {
             ShaderLoadDesc ssd = {};
-            ssd.mVert.pFileName = "statics.vert";
+            ssd.mVert.pFileName = "statics_caster.vert";
             ssd.mFrag.pFileName = "sunshadow_statics.frag";
             addShader(R, &ssd, &g_pSunShadowStaticsShader);
             if (g_pSunShadowStaticsShader) {
@@ -70013,8 +70008,8 @@ void destroyHostWindow(Renderer* R);
                 sunPd.mType = PIPELINE_TYPE_GRAPHICS;
                 GraphicsPipelineDesc& sg = sunPd.mGraphicsDesc;
                 sg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
-                sg.mRenderTargetCount = 1;
-                sg.pColorFormats = &sunFmt;
+                sg.mRenderTargetCount = g_live.sunDepthCast ? 0 : 1;
+                sg.pColorFormats = g_live.sunDepthCast ? nullptr : &sunFmt;
                 sg.mSampleCount = SAMPLE_COUNT_1;
                 sg.mSampleQuality = 0;
                 sg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -70253,8 +70248,8 @@ void destroyHostWindow(Renderer* R);
                 gspd.mType = PIPELINE_TYPE_GRAPHICS;
                 GraphicsPipelineDesc& gsg = gspd.mGraphicsDesc;
                 gsg.mPrimitiveTopo      = PRIMITIVE_TOPO_TRI_LIST;
-                gsg.mRenderTargetCount  = 1;
-                gsg.pColorFormats       = &sunFmt;
+                gsg.mRenderTargetCount  = g_live.sunDepthCast ? 0 : 1;
+                gsg.pColorFormats       = g_live.sunDepthCast ? nullptr : &sunFmt;
                 gsg.mSampleCount        = SAMPLE_COUNT_1;
                 gsg.mSampleQuality      = 0;
                 gsg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
@@ -81464,16 +81459,10 @@ namespace ForgeRender {
     // extent changes. The near cascade's fine texels usually make its request exceed the tap radius
     // and clamp there — near shadows therefore come out tighter than far ones, which reads as contact
     // hardening; the receiver cross-fades across the boundary so it is a ramp, not a ring.
-    // Where the sun caster pass renders: the raw atlas the fused blur reads, or (two-pass blur)
-    // pSunMoments itself, which the blur then ping-pongs in place.
-    RenderTarget* sunCasterTarget() {
-        return (g_live.sunBlurFused && g_live.pSunMomentsRaw) ? g_live.pSunMomentsRaw : g_live.pSunMoments;
-    }
-
     void blurSunMoments() {
         if (!g_live.sunBlurReady || !g_live.pSunBlurPipeline || !g_live.pSunBlurSet) { return; }
         if (g_live.sunBlurFused) {
-            // ONE pass per cascade, raw -> pSunMoments. It must run even at softness 0: the receivers
+            // ONE pass per cascade, the casters' depth -> pSunMoments. It must run even at softness 0: the receivers
             // read pSunMoments, which only this pass writes (sigma 0 = the verbatim copy).
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.7f, 0.3f, "SUN MOMENTS BLUR (fused)");
             TextureBarrier tb = {}; tb.pTexture = g_live.pSunMoments->pTexture;
@@ -88388,19 +88377,19 @@ namespace ForgeRender {
             // Both attachments rest in SHADER_RESOURCE (the moments feed the MSM receiver, the depth
             // feeds the near cascade's PCSS) and are acquired together for the caster pass.
             RenderTargetBarrier rtb[2] = {};
-            rtb[0].pRenderTarget = sunCasterTarget();
+            rtb[0].pRenderTarget = g_live.pSunMomentsDepth;
             rtb[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
-            rtb[0].mNewState = RESOURCE_STATE_RENDER_TARGET;
-            rtb[1].pRenderTarget = g_live.pSunMomentsDepth;
+            rtb[0].mNewState = RESOURCE_STATE_DEPTH_WRITE;
+            rtb[1].pRenderTarget = g_live.pSunMoments;
             rtb[1].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
-            rtb[1].mNewState = RESOURCE_STATE_DEPTH_WRITE;
-            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 2, rtb);
+            rtb[1].mNewState = RESOURCE_STATE_RENDER_TARGET;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, g_live.sunDepthCast ? 1u : 2u, rtb);
         }
         // Bind the atlas ONCE with CLEAR — that clears every tile (and the shared depth) in one go —
         // then walk the cascades with nothing but a viewport + descriptor-instance change per tile.
         BindRenderTargetsDesc sb = {};
-        sb.mRenderTargetCount = 1;
-        sb.mRenderTargets[0] = { sunCasterTarget(), LOAD_ACTION_CLEAR };
+        sb.mRenderTargetCount = g_live.sunDepthCast ? 0 : 1;
+        if (!g_live.sunDepthCast) { sb.mRenderTargets[0] = { g_live.pSunMoments, LOAD_ACTION_CLEAR }; }
         sb.mDepthStencil = { g_live.pSunMomentsDepth, LOAD_ACTION_CLEAR };
         cmdBindRenderTargets(g_live.pCmd, &sb);
 
@@ -88541,13 +88530,13 @@ namespace ForgeRender {
         cmdBindRenderTargets(g_live.pCmd, nullptr);
         {
             RenderTargetBarrier rtb[2] = {};
-            rtb[0].pRenderTarget = sunCasterTarget();
-            rtb[0].mCurrentState = RESOURCE_STATE_RENDER_TARGET;
+            rtb[0].pRenderTarget = g_live.pSunMomentsDepth;
+            rtb[0].mCurrentState = RESOURCE_STATE_DEPTH_WRITE;
             rtb[0].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
-            rtb[1].pRenderTarget = g_live.pSunMomentsDepth;
-            rtb[1].mCurrentState = RESOURCE_STATE_DEPTH_WRITE;
+            rtb[1].pRenderTarget = g_live.pSunMoments;
+            rtb[1].mCurrentState = RESOURCE_STATE_RENDER_TARGET;
             rtb[1].mNewState = RESOURCE_STATE_SHADER_RESOURCE;
-            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 2, rtb);
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, g_live.sunDepthCast ? 1u : 2u, rtb);
         }
         cmdEndDebugMarker(g_live.pCmd);
         // Restore the full-screen viewport/scissor: this pass runs mid-frame now (before reflect +
@@ -91308,7 +91297,6 @@ namespace ForgeRender {
         }
         if (g_live.pSunMomentsScratch)   { removeResource(g_live.pSunMomentsScratch); g_live.pSunMomentsScratch = nullptr; }
         if (g_live.pSunMoments)          { removeRenderTarget(R, g_live.pSunMoments); g_live.pSunMoments = nullptr; }
-        if (g_live.pSunMomentsRaw)       { removeRenderTarget(R, g_live.pSunMomentsRaw); g_live.pSunMomentsRaw = nullptr; }
         if (g_live.pGiFieldPipeline)     { removePipeline(R, g_live.pGiFieldPipeline); g_live.pGiFieldPipeline = nullptr; }
         if (g_live.pGiFieldShader)       { removeShader(R, g_live.pGiFieldShader); g_live.pGiFieldShader = nullptr; }
         if (g_live.pGiField)             { removeRenderTarget(R, g_live.pGiField); g_live.pGiField = nullptr; }

@@ -9,14 +9,15 @@
 // RGBA16_UNORM between the passes (the only numerical difference, and it is in the precise
 // direction).
 //
-// Source and destination are DIFFERENT textures (the caster renders pSunMomentsRaw; this writes the
-// pSunMoments every receiver samples): an in-place 2D blur would race, because one group's apron is
-// another group's output.
+// The source is the caster pass's DEPTH (2026-12-29): the casters write no colour, and each texel's packed
+// moments are made here from its one depth, before the blur. Same values, kept in float instead of being
+// rounded to RGBA16_UNORM on the way; an uncovered texel (depth 0, reverse-Z) is the far occluder, d = 1.
 //
 // params:  x = sigma (texels, <= 0 = copy), y = tile resolution.
 // params2: x = srcOriginX, y = dstOriginX (the tile's x offset in each atlas).
 
 #include "sunblur.srt.h"
+#include "msmpack.h.fsl"     // PackMoments()
 
 #define SB_R 4                       // MUST match SUN_BLUR_RADIUS (sunblur.comp.fsl) and kSunBlurRadius
 #define SB_T 16                      // output block side
@@ -42,7 +43,8 @@ void CS_MAIN( SV_GroupID(uint3) GroupID, SV_GroupThreadID(uint3) GroupThreadID )
     {
         const int2 lp = int2((int)(i % (uint)SB_A), (int)(i / (uint)SB_A));
         const int2 tp = clamp(org + lp, int2(0, 0), int2(res - 1, res - 1));
-        g_sbSrc[i] = LoadTex2D(gSunBlurSrc, NO_SAMPLER, int2(tp.x + srcOx, tp.y), 0);
+        const float d = 1.0f - LoadTex2D(gSunBlurSrc, NO_SAMPLER, int2(tp.x + srcOx, tp.y), 0).x;
+        g_sbSrc[i] = PackMoments(float4(d, d * d, d * d * d, d * d * d * d));
     }
     GroupMemoryBarrier();
 

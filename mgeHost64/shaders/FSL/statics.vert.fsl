@@ -159,6 +159,11 @@ VSOutput VS_MAIN( VSInput In )
     // the one thing in the frame still glowing in gamma.
     //
     // NOT Normal.xyz — that is a direction, and a UBYTE4N direction has no transfer function.
+#ifdef STATICS_CASTER
+    // A shadow map keeps depth and coverage only: no light is worked out for it (the sky and probe lookup was most of this stage).
+    Out.Color    = float4(0.0f, 0.0f, 0.0f, In.Color.a);
+    Out.SunLight = float3(0.0f, 0.0f, 0.0f);
+#else
     float3 vcol     = decodeAuthored(In.Color.rgb);
     // S3a's emissive calibration reaches distant land HERE, and unlike the near frags it can be done
     // in the vertex stage: this is a dedicated scalar lane, so there is no vColSource ambiguity about
@@ -227,6 +232,7 @@ VSOutput VS_MAIN( VSInput In )
     const float3 vsun = vcol + vcolSplitLift(2u, vcol, vref, (uint)(gFrameData.debugParams.w + 0.5f));
     Out.SunLight = (gShadowParams.pbrStatics.z != 0.0f) ? (vsun * gFrameData.sunCol.rgb)
                                                        : (vsun * sunlit);
+#endif
 #if HERO_PASS
     // EMISSIVE >= 1 IS UNLIT, as alpha.frag's emisSaturated draws the same layer near (user 12-04, MW-faithful:
     // the fixed function clamps the lit colour to 1, so a material emitting 1 shows texture x 1 under any light).

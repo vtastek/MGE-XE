@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1130 "FSL/shaders.list"
+#line 1136 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/radscale.comp.fsl"
 #line 5 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/radscale.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/radscale.srt.h"
@@ -1065,4 +1065,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gRadTex, p, float4(min(v.rgb * k, f3( 65000.0f )), v.a));
     return;
 }
-#line 1131 "FSL/shaders.list"
+#line 1137 "FSL/shaders.list"
