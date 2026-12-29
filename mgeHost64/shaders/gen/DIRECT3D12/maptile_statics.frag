@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1157 "FSL/shaders.list"
+#line 1162 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_statics.frag.fsl"
 #line 6 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/maptile_statics.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2170,4 +2170,4 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     n.z = abs(n.z);
     return (float4(mapTileColor(mapTileEncode(tex.rgb) * vcol, n, In.WorldPos.z + gFrameData.lodEye.z), 1.0f));
 }
-#line 1158 "FSL/shaders.list"
+#line 1163 "FSL/shaders.list"

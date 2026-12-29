@@ -823,6 +823,11 @@
 #define SAMPLE_COUNT 4
 #include "resolvefilter.comp.fsl"
 #end
+#comp resolvefilter_fz_sc4.comp
+#define SAMPLE_COUNT 4
+#define RF_FROZEN
+#include "resolvefilter.comp.fsl"
+#end
 
 // MSAA 2x UPSAMPLE (msaaup.comp.fsl): half-res MSAA 4x -> the output rect, into the same
 // pResolveFiltered the filter above writes (knob msaaUpsample). Its own SRT (msaaup.srt.h) since the

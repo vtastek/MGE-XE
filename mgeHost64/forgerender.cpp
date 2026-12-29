@@ -3329,6 +3329,8 @@ namespace {
         Texture*       pMuHist[2]        = {};        // each parity's raw sample per output pixel (fp16, alloc)
         Buffer*        pMuParamsCbv      = nullptr;   // MuParams (frame buf)
         Pipeline*      pRFPipeline       = nullptr;
+        Shader*        pRFFzShader       = nullptr;   // the settings at their defaults, compiled in (RF_FROZEN)
+        Pipeline*      pRFFzPipeline     = nullptr;
         DescriptorSet* pRFSet            = nullptr;
         bool           rfReady           = false;
         // --- M1 step 4b: THE UPSCALER (tasks/forge-upscale.md) -----------------------------------
@@ -16741,6 +16743,15 @@ namespace {
                         rfp.mComputeDesc.pShaderProgram = g_live.pRFShader;
                         addPipeline(R, &rfp, &g_live.pRFPipeline);
                     }
+                    ShaderLoadDesc rfz = {};
+                    rfz.mComp.pFileName = "resolvefilter_fz_sc4.comp";
+                    addShader(R, &rfz, &g_live.pRFFzShader);
+                    if (g_live.pRFFzShader) {
+                        PipelineDesc rfp = {};
+                        rfp.mType = PIPELINE_TYPE_COMPUTE;
+                        rfp.mComputeDesc.pShaderProgram = g_live.pRFFzShader;
+                        addPipeline(R, &rfp, &g_live.pRFFzPipeline);
+                    }
                     if (g_live.pRFPipeline) {
                         DescriptorSetDesc rfsd = SRT_SET_DESC(ResolveFilterSrtData, PerBatch, 1, 0);
                         addDescriptorSet(R, &rfsd, &g_live.pRFSet);
@@ -24623,6 +24634,7 @@ namespace {
     // exactly why this knob exists: it is the acceptance test. Compare the APL heartbeat between
     // the two arms; a real difference in the reconstruction moves the frame's mean.
     bool     g_resolveCompute  = true;
+    bool     g_resolveFrozen   = true;   // knob resolveFrozen: the compute filter with its settings compiled in
     // Sample radius follows as round(diameter/2) — MSAAFilter.cpp:290 — so 6 -> 3 -> a 7x7
     // neighbourhood (~196 loads/px), 4 -> 2 -> 5x5 (~100), 2 -> 1 -> 3x3 (~36). The corners of each
     // neighbourhood fail the radius test and are never loaded, so cost tracks the DISC, not the box.
@@ -31053,6 +31065,7 @@ namespace {
             { "sunLightFollowsDisc", &g_sunLightFollowsDisc },
             { "sunFreeze",           &g_sunFreeze           },   // TEST: aimed sun held at its first frame
             { "dumpLdrOnly",         &g_dumpLdrOnly         },   // dumps skip the EXR
+            { "resolveFrozen",       &g_resolveFrozen       },
             { "resolveAntiRing",     &g_resolveAntiRing     },   // resolve clamp to the 3x3 sample range
             { "preExpAuto",          &g_preExpAuto          },
             { "expNightFloor",       &g_expNightFloor       },   // full night: the ceiling is also the floor
@@ -45656,6 +45669,9 @@ void destroyHostWindow(Renderer* R);
             cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.5f, 0.9f,
                                 muRunning ? "MSAA 2x UPSAMPLE" : "RESOLVE FILTER (separable, LDS)");
             cmdBindPipeline(g_live.pCmd, muRunning ? (g_msaaUp2Frame ? g_live.pMuPipeline : g_live.pMu1Pipeline)
+                                                   // RF_FROZEN (resolvefilter.comp): diameter 4, C 0.5, anti-ringing on.
+                                                   : (g_resolveFrozen && g_live.pRFFzPipeline && g_resolveDiameter == 4.0f
+                                                      && g_resolveSharp == 0.5f && g_resolveAntiRing) ? g_live.pRFFzPipeline
                                                    : g_live.pRFPipeline);
             if (muRunning) {
                 // MuParams, and this parity's history target to UAV for the dispatch.
@@ -91556,6 +91572,8 @@ namespace ForgeRender {
         g_live.atmosReady = false;
         // Custom MSAA resolve (step 4) — same set -> pipeline -> shader -> buffer order.
         if (g_live.pRFSet)           { removeDescriptorSet(R, g_live.pRFSet);      g_live.pRFSet = nullptr; }
+        if (g_live.pRFFzPipeline)    { removePipeline(R, g_live.pRFFzPipeline);    g_live.pRFFzPipeline = nullptr; }
+        if (g_live.pRFFzShader)      { removeShader(R, g_live.pRFFzShader);        g_live.pRFFzShader = nullptr; }
         if (g_live.pRFPipeline)      { removePipeline(R, g_live.pRFPipeline);      g_live.pRFPipeline = nullptr; }
         if (g_live.pRFShader)        { removeShader(R, g_live.pRFShader);          g_live.pRFShader = nullptr; }
         if (g_live.pMuSet)           { removeDescriptorSet(R, g_live.pMuSet);      g_live.pMuSet = nullptr; }

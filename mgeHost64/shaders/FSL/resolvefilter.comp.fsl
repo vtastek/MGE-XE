@@ -92,9 +92,16 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 
     int2   px      = int2(DispatchThreadID.xy);
     float2 texSize = gRFParams.dims.xy;
-    float  filtRad = max(gRFParams.dims.z, 0.001f) * 0.5f;
     float  invLuma = gRFParams.opts.x;
+#ifdef RF_FROZEN
+    // The settings the host never changes (rfFrozenOk): constants, so every weight folds and the tap whose
+    // weight is 0 on each axis (|k + offset| > 2: one in five) is not computed. Same sums, same picture.
+    const float filtRad = 2.0f;
+    const float cubicC  = 0.5f;
+#else
+    float  filtRad = max(gRFParams.dims.z, 0.001f) * 0.5f;
     float  cubicC  = gRFParams.opts.z;
+#endif
 
     uint2 lane = DispatchThreadID.xy & 7u;
     uint2 tile = DispatchThreadID.xy >> 3u;
@@ -117,7 +124,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // near-black SAMPLES in the 3x3, so a per-sample min sat under the ring and clamped nothing
     // (measured: identical image). The box-resolved pixels there carry no ring, and they are the
     // local signal the filter must not leave.
+#ifdef RF_FROZEN
+    const bool antiRing = true;
+#else
     const bool antiRing = gRFParams.prefilter.y > 0.5f;
+#endif
     float4 ringPx[9];
     UNROLL for (int ri = 0; ri < 9; ++ri) { ringPx[ri] = float4(0.0f, 0.0f, 0.0f, 0.0f); }
 

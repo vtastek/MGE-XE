@@ -1054,9 +1054,16 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 #line 93 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
     int2 px = int2(DispatchThreadID.xy);
     float2 texSize = gRFParams.dims.xy;
-    float filtRad = max(gRFParams.dims.z, 0.001f) * 0.5f;
     float invLuma = gRFParams.opts.x;
+
+
+
+
+
+
+    float filtRad = max(gRFParams.dims.z, 0.001f) * 0.5f;
     float cubicC = gRFParams.opts.z;
+
 
     uint2 lane = DispatchThreadID.xy & 7u;
     uint2 tile = DispatchThreadID.xy >> 3u;
@@ -1070,16 +1077,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
     float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float totalWeight = 0.0f;
-
-
-
-
-
-
-
-
-
+#line 130 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
     const bool antiRing = gRFParams.prefilter.y > 0.5f;
+
     float4 ringPx[9];
     UNROLL for (int ri = 0; ri < 9; ++ri) { ringPx[ri] = float4(0.0f, 0.0f, 0.0f, 0.0f); }
 
@@ -1112,7 +1112,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                                int2(0, 0), maxP);
 
             float4 smp = max(LoadTex2DMS(gRFSource, NO_SAMPLER, sp, s), float4(0.0f, 0.0f, 0.0f, 0.0f));
-#line 164 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
+#line 175 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/resolvefilter.comp.fsl"
             if (invLuma > 0.0f)
             {
                 smp.rgb *= 1.0f / (1.0f + invLuma * rfLuminance(smp.rgb));
