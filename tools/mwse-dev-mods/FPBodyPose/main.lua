@@ -61,14 +61,15 @@ local lastLog = 0
 -- Step 5's horizontal shift, in the movement root's parent space, as applied last frame. Taken back
 -- out before step 4 reads the root (or it would compound), and when 3rd person takes the body back.
 local headShift = nil
+local shiftedRoot = nil   -- the root it was given to: a load brings a new body, which never had it
 -- Where the eyes sit in the head bone's frame (step 5), learned while standing still on land.
 local eyeLocal = nil
 
 local function clearHeadShift(root)
-    if headShift and root then
+    if headShift and root and root == shiftedRoot then
         root.translation = root.translation - headShift
     end
-    headShift = nil
+    headShift, shiftedRoot = nil, nil
 end
 
 -- The local transforms of a subtree (every node under `name`, inclusive) after posing the whole body at time t.
@@ -261,6 +262,10 @@ local function onSimulated()
             local still = not mobile.isSwimming and not mobile.isMovingForward and not mobile.isMovingBack
                 and not mobile.isMovingLeft and not mobile.isMovingRight and not mobile.isJumping
                 and not mobile.isFalling
+            -- In the first frames after a load the camera is still elsewhere (at first: the world's origin). A shift taken
+            -- from there was the player's whole position; taken back from the next body it was a step of 146601 units, which
+            -- MW walked in the third person (2026-12-29: the path grid crash after loading twice).
+            if (e - h):length() > 300 then return end
             if still and hw.scale > 0 then
                 local l = (hw.rotation:transpose() * (e - h)) * (1 / hw.scale)
                 if eyeLocal then
@@ -275,7 +280,7 @@ local function onSimulated()
             local pw = parent.worldTransform
             local l = (pw.rotation:transpose() * d) * (1 / pw.scale)   -- world delta -> root's parent space
             root.translation = root.translation + l
-            headShift = l
+            headShift, shiftedRoot = l, root
             body:update()
         end
     end
@@ -295,5 +300,6 @@ event.register("initialized", function()
     event.register("simulated", onSimulated)
     -- A loaded save may be another character (race, sex): forget the arm in memory; the file has it per key.
     event.register("loaded", function() mwArm, armLoadTried, torch3PSince = nil, nil, nil end)
+    event.register("load", function() headShift, shiftedRoot, eyeLocal = nil, nil, nil end)
     mwse.log("[FPBodyPose] initialized (enabled=%s)", tostring(config.enabled))
 end)
