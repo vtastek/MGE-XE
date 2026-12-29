@@ -241,12 +241,14 @@ float4 PS_MAIN( VSOutput In )
         // mirror pass indexes the MAIN view's grid at an unrelated screen location. Brute-loop there
         // (same result, more iterations) rather than read another pixel's light set.
         bool  clustered = (nfTilesX > 0) && !inReflect;
+        const bool mirGrid = inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gLights.froxelZNear.z > 0.0f;   // the water mirror's own grid (opaque.frag)
+        if (mirGrid) { nfTilesX = (int)gLights.froxelZNear.z; clustered = true; }
         uint  fbase = 0u;
         if (clustered)
         {
-            int   nfTilesY = (int)gLights.froxelDimsNear.y;
+            int   nfTilesY = mirGrid ? nfTilesX : (int)gLights.froxelDimsNear.y;
             int   nfNZ     = (int)gLights.froxelDimsNear.z;
-            float nfTile   = gLights.froxelDimsNear.w;
+            float nfTile   = mirGrid ? gLights.froxelZNear.w : gLights.froxelDimsNear.w;
             int tx = clamp((int)(In.Position.x / nfTile), 0, nfTilesX - 1);
             int ty = clamp((int)(In.Position.y / nfTile), 0, nfTilesY - 1);
             float dd = length(In.WorldPos);

@@ -52,6 +52,30 @@
 #include "opaque.frag.fsl"
 #end
 
+// The main view's and the water mirror's own builds: which view is drawn is fixed (opaque.frag.fsl ONE BUILD PER VIEW).
+#frag opaque_main.frag
+#define OPAQUE_VIEW_MAIN
+#include "opaque.frag.fsl"
+#end
+
+#frag opaque_mirror.frag
+#define OPAQUE_VIEW_MIRROR
+#include "opaque.frag.fsl"
+#end
+
+// ...and for what stands outside the probe volume (opaque.frag.fsl SKY_OPEN).
+#frag opaque_main_open.frag
+#define OPAQUE_VIEW_MAIN
+#define SKY_OPEN
+#include "opaque.frag.fsl"
+#end
+
+#frag opaque_mirror_open.frag
+#define OPAQUE_VIEW_MIRROR
+#define SKY_OPEN
+#include "opaque.frag.fsl"
+#end
+
 // LATE-Z twins for the FIRST-PERSON pipes (opaque.frag.fsl EARLY_FRAGMENT_TESTS). The FP pass writes depth
 // with no prepass and the shader can discard (alpha test), so a forced early test would write depth for
 // texels the shader then throws away. Every other pipe tests EQUAL/GEQUAL against the prepass without

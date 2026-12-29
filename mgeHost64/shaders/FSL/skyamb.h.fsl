@@ -2894,7 +2894,7 @@ float3 skyAmbient(float3 N, float3 worldPosRel)
 // of theirs and its fallback is the march. They take the probes' visibility instead (ao = -1).
 float skyAOTermPxOrArms(float3 N, float3 worldPosRel, float2 svPos)
 {
-#ifndef PGI_COMPUTE
+#if !defined(PGI_COMPUTE) && !defined(SKY_AO_NO_FP)
     if (gFrameData.alphaShadowParams.z > 0.5f) { return -1.0f; }
 #endif
     return skyAOTermPx(N, worldPosRel, svPos);
@@ -2945,7 +2945,7 @@ float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 #endif
 }
 
-#if defined(TERRAIN_FAR) || defined(STATICS_FAR)
+#if defined(TERRAIN_FAR) || defined(STATICS_FAR) || defined(SKY_OPEN)
 // PAST THE PROBE WINDOW (terrain_far, statics_far): what skyAmbSpecPxAO comes to there. No probe of the volume reaches
 // (its window is half a cell), no near cube either, so the world probe's SH answers and its cube refines a smooth lobe
 // (pgiHiSpec's world half). The diffuse twin is skyAmbFactorAOpOld(N, ao).
@@ -2971,6 +2971,15 @@ float3 skyAmbSpecOpen(float3 R, float rough, float3 worldPosRel, float ao)
         }
     }
     return f;
+}
+#endif
+#ifdef SKY_OPEN
+// ...and skyAmbientPair there: no volume weight, no near cube.
+float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3 worldPosRel, out float3 spec)
+{
+    spec = f3(0.0f);
+    if (on) { spec = gFrameData.ambCol.rgb * skyAmbSpecOpen(R, rough, worldPosRel, ao); }
+    return gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
 }
 #endif
 

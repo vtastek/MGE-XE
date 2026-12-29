@@ -1505,12 +1505,14 @@ float4 PS_MAIN( VSOutput In )
         // reflection indexes the MAIN view's grid at an unrelated screen location. Brute-loop there
         // — same result, more iterations — exactly as opaque.frag does.
         bool  clustered = (tilesX > 0) && !inReflect;
+        const bool mirGrid = inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gLightsNear.froxelZNear.z > 0.0f;   // the water mirror's own grid (opaque.frag)
+        if (mirGrid) { tilesX = (int)gLightsNear.froxelZNear.z; clustered = true; }
         uint  base = 0u;
         if (clustered)
         {
-            int   tilesY = (int)gLightsNear.froxelDimsNear.y;
+            int   tilesY = mirGrid ? tilesX : (int)gLightsNear.froxelDimsNear.y;
             int   NZ     = (int)gLightsNear.froxelDimsNear.z;
-            float tile   = gLightsNear.froxelDimsNear.w;
+            float tile   = mirGrid ? gLightsNear.froxelZNear.w : gLightsNear.froxelDimsNear.w;
             int tx = clamp((int)(In.Position.x / tile), 0, tilesX - 1);
             int ty = clamp((int)(In.Position.y / tile), 0, tilesY - 1);
             float dd = length(In.WorldPos);

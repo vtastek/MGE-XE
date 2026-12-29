@@ -3087,6 +3087,12 @@ namespace {
         // --- M1c opaque scene path (GPU-driven: one PerFrame set, structured buffer) ---
         RenderTarget*  pDepth = nullptr;          // depth buffer for the scene
         Shader*        pOpaqueShader = nullptr;
+        Shader*        pOpaqueShaderMain = nullptr;    // opaque_main.frag / opaque_mirror.frag: one view each (OpaqueTwin.view)
+        Shader*        pOpaqueShaderMirror = nullptr;
+        Shader*        pSkinnedShaderMain = nullptr;
+        Shader*        pOpaqueShaderOpen[2] = {};       // opaque_main_open / opaque_mirror_open (knob opaqueOpen)
+        Pipeline*      pNearOpenPipeline[2][2] = {};    // [main, water mirror][front face CW]
+        Pipeline*      pReflNearColorPipeline[2] = {};  // the mirror's early-Z near colour [front face CW]
         Shader*        pOpaqueShaderFull = nullptr;    // opaque_full.frag: SPECVIS + debug views (OpaqueTwin)
         // LATE-Z builds (*_fp.frag) for the depth-WRITING FP / reflection-walk pipes: opaque.frag forces the
         // early test (its mip-feedback UAV would otherwise push the test after the shader), which is only
@@ -3959,6 +3965,13 @@ namespace {
         // mirror viewProj into the mirror target. Without it every mirror pixel walked all <=128 lights: the
         // light loop was ~39% of ReflGeo (docks trace, 12-10). Exact: a light is left out of a froxel only when
         // no point of that froxel is within its reach, which is the loop's own `continue`; order is unchanged.
+        // [NearRefl] = the same for the NEAR lamps (gFroxelMaskNear of the mirror's set; dims in LightData.froxelZNear.zw).
+        Buffer*        pFroxelMaskNearRefl  = nullptr;
+        Buffer*        pFroxelParamsCbvNearRefl = nullptr;
+        DescriptorSet* pFroxelSetNearRefl   = nullptr;
+        uint32_t       froxelNearReflNumWords = 0;      // this frame's; 0 = the mirror walks every near lamp
+        uint32_t       froxelNearReflLights = 0;
+        bool           froxelMaskNearReflInShaderState = false;
         Buffer*        pFroxelMaskRefl      = nullptr;  // GPU_ONLY RW|SRV, froxelBufWords
         Buffer*        pFroxelParamsCbvRefl = nullptr;  // mirror FroxelParams
         DescriptorSet* pFroxelSetRefl       = nullptr;  // FroxelSrtData PerBatch (mirror params + mirror maskRW)
@@ -4278,6 +4291,9 @@ namespace {
         DescriptorSet* pPerBatchSetFPSkin = nullptr;       // gBatch bound to pFPBonesBuf, 1 instance
         Buffer*        pFPInstanceBufSkin = nullptr;       // skinned per-draw instance VB (uint2)
         Pipeline*      pFPOpaquePipeline = nullptr;        // opaque colour, GEQUAL + WRITE, CCW
+        // reflNearPrepass: the water mirror's own depth for the near scene, [mirrored world][alpha test]. Colour target bound, not written.
+        Shader*        pReflNearDepthShaderNoAT = nullptr;   // opaque.vert alone
+        Pipeline*      pReflNearDepthPipeline[2][2] = {};
         Pipeline*      pFPOpaquePipelineMirror = nullptr;  // … FRONT_FACE_CW
         Pipeline*      pFPOpaquePipelineNone = nullptr;    // … CULL_NONE: probe-GI captures (back faces flagged)
         Pipeline*      pFPSkinnedPipeline = nullptr;       // skinned colour, GEQUAL + WRITE, CCW
@@ -12513,21 +12529,27 @@ namespace {
     // opaque_full.frag (OPAQUE_FULL) keeps both. Every colour PSO that runs opaque.frag gets a full twin, and
     // opaqueVariantSelect swaps the live pointers while a debug view, SPECVIS or a probe-oracle job needs it, so no draw
     // site changes. A twin that failed to build leaves its lean PSO live (debug views then show the plain frame).
-    struct OpaqueTwin { Pipeline** live; Pipeline* lean; Pipeline* full; };
+    // `view` = the main view's own build (opaque_main.frag, knob opaqueViews), null where the PSO serves other views.
+    struct OpaqueTwin { Pipeline** live; Pipeline* lean; Pipeline* full; Pipeline* view; };
     constexpr uint32_t kOpaqueTwinMax = 9u;   // 5 rigid (main, mirror, FP x3) + 4 skinned (main, mirror, FP x2)
     OpaqueTwin g_opaqueTwins[kOpaqueTwinMax] = {};
     uint32_t   g_opaqueTwinN = 0u;
-    bool       g_opaqueFullOn = false;
+    uint32_t   g_opaqueLive = 0u;       // which build is live: 0 lean, 1 full, 2 view
+    float      g_opaqueOpen = 1.0f;     // knob opaqueOpen: near draws outside the probe volume take the build without it; 2 = all (test)
+    bool       g_reflNearGrid = true;   // knob reflNearGrid: the mirror's near draws read a lamp grid of their own
+    bool       g_opaqueViews = true;    // knob opaqueViews: main view and mirror draw their own builds of opaque.frag
     // Right after the lean PSO is added from pd: the same description with the full shader.
-    void opaqueTwinAdd(Renderer* R, PipelineDesc& pd, Shader* full, Pipeline** live)
+    void opaqueTwinAdd(Renderer* R, PipelineDesc& pd, Shader* full, Pipeline** live, Shader* view = nullptr)
     {
         if (!full || !*live || g_opaqueTwinN >= kOpaqueTwinMax) { return; }
         Shader* lean = pd.mGraphicsDesc.pShaderProgram;
         pd.mGraphicsDesc.pShaderProgram = full;
         Pipeline* p = nullptr;
         addPipeline(R, &pd, &p);
+        Pipeline* v = nullptr;
+        if (view) { pd.mGraphicsDesc.pShaderProgram = view; addPipeline(R, &pd, &v); }
         pd.mGraphicsDesc.pShaderProgram = lean;
-        if (p) { g_opaqueTwins[g_opaqueTwinN++] = { live, *live, p }; }
+        if (p) { g_opaqueTwins[g_opaqueTwinN++] = { live, *live, p, v }; }
         else   { std::printf("[forge] opaque_full twin PSO FAILED (debug views fall back to the plain frame)\n"); }
     }
     // Teardown: the lean PSOs go back live (the existing removes free them), the full ones are freed here.
@@ -12536,9 +12558,10 @@ namespace {
         for (uint32_t i = 0; i < g_opaqueTwinN; ++i) {
             *g_opaqueTwins[i].live = g_opaqueTwins[i].lean;
             if (g_opaqueTwins[i].full) { removePipeline(R, g_opaqueTwins[i].full); }
+            if (g_opaqueTwins[i].view) { removePipeline(R, g_opaqueTwins[i].view); }
         }
         g_opaqueTwinN = 0u;
-        g_opaqueFullOn = false;
+        g_opaqueLive = 0u;
     }
 
     // THE ADDITIVE GROUP BUFFER (knob addGroup, 2026-12-05; alphaout.h.fsl, addgroup.frag.fsl). MW drew its
@@ -13609,6 +13632,19 @@ namespace {
             addShader(R, &fDesc, &g_live.pOpaqueShaderFull);
             if (!g_live.pOpaqueShaderFull) { std::printf("[forge] addShader(opaque_full) FAILED\n"); }
         }
+        {   // the per-view builds (knob opaqueViews); optional
+            ShaderLoadDesc d = {};
+            d.mVert.pFileName = "opaque.vert";
+            d.mFrag.pFileName = "opaque_main.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderMain);
+            d.mFrag.pFileName = "opaque_mirror.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderMirror);
+            if (!g_live.pOpaqueShaderMain || !g_live.pOpaqueShaderMirror) { LOG::logline("!! [forge] opaque_main / opaque_mirror FAILED"); }
+            d.mFrag.pFileName = "opaque_main_open.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderOpen[0]);
+            d.mFrag.pFileName = "opaque_mirror_open.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderOpen[1]);
+        }
         {   // late-Z builds for the depth-writing FP pipes (pOpaqueShaderFP)
             ShaderLoadDesc d = {};
             d.mVert.pFileName = "opaque.vert";
@@ -13736,7 +13772,7 @@ namespace {
             std::printf("[forge] addPipeline(opaque) FAILED\n");
             return false;
         }
-        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipeline);
+        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipeline, g_live.pOpaqueShaderMain);
 
         // Mirror variant: same pipeline with the OPPOSITE front face (CW). Negative-
         // determinant (mirrored) world transforms flip triangle winding, so their front
@@ -13747,7 +13783,23 @@ namespace {
         rasterMirror.mFrontFace = FRONT_FACE_CW;
         g.pRasterizerState = &rasterMirror;
         addPipeline(R, &pd, &g_live.pOpaquePipelineMirror);
-        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipelineMirror);
+        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipelineMirror, g_live.pOpaqueShaderMain);
+        if (g_live.pOpaqueShaderMirror) {
+            g.pShaderProgram = g_live.pOpaqueShaderMirror;
+            addPipeline(R, &pd, &g_live.pReflNearColorPipeline[1]);
+            g.pRasterizerState = &rasterDesc;
+            addPipeline(R, &pd, &g_live.pReflNearColorPipeline[0]);
+            g.pShaderProgram = g_live.pOpaqueShader;
+        }
+        for (uint32_t v = 0; v < 2; ++v) {
+            if (!g_live.pOpaqueShaderOpen[v]) { LOG::logline("!! [forge] opaque open build %u FAILED", v); continue; }
+            g.pShaderProgram = g_live.pOpaqueShaderOpen[v];
+            for (uint32_t cw = 0; cw < 2; ++cw) {
+                g.pRasterizerState = cw ? &rasterMirror : &rasterDesc;
+                addPipeline(R, &pd, &g_live.pNearOpenPipeline[v][cw]);
+            }
+            g.pShaderProgram = g_live.pOpaqueShader;
+        }
         g.pRasterizerState = &rasterDesc;   // restore for any later use of pd
         if (!g_live.pOpaquePipelineMirror) {
             std::printf("[forge] addPipeline(opaque mirror) FAILED\n");
@@ -13817,6 +13869,38 @@ namespace {
             preDepth.mDepthTest = true;
             preDepth.mDepthWrite = true;
             preDepth.mDepthFunc = CMP_GEQUAL;   // REVERSE-Z write — fills depth for the colour EQUAL test
+
+            // The water mirror's near depth (reflNearPrepass), inside the mirror's own pass: its colour target stays bound, masked
+            // off. A failure leaves the pipelines null and the mirror draws the old way.
+            {
+                ShaderLoadDesc rd = {};
+                rd.mVert.pFileName = "opaque.vert";
+                addShader(R, &rd, &g_live.pReflNearDepthShaderNoAT);
+                BlendStateDesc noColour = {};
+                noColour.mSrcFactors[0] = BC_ONE;  noColour.mDstFactors[0] = BC_ZERO;
+                noColour.mSrcAlphaFactors[0] = BC_ONE; noColour.mDstAlphaFactors[0] = BC_ZERO;
+                noColour.mColorWriteMasks[0] = COLOR_MASK_NONE;
+                noColour.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                PipelineDesc rpd = {};
+                rpd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& rg = rpd.mGraphicsDesc;
+                rg.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+                rg.mRenderTargetCount = 1;
+                rg.pColorFormats = &g_live.sceneColorFormat;
+                rg.mSampleCount = (SampleCount)g_live.sampleCount;
+                rg.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                rg.pDepthState = &preDepth;
+                rg.pBlendState = &noColour;
+                rg.pVertexLayout = &vl;
+                for (uint32_t mir = 0; mir < 2; ++mir) {
+                    for (uint32_t at = 0; at < 2; ++at) {
+                        rg.pRasterizerState = mir ? &rasterMirror : &rasterDesc;
+                        rg.pShaderProgram = at ? g_live.pDepthOnlyShader : g_live.pReflNearDepthShaderNoAT;
+                        if (rg.pShaderProgram) { addPipeline(R, &rpd, &g_live.pReflNearDepthPipeline[mir][at]); }
+                        if (!g_live.pReflNearDepthPipeline[mir][at]) { LOG::logline("!! [forge] mirror near depth PSO %u/%u FAILED", mir, at); }
+                    }
+                }
+            }
 
             PipelineDesc ppd = {};
             ppd.mType = PIPELINE_TYPE_GRAPHICS;
@@ -14745,6 +14829,9 @@ namespace {
                 skF.mFrag.pFileName = "opaque_full.frag";
                 addShader(R, &skF, &g_live.pSkinnedShaderFull);
                 if (!g_live.pSkinnedShaderFull) { std::printf("[forge] addShader(skinned full) FAILED\n"); }
+                skF.mFrag.pFileName = "opaque_main.frag";   // the main view's own build (knob opaqueViews)
+                addShader(R, &skF, &g_live.pSkinnedShaderMain);
+                if (!g_live.pSkinnedShaderMain) { LOG::logline("!! [forge] addShader(skinned main) FAILED"); }
             }
             {   // late-Z builds for the depth-writing FP skinned pipes (see pOpaqueShaderFP)
                 ShaderLoadDesc d = {};
@@ -14839,7 +14926,7 @@ namespace {
                 std::printf("[forge] addPipeline(skinned) FAILED\n");
                 return false;
             }
-            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipeline);
+            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipeline, g_live.pSkinnedShaderMain);
             // Mirror variant (CW) for negative-determinant (mirrored left-side) parts.
             RasterizerStateDesc skRasterMirror = skRaster;
             skRasterMirror.mFrontFace = FRONT_FACE_CW;
@@ -14849,7 +14936,7 @@ namespace {
                 std::printf("[forge] addPipeline(skinned mirror) FAILED\n");
                 return false;
             }
-            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipelineMirror);
+            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipelineMirror, g_live.pSkinnedShaderMain);
 
             // FP1a: first-person skinned colour PSOs — GEQUAL + WRITE (the FP pass clears
             // depth and has no skinned Z-prepass; the main pass's EQUAL would never match).
@@ -17946,9 +18033,9 @@ namespace {
                     p[rn].mCount = 1; p[rn].ppTextures = g_live.pShadowMask2 ? &g_live.pShadowMask2 : &g_live.pShadowMask;
                     ++rn;
                 }
-                if (g_live.pFroxelMaskNear) {
+                if (g_live.pFroxelMaskNear) {   // the mirror's own near grid where there is one (froxelZNear.zw)
                     p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFroxelMaskNear);
-                    p[rn].mCount = 1; p[rn].ppBuffers = &g_live.pFroxelMaskNear;
+                    p[rn].mCount = 1; p[rn].ppBuffers = g_live.pFroxelMaskNearRefl ? &g_live.pFroxelMaskNearRefl : &g_live.pFroxelMaskNear;
                     ++rn;
                 }
                 // MIRROR clustered forward: the reflection's own grid (pFroxelMaskRefl, built in the reflect phase
@@ -23985,6 +24072,10 @@ namespace {
     bool g_fpReceiveShadows = true;
     bool g_drawReflect   = true;
     bool g_drawReflectGeo = true;   // WV2: reflect host-owned land + statics (off = sky-only reflection)
+    // The water mirror lays down the near scene's depth first and shades only what is seen, with the main view's early-Z shader build.
+    // Without it every hidden near pixel (and every texel the water mask had struck out) paid the whole opaque.frag. 0 = the old way.
+    bool g_reflNearPrepass = true;
+    bool g_reflNearDepthDone = false;   // this mirror pass laid it down
     bool g_drawReflectNear = true;  // IR3: reflect the NEAR scene (opaque + skinned) — the only content
                                     // an interior has, and near-shore detail outdoors
     bool g_reflHorizonScissor = true; // WV2 perf: scissor the reflect pass to below the water-plane horizon
@@ -25857,10 +25948,12 @@ namespace {
         const bool want = g_debugMode != 0u
                        || (g_specVis && g_live.specVisReady && g_live.specVisInSR) || svUnitsView() || svViewMode() != 0u
                        || (g_capFace.active && !g_capFace.pgi);   // probe-oracle jobs read the end-of-shader views
-        if (want == g_opaqueFullOn) { return; }
-        g_opaqueFullOn = want;
+        const uint32_t pick = want ? 1u : (g_opaqueViews && g_live.pReflNearColorPipeline[0] && g_live.pReflNearColorPipeline[1] ? 2u : 0u);
+        if (pick == g_opaqueLive) { return; }
+        g_opaqueLive = pick;
         for (uint32_t i = 0; i < g_opaqueTwinN; ++i) {
-            *g_opaqueTwins[i].live = want ? g_opaqueTwins[i].full : g_opaqueTwins[i].lean;
+            const OpaqueTwin& t = g_opaqueTwins[i];
+            *t.live = (pick == 1u) ? t.full : (pick == 2u && t.view) ? t.view : t.lean;
         }
     }
 
@@ -30413,7 +30506,7 @@ namespace {
             { "terrainDispLod",      &g_terrainDispLod      },
             { "terrainPatchRung",    &g_terrainPatchRung    },
             { "terrainPatchStep",    &g_terrainPatchStep    },
-            { "staticsFar", &g_staticsFar }, { "terrainFar", &g_terrainFar },
+            { "opaqueOpen", &g_opaqueOpen }, { "staticsFar", &g_staticsFar }, { "terrainFar", &g_terrainFar },
             { "terrainFarNoPbrRung", &g_terrainFarNoPbrRung },
             { "giGain",              &g_giGain              },
             { "weatherWetSec",       &g_weatherWetSec       },
@@ -31130,6 +31223,9 @@ namespace {
             { "drawReflect",        &g_drawReflect        },
             { "drawReflectGeo",     &g_drawReflectGeo     },
             { "drawReflectNear",    &g_drawReflectNear    },
+            { "reflNearPrepass",    &g_reflNearPrepass    },
+            { "opaqueViews",        &g_opaqueViews        },
+            { "reflNearGrid",       &g_reflNearGrid       },
             // THE W-GATE's arm. This is the one that restores the DX9 proxy-box behaviour — no water
             // on screen, no reflection drawn — and it is the whole `reflect` phase, so it is here for
             // the same reason the three above it are: the A/B is a minimized-harness measurement and
@@ -38080,6 +38176,12 @@ namespace {
             pbr.ppBuffer           = &g_live.pFroxelParamsCbvRefl;
             addFrameBuf(&pbr);
 
+            mbr.mDesc.pName         = "froxelMaskNearRefl";
+            mbr.ppBuffer            = &g_live.pFroxelMaskNearRefl;
+            addResource(&mbr, nullptr);
+            pbr.mDesc.pName         = "froxelParamsNearRefl";
+            pbr.ppBuffer            = &g_live.pFroxelParamsCbvNearRefl;
+            addFrameBuf(&pbr);
             waitForAllResourceLoads();
             if (g_live.pFroxelMaskRefl && g_live.pFroxelParamsCbvRefl) {
                 DescriptorSetDesc fsetR = SRT_SET_DESC(FroxelSrtData, PerBatch, 1, 0);
@@ -38091,6 +38193,18 @@ namespace {
                     dr[1].mIndex    = SRT_RES_IDX(FroxelSrtData, PerBatch, gFroxelMaskRW);
                     dr[1].mCount    = 1; dr[1].ppBuffers = &g_live.pFroxelMaskRefl;
                     updateDescriptorSet(R, 0, g_live.pFroxelSetRefl, 2, dr);
+                }
+            }
+            if (g_live.pFroxelMaskNearRefl && g_live.pFroxelParamsCbvNearRefl) {
+                DescriptorSetDesc fsetR = SRT_SET_DESC(FroxelSrtData, PerBatch, 1, 0);
+                addDescriptorSet(R, &fsetR, &g_live.pFroxelSetNearRefl);
+                if (g_live.pFroxelSetNearRefl) {
+                    DescriptorData dr[2] = {};
+                    dr[0].mIndex    = SRT_RES_IDX(FroxelSrtData, PerBatch, gFroxelParams);
+                    dr[0].ppBuffers = &g_live.pFroxelParamsCbvNearRefl;
+                    dr[1].mIndex    = SRT_RES_IDX(FroxelSrtData, PerBatch, gFroxelMaskRW);
+                    dr[1].mCount    = 1; dr[1].ppBuffers = &g_live.pFroxelMaskNearRefl;
+                    updateDescriptorSet(R, 0, g_live.pFroxelSetNearRefl, 2, dr);
                 }
             }
             if (!g_live.pFroxelMaskRefl || !g_live.pFroxelParamsCbvRefl || !g_live.pFroxelSetRefl) {
@@ -44346,6 +44460,7 @@ void destroyHostWindow(Renderer* R);
     struct ReflNearInput {
         const uint32_t* groupCount;    // flattened [2 mirror][2 alphaTest][kMaxBatches]
         const uint32_t* groupOff;      // ...same shape: index (mir*2 + at)*kMaxBatches + b
+        const uint32_t* groupOpen;     // ...of groupCount, the LAST ones: outside the probe volume (nearIsOpen)
         const uint32_t* dynamic;       // draw indices of the dynamic-morph (own VB/IB) parts
         uint32_t        dynamicCount;
         const uint32_t* offView;       // FP2: draw indices of the off-view (hidden 1P body) rigid parts
@@ -44370,6 +44485,9 @@ void destroyHostWindow(Renderer* R);
         bool            noBodies;
     };
     void reflRecordNear(const ReflNearInput& in);                           // IR3 reflected near scene
+    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff);
+    bool nearIsOpen(const float* world, const HostMesh& m);   // knob opaqueOpen
+    bool nearOpenArmed();
     void pgiRecordEmitters();                                               // probe-GI near emitters (captures)
     void heroWriteUvOffsets(float* fd, double simT);                        // Phase 3 hero UV anim (defined w/ hero globals)
     // WV2: reflect-geo CPU CULL (build mirror-about-water matrix + clip plane, write pReflectFrameCbvGeo,
@@ -56460,7 +56578,7 @@ void destroyHostWindow(Renderer* R);
         // Classify the draw list once: arena parts → tmp records (for arg-buffer fill),
         // dynamic-morph parts → a small inline list. (worldMirrored + the slot lookup are
         // computed here once instead of twice.)
-        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local; uint8_t mirror, at, batch; };
+        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local; uint8_t mirror, at, batch, open; };
         static std::vector<ArenaTmp> s_arena;     // reused across frames (render is single-threaded)
         static std::vector<uint32_t> s_dynamic;   // draw indices i of dynamic-morph parts
         // STENCIL "FAKE HOLE" PORTALS: draw indices of every member of a portal object, kept in
@@ -56485,6 +56603,7 @@ void destroyHostWindow(Renderer* R);
         s_offView.clear();
         if (s_arena.capacity() < count) s_arena.reserve(count);
         uint64_t nearIndexSum = 0;                // heartbeat: submitted index weight (per pass)
+        const bool openOn = nearOpenArmed();
         uint32_t nearATDraws = 0;                 // heartbeat: cutout draws (alpha-tested prepass)
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t slot = items[i].slot;
@@ -56518,6 +56637,7 @@ void destroyHostWindow(Renderer* R);
                 t.at          = (items[i].alphaRef > 0.0f) ? 1 : 0;
                 t.batch       = (uint8_t)(i / kBatchSize);
                 nearATDraws  += t.at;
+                t.open        = (openOn && nearIsOpen((const float*)items[i].world, m)) ? 1 : 0;
                 s_arena.push_back(t);
             } else {
                 s_dynamic.push_back(i);   // own VB/IB → inline draw below
@@ -56530,7 +56650,13 @@ void destroyHostWindow(Renderer* R);
         // Count then prefix-sum the (mirror, at, batch) groups (mirror outer, then alpha-test →
         // ≤4 prepass PSO binds; the colour pass ignores the at split, it just walks all groups).
         uint32_t groupCount[2][2][kMaxBatches] = {};
-        for (const ArenaTmp& t : s_arena) { ++groupCount[t.mirror][t.at][t.batch]; }
+        uint32_t groupOpen[2][2][kMaxBatches] = {};    // ...of them, the LAST ones: outside the probe volume (nearIsOpen)
+        uint32_t nOpen = 0;
+        for (const ArenaTmp& t : s_arena) { ++groupCount[t.mirror][t.at][t.batch]; groupOpen[t.mirror][t.at][t.batch] += t.open; nOpen += t.open; }
+        {
+            static uint32_t s_say = 0;
+            if (openOn && (s_say++ % 1200u) == 60u) { LOG::logline(">> [near-open] %u of %zu near draws stand outside the probe volume", nOpen, s_arena.size()); }
+        }
         uint32_t groupOff[2][2][kMaxBatches] = {};
         uint32_t running = 0;
         for (uint32_t mir = 0; mir < 2; ++mir) {
@@ -56548,8 +56674,12 @@ void destroyHostWindow(Renderer* R);
                                                   (uint64_t)running * sizeof(IndirectDrawIndexArguments));
         uint32_t cursor[2][2][kMaxBatches];
         std::memcpy(cursor, groupOff, sizeof(cursor));
+        uint32_t cursorOpen[2][2][kMaxBatches];
+        for (uint32_t k = 0; k < 4u * kMaxBatches; ++k) {
+            (&cursorOpen[0][0][0])[k] = (&groupOff[0][0][0])[k] + (&groupCount[0][0][0])[k] - (&groupOpen[0][0][0])[k];
+        }
         for (const ArenaTmp& t : s_arena) {
-            IndirectDrawIndexArguments& a = args[cursor[t.mirror][t.at][t.batch]++];
+            IndirectDrawIndexArguments& a = args[(t.open ? cursorOpen : cursor)[t.mirror][t.at][t.batch]++];
             a.mIndexCount    = t.indexCount;
             a.mInstanceCount = 1;
             a.mStartIndex    = t.firstIndex;
@@ -56655,6 +56785,25 @@ void destroyHostWindow(Renderer* R);
                 froxBarrierR(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_SHADER_RESOURCE);
                 g_live.froxelMaskReflInShaderState = true;
             }
+        }
+        if (g_live.pFroxelMaskNearRefl) {   // ...and the near lamps' (params written there too)
+            auto bar = [&](ResourceState from, ResourceState to) {
+                BufferBarrier bb = {}; bb.pBuffer = g_live.pFroxelMaskNearRefl; bb.mCurrentState = from; bb.mNewState = to;
+                cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
+            };
+            const bool run = g_live.froxelNearReflNumWords > 0u && g_live.pFroxelAssignPipeline;
+            if (run && g_live.froxelMaskNearReflInShaderState) { bar(RESOURCE_STATE_SHADER_RESOURCE, RESOURCE_STATE_UNORDERED_ACCESS); }
+            if (run) {
+                cmdBindPipeline(g_live.pCmd, g_live.pFroxelClearPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pFroxelSetNearRefl);
+                cmdDispatch(g_live.pCmd, (g_live.froxelNearReflNumWords + 63u) / 64u, 1, 1);
+                bar(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_UNORDERED_ACCESS);
+                cmdBindPipeline(g_live.pCmd, g_live.pFroxelAssignPipeline);
+                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pFroxelSetNearRefl);
+                cmdDispatch(g_live.pCmd, (g_live.froxelNearReflLights + 63u) / 64u, 1, 1);
+            }
+            if (run || !g_live.froxelMaskNearReflInShaderState) { bar(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_SHADER_RESOURCE); }
+            g_live.froxelMaskNearReflInShaderState = true;
         }
         // ===================== WT2: REFLECTION PASS (sky-only, Stage 1) =====================
         // Render the mirrored scene into pReflectColor (1024²) BEFORE the main colour pass, so the
@@ -57125,6 +57274,10 @@ void destroyHostWindow(Renderer* R);
             // pReflectColor/Depth, AFTER the sky (depth GEQUAL+write → occludes the reflected sky). Gated by
             // g_reflGeoReady (the cull ran + rings valid this frame).
             gpuPhaseBegin(cap ? kGpuPhasePgiCapGeo : kGpuPhaseReflGeo);
+            g_reflNearDepthDone = false;
+            if (!cap && !probeFace && frameReady && g_drawReflectNear && g_reflNearPrepass) {
+                g_reflNearDepthDone = reflRecordNearDepth(&groupCount[0][0][0], &groupOff[0][0][0]);   // before the distant land: it hides that too
+            }
             if ((cap ? g_pgiCapGeoReady : g_reflGeoReady) && !actOnly) { dlReflectRecordGeo(); }
             // Probe-GI near emitters (knob pgiEmitNear): after the DL statics and their layers, so
             // they overwrite any DL proxy under them. Rides the emission checkerboard (pgiEmis), so
@@ -57155,6 +57308,7 @@ void destroyHostWindow(Renderer* R);
                 ni.keepR        = capAct ? g_pgiNearAct : 0.0f;
                 ni.layerVp      = capAct ? (float)reflVp : 0.0f;
                 ni.groupCount   = &groupCount[0][0][0];
+                ni.groupOpen    = &groupOpen[0][0][0];
                 ni.groupOff     = &groupOff[0][0][0];
                 ni.dynamic      = s_dynamic.empty() ? nullptr : s_dynamic.data();
                 ni.dynamicCount = (uint32_t)s_dynamic.size();
@@ -57686,19 +57840,33 @@ void destroyHostWindow(Renderer* R);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                 boundMirror = (int)mir;
             }
-            // The colour PSO doesn't care about the prepass at split — walk both at blocks.
-            for (uint32_t at = 0; at < 2; ++at) {
-                for (uint32_t b = 0; b < kMaxBatches; ++b) {
-                    const uint32_t c = groupCount[mir][at][b];
-                    if (!c) continue;
-                    cmdBindDescriptorSet(g_live.pCmd, b, g_live.pPerBatchSet);
-                    Buffer*  vbs[2]     = { g_live.pArenaVB, g_live.pInstanceBuf[b] };
-                    uint32_t strides[2] = { vStride, iStride };
-                    cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
-                    cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
-                    cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
-                                       (uint64_t)groupOff[mir][at][b] * sizeof(IndirectDrawIndexArguments),
-                                       nullptr, 0);
+            // The colour PSO doesn't care about the prepass at split — walk both at blocks. pass 1 = the open tail of each group.
+            const bool openPso = g_opaqueLive == 2u && g_live.pNearOpenPipeline[0][mir];
+            for (uint32_t pass = 0; pass < (openPso ? 2u : 1u); ++pass) {
+                bool bound = pass == 0u;
+                for (uint32_t at = 0; at < 2; ++at) {
+                    for (uint32_t b = 0; b < kMaxBatches; ++b) {
+                        const uint32_t no = openPso ? groupOpen[mir][at][b] : 0u;
+                        const uint32_t nc = groupCount[mir][at][b] - no;
+                        const uint32_t c  = pass ? no : nc;
+                        if (!c) continue;
+                        if (!bound) {
+                            cmdBindPipeline(g_live.pCmd, g_live.pNearOpenPipeline[0][mir]);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                            boundMirror = -1;
+                            bound = true;
+                        }
+                        cmdBindDescriptorSet(g_live.pCmd, b, g_live.pPerBatchSet);
+                        Buffer*  vbs[2]     = { g_live.pArenaVB, g_live.pInstanceBuf[b] };
+                        uint32_t strides[2] = { vStride, iStride };
+                        cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+                        cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
+                        cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
+                                           (uint64_t)(groupOff[mir][at][b] + (pass ? nc : 0u)) * sizeof(IndirectDrawIndexArguments),
+                                           nullptr, 0);
+                    }
                 }
             }
         }
@@ -88862,6 +89030,74 @@ namespace ForgeRender {
         }
     }
 
+    // THE OPEN NEAR DRAWS (knob opaqueOpen): what stands wholly outside the probe volume and every near cube reads the open sky there,
+    // so it takes a program without them (opaque.frag.fsl SKY_OPEN), as the far land does (terrain_far).
+    bool nearOpenArmed() {
+        return g_opaqueOpen > 0.0f && g_dlExterior && g_live.pNearOpenPipeline[0][0] && (g_opaqueOpen >= 2.0f || (g_pgi.ballMode && g_pgi.volInit && g_pgi.volVox > 0.0f));
+    }
+    bool nearIsOpen(const float* world, const HostMesh& m) {
+        if (g_opaqueOpen >= 2.0f) { return true; }
+        if (!(m.localRadius > 0.0f)) { return false; }
+        float c[3], r;
+        pgiActSphereWorld(world, m, c, r);
+        // The window is re-centred on the eye later in the frame: outside both the one it has and the one it will have. PAD: how far
+        // the lookup steps off the surface (bias, back snap); past it the volume's edge fade is already 0.
+        const float vox = g_pgi.volVox, pad = 2.5f * vox;
+        const float half[3] = { 0.5f * vox * (float)kPgiVX, 0.5f * vox * (float)kPgiVX, 0.5f * vox * (float)kPgiVZ };
+        bool out = false, outNew = false;
+        for (int k = 0; k < 3; ++k) {
+            const float a = c[k] + g_eyeAbsShadow[k];
+            out    = out    || std::fabs(a - ((float)g_pgi.volO[k] * vox + half[k])) - r > half[k] + pad;
+            outNew = outNew || std::fabs(c[k]) - r > half[k] + pad + vox;
+        }
+        if (!out || !outNew) { return false; }
+        const float* mp = g_live.pShadowMaskParamsCbv ? (const float*)fbr(g_live.pShadowMaskParamsCbv) : nullptr;
+        if (!mp) { return false; }
+        const float reach = mp[offsetof(ShadowMaskParams, pgiNearP) / sizeof(float) + 1];
+        for (uint32_t n = 0; n < 8u; ++n) {
+            const float* q = mp + kPgiNearCFloat + 4u * n;
+            if (q[3] < 0.0f) { continue; }
+            const float dx = c[0] + g_eyeAbsShadow[0] - q[0], dy = c[1] + g_eyeAbsShadow[1] - q[1], dz = c[2] + g_eyeAbsShadow[2] - q[2];
+            const float lim = reach + r + pad;
+            if (dx * dx + dy * dy + dz * dz < lim * lim) { return false; }
+        }
+        return true;
+    }
+
+    // reflNearPrepass: the depth of reflRecordNear's grouped parts, the same draws, so the colour can test EQUAL. False = not drawn.
+    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff) {
+        for (auto& row : g_live.pReflNearDepthPipeline) { for (Pipeline* q : row) { if (!q) { return false; } } }
+        if (!g_live.pOpaquePipeline || !g_live.pOpaquePipelineMirror) { return false; }
+        cmdBeginDebugMarker(g_live.pCmd, 0.5f, 0.8f, 0.9f, "NEAR SCENE depth (reflect)");
+        const uint32_t vStride = (uint32_t)sizeof(IPC::GeomVertexWire);
+        const uint32_t iStride = (uint32_t)(kStaticInstU32 * sizeof(uint32_t));
+        for (uint32_t mir = 0; mir < 2; ++mir) {
+            for (uint32_t at = 0; at < 2; ++at) {
+                bool bound = false;
+                for (uint32_t b = 0; b < kMaxBatches; ++b) {
+                    const uint32_t c = groupCount[(mir * 2 + at) * kMaxBatches + b];
+                    if (!c) { continue; }
+                    if (!bound) {
+                        cmdBindPipeline(g_live.pCmd, g_live.pReflNearDepthPipeline[g_reflNearSwapWinding ? 1u - mir : mir][at]);
+                        cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
+                        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+                        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                        bound = true;
+                    }
+                    cmdBindDescriptorSet(g_live.pCmd, b, g_live.pPerBatchSet);
+                    Buffer*  vbs[2]     = { g_live.pArenaVB, g_live.pInstanceBuf[b] };
+                    uint32_t strides[2] = { vStride, iStride };
+                    cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+                    cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
+                    cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
+                                       (uint64_t)groupOff[(mir * 2 + at) * kMaxBatches + b] * sizeof(IndirectDrawIndexArguments), nullptr, 0);
+                }
+            }
+        }
+        cmdEndDebugMarker(g_live.pCmd);
+        return true;
+    }
+
     // IR3: record the reflected NEAR scene (opaque + skinned + multi-map) into the still-bound
     // reflect targets.
     // This is what an INTERIOR reflection is actually made of: indoors there is no sky and no distant
@@ -88944,6 +89180,16 @@ namespace ForgeRender {
         // Re-execute the SAME indirect groups the main pass walks. The colour PSO ignores the
         // alpha-test split (that exists only to keep the prepass's PS-less fast path), so both `at`
         // blocks of a mirror group go through one pipeline.
+        // With the depth laid down (reflRecordNearDepth) they take the main view's own PSOs: EQUAL, early Z.
+        const bool early = !keep && g_reflNearDepthDone;
+        // pOpaquePipeline may be the MAIN VIEW's build (opaqueViews), which cannot draw a mirror: the mirror has its own.
+        Pipeline* const ccw = g_live.pReflNearColorPipeline[0];
+        Pipeline* const cw  = g_live.pReflNearColorPipeline[1];
+        const bool own = g_opaqueLive == 2u;
+        Pipeline* const groupPSO[2] = {
+            g_reflNearSwapWinding ? (own ? cw : g_live.pOpaquePipelineMirror) : (own ? ccw : g_live.pOpaquePipeline),
+            g_reflNearSwapWinding ? (own ? ccw : g_live.pOpaquePipeline) : (own ? cw : g_live.pOpaquePipelineMirror),
+        };
         for (uint32_t mir = 0; mir < 2 && !keep; ++mir) {
             bool anyInMirror = false;
             for (uint32_t at = 0; at < 2 && !anyInMirror; ++at) {
@@ -88952,30 +89198,44 @@ namespace ForgeRender {
                 }
             }
             if (!anyInMirror) { continue; }
-            if ((int)mir != boundMirror) {
-                cmdBindPipeline(g_live.pCmd, opaquePSO[mir]);
+            if (early || (int)mir != boundMirror) {
+                cmdBindPipeline(g_live.pCmd, early ? groupPSO[mir] : opaquePSO[mir]);
                 cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                 boundMirror = (int)mir;
             }
-            for (uint32_t at = 0; at < 2; ++at) {
-                for (uint32_t b = 0; b < kMaxBatches; ++b) {
-                    const uint32_t c = in.groupCount[(mir * 2 + at) * kMaxBatches + b];
-                    if (!c) { continue; }
-                    cmdBindDescriptorSet(g_live.pCmd, b, g_live.pPerBatchSet);
-                    Buffer*  vbs[2]     = { g_live.pArenaVB, g_live.pInstanceBuf[b] };
-                    uint32_t strides[2] = { vStride, iStride };
-                    cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
-                    cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
-                    cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
-                                       (uint64_t)in.groupOff[(mir * 2 + at) * kMaxBatches + b]
-                                           * sizeof(IndirectDrawIndexArguments),
-                                       nullptr, 0);
-                    nearDrawn += c;
+            const uint32_t cwNow = g_reflNearSwapWinding ? 1u - mir : mir;
+            const bool openPso = early && own && g_live.pNearOpenPipeline[1][cwNow];
+            for (uint32_t pass = 0; pass < (openPso ? 2u : 1u); ++pass) {
+                bool bound = pass == 0u;
+                for (uint32_t at = 0; at < 2; ++at) {
+                    for (uint32_t b = 0; b < kMaxBatches; ++b) {
+                        const uint32_t k  = (mir * 2 + at) * kMaxBatches + b;
+                        const uint32_t no = openPso ? in.groupOpen[k] : 0u;
+                        const uint32_t nc = in.groupCount[k] - no;
+                        const uint32_t c  = pass ? no : nc;
+                        if (!c) { continue; }
+                        if (!bound) {
+                            cmdBindPipeline(g_live.pCmd, g_live.pNearOpenPipeline[1][cwNow]);
+                            cmdBindDescriptorSet(g_live.pCmd, mirrorGeoIdx(), *curMirror().setGeo);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+                            bound = true;
+                        }
+                        cmdBindDescriptorSet(g_live.pCmd, b, g_live.pPerBatchSet);
+                        Buffer*  vbs[2]     = { g_live.pArenaVB, g_live.pInstanceBuf[b] };
+                        uint32_t strides[2] = { vStride, iStride };
+                        cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+                        cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
+                        cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
+                                           (uint64_t)(in.groupOff[k] + (pass ? nc : 0u)) * sizeof(IndirectDrawIndexArguments), nullptr, 0);
+                        nearDrawn += c;
+                    }
                 }
             }
         }
+        if (early) { boundMirror = -1; }   // what follows writes its own depth: the late-Z PSOs again
 
         // Dynamic-morph parts (own CPU_TO_GPU VB/IB, so they can't ride the shared-arena indirect
         // call). ~1-4 per frame.
@@ -89338,6 +89598,7 @@ namespace ForgeRender {
         // H2a parity: each frame's CPU survivor count travels with its frame slot
         // (snapshotFrameSlot) and is compared at that slot's drain — see drainSlot.
         g_reflGeoReady = false;
+        g_live.froxelNearReflNumWords = 0u;
         g_live.froxelReflActive = false;   // set below with the mirror cbuffer, only on a frame that writes it
         g_reflFrameReady = false;
 
@@ -89426,6 +89687,31 @@ namespace ForgeRender {
                     g_live.froxelReflActive     = true;
                     g_live.froxelReflNumWords   = numWords;
                     g_live.froxelReflLightCount = nAll;
+                }
+            }
+            // The near lamps' mirror grid: the main near grid's params (the light upload ran first), this view's matrix and tiles.
+            g_live.froxelNearReflNumWords = 0u;
+            if (g_live.pLightCbv) {
+                float* nfZ = (float*)fbw(g_live.pLightCbv) + 4u + kMaxPointLights * 3u * 4u + 4u;   // LightData.froxelZNear
+                nfZ[2] = 0.0f; nfZ[3] = 0.0f;
+                const uint32_t side = reflectSize(), tile = 32u, tilesX = (side + tile - 1u) / tile;
+                const uint32_t numWords = tilesX * tilesX * kFroxelZSlicesNear * kFroxelWords;
+                if (g_reflNearGrid && g_live.froxelNearActive && g_live.pFroxelSetNearRefl && !g_capFace.active && numWords <= g_live.froxelBufWords) {
+                    float* rp = (float*)fbw(g_live.pFroxelParamsCbvNearRefl);
+                    const uint32_t nAll = g_live.froxelNearLightCount;
+                    std::memcpy(rp, fbr(g_live.pFroxelParamsCbvNear), (28u + 4u * nAll) * sizeof(float));
+                    for (uint32_t k = 0; k < nAll; ++k) { rp[28u + 4u * k + 3u] *= g_froxelReflPad; }   // as above
+                    std::memcpy(rp, gp, 16 * sizeof(float));
+                    rp[16] = (float)tilesX; rp[17] = (float)tilesX;
+                    rp[20] = (float)side;   rp[21] = (float)side;   rp[22] = (float)tile; rp[23] = (float)numWords;
+                    nfZ[2] = (float)tilesX; nfZ[3] = (float)tile;
+                    g_live.froxelNearReflNumWords = numWords;
+                    g_live.froxelNearReflLights   = nAll;
+                }
+                static uint32_t s_say = 0;
+                if ((s_say++ % 1200u) == 60u) {
+                    LOG::logline(">> [refl-near-grid] %s, %u near lamps, far grid %s", g_live.froxelNearReflNumWords ? "on" : "off",
+                                 g_live.froxelNearLightCount, gp[116] > 0.0f ? "on" : "off");
                 }
             }
             // Same reasoning, same class of bug: fogParams.zw (34,35) is the inverse extent of the sky
@@ -90380,6 +90666,12 @@ namespace ForgeRender {
         if (g_live.pMMAlphaGrpShader)     { removeShader(R, g_live.pMMAlphaGrpShader); g_live.pMMAlphaGrpShader = nullptr; }
         if (g_live.pMMAlphaVLGrpShader)   { removeShader(R, g_live.pMMAlphaVLGrpShader); g_live.pMMAlphaVLGrpShader = nullptr; }
         if (g_live.pOpaqueShaderFull)  { removeShader(R, g_live.pOpaqueShaderFull);  g_live.pOpaqueShaderFull = nullptr; }
+        for (auto& row : g_live.pNearOpenPipeline) { for (Pipeline*& q : row) { if (q) { removePipeline(R, q); q = nullptr; } } }
+        for (Shader*& q : g_live.pOpaqueShaderOpen) { if (q) { removeShader(R, q); q = nullptr; } }
+        for (Pipeline*& q : g_live.pReflNearColorPipeline) { if (q) { removePipeline(R, q); q = nullptr; } }
+        for (Shader** q : { &g_live.pOpaqueShaderMain, &g_live.pOpaqueShaderMirror, &g_live.pSkinnedShaderMain }) {
+            if (*q) { removeShader(R, *q); *q = nullptr; }
+        }
         if (g_live.pSkinnedShaderFull) { removeShader(R, g_live.pSkinnedShaderFull); g_live.pSkinnedShaderFull = nullptr; }
         if (g_live.pOpaqueShaderFP)        { removeShader(R, g_live.pOpaqueShaderFP);        g_live.pOpaqueShaderFP = nullptr; }
         if (g_live.pOpaqueShaderFullFP)    { removeShader(R, g_live.pOpaqueShaderFullFP);    g_live.pOpaqueShaderFullFP = nullptr; }
@@ -90480,6 +90772,8 @@ namespace ForgeRender {
         if (g_live.pFPInstanceBufSkin)      { removeFrameBuf(g_live.pFPInstanceBufSkin); }
         if (g_live.pFPMaskAllLit)           { removeResource(g_live.pFPMaskAllLit); }
         if (g_live.pFPOpaquePipeline)        { removePipeline(R, g_live.pFPOpaquePipeline); }
+        for (auto& row : g_live.pReflNearDepthPipeline) { for (Pipeline*& q : row) { if (q) { removePipeline(R, q); q = nullptr; } } }
+        if (g_live.pReflNearDepthShaderNoAT) { removeShader(R, g_live.pReflNearDepthShaderNoAT); g_live.pReflNearDepthShaderNoAT = nullptr; }
         if (g_live.pFPOpaquePipelineMirror)  { removePipeline(R, g_live.pFPOpaquePipelineMirror); }
         if (g_live.pFPOpaquePipelineNone)    { removePipeline(R, g_live.pFPOpaquePipelineNone); }
         if (g_live.pFPSkinnedPipeline)       { removePipeline(R, g_live.pFPSkinnedPipeline); }
@@ -91250,6 +91544,9 @@ namespace ForgeRender {
         // g_live reset below, never removeResource'd). Descriptor sets first, then buffers, then pipes.
         if (g_live.pFroxelSet)            { removeDescriptorSet(R, g_live.pFroxelSet); }
         if (g_live.pFroxelSetNear)        { removeDescriptorSet(R, g_live.pFroxelSetNear); }
+        if (g_live.pFroxelSetNearRefl)    { removeDescriptorSet(R, g_live.pFroxelSetNearRefl); }
+        if (g_live.pFroxelMaskNearRefl)   { removeResource(g_live.pFroxelMaskNearRefl); }
+        if (g_live.pFroxelParamsCbvNearRefl) { removeFrameBuf(g_live.pFroxelParamsCbvNearRefl); }
         if (g_live.pFroxelSetRefl)        { removeDescriptorSet(R, g_live.pFroxelSetRefl); }
         if (g_live.pFroxelMask)           { removeResource(g_live.pFroxelMask); }
         if (g_live.pFroxelParamsCbv)      { removeFrameBuf(g_live.pFroxelParamsCbv); }

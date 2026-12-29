@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 451 "FSL/shaders.list"
+#line 475 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -9004,12 +9004,14 @@ rgb * w11;
 
 
         bool clustered = (tilesX > 0) && !inReflect;
+        const bool mirGrid = inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gLightsNear.froxelZNear.z > 0.0f;
+        if (mirGrid) { tilesX = (int)gLightsNear.froxelZNear.z; clustered = true; }
         uint base = 0u;
         if (clustered)
         {
-            int tilesY = (int)gLightsNear.froxelDimsNear.y;
+            int tilesY = mirGrid ? tilesX : (int)gLightsNear.froxelDimsNear.y;
             int NZ = (int)gLightsNear.froxelDimsNear.z;
-            float tile = gLightsNear.froxelDimsNear.w;
+            float tile = mirGrid ? gLightsNear.froxelZNear.w : gLightsNear.froxelDimsNear.w;
             int tx = clamp((int)(In.Position.x / tile), 0, tilesX - 1);
             int ty = clamp((int)(In.Position.y / tile), 0, tilesY - 1);
             float dd = length(In.WorldPos);
@@ -9222,7 +9224,7 @@ rgb * w11;
 
 
         float3 env = gFrameData.lodSunAmb.rgb * skyAmbSpecPx(R, pbrRough, In.WorldPos, In.Position.xy) * tAmbW;
-#line 1731 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1733 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
         if (svOn)
         {
             if (svLvHit) { env = specVisRough(env, svLv, svLp, svDir, nShade, R, pbrRough, tAmbW); }
@@ -9260,8 +9262,8 @@ rgb * w11;
 
     result = tonemapInPass(result);
     if ((tCut & 16u) == 0u) { result = applyFog(result, In.WorldPos, In.Position.xy); }
-#line 2016 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 2018 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     return (float4(result, 1.0f));
 
 }
-#line 452 "FSL/shaders.list"
+#line 476 "FSL/shaders.list"

@@ -24,6 +24,26 @@
 #define OPAQUE_DEBUG_VIEWS 0
 #define OPAQUE_SPECVIS 0
 #endif
+// ONE BUILD PER VIEW (host knob opaqueViews): the plain build decides at run time which view it is drawing (main, mirror, first
+// person, probe capture). OPAQUE_VIEW_MAIN and OPAQUE_VIEW_MIRROR fix the answer, so the other views' code is gone.
+#if defined(OPAQUE_VIEW_MAIN)
+#define OV_REFLECT  false
+#define OV_FP       false
+#define OV_ATLAS    false
+#define OV_CAPTURE  0
+#define SKY_AO_NO_FP 1
+#elif defined(OPAQUE_VIEW_MIRROR)
+#define OV_REFLECT  true
+#define OV_FP       false
+#define OV_ATLAS    (gFrameData.alphaShadowParams.y > 0.5f)
+#define OV_CAPTURE  0
+#define SKY_AO_NO_FP 1
+#else
+#define OV_REFLECT  (gFrameData.gReflWaterClip.z != 0.0f)
+#define OV_FP       (gFrameData.alphaShadowParams.z > 0.5f)
+#define OV_ATLAS    (gFrameData.alphaShadowParams.y > 0.5f)
+#define OV_CAPTURE  1
+#endif
 #include "gobosample.h.fsl" // fixtureGoboNear() — the near light's fixture self-shadow when it has no slot (G3)
 #include "texsample.h.fsl"   // sampleBase() — MW address mode + AF level
 #include "pbrmaterial.h.fsl" // _paramh PBR: height-derived normals + GGX (tasks/forge-pbr-materials.md)
@@ -33,7 +53,11 @@
 #include "pgipoint.h.fsl"    // pgiPointLightRaw() — the relight's lanterns, for the oracle's code 70
 #include "shadowreceive.h.fsl" // shadowMaskPixel() — the mask texel that is actually OURS under MSAA
 #include "msmrecv.h.fsl"     // sunShadowVisibility() — MSM sun-shadow receiver
+// SKY_OPEN (opaque_*_open, host knob opaqueOpen): the draw stands wholly outside the probe volume and every near cube (the host
+// tests its sphere, nearIsOpen), where the lookup came to the open sky's answer anyway.
+#ifndef SKY_OPEN
 #define PGI_TWO_DIR 1          // the ambient and the PBR environment from one probe lookup (skyAmbientPair)
+#endif
 #include "skyamb.h.fsl"      // skyAmbFactor() — SH-L1 sky ambient (SH1) + sky AO (SH2)
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "tonemap.h.fsl"     // tonemap() — the shared semi-HDR curve (was six byte-identical copies)
@@ -109,6 +133,7 @@ float4 PS_MAIN( VSOutput In )
     // parallax, PBR, shadows, AO, weather, fog (user 2026-10-23: "agressively simplify the probes").
     // Uniform per draw (a cbuffer lane), so the branch costs no divergence. The main map (+ the terrain
     // decal), the alpha test as a plain compare, the back-face flag, the capture tint.
+#if OV_CAPTURE
     {
         const uint capDbg = (uint)(gFrameData.debugParams.x + 0.5f);
         if (capDbg == PGI_CAPTURE_DBG || PGI_IS_EMIS(capDbg)) {
@@ -153,6 +178,7 @@ float4 PS_MAIN( VSOutput In )
             RETURN(float4(alb.rgb * capKd * pgiCapTint(In.VColSource, In.Color.rgb + vkc, In.MatDiffuse), 1.0f));
         }
     }
+#endif
     float4 pbrParam  = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float  pbrRough  = 1.0f, pbrAlpha2 = 1.0f, pbrNoV = 1.0f;
     float3 pbrV      = float3(0.0f, 0.0f, 1.0f);
@@ -289,7 +315,7 @@ float4 PS_MAIN( VSOutput In )
     // World-space terms (sun MSM shadows, point-light attenuation/Lambert) are NOT tagged: reflected
     // geometry keeps its true world position — the VIEW is mirrored, not the geometry — so they are
     // correct as-is. Only screen-space lookups are wrong.
-    bool   inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
+    bool   inReflect = OV_REFLECT;
 
     // W28u — THE REFLECTION'S EYE CARVE (user 2026-11-15). The water mirror (|gReflWaterClip.z| == 1;
     // probe faces carry 1e-6) renders from a virtual eye at z = skyZenith.y (2*dRel) relative to the
@@ -298,7 +324,7 @@ float4 PS_MAIN( VSOutput In )
     // whole underside of the water. Geometry within waterCut.y of the virtual eye goes. Anywhere else it
     // is dead space — that point lies across the water from the eye, where the clip plane already cut
     // everything — so the body, and the head when not crowding the surface, still reflect.
-    if (abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
+    if (inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gShadowParams.waterCut.y > 0.0f) {
         float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
         if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
     }
@@ -332,7 +358,7 @@ float4 PS_MAIN( VSOutput In )
     // resident — an FP test built on it silently stops being an FP test. .z is the plain question.
     uint   dbgMode  = (uint)(gFrameData.debugParams.x + 0.5f);
     bool   aoUsed   = ((aoFlags & 3u) != 0u) || dbgMode == 3u || dbgMode == 4u;   // mirrors the host's dispatch arm
-    bool   isFP     = (gFrameData.alphaShadowParams.z > 0.5f);
+    bool   isFP     = OV_FP;
     bool   aoValid  = !inReflect && !isFP;
     int2   srcPx    = int2(In.Position.xy);
     if (aoValid && (aoUsed || ANY64(SLOT_ACTIVE2(gShadowParams)))) {
@@ -525,12 +551,15 @@ float4 PS_MAIN( VSOutput In )
         // mirror pass indexes the MAIN view's grid at an unrelated screen location. Brute-loop there
         // (same result, more iterations) rather than read another pixel's light set.
         bool  clustered = (nfTilesX > 0) && !inReflect;
+        // The water mirror has a grid of its own (LightData.froxelZNear.zw); |clip.z| is 1 there and small in the probes' capture views, which have none.
+        const bool mirGrid = inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gLights.froxelZNear.z > 0.0f;
+        if (mirGrid) { nfTilesX = (int)gLights.froxelZNear.z; clustered = true; }
         uint  fbase = 0u;
         if (clustered)
         {
-            int   nfTilesY = (int)gLights.froxelDimsNear.y;
+            int   nfTilesY = mirGrid ? nfTilesX : (int)gLights.froxelDimsNear.y;
             int   nfNZ     = (int)gLights.froxelDimsNear.z;
-            float nfTile   = gLights.froxelDimsNear.w;
+            float nfTile   = mirGrid ? gLights.froxelZNear.w : gLights.froxelDimsNear.w;
             int tx = clamp((int)(In.Position.x / nfTile), 0, nfTilesX - 1);
             int ty = clamp((int)(In.Position.y / nfTile), 0, nfTilesY - 1);
             float dd = length(In.WorldPos);
@@ -585,14 +614,14 @@ float4 PS_MAIN( VSOutput In )
                 // which is a pass, not a branch.
                 // G3: a slotless light (or the mirror, which has no slot mask, or the goboForceNear
                 // oracle) takes its FIXTURE GOBO instead — the cage without the world shadow.
-                const bool useSlot = slotP1 != 0u && (!inReflect || gFrameData.alphaShadowParams.y > 0.5f) && gLights.lightParams.z < 0.5f;   // capture views: the atlas directly (below)
+                const bool useSlot = slotP1 != 0u && (!inReflect || OV_ATLAS) && gLights.lightParams.z < 0.5f;   // capture views: the atlas directly (below)
                 if (!useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
                 if (useSlot)
                 {
                     // First-person arms (alphaShadowParams.y set): sample the cube atlas DIRECTLY
                     // from the true world pos + geometric vertex normal — the screen gShadowMask
                     // holds the WORLD behind the arm, not the arm. Everything else reads the mask.
-                    if (gFrameData.alphaShadowParams.y > 0.5f)
+                    if (OV_ATLAS)
                     {
                         att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4

@@ -248,7 +248,7 @@ STRUCT(LightData)
     // => the near frags fall back to the brute gLights loop. Slice metric = length(In.WorldPos),
     // matching froxelassign.comp exactly (near lights are already camera-relative, like In.WorldPos).
     DATA(float4, froxelDimsNear, None);   // x=tilesX, y=tilesY, z=NZslices, w=tileSize(px); x<=0 => brute loop
-    DATA(float4, froxelZNear,    None);   // x=log(d0), y=invLogRange (1/log(d1/d0)); zw unused
+    DATA(float4, froxelZNear,    None);   // x=log(d0), y=invLogRange (1/log(d1/d0)); z=tiles per side, w=tile px of the WATER MIRROR's own near grid (0 = none)
     // G3 fixture gobos for the NEAR list (tasks/forge-light-gobo.md): light 2k in .xy, 2k+1 in .zw,
     // each (gobo layer+1, rotation bits as asfloat — gobosample.h.fsl). The near entries' own spare
     // lanes are taken (colour.w identity, falloff.w shadow slot), hence a tail. Zero on the baked

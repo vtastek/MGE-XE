@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 399 "FSL/shaders.list"
+#line 423 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bolt.vert.fsl"
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bolt.vert.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -7193,4 +7193,4 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
     Out.Light = tonemapInPass(gFrameData.sunCol.rgb) * (gShadowParams.boltLook.x * thin * min(own / wide + 0.35f, 1.0f) * inCloud * max(air, 0.15f));
     return (Out);
 }
-#line 400 "FSL/shaders.list"
+#line 424 "FSL/shaders.list"

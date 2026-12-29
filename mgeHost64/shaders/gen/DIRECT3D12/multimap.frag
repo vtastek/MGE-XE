@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 269 "FSL/shaders.list"
+#line 293 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
 #line 11 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -7758,12 +7758,14 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
         bool clustered = (nfTilesX > 0) && !inReflect;
+        const bool mirGrid = inReflect && abs(gFrameData.gReflWaterClip.z) > 0.5f && gLights.froxelZNear.z > 0.0f;
+        if (mirGrid) { nfTilesX = (int)gLights.froxelZNear.z; clustered = true; }
         uint fbase = 0u;
         if (clustered)
         {
-            int nfTilesY = (int)gLights.froxelDimsNear.y;
+            int nfTilesY = mirGrid ? nfTilesX : (int)gLights.froxelDimsNear.y;
             int nfNZ = (int)gLights.froxelDimsNear.z;
-            float nfTile = gLights.froxelDimsNear.w;
+            float nfTile = mirGrid ? gLights.froxelZNear.w : gLights.froxelDimsNear.w;
             int tx = clamp((int)(In.Position.x / nfTile), 0, nfTilesX - 1);
             int ty = clamp((int)(In.Position.y / nfTile), 0, nfTilesY - 1);
             float dd = length(In.WorldPos);
@@ -7957,4 +7959,4 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     return (float4(c, 1.0f));
 }
-#line 270 "FSL/shaders.list"
+#line 294 "FSL/shaders.list"
