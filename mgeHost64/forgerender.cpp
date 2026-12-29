@@ -24000,6 +24000,7 @@ namespace {
     uint32_t g_lastMMAlphaAdd = 0;     // ...of which additive
     bool     g_alphaLean = true;         // knob alphaLean: unlit sorted-alpha draws take alpha_unlit.frag
     bool     g_mmAlphaVertexLit = true;  // knob mmAlphaVertexLit: Route C lit per vertex (MW's FFE way)
+    bool     g_addGroupBox = true;       // knob addGroupBox: its composite runs on the glow draws' screen box only
     bool     g_addGroup = true;          // knob addGroup: MW's additive VFX stacked in display space (addGroupTwinAdd; default on, user 12-05)
     bool     g_lastAddGroupOn = false;   // heartbeat: the group buffer armed last frame
     uint32_t g_lastAddGroupAdditive = 0; // heartbeat: ...and the additive draws it stacked
@@ -31064,6 +31065,7 @@ namespace {
             { "alphaLean", &g_alphaLean },             // unlit sorted-alpha draws -> alpha_unlit.frag (0 = full variant)
             { "skinGlow", &g_skinGlow },               // skinned parts' glow maps -> opaque_skinglow.frag (0 = no glow)
             { "mmAlphaVertexLit", &g_mmAlphaVertexLit },   // Route C lit per vertex (0 = per pixel)
+            { "addGroupBox", &g_addGroupBox },
             { "addGroup", &g_addGroup },               // additive VFX stacked in display space (0 = linear sum)
             { "alphaTwoSidedLight", &g_alphaTwoSidedLight },   // blended sheets lit |N.L| (0 = MW's one-sided N.L)
             { "pbrEnable", &g_pbrEnable },
@@ -59997,6 +59999,44 @@ void destroyHostWindow(Renderer* R);
         // there is no inverse to hand it, so the knob is forced off, logged once per cause).
         bool addGroupOn = false;
         uint32_t addGroupAdditive = 0;
+        // The screen box of what the group can hold: the union of its draws' projected bounds. The composite is a
+        // per-SAMPLE pass that adds nothing where nothing was stacked, so it runs on this box only (knob
+        // addGroupBox, 2026-12-29: at the docks it shaded four full screens and wrote no sample).
+        float agBox[4] = { 1.0e9f, 1.0e9f, -1.0e9f, -1.0e9f };   // NDC x0 y0 x1 y1
+        bool  agFull = !g_addGroupBox;
+        auto agPoint = [&](const float* w, float x, float y, float z) {
+            const float p[3] = { x*w[0] + y*w[4] + z*w[8] + w[12], x*w[1] + y*w[5] + z*w[9] + w[13],
+                                 x*w[2] + y*w[6] + z*w[10] + w[14] };
+            const float* v = rzViewProj;
+            const float cw = p[0]*v[3] + p[1]*v[7] + p[2]*v[11] + v[15];
+            if (!(cw > 1.0f)) { agFull = true; return; }          // at or behind the eye: no box
+            const float nx = (p[0]*v[0] + p[1]*v[4] + p[2]*v[8] + v[12]) / cw;
+            const float ny = (p[0]*v[1] + p[1]*v[5] + p[2]*v[9] + v[13]) / cw;
+            agBox[0] = std::min(agBox[0], nx); agBox[1] = std::min(agBox[1], ny);
+            agBox[2] = std::max(agBox[2], nx); agBox[3] = std::max(agBox[3], ny);
+        };
+        auto agMesh = [&](const float* w, const HostMesh& m) {
+            const float r = m.localRadius;
+            if (agFull) { return; }
+            if (!(r > 0.0f)) { agFull = true; return; }
+            for (int k = 0; k < 8; ++k) {
+                agPoint(w, m.localCenter[0] + ((k & 1) ? r : -r), m.localCenter[1] + ((k & 2) ? r : -r),
+                        m.localCenter[2] + ((k & 4) ? r : -r));
+            }
+        };
+        auto agCaptured = [&](const IPC::AlphaDrawWire& it, uint32_t vertsAvail, uint32_t idxAvail) {
+            if (agFull) { return; }
+            if ((uint64_t)it.indexBase + it.indexCount > idxAvail) { agFull = true; return; }
+            const uint8_t* blob = (const uint8_t*)capturedAlphaBlob;
+            const uint8_t* ib = blob + capturedVertBytes + (size_t)it.indexBase * sizeof(uint16_t);
+            for (uint32_t k = 0; k < it.indexCount && !agFull; ++k) {
+                uint16_t ix; std::memcpy(&ix, ib + (size_t)k * sizeof(uint16_t), sizeof(ix));
+                const uint32_t vi = it.vertexBase + ix;
+                if (vi >= vertsAvail) { agFull = true; return; }
+                float p[3]; std::memcpy(p, blob + (size_t)vi * sizeof(IPC::GeomVertexWire), sizeof(p));
+                agPoint(it.world, p[0], p[1], p[2]);
+            }
+        };
         // F12 views also disarm it, silently: their frags return before the group value is set, so an
         // additive draw (scene rgb masked) would vanish from the view.
         if (g_addGroup && g_debugMode == 0u) {
@@ -60177,7 +60217,7 @@ void destroyHostWindow(Renderer* R);
                 // Lit per vertex (knob mmAlphaVertexLit, default on; user 2026-12-05). F12 views keep it:
                 // they read the same interpolated light.
                 if (g_mmAlphaVertexLit && g_live.pMultiMapAlphaVL[mmVar]) { mmPipe = g_live.pMultiMapAlphaVL[mmVar]; }
-                if (it.drawFlags & IPC::kMMDrawFlagAdditive) { ++mmAlphaAdd; }
+                if (it.drawFlags & IPC::kMMDrawFlagAdditive) { ++mmAlphaAdd; agMesh(it.world, g_meshes[slot]); }
                 if (!bound) {
                     cmdBindPipeline(g_live.pCmd, mmPipe);
                     cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
@@ -60502,7 +60542,11 @@ void destroyHostWindow(Renderer* R);
                 if (g_alphaDebugNoDepth && g_live.pAlphaPipelineDebug) {
                     want = g_live.pAlphaPipelineDebug;   // bring-up: depth off, alpha-over
                 }
-                if (additive) { ++addGroupAdditive; }
+                auto agAdd = [&]() {
+                    ++addGroupAdditive;
+                    if (isCaptured) { agCaptured(it, capVertsAvail, capIdxAvail); } else { agMesh(it.world, g_meshes[it.slot]); }
+                };
+                if (additive) { agAdd(); }
 
                 // Depth pick (the fold fix). A draw contributes depth ONLY if it can legitimately
                 // occlude: never additive (a glow is light, not a surface), never captured (smoke /
@@ -60605,7 +60649,7 @@ void destroyHostWindow(Renderer* R);
                         want = pin;
                         inst[idx * kStaticInstU32 + 15] |= (1u << 29);
                         ++g_lastAlphaPinnedDrawn;
-                        ++addGroupAdditive;   // the composite runs only on frames that stacked something
+                        agAdd();   // the composite runs only on frames that stacked something
 
                     }
                 }
@@ -60745,7 +60789,22 @@ void destroyHostWindow(Renderer* R);
         g_lastAddGroupOn = addGroupOn;
         g_lastAddGroupAdditive = addGroupOn ? addGroupAdditive : 0u;
         gpuPhaseBegin(kGpuPhaseAddGroup);
-        if (addGroupOn && addGroupAdditive) {
+        // NDC -> pixels, two pixels wider each way (sample positions, rounding).
+        uint32_t agX0 = 0, agY0 = 0, agX1 = g_live.width, agY1 = g_live.height;
+        if (!agFull) {
+            const float W = (float)g_live.width, H = (float)g_live.height;
+            auto px = [](float v, float hi) { return (uint32_t)std::min(std::max(v, 0.0f), hi); };
+            agX0 = px(std::floor((agBox[0] * 0.5f + 0.5f) * W) - 2.0f, W); agX1 = px(std::ceil((agBox[2] * 0.5f + 0.5f) * W) + 2.0f, W);
+            agY0 = px(std::floor((0.5f - agBox[3] * 0.5f) * H) - 2.0f, H); agY1 = px(std::ceil((0.5f - agBox[1] * 0.5f) * H) + 2.0f, H);
+        }
+        {
+            static uint32_t s_say = 0;
+            if (addGroupOn && (s_say++ % 1200u) == 60u) {
+                LOG::logline(">> [addgroup-box] draws %u full %d box %u,%u .. %u,%u of %ux%u", addGroupAdditive, agFull ? 1 : 0,
+                             agX0, agY0, agX1, agY1, g_live.width, g_live.height);
+            }
+        }
+        if (addGroupOn && addGroupAdditive && agX1 > agX0 && agY1 > agY0) {
             cmdBeginDebugMarker(g_live.pCmd, 1.0f, 0.8f, 0.3f, "ADDITIVE GROUP COMPOSITE");
             cmdBindRenderTargets(g_live.pCmd, nullptr);
             RenderTargetBarrier gb = {};
@@ -60758,7 +60817,7 @@ void destroyHostWindow(Renderer* R);
             cbind.mRenderTargets[0] = { colorTarget, LOAD_ACTION_LOAD };
             cmdBindRenderTargets(g_live.pCmd, &cbind);
             cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
-            cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+            cmdSetScissor(g_live.pCmd, agX0, agY0, agX1 - agX0, agY1 - agY0);
             cmdBindPipeline(g_live.pCmd, g_live.pAddGroupPipeline);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerFrameSet);
             cmdDraw(g_live.pCmd, 3, 0);
