@@ -149,7 +149,8 @@ VSOutput VS_MAIN( VSInput In )
     // Taking only two bits used to drop the glow on the skinned path, which is the ONE path
     // enchanted armour and clothing actually travel.
     // Bit 5 = NOT IN THE WALL MAP (actors never are): the prepass normal's clutter mark (prepassnormal.h.fsl).
-    Out.ClampMode   = ((In.TexAlpha >> 26u) & 0xFu) | 0x20u;   // MW texture address mode (see opaque.vert)
+    // Bit 4 (packed bit 24, host kSkinOwnBit) = the player's own leant body in 1st person.
+    Out.ClampMode   = ((In.TexAlpha >> 26u) & 0xFu) | 0x20u | ((In.TexAlpha >> 20u) & 0x10u);   // MW texture address mode (see opaque.vert)
     // Opaque skinned keeps OverlayIndex 0 — opaque.frag reads this slot as a terrain DECAL_1
     // bindless index and a non-zero value there would sample gTextures[asuint(matAlpha)], far
     // outside the array. Only a BLENDED part (drawn by alpha.frag / alphashadowdepth.frag, which

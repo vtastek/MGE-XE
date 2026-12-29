@@ -9043,6 +9043,7 @@ namespace {
     constexpr uint32_t kRainFloats            = 11 * 4 + 16;
     constexpr uint32_t kBoltFloat             = kRainFloat + kRainFloats;           // boltFoot / boltTop / boltLook, written by passBolt
     constexpr uint32_t kGiSunFloat            = kBoltFloat + 12;                    // giSunVP[2] / giSunInfo[2], written by giSunFrame
+    constexpr uint32_t kOwnLeanFloat          = kGiSunFloat + 40;                   // ownLean
     constexpr uint32_t kShadowParamsBytes = 12288;
     // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
     constexpr uint32_t laneF4(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 4u : hi + (gl - kLaneHalf) * 4u; }
@@ -9179,7 +9180,8 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, rainBox) == kRainFloat * sizeof(float), "kRainFloat does not land on rainBox");
     static_assert(offsetof(ShadowMaskParams, boltFoot) == kBoltFloat * sizeof(float), "kBoltFloat does not land on boltFoot");
     static_assert(offsetof(ShadowMaskParams, giSunVP) == kGiSunFloat * sizeof(float), "kGiSunFloat does not land on giSunVP");
-    static_assert(sizeof(ShadowMaskParams) == (kGiSunFloat + 40) * sizeof(float), "giSunInfo is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, ownLean) == kOwnLeanFloat * sizeof(float), "kOwnLeanFloat does not land on ownLean");
+    static_assert(sizeof(ShadowMaskParams) == (kOwnLeanFloat + 4) * sizeof(float), "ownLean is not the last field / wrong size");
     static_assert(sizeof(ShadowMaskParams) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
@@ -11452,11 +11454,14 @@ namespace {
     }
 
     // One instance entry { Base, texAlpha, lane 2 }, written identically by the prepass and colour walks.
+    // Bit 24 (vColSource, which no skinned draw has) = the player's own leant body: skinned.vert hands it on as ClampMode bit 4.
+    constexpr uint32_t kSkinOwnBit = 1u << 24;
     inline void skinPackInst(uint32_t* e, uint32_t base, const IPC::SkinnedDrawWire& it) {
         const bool glow = skinWantsGlow(it);
         e[0] = base;
         e[1] = packTexAlpha(it.texIndex, it.alphaRef, 0u, it.clampMode)
-             | (skinIsBlended(it) ? kSkinBlendBit : 0u) | (glow ? kSkinGlowBit : 0u);
+             | (skinIsBlended(it) ? kSkinBlendBit : 0u) | (glow ? kSkinGlowBit : 0u)
+             | (((it.blendFlags & IPC::kSkinFlagViewOnly) && !skinIsBlended(it)) ? kSkinOwnBit : 0u);
         if (glow) { e[2] = it.glowIndex; }
         else      { std::memcpy(&e[2], &it.matAlpha, sizeof(float)); }
     }
@@ -23445,6 +23450,7 @@ namespace {
     // The player's feet + a radius, straight off the wire (bridge.h playerCrush). w <= 0 ⇒ no player
     // this frame (interior, menu, or a client that predates the field).
     float     g_playerCrush[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float     g_ownLean[4] = {};   // FP3: the lean of the player's own body in view (bridge.h ownLean)
 
     constexpr uint32_t kGrassMaxInst = 65536;
     uint32_t  g_grassInstCount     = 0;   // resident grass placements (g_grassInst.size())
@@ -41131,6 +41137,8 @@ void destroyHostWindow(Renderer* R);
     // The radius comes from this side's own knob, so it sits with every other crush dial instead of
     // being a tuning number duplicated across an IPC boundary. Clamped because it lands straight in
     // a compute dispatch's disc list and a wild radius is paid quadratically over its footprint.
+    void setOwnLean(const float lean[4]) { for (int i = 0; i < 4; ++i) { g_ownLean[i] = lean[i]; } }
+
     void setPlayerCrush(const float c[4]) {
         g_playerCrush[0] = c[0];
         g_playerCrush[1] = c[1];
@@ -47796,7 +47804,7 @@ void destroyHostWindow(Renderer* R);
                     // (memoized per mesh per frame, so the colour loop repack matches).
                     const uint32_t uvId = g_meshes[slot].uvKeys ? uvAnimIdFor(g_meshes[slot]) : 0u;
                     e[0] = (idx & 0x3FFu) | (sc << 10u) | (vcs << 13u) | (aref << 16u) | (uvId << 24u);
-                    e[1] = it.stages[0]; e[2] = it.stages[1]; e[3] = it.stages[2]; e[4] = it.stages[3];
+                    e[1] = it.stages[0]; e[2] = it.stages[1]; e[3] = it.stages[2]; e[4] = it.stages[3] | ((it.drawFlags & IPC::kMMDrawFlagViewOnly) ? (1u << 31) : 0u);   // bit 31: the player's own leant body
                     float* fe = (float*)e;
                     fe[5]  = it.matDiffuse[0];  fe[6]  = it.matDiffuse[1];  fe[7]  = it.matDiffuse[2];
                     fe[8]  = it.matAmbient[0];  fe[9]  = it.matAmbient[1];  fe[10] = it.matAmbient[2];
@@ -54706,6 +54714,7 @@ void destroyHostWindow(Renderer* R);
                     LOG::logline("!! [pbr] pbrGradMode 3 (baked _paramd) is RETIRED — running 4 (cdblur)");
                 }
             }
+            for (int i = 0; i < 4; ++i) { mp[kOwnLeanFloat + i] = g_ownLean[i]; }
             mp[kPbrParamsFloat + 0] = (float)((g_pbrGradMode == 3u) ? 4u : std::min(g_pbrGradMode, 4u));
             mp[kPbrParamsFloat + 1] = (float)std::min(g_pbrFrameMode, 1u);
             mp[kPbrParamsFloat + 2] = std::max(0.0f, g_pbrDepth);
@@ -55027,7 +55036,8 @@ void destroyHostWindow(Renderer* R);
             // forwards it as ClampMode bit 5 and the Z-prepass writes the normal's alpha 2/3 there (prepassnormal.h.fsl), the side
             // selection's CLUTTER mark (pgiNotWallRigid). Every sampler masks ClampMode to its address bits (TEX_ADDR_MASK).
             const uint32_t texAlphaPacked = packTexAlpha(items[i].texIndex, items[i].alphaRef, items[i].vColSource, items[i].clampMode)
-                                          | (pgiNotWallRigid(items[i]) ? (1u << 30) : 0u);
+                                          | (pgiNotWallRigid(items[i]) ? (1u << 30) : 0u)
+                                          | ((items[i].casterFlags & IPC::kDrawViewOnly) ? (1u << 31) : 0u);   // ClampMode bit 4: the player's own leant body
             // NiUVController takeover: word [0] = local DrawIndex (low 16) | UV-anim table id
             // (bits 16+, 0 = none). Was the creation-time identity; id 0 writes the identical
             // value. The Z-prepass shares this instance buffer, so it scrolls in lockstep.
@@ -57980,7 +57990,7 @@ void destroyHostWindow(Renderer* R);
                 const uint32_t uvId = g_meshes[slot].uvKeys ? uvAnimIdFor(g_meshes[slot]) : 0u;
                 const uint32_t glow = (it.drawFlags & IPC::kMMDrawFlagEnchantGlow) ? (1u << 15) : 0u;
                 e[0] = (idx & 0x3FFu) | (sc << 10u) | (vcs << 13u) | glow | (aref << 16u) | (uvId << 24u);
-                e[1] = it.stages[0]; e[2] = it.stages[1]; e[3] = it.stages[2]; e[4] = it.stages[3];
+                e[1] = it.stages[0]; e[2] = it.stages[1]; e[3] = it.stages[2]; e[4] = it.stages[3] | ((it.drawFlags & IPC::kMMDrawFlagViewOnly) ? (1u << 31) : 0u);   // bit 31: the player's own leant body
                 float* fe = (float*)e;
                 fe[5]  = it.matDiffuse[0];  fe[6]  = it.matDiffuse[1];  fe[7]  = it.matDiffuse[2];
                 fe[8]  = it.matAmbient[0];  fe[9]  = it.matAmbient[1];  fe[10] = it.matAmbient[2];

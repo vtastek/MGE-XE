@@ -383,6 +383,8 @@ namespace MGE::GeometryCache {
         // such a skinned part are arm or head bones (a robe's sleeves: moved out of sight).
         bool     offViewSeen = false;
         uint64_t offViewArmBones[2] = {};
+        uint8_t  offViewArms = 0;            // which arms it moves with (1 left, 2 right, with what they hold)
+        uint64_t offViewSideBones[2][2] = {};   // and of a skinned part, the bones of each
         // Nearest NiSwitchNode ancestor at capture (null for the overwhelming majority of
         // entries), plus the index of the switch child this shape hangs under. A NiSwitchNode
         // displays ONLY the child at switchIndex — Glow in the Dahrk's "NightDaySwitch" flips
@@ -660,7 +662,7 @@ namespace MGE::GeometryCache {
     // or with MGE_FP2_BODY=0. Every key's entry carries offViewFrame == currentFrame().
     const std::vector<uint32_t>& offViewBodyKeys();
     // Where that body stands (world) and which way it faces, from the last walk that found it; false = never.
-    bool offViewBodyFrame(float pos[3], float fwd[2]);
+    bool offViewBodyFrame(float pos[3], float fwd[2], float shoulder[2][3]);
 
     // Keys carrying a stencil "fake hole" PORTAL role (CachedGeometry::stencilRole). Same
     // incremental-maintenance pattern as the sets above, and by far the smallest of them: the whole

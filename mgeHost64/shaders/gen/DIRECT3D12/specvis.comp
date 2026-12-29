@@ -1517,7 +1517,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     if (gAOParams.svParams3.y > 0.5f)
     {
         const float4 nv = LoadTex2D(gNormalIn, NO_SAMPLER, px, 0);
-        if (nv.a > 0.5f)
+        if (nv.a > 0.2f)
         {
             float3 Nv = nv.xyz * 2.0f - 1.0f;
             const float l2 = dot(Nv, Nv);

@@ -1472,7 +1472,11 @@ STRUCT(ShadowMaskParams)
 
     float4x4 giSunVP[2];
     float4 giSunInfo[2];
-#line 1284
+
+
+
+    float4 ownLean;
+#line 1288
 };
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 
@@ -1941,14 +1945,19 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+        bool ownBody = false;
         if (gShadowMaskParams.sunPcf1.w > 0.5f) {
             const float4 nv = LoadTex2D(gShadowNormal, NO_SAMPLER, px, 0);
             float3 Nv = nv.xyz * 2.0f - 1.0f;
             const float l2 = dot(Nv, Nv);
-            if (nv.a > 0.5f && l2 > 1e-6f) {
+            if (nv.a > 0.2f && l2 > 1e-6f) {
                 Nv *= rsqrt(l2);
                 N = (dot(Nv, N) < 0.0f) ? -Nv : Nv;
             }
+
+
+            ownBody = nv.a > 0.2f && nv.a < 0.5f;
+            if (ownBody) { P =  ((P) + float3(gShadowMaskParams.ownLean.xy * min((P).z - gShadowMaskParams.ownLean.z, max(gShadowMaskParams.ownLean.w - dot((P).xy, gShadowMaskParams.ownLean.xy), 0.0f) / max(dot(gShadowMaskParams.ownLean.xy, gShadowMaskParams.ownLean.xy), 1.0e-6f)), 0.0f)) ; }
         }
         float normalOffsetK = gShadowMaskParams.biasParams.y;
         uint2 dynBits =  uint2(gShadowMaskParams.slotBits.y, gShadowMaskParams.slotBitsHi.y) ;
@@ -1968,7 +1977,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); }
             return;
         }
-#line 694 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         uint2 budgetFull = rangeBits;
         uint fadeSlot = 0xFFFFFFFFu;
         float fadeT = 1.0f;
@@ -2069,7 +2078,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
             float texelW = 2.0f * ma0 / max(tile.z * uvScale, 1.0f);
             float3 Poff = P + N * (normalOffsetK * sinT * texelW);
-#line 805 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 810 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float texelAngle = texelW / eyeDist;
             float gridMix = saturate((texelAngle -  0.001f  *  0.5f )
                                         / ( 0.001f  * (1.0f -  0.5f )));
@@ -2086,12 +2095,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             gridMix *= budgetW;
 
             float3 d = Poff - posRad.xyz;
-#line 832 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 837 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float visSteady = 1.0f, visDummy = 1.0f;
             uint2 flickerBits =  uint2(gShadowMaskParams.slotBits.z, gShadowMaskParams.slotBitsHi.z) ;
             if ( (((((s) < 32u) ? (flickerBits).x : (flickerBits).y) >> ((s) & 31u)) & 1u)  != 0u)
             {
-#line 847 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float3 wvec = float3(flick.x, flick.y, flick.w);
 
 
@@ -2102,7 +2111,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 float horiz = length(d.xy) / max(length(d), 1e-4f);
                 wvec.x *= horiz;
                 wvec.y *= horiz;
-#line 919 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 924 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float3 dRot = d + cross(wvec, d);
 
 
@@ -2161,7 +2170,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
                 float2 fuv = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
                 float2 ap = faceOrg + fuv * tile.z;
-#line 990 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 995 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float vis = 1.0f;
 
 
@@ -2197,9 +2206,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     vis = (gridMix >= 1.0f) ? g
                                             : lerp(shadowBilinear(ap, tmin, tmax, thresh, dynSlot), g, gridMix);
                 }
-#line 1056 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 1061 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float cLen = gShadowMaskParams.contactParams.x;
-                if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f)
+                if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f && !ownBody)
                 {
                     const float3 Lc = posRad.xyz - P;
                     const float dl = length(Lc);

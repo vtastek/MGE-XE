@@ -160,6 +160,7 @@ namespace ForgeRender {
     // the wire because in FIRST PERSON there is no skinned draw to harvest, which is precisely the
     // view where a missing footprint is most obvious. Call before renderScene.
     void setPlayerCrush(const float c[4]);
+    void setOwnLean(const float lean[4]);   // FP3: bridge.h ownLean
 
     // S1 ATMOSPHERE: MW's live weather for this frame (ipc/weatherwire.h). The host turns
     // cur/next/transition into a MEDIUM through its per-weather physics table (mgeHost64/

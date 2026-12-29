@@ -234,6 +234,7 @@ public:
     D3DXVECTOR3* PCam3Offset();
     DWORD getPlayerMACP();
     bool is3rdPerson();
+    unsigned playerHandsUp();       // hands MW shows in 1st person: 1 left, 2 right (a drawn weapon, a readied spell); a held light is not in it
     bool isMouseLookDisabled();     // the player may not turn the view (a script's or a mod's camera)
     // The player reference's scene-graph node = the 3rd-person body (the engine
     // appCulls it while in 1st person). Null during load screens / before MACP exists.

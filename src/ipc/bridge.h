@@ -817,6 +817,12 @@ namespace IPC {
         // Where a late frame's time went ([present-gap]): performance-counter times, the same clock in both processes. [0] the
         // host took the request up, [1] it replied.
         OUT std::int64_t hostClock[2];
+
+        // FP3: how the player's own body in 1st person leans (kDrawViewOnly): each point of it stands at its upright place minus
+        // ownLean.xy * (z - ownLean.z), in the draw lists' own eye-relative space. The shadows are the upright body's, so the host
+        // looks them up at the upright place. w = where the body's front is, along ownLean.xy (dot): nothing is moved past it (the arms
+        // are swung forward, not leant). 0 = nothing leans.
+        IN float ownLean[4];
         OUT std::uint8_t mapTilePixels[kMapTileSide * kMapTileSide * 4];
     };
 

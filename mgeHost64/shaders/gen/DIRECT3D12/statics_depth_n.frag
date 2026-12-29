@@ -1472,7 +1472,11 @@ STRUCT(ShadowMaskParams)
 
     float4x4 giSunVP[2];
     float4 giSunInfo[2];
-#line 1284
+
+
+
+    float4 ownLean;
+#line 1288
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2139,7 +2143,7 @@ uint a2cCoverageMaskFaded(float alpha, float alphaRef, float coverScale)
 #line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics_depth.frag.fsl"
 #line 23 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics_depth.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/prepassnormal.h.fsl"
-#line 13 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/prepassnormal.h.fsl"
+#line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/prepassnormal.h.fsl"
 float4 prepassNormalOut(float3 n)
 {
     const float l2 = dot(n, n);
@@ -2158,6 +2162,7 @@ float4 prepassNormalOutCM(float3 n, uint clampMode)
 {
     float4 o = prepassNormalOut(n);
     if ((clampMode & 0x20u) != 0u && o.a > 0.0f) { o.a = 2.0f / 3.0f; }
+    if ((clampMode & 0x10u) != 0u && o.a > 0.0f) { o.a =  (1.0f / 3.0f) ; }
     return o;
 }
 #line 24 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics_depth.frag.fsl"

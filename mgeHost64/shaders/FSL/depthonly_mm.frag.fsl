@@ -76,7 +76,7 @@ PSOut PS_MAIN( VSOutput In )
     PSOut Out;
     Out.Coverage = cov;
 #ifdef PREPASS_NORMAL
-    Out.Normal = prepassNormalOut(In.Normal);
+    Out.Normal = prepassNormalOutCM(In.Normal, (In.Stages.w >> 31u) << 4u);   // the player's own leant body
 #endif
     RETURN(Out);
 }

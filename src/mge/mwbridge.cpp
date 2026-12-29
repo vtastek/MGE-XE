@@ -1315,6 +1315,31 @@ int MWBridge::getPlayerWeapon() {
 
 //-----------------------------------------------------------------------------
 
+// playerHandsUp - The hands MW shows in 1st person. The offsets are MWSE's: MobileObject::actorFlags (WeaponDrawn, SpellReadied),
+// ActionData::animStateAttack (8, 9 a weapon on its way out or back; 10-13 a spell), the readied shield.
+unsigned MWBridge::playerHandsUp() {
+    DWORD macp = getPlayerMACP();
+    if (macp == 0) {
+        return 0;
+    }
+
+    const DWORD flags = read_dword(macp + 0x10);
+    const BYTE anim = read_byte(macp + 0xdd);
+    if ((flags & 0x4000) != 0 || (anim >= 10 && anim <= 13)) {
+        return 3;
+    }
+    if ((flags & 0x2000) == 0 && anim != 8 && anim != 9) {
+        return 0;
+    }
+
+    // One-handed: short blade, long blade, blunt, axe, thrown. No weapon: fists.
+    const int type = getPlayerWeapon();
+    const bool one = type == 0 || type == 1 || type == 3 || type == 7 || type == 11;
+    return one && read_dword(macp + 0x390) == 0 ? 2 : 3;
+}
+
+//-----------------------------------------------------------------------------
+
 // isPlayerCasting - Tests is the player is currently casting
 bool MWBridge::isPlayerCasting() {
     DWORD macp = getPlayerMACP();

@@ -10,6 +10,10 @@
 // (sky, or anything drawn only in the colour pass) reads a = 0 and SPECVIS keeps the depth normal.
 #pragma once
 
+// a = 1/3: THE PLAYER'S OWN LEANT BODY (1st person; ClampMode bit 4). shadowmask.comp looks its shadows up at the upright place.
+// To every other reader it is clutter with a normal.
+#define PREPASS_OWN_A (1.0f / 3.0f)
+
 float4 prepassNormalOut(float3 n)
 {
     const float l2 = dot(n, n);
@@ -23,10 +27,11 @@ float4 prepassNormalOut(float3 n)
 
 // CLUTTER MARK (2026-11-28, tasks/forge-gi.md SOFT SELECTION): a = 2/3 (the target's 2 alpha bits) where the draw is NOT IN THE
 // WALL MAP — ClampMode bit 5, from the near pack (forgerender pgiNotWallRigid) or skinned.vert (actors). Every reader tests
-// a > 0.5, so it still reads "a prepass normal is here"; pgi.comp.fsl PGI_SIDERES reads a < 0.83 as clutter (pgiSelSoft bit 16).
+// a > 0.2, so it still reads "a prepass normal is here"; pgi.comp.fsl PGI_SIDERES reads a < 0.83 as clutter (pgiSelSoft bit 16).
 float4 prepassNormalOutCM(float3 n, uint clampMode)
 {
     float4 o = prepassNormalOut(n);
     if ((clampMode & 0x20u) != 0u && o.a > 0.0f) { o.a = 2.0f / 3.0f; }
+    if ((clampMode & 0x10u) != 0u && o.a > 0.0f) { o.a = PREPASS_OWN_A; }
     return o;
 }

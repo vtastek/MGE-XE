@@ -2856,7 +2856,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     float4 m = f4(0.0f);
     const float dz = LoadTex2D(gPgiCamDepth, NO_SAMPLER, px, 0).r;
     const float4 nT = LoadTex2D(gPgiSceneNormal, NO_SAMPLER, px, 0);
-    if (dz > 0.0f && nT.a > 0.5f) {
+    if (dz > 0.0f && nT.a > 0.2f) {
         const float2 ndc = float2(((float)px.x + 0.5f) / dimsD.x * 2.0f - 1.0f, 1.0f - ((float)px.y + 0.5f) / dimsD.y * 2.0f);
         const float4 wv = mul(gPgiShadow.invViewProj, float4(ndc, dz, 1.0f));
         const float3 Prel = wv.xyz / wv.w;                        // camera-relative

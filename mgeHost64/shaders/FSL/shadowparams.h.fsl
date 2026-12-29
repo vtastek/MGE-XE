@@ -1281,7 +1281,13 @@ STRUCT(ShadowMaskParams)
     // Appended last.
     DATA(float4x4, giSunVP[2],       None);
     DATA(float4,   giSunInfo[2],     None);
+    // THE PLAYER'S OWN BODY IN 1ST PERSON leans back out of the view, its shadow is the upright body's: xy = how far a point leans per
+    // unit above z = the feet (bridge.h ownLean). w = the
+    // body's front along xy (dot). OWN_UPRIGHT gives back the place it is shadowed at, never past that front. Appended last.
+    DATA(float4,   ownLean,          None);
 };
+#define OWN_UPRIGHT(P, p) ((p) + float3(P.ownLean.xy * min((p).z - P.ownLean.z, \
+    max(P.ownLean.w - dot((p).xy, P.ownLean.xy), 0.0f) / max(dot(P.ownLean.xy, P.ownLean.xy), 1.0e-6f)), 0.0f))
 // PER-LANE ACCESSORS (64 lanes, 12-20). `P` names the cbuffer (gShadowMaskParams / gShadowParams / gPgiShadow), s = the
 // lane (uint, < MAX_SHADOW_LANES). Lanes 0-31 read the original arrays, 32-63 their ...Hi twins; both index with s & 31.
 #define SLOT_LANE_ARR(P, A, AHi, s) (((s) < 32u) ? P.A[(s) & 31u] : P.AHi[(s) & 31u])

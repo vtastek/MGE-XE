@@ -1472,7 +1472,11 @@ STRUCT(ShadowMaskParams)
 
     float4x4 giSunVP[2];
     float4 giSunInfo[2];
-#line 1284
+
+
+
+    float4 ownLean;
+#line 1288
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -7717,7 +7721,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
-    float sunVis = sunShadowVisibility(In.WorldPos, normalize(In.Normal));
+    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))  : In.WorldPos;
+    float sunVis = sunShadowVisibility(sunP, normalize(In.Normal));
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
 
 
@@ -7730,7 +7735,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 221 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
+#line 222 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
     if ((aoFlags & 1u) != 0u) { a *= aoAmbientTermProxy(aoSample.a, aoFlags); }
     a *= gFrameData.dbgScales.x;
 

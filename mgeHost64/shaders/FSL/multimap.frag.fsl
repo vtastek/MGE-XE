@@ -187,7 +187,8 @@ float4 PS_MAIN( VSOutput In )
 
     // --- BEGIN lit block (DUPLICATED from opaque.frag — keep in lockstep) ---
     float  ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
-    float  sunVis = sunShadowVisibility(In.WorldPos, normalize(In.Normal));   // Phase B MSM sun shadow
+    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos) : In.WorldPos;   // the player's own leant body
+    float  sunVis = sunShadowVisibility(sunP, normalize(In.Normal));   // Phase B MSM sun shadow
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
     // "Ambient = white (debug)" tick (bit2): force ambient to 1.0 so AO darkening is visible.
     // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).

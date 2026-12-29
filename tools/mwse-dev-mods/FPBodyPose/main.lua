@@ -81,6 +81,13 @@ end
 local ag = tes3.animationGroup
 local function legsGroup(mobile, armsGroup)
     local moving = mobile.isMovingForward or mobile.isMovingBack or mobile.isMovingLeft or mobile.isMovingRight
+    -- MW's landing drops the body 30 units onto its knees; the camera and the arms know nothing of it (user 2026-12-29: "no bounce is a
+    -- better choice"). On the ground again: on to standing or walking. The groups per weapon: 15 in a row, the jump last.
+    if armsGroup and armsGroup >= ag.walkForward and (armsGroup - ag.walkForward) % 15 == 14
+        and not mobile.isJumping and not mobile.isFalling then
+        local first = armsGroup - 14 + (mobile.isSneaking and 10 or mobile.isRunning and 6 or 0)   -- then: back, left, right
+        armsGroup = moving and first + (mobile.isMovingForward and 0 or mobile.isMovingBack and 1 or mobile.isMovingLeft and 2 or 3) or ag.idle
+    end
     if mobile.isSwimming then
         if armsGroup and armsGroup >= ag.swimWalkForward and armsGroup <= ag.swimTurnRight then return armsGroup end
         if not moving then return ag.idleSwim end
@@ -99,7 +106,7 @@ local function ownClock(mobile, bodyAnim, group)
     if n < 2 or not g.actionTimings then return nil end
     local keys, now = g.actionTimings, os.clock()
     if ownGroup ~= group then ownGroup, ownTime, ownLast = group, keys[1], now end
-    local speed = group ~= ag.idleSwim and group ~= ag.idleSneak and mobile.animationController.speedMultiplier or 1
+    local speed = group ~= ag.idle and group ~= ag.idleSwim and group ~= ag.idleSneak and mobile.animationController.speedMultiplier or 1
     ownTime = ownTime + math.clamp(now - ownLast, 0, 0.1) * (speed > 0 and speed or 1)
     ownLast = now
     local from, to = keys[1], keys[n]
@@ -240,6 +247,114 @@ local function turnHips(body)
     end
 end
 
+-- THE HANDS YOU SEE (user 2026-12-29: "arm shadows can now match"). While a hand holds something or is raised, the body's own arm reaches
+-- for the 1st-person one: hand, fingers and what it holds end up where the player sees them, the shoulder stays the body's. So the shadow
+-- and the reflection stay one piece, and a carried light burns in the hand seen carrying it. With nothing in hand: the plain pose.
+-- (Casting the 1st-person meshes themselves was tried first: they hang from the camera, not from this body, and came apart from it.)
+local reach = { L = 0, R = 0 }
+local function wantsReach(mobile, torchArm)
+    local w = mobile.readiedWeapon and mobile.readiedWeapon.object
+    local drawn = mobile.weaponReady
+    local both = drawn and (not w or w.isTwoHanded or w.isRanged and w.type ~= tes3.weaponType.marksmanThrown)
+    return {
+        L = torchArm or mobile.castReady or both or (drawn and mobile.readiedShield ~= nil),
+        R = mobile.castReady or drawn,
+    }
+end
+
+-- An orthonormal frame: along `a`, and as near to `n` as it can be.
+local function frame(a, n)
+    local side = a:cross(n):normalized()
+    return tes3matrix33.new(a, side:cross(a), side):transpose()
+end
+local function setWorld(node, rotation, k)
+    local l = node.parent.worldTransform.rotation:transpose() * rotation
+    if k < 1 then l = node.rotation:toQuaternion():slerp(l:toQuaternion(), k):toRotation() end
+    node.rotation = l
+end
+local function reachArm(body, arms, side, k)
+    local names = { "Bip01 " .. side .. " UpperArm", "Bip01 " .. side .. " Forearm", "Bip01 " .. side .. " Hand" }
+    local b, f = {}, {}
+    for i, n in ipairs(names) do
+        b[i], f[i] = body:getObjectByName(n), arms:getObjectByName(n)
+        if not b[i] or not f[i] then return end
+    end
+    local function at(n) return n.worldTransform.translation end
+    local shoulder, l1, l2 = at(b[1]), (at(b[2]) - at(b[1])):length(), (at(b[3]) - at(b[2])):length()
+    local s0, e0, h0 = at(f[1]), at(f[2]), at(f[3])
+    if l1 < 1 or l2 < 1 then return end
+    -- The two bones in a triangle from the shoulder to the hand, bent the way the seen elbow bends.
+    local to = h0 - shoulder
+    local d = math.clamp(to:length(), math.abs(l1 - l2) + 0.5, (l1 + l2) * 0.998)
+    local u = to:normalized()
+    local out = e0 - shoulder
+    out = out - u * out:dot(u)
+    if out:length() < 0.01 then return end
+    out = out:normalized()
+    local along = (l1 * l1 + d * d - l2 * l2) / (2 * d)
+    local elbow = u * along + out * math.sqrt(math.max(0, l1 * l1 - along * along))
+    local wrist = u * d
+    local n0, n = (e0 - s0):cross(h0 - e0), u:cross(out) * -1
+    if n0:length() < 0.01 then n0 = n end
+    n0 = n0:normalized()
+    -- Each bone: as the seen one, turned from its direction to this one's (and the bend plane with it).
+    local r1, r2, r3 = f[1].worldTransform.rotation, f[2].worldTransform.rotation, f[3].worldTransform.rotation
+    setWorld(b[1], frame(elbow:normalized(), n) * frame((e0 - s0):normalized(), n0):transpose() * r1, k)
+    b[1]:update()
+    setWorld(b[2], frame((wrist - elbow):normalized(), n) * frame((h0 - e0):normalized(), n0):transpose() * r2, k)
+    b[2]:update()
+    setWorld(b[3], r3, k)
+    -- Fingers, and the bone a weapon or a shield hangs on.
+    local function walk(node)
+        for i = 1, #node.children do
+            local c = node.children[i]
+            if c and isBone(c.name) then
+                local o = arms:getObjectByName(c.name)
+                if o then
+                    c.rotation = k < 1 and c.rotation:toQuaternion():slerp(o.rotation:toQuaternion(), k):toRotation() or o.rotation:copy()
+                    c.translation = c.translation:lerp(o.translation, k)
+                end
+                if c:isInstanceOfType(ni.type.NiNode) then walk(c) end
+            end
+        end
+    end
+    walk(b[3])
+    b[1]:update()
+end
+local function reachArms(mobile, body, arms, torchArm)
+    local want = wantsReach(mobile, torchArm)
+    local step = tes3.worldController.deltaTime / 0.2
+    for side in pairs(reach) do
+        reach[side] = math.clamp(reach[side] + (want[side] and step or -step), 0, 1)
+        if reach[side] > 0 then
+            local k = reach[side]
+            reachArm(body, arms, side, k * k * (3 - 2 * k))
+        end
+    end
+end
+
+-- From the legs in the air to the legs on the ground in a moment, not in one frame: the last pose of the air, let go over 0.2 s.
+local airPose, airLeft = nil, 0
+local function fadeJump(body, mobile)
+    if mobile.isJumping or mobile.isFalling then
+        airPose, airLeft = {}, 0.2
+        local function walk(n)
+            if isBone(n.name) or n.name == "Bip01" then airPose[#airPose + 1] = { n, n.rotation:toQuaternion(), n.translation:copy() } end
+            if n:isInstanceOfType(ni.type.NiNode) then for i = 1, #n.children do if n.children[i] then walk(n.children[i]) end end end
+        end
+        walk(skeleton(body))
+        return
+    end
+    if not airPose then return end
+    airLeft = airLeft - tes3.worldController.deltaTime
+    if airLeft <= 0 then airPose = nil return end
+    local k = 1 - airLeft / 0.2
+    for _, e in ipairs(airPose) do
+        e[1].rotation = e[2]:slerp(e[1].rotation:toQuaternion(), k):toRotation()
+        e[1].translation = e[3]:lerp(e[1].translation, k)
+    end
+end
+
 local function onSimulated()
     if not config.enabled then return end
     local mobile = tes3.mobilePlayer
@@ -307,7 +422,9 @@ local function onSimulated()
     turnHips(body)
     if root then
         centre(root)
+        fadeJump(body, mobile)
         body:update()   -- re-propagate world transforms from the restored root (no controllers)
+        if not mobile.isSwimming then reachArms(mobile, body, fp.sceneNode, torchArm) end
 
         -- 5. Head under the camera. The 1st-person camera sits over the actor's position, but the
         --    3rd-person run and swim poses lean the body forward (swimming lays it flat), so the head
@@ -350,6 +467,7 @@ local function onSimulated()
             root.translation = root.translation + l
             slidRoot = root
             body:update()
+            reachArms(mobile, body, fp.sceneNode, torchArm)
         end
     end
 
@@ -368,6 +486,6 @@ event.register("initialized", function()
     event.register("simulated", onSimulated)
     -- A loaded save may be another character (race, sex): forget the arm in memory; the file has it per key.
     event.register("loaded", function() mwArm, armLoadTried, torch3PSince = nil, nil, nil end)
-    event.register("load", function() slidRoot, eyeLocal, ownGroup = nil, nil, nil end)
+    event.register("load", function() slidRoot, eyeLocal, ownGroup, airPose = nil, nil, nil, nil end)
     mwse.log("[FPBodyPose] initialized (enabled=%s)", tostring(config.enabled))
 end)

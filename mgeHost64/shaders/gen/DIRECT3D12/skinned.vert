@@ -1472,7 +1472,11 @@ STRUCT(ShadowMaskParams)
 
     float4x4 giSunVP[2];
     float4 giSunInfo[2];
-#line 1284
+
+
+
+    float4 ownLean;
+#line 1288
 };
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -3084,7 +3088,8 @@ VSOutput VS_MAIN( VSInput In )
 
 
 
-    Out.ClampMode = ((In.TexAlpha >> 26u) & 0xFu) | 0x20u;
+
+    Out.ClampMode = ((In.TexAlpha >> 26u) & 0xFu) | 0x20u | ((In.TexAlpha >> 20u) & 0x10u);
 
 
 

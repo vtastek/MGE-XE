@@ -412,7 +412,9 @@ float4 PS_MAIN( VSOutput In )
     // DL-statics caster proxy, occludes the sun term ONLY — ambient and point lights are untouched
     // (a shadowed surface drops to ambient, exactly like the DX9 path and like MW itself).
     // The geometric normal (not the AO bent normal) drives the normal-offset bias.
-    float  sunVis = sunShadowVisibility(In.WorldPos, normalize(In.Normal));
+    // The player's own leant body (ClampMode bit 4) is shadowed where it stands upright.
+    const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos) : In.WorldPos;
+    float  sunVis = sunShadowVisibility(sunP, normalize(In.Normal));
     // D5 — the height field's own shadow, multiplied into the SAME visibility the cascades write.
     // It belongs here and not beside the ambient: this is a direct-sun occlusion at texel scale,
     // exactly what sunVis means, and folding it in is what makes it reach the sun's diffuse AND

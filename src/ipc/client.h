@@ -95,6 +95,7 @@ namespace IPC {
 		float m_nearCellReach = 0.0f;
 		std::uint32_t m_nearRefsVersion = 0;
 		float m_nearFwd[3] = { 0.0f, 1.0f, 0.0f };
+		float m_ownLean[4] = {};
 		std::uint32_t m_fogMapCount = 0;
 		FogMapWire m_fogMaps[kFogMapMax] = {};
 		VecId m_uiList = InvalidVector;
@@ -573,6 +574,9 @@ namespace IPC {
 			m_nearRefsVersion = nearRefsVersion;
 			m_nearFwd[0] = fwd[0]; m_nearFwd[1] = fwd[1]; m_nearFwd[2] = fwd[2];
 		}
+
+		// FP3: the lean of the payload about to be kicked (bridge.h ownLean).
+		void setNextOwnLean(const float lean[4]) { for (int i = 0; i < 4; ++i) { m_ownLean[i] = lean[i]; } }
 
 		// NIF FOG_MAP effects of the payload about to be kicked (bridge.h fogMaps); count 0 = none.
 		void setNextFogMaps(std::uint32_t count, const FogMapWire* maps) {

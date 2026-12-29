@@ -92,6 +92,7 @@ namespace MGE::GeometryCache {
         std::vector<uint32_t> g_offViewBodyKeys;
         float                 g_offViewBodyAt[5] = {};   // where it stands, which way it faces (offViewBodyFrame)
         bool                  g_offViewBodyKnown = false;
+        float                 g_offViewShoulder[2][3] = {};   // left, right
         // The body is LIVE (posed by an MWSE mod) this frame: its own AnimationData clock moved within
         // the last kOffViewLiveFrames. Decided in the FP0 block, read by the body walk.
         bool                  g_offViewBodyLive = false;
@@ -2863,19 +2864,21 @@ namespace MGE::GeometryCache {
         // per-vertex work. Assumes numBones <= kMaxBones (guarded at VB build).
         void buildD3DTransform(float out[16], const NI::TriBasedGeometry* geom);
 
-        // FP3: does this node move with an arm or the head? The nearest skeleton bone above it says so. -1 = no bone above it.
-        int armOrHead(const NI::AVObject* av) {
+        // FP3: what this node moves with, by the nearest skeleton bone above it: 0 the body, 1 the left arm, 2 the right, 3 the head. -1 = no bone above it.
+        int boneKind(const NI::AVObject* av) {
             for (int guard = 0; av && guard < 64; ++guard, av = av->parentNode) {
                 const char* n = av->name;
                 if (!n) { continue; }
-                if (_stricmp(n, "Weapon Bone") == 0 || _stricmp(n, "Shield Bone") == 0) { return 1; }
+                if (_stricmp(n, "Weapon Bone") == 0) { return 2; }
+                if (_stricmp(n, "Shield Bone") == 0) { return 1; }
                 if (_strnicmp(n, "Bip01 ", 6) != 0) { continue; }
                 n += 6;
+                const int side = n[0] == 'L' ? 1 : 2;
                 if ((n[0] == 'L' || n[0] == 'R') && n[1] == ' ') { n += 2; }
-                for (const char* up : { "Clavicle", "UpperArm", "Forearm", "Hand", "Finger", "Neck", "Head" }) {
-                    if (_strnicmp(n, up, std::strlen(up)) == 0) { return 1; }
+                for (const char* up : { "Clavicle", "UpperArm", "Forearm", "Hand", "Finger" }) {
+                    if (_strnicmp(n, up, std::strlen(up)) == 0) { return side; }
                 }
-                return 0;
+                return _strnicmp(n, "Neck", 4) == 0 || _strnicmp(n, "Head", 4) == 0 ? 3 : 0;
             }
             return -1;
         }
@@ -2883,10 +2886,19 @@ namespace MGE::GeometryCache {
         void stampOffView(CachedGeometry& e, const NI::TriBasedGeometry* geom, const NI::SkinInstance* si, const NI::SkinData* sd) {
             e.offViewFrame = g_frame;
             e.offViewArmBones[0] = e.offViewArmBones[1] = 0;
-            if (!si || !sd) { e.offViewSeen = armOrHead(geom) == 0; return; }
+            e.offViewArms = 0;
+            std::memset(e.offViewSideBones, 0, sizeof e.offViewSideBones);
+            if (!si || !sd) {
+                const int k = boneKind(geom);
+                e.offViewSeen = k == 0;
+                if (k == 1 || k == 2) { e.offViewArms = (uint8_t)k; }
+                return;
+            }
             e.offViewSeen = false;
             for (uint32_t b = 0; b < sd->numBones && b < 128u; ++b) {
-                if (armOrHead(si->bones[b]) == 1) { e.offViewArmBones[b >> 6] |= 1ull << (b & 63u); }
+                const int k = boneKind(si->bones[b]);
+                if (k == 1 || k == 2) { e.offViewArms |= (uint8_t)k; e.offViewSideBones[k - 1][b >> 6] |= 1ull << (b & 63u); }
+                if (k > 0) { e.offViewArmBones[b >> 6] |= 1ull << (b & 63u); }
                 else { e.offViewSeen = true; }
             }
         }
@@ -4973,6 +4985,8 @@ namespace MGE::GeometryCache {
         });
     }
 
+    static NI::AVObject* findNodeNamed(NI::AVObject* av, const char* name, int depth = 0);
+
     // The full per-frame refresh walk (objects + pick + landscape) over this frame's
     // stored roots. On live-draw-build frames this is skipped in onFrameReady and only
     // runs on demand (ensureFullWalk) when a frame has no classify result to drive
@@ -6193,6 +6207,12 @@ namespace MGE::GeometryCache {
                     g_offViewBodyAt[0] = bw.translation.x; g_offViewBodyAt[1] = bw.translation.y; g_offViewBodyAt[2] = bw.translation.z;
                     g_offViewBodyAt[3] = bw.rotation.m0.y; g_offViewBodyAt[4] = bw.rotation.m1.y;   // its own +Y, the way it faces
                     g_offViewBodyKnown = true;
+                    static const char* const kShoulders[2] = { "Bip01 L UpperArm", "Bip01 R UpperArm" };
+                    for (int side = 0; side < 2; ++side) {
+                        const NI::AVObject* arm = findNodeNamed(body, kShoulders[side]);
+                        const auto& t = arm ? arm->worldTransform.translation : bw.translation;
+                        g_offViewShoulder[side][0] = t.x; g_offViewShoulder[side][1] = t.y; g_offViewShoulder[side][2] = t.z;
+                    }
                 }
                 g_walkingOffViewBody = true;
                 walk(body, /*inCharacter*/true, /*bypassCull*/true);
@@ -6929,7 +6949,8 @@ namespace MGE::GeometryCache {
         return g_fpKeys;
     }
 
-    bool offViewBodyFrame(float pos[3], float fwd[2]) {
+    bool offViewBodyFrame(float pos[3], float fwd[2], float shoulder[2][3]) {
+        std::memcpy(shoulder, g_offViewShoulder, sizeof g_offViewShoulder);
         for (int i = 0; i < 3; ++i) { pos[i] = g_offViewBodyAt[i]; }
         fwd[0] = g_offViewBodyAt[3]; fwd[1] = g_offViewBodyAt[4];
         return g_offViewBodyKnown;
@@ -7612,7 +7633,7 @@ namespace MGE::GeometryCache {
     // FP2 A0 probe helpers. Re-finds the bones by name every sample instead of keeping pointers: an
     // equipment change rebuilds body parts under the skeleton, and a diagnostic must not be the
     // thing that dereferences a freed node.
-    static NI::AVObject* findNodeNamed(NI::AVObject* av, const char* name, int depth = 0) {
+    static NI::AVObject* findNodeNamed(NI::AVObject* av, const char* name, int depth) {
         if (!av || depth > 64) return nullptr;
         const char* n = av->getName();
         if (n && _stricmp(n, name) == 0) return av;

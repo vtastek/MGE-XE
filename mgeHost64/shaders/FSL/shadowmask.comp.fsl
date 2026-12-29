@@ -650,14 +650,19 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         // flat per triangle: on a low-poly head each facet pushed its lookup its own way and the shadow edge
         // snapped to the triangles (tr_m7_faurwin's face, ibonarsisarenafaceblocky). Oriented to the face, as
         // specvis does: two-sided and back-faced parts carry a normal pointing away from the face they drew.
+        bool ownBody = false;
         if (gShadowMaskParams.sunPcf1.w > 0.5f) {
             const float4 nv = LoadTex2D(gShadowNormal, NO_SAMPLER, px, 0);
             float3 Nv = nv.xyz * 2.0f - 1.0f;
             const float l2 = dot(Nv, Nv);
-            if (nv.a > 0.5f && l2 > 1e-6f) {
+            if (nv.a > 0.2f && l2 > 1e-6f) {
                 Nv *= rsqrt(l2);
                 N = (dot(Nv, N) < 0.0f) ? -Nv : Nv;
             }
+            // The player's own leant body (PREPASS_OWN_A): from here on the point stands where the upright body, the one that casts,
+            // has it. Left where it is drawn, it is behind that body and wears its shadow.
+            ownBody = nv.a > 0.2f && nv.a < 0.5f;
+            if (ownBody) { P = OWN_UPRIGHT(gShadowMaskParams, P); }
         }
         float  normalOffsetK = gShadowMaskParams.biasParams.y;   // offset in atlas texels (live)
         uint2  dynBits       = SLOT_DYN2(gShadowMaskParams);   // C4b: slots with a valid dyn tile
@@ -1054,7 +1059,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 // shadowed when the ray passes just behind a surface (within contactParams.z). GATE first: only where the atlas shows
                 // a caster within the march length (4 texels one march length out), so open lit floor never marches.
                 const float cLen = gShadowMaskParams.contactParams.x;
-                if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f)
+                if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f && !ownBody)   // the march reads the screen, where it leans
                 {
                     const float3 Lc = posRad.xyz - P;
                     const float  dl = length(Lc);

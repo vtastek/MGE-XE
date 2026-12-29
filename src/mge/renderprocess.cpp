@@ -389,7 +389,9 @@ namespace {
     // see MGE::GeometryCache::offViewBodyKeys). The three emit helpers OR their list's OffView bit
     // in, so those parts reach the host's casters and reflections and never its main view.
     bool g_emitOffView = false;
+    float g_ownLean[4] = {};       // FP3: the lean of the lists last built (bridge.h ownLean)
     bool g_emitViewOnly = false;   // FP3: the leant copy of it for the player's own view
+    bool g_carriesLight = false;   // the player holds a light (buildLightList, so of the frame before)
     // Sky/FP membership-set drift validation (panel): run the old full-cache scans alongside
     // the set-driven consumers and log !! [memb-cmp] on any kept-key mismatch. DEFAULT OFF.
     bool g_membershipValidate = false;
@@ -1245,6 +1247,7 @@ namespace {
         // during a POV cut is invisible; drawing it is not.
         bool bake3rd = true;
         double bakeEye[3] = {};               // ExactPos::eye() at build (payload's relative space)
+        float ownLean[4] = {};                // g_ownLean at build
         std::uint32_t drawCount = 0, skinnedCount = 0, multiMapCount = 0,
                       lightCount = 0, skyCount = 0, alphaCount = 0;
         IPC::FPFrame fpFrame;                 // shipped VERBATIM at fire — self-consistent
@@ -7568,13 +7571,31 @@ namespace {
             // The real body follows it upright, for the shadows and the reflections. MGE_FP_LEAN=<slope>, 0 = nothing of it in view.
             static const float s_lean = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_LEAN", v, sizeof v) ? (float)std::atof(v) : 0.5f; }();
             constexpr float kArmsBack = 40.0f;   // a robe's sleeves: this much further, or the hands would show beside the hips
-            float at[3], fwd[2];
-            const bool seen = s_lean > 0.0f && MGE::GeometryCache::offViewBodyFrame(at, fwd);
+            // An arm with nothing in its hand is in no 1st-person picture (MW lets it hang under it), so it is in this one (user
+            // 2026-12-29: "maybe we should draw them, so there is something"): the body's own, not leant back but swung out a little,
+            // further the lower, so the hands come out past the chest. MGE_FP_ARMS=<slope>, 0 = no arms.
+            static const float s_arms = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_ARMS", v, sizeof v) ? (float)std::atof(v) : 0.85f; }();
+            constexpr float kShoulderBack = 20.0f;   // where the shoulder goes, behind the eye and out of the picture, however the body hunches
+            const unsigned armsSeen = s_arms > 0.0f ? 3u & ~(MWBridge::get()->playerHandsUp() | (g_carriesLight ? 1u : 0u)) : 0u;
+            float at[3], fwd[2], shoulder[2][3];
+            const bool seen = s_lean > 0.0f && MGE::GeometryCache::offViewBodyFrame(at, fwd, shoulder);
             const float feetZ = seen ? (float)((double)at[2] - MGE::ExactPos::eye()[2]) : 0.0f;
+            g_ownLean[0] = seen ? fwd[0] * s_lean : 0.0f; g_ownLean[1] = seen ? fwd[1] * s_lean : 0.0f; g_ownLean[2] = feetZ;
+            constexpr float kBodyFront = 30.0f;   // ahead of the player's axis; no wall comes nearer than about this
+            g_ownLean[3] = seen ? s_lean * ((float)((double)at[0] - MGE::ExactPos::eye()[0]) * fwd[0] + (float)((double)at[1] - MGE::ExactPos::eye()[1]) * fwd[1] + kBodyFront) : 0.0f;
             auto leanBack = [&](float* m, float more) {   // a shipped row-major world, camera-relative
                 for (int r = 0; r < 4; ++r) {
                     const float d = s_lean * (r == 3 ? m[14] - feetZ : m[r * 4 + 2]) + (r == 3 ? more : 0.0f);
                     m[r * 4] -= fwd[0] * d; m[r * 4 + 1] -= fwd[1] * d;
+                }
+            };
+            auto armOut = [&](float* m, int side) {
+                const float* sh = shoulder[side];
+                const float ahead = (sh[0] - at[0]) * fwd[0] + (sh[1] - at[1]) * fwd[1];
+                const float shZ = (float)((double)sh[2] - MGE::ExactPos::eye()[2]);
+                for (int r = 0; r < 4; ++r) {
+                    const float d = s_arms * (r == 3 ? shZ - m[14] : -m[r * 4 + 2]) - (r == 3 ? kShoulderBack + ahead : 0.0f);
+                    m[r * 4] += fwd[0] * d; m[r * 4 + 1] += fwd[1] * d;
                 }
             };
             std::uint32_t nSeen = 0;
@@ -7584,7 +7605,8 @@ namespace {
                     auto cit = cacheMap.find(key);
                     if (cit == cacheMap.end()) continue;
                     const auto& e = cit->second;
-                    if (e.offViewFrame != g_buildCacheFrame || e.isFP || e.isSky || !e.offViewSeen || e.isPickRoot) continue;
+                    if (e.offViewFrame != g_buildCacheFrame || e.isFP || e.isSky || !(e.offViewSeen || (e.offViewArms & armsSeen)) || e.isPickRoot) continue;
+                    const bool arm = !e.offViewSeen;   // a part of an arm alone
                     auto ks = g_keySlot.find(key);
                     if (ks == g_keySlot.end()) continue;
                     if (e.isSkinned) {
@@ -7593,8 +7615,11 @@ namespace {
                         if (g_skinnedScratch.size() == was) continue;
                         float* pal = reinterpret_cast<float*>(g_skinnedScratch.data() + was + sizeof(IPC::SkinnedDrawWire));
                         for (std::uint32_t b = 0; b < e.numBones; ++b) {
-                            const bool arm = b < 128u && (e.offViewArmBones[b >> 6] >> (b & 63u) & 1ull) != 0;
-                            leanBack(pal + b * 16, arm ? kArmsBack : 0.0f);
+                            const std::uint64_t bit = b < 128u ? 1ull << (b & 63u) : 0ull;
+                            int out = -1;
+                            for (int s = 0; s < 2; ++s) { if ((armsSeen >> s & 1u) && (e.offViewSideBones[s][b >> 6 & 1u] & bit) != 0) { out = s; } }
+                            if (out >= 0) { armOut(pal + b * 16, out); continue; }
+                            leanBack(pal + b * 16, (e.offViewArmBones[b >> 6 & 1u] & bit) != 0 ? kArmsBack : 0.0f);
                         }
                     } else if (e.blendEnable) {
                         continue;
@@ -7602,12 +7627,14 @@ namespace {
                         const std::size_t was = g_multiMapScratch.size();
                         if (wantMM) { emitMultiMapDraw(ks->second, e, multiMapCount, g_multiMapScratch, /*blended=*/false); }
                         if (g_multiMapScratch.size() == was) continue;
-                        leanBack(reinterpret_cast<IPC::MultiMapDrawWire*>(g_multiMapScratch.data() + was)->world, 0.0f);
+                        float* m = reinterpret_cast<IPC::MultiMapDrawWire*>(g_multiMapScratch.data() + was)->world;
+                        if (arm) { armOut(m, e.offViewArms == 1u ? 0 : 1); } else { leanBack(m, 0.0f); }
                     } else {
                         const std::size_t was = g_drawScratch.size();
                         if (wantStatic) { emitStaticDraw(ks->second, e, drawCount); }
                         if (g_drawScratch.size() == was) continue;
-                        leanBack(reinterpret_cast<IPC::DrawItemWire*>(g_drawScratch.data() + was)->world, 0.0f);
+                        float* m = reinterpret_cast<IPC::DrawItemWire*>(g_drawScratch.data() + was)->world;
+                        if (arm) { armOut(m, e.offViewArms == 1u ? 0 : 1); } else { leanBack(m, 0.0f); }
                     }
                     ++nSeen;
                 }
@@ -7717,6 +7744,7 @@ namespace {
         // The main cache color path (rendercachedcolor.cpp) renders the SAME opaque set Forge does
         // and passes pointLightMult = 1.0f, so bake 1.0 (kept explicit for future per-frame scaling).
         constexpr float pointLightMult = 1.0f;
+        g_carriesLight = false;
 
         // Stage 4b feed: how long this builder stalls acquiring the walk-thread snapshot lock.
         // Plotted (not zoned — the lock must outlive any acquisition scope); >0.1ms stalls
@@ -7990,6 +8018,7 @@ namespace {
             // Exact under ExactPos kRigid, like the rigid entries the light shades.
             // The carried torch is rebuilt from the body root this payload bakes the body against
             // (its walk may be a frame older on the async snapshot) and joins the fire-time patch.
+            if (pl.carried) { g_carriesLight = true; }
             const bool carriedFix = pl.carried && pl.carriedLocalValid && g_playerBakeValid;
             if (carriedFix) {
                 const float* L = pl.carriedLocal;
@@ -12793,6 +12822,7 @@ namespace RenderProcess {
         // parked fire, otherwise a fresh one — built and fired in the same frame, the two agree.
         const NearCellsSnap nc = parkFired ? g_park.nearCells : snapNearCells();
         g_client->setNextNearCells(nc.x, nc.y, nc.mask, nc.reach, nc.refsVersion, nc.fwd);
+        g_client->setNextOwnLean(parkFired ? g_park.ownLean : g_ownLean);
         g_client->setNextPgiEmitters(pgiEmitId, pgiEmitN, pgiEmitN ? (std::uint32_t)g_pgiEmitScratch.size() : 0u,
                                      pgiEmitMMId, pgiEmitMMN,
                                      pgiEmitMMN ? (std::uint32_t)g_pgiEmitMMScratch.size() : 0u);
@@ -12925,6 +12955,7 @@ namespace RenderProcess {
             g_park.bakeEye[0]      = MGE::ExactPos::eye()[0];
             g_park.bakeEye[1]      = MGE::ExactPos::eye()[1];
             g_park.bakeEye[2]      = MGE::ExactPos::eye()[2];
+            std::memcpy(g_park.ownLean, g_ownLean, sizeof(g_ownLean));
             prefetchGridTextures();    // same place as the serial kickoff (see its comment); reads DataHandler cells
             sceneReadsDone();          // the last live scene read: main may hand control back to MW
             streamPendingTextures();   // worker-side, like the resolvers above (see its comment)
