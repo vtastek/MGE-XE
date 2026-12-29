@@ -1351,6 +1351,21 @@
 #include "reflmaskscan.comp.fsl"
 #end
 
+#comp reflmaskgrow0.comp
+#define RM_STEP 0
+#include "reflmaskgrow.comp.fsl"
+#end
+
+#comp reflmaskgrow1.comp
+#define RM_STEP 1
+#include "reflmaskgrow.comp.fsl"
+#end
+
+#comp reflmaskgrow2.comp
+#define RM_STEP 2
+#include "reflmaskgrow.comp.fsl"
+#end
+
 #frag reflmaskfill.frag
 #include "reflmaskfill.frag.fsl"
 #end

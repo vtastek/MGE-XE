@@ -976,7 +976,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskscan.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskscan.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
-#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
+#line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
 STRUCT(ReflMaskParams)
 {
     float4x4 invViewProj;
@@ -990,7 +990,8 @@ STRUCT(ReflMaskParams)
 
 
 
-#line 35
+
+#line 45
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
@@ -1032,6 +1033,7 @@ void CS_MAIN( uint3 GroupThreadID : SV_GROUPTHREADID )
     }
     if (t == 0u) {
         gRmPrefix[0] = 0u;
+        gRmPrefix[ 4096u  + 2u +  ( 128u * 128u ) ] = 0u;
         gRmPrefix[ 4096u  + 1u] = asuint(gRmParams.maskParams.z);
     }
     return;

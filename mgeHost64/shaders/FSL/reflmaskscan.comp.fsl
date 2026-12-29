@@ -33,6 +33,7 @@ void CS_MAIN( SV_GroupThreadID(uint3) GroupThreadID )
     }
     if (t == 0u) {
         gRmPrefix[0] = 0u;
+        gRmPrefix[REFLMASK_BINS + 2u + REFLMASK_TT] = 0u;                  // the tile map: off until reflmaskgrow2 ran
         gRmPrefix[REFLMASK_BINS + 1u] = asuint(gRmParams.maskParams.z);   // the pad, for the fill
     }
     RETURN();

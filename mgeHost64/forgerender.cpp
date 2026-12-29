@@ -1153,6 +1153,7 @@ namespace {
     // of frame N+1 makes the boundaries exact and includes every tail submission (the Hi-Z prologue
     // is submitted after the frame fence, so a capture that ended at renderScene's return missed it).
     static unsigned g_rdocArmFrames = 0;      // frames still to capture
+    float g_rdocNow = 0.0f;                   // harness knob rdocNow: arm one capture (needs MGE_RDOC=1), then back to 0 (tools/framefilm)
     static bool     g_rdocCapturing = false;  // a StartFrameCapture is open
 
     // Linear scene-target dump (numpad 1 / dev panel), armed for exactly ONE frame. Declared beside
@@ -4576,6 +4577,8 @@ namespace {
         Shader*        pReflMaskFillShader = nullptr;      // shadowatlasview.vert + reflmaskfill.frag
         Pipeline*      pReflMaskPipeline = nullptr;
         Pipeline*      pReflMaskScanPipeline = nullptr;
+        Shader*        pReflMaskGrowShader[3] = {};        // reflmaskgrow0..2.comp: the tile map (REFLMASK_TILES)
+        Pipeline*      pReflMaskGrowPipeline[3] = {};
         Pipeline*      pReflMaskFillPipeline = nullptr;    // depth ALWAYS + write, colour mask 0, mirror MSAA
         DescriptorSet* pReflMaskSet = nullptr;             // ReflMaskSrtData Persistent
         Buffer*        pReflMaskCbv = nullptr;             // gRmParams (FrameBuf)
@@ -18600,6 +18603,15 @@ namespace {
                         pd.mComputeDesc.pShaderProgram = g_live.pReflMaskScanShader;
                         addPipeline(R, &pd, &g_live.pReflMaskScanPipeline);
                     }
+                    for (int k = 0; k < 3; ++k) {
+                        static const char* nm[3] = { "reflmaskgrow0.comp", "reflmaskgrow1.comp", "reflmaskgrow2.comp" };
+                        ShaderLoadDesc g = {}; g.mComp.pFileName = nm[k];
+                        addShader(R, &g, &g_live.pReflMaskGrowShader[k]);
+                        if (!g_live.pReflMaskGrowShader[k]) { continue; }
+                        PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                        pd.mComputeDesc.pShaderProgram = g_live.pReflMaskGrowShader[k];
+                        addPipeline(R, &pd, &g_live.pReflMaskGrowPipeline[k]);
+                    }
                     auto rmBuf = [&](uint64_t n, DescriptorType dt, const char* nm, Buffer** out) {
                         BufferLoadDesc bd = {};
                         bd.mDesc.mDescriptors  = dt;
@@ -18614,8 +18626,8 @@ namespace {
                         bd.ppBuffer            = out;
                         addResource(&bd, nullptr);
                     };
-                    rmBuf(REFLMASK_BINS, DESCRIPTOR_TYPE_RW_BUFFER, "reflMaskBins", &g_live.pReflMaskBins);
-                    rmBuf(REFLMASK_BINS + 2u, (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_BUFFER),
+                    rmBuf(REFLMASK_BINS + 3u * REFLMASK_TT, DESCRIPTOR_TYPE_RW_BUFFER, "reflMaskBins", &g_live.pReflMaskBins);
+                    rmBuf(REFLMASK_BINS + 2u + REFLMASK_TT + 1u, (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_BUFFER),
                           "reflMaskPrefix", &g_live.pReflMaskPrefix);
                     g_live.reflMaskPrefixInSR = false;
                     BufferLoadDesc cb = {};
@@ -22326,6 +22338,7 @@ namespace {
     // the magnitude problem is gone; the wraps stay anyway, because a wrap period is also the
     // field's visible LOOP and its speed quantum (see the caustic and water notes).
     double   g_simClock    = 0.0;
+    bool     g_simHold     = false;    // knob simHold (TEST): sea, ripples and caustics stand still, for picture comparisons
     float    g_uploadKB    = 0.0f;   // Part A: client's host-geom reship cost THIS frame (lighting[33], KB)
     float    g_uploadParts = 0.0f;   // Part A: parts reshipped this frame (lighting[34])
     float    g_uploadKBEma = 0.0f;   // smoothed for a steady panel readout
@@ -22993,6 +23006,28 @@ namespace {
     // ...and arena suballocations, which own no resource but whose BYTES an in-flight frame may still
     // be reading: released to the allocator only once that frame retired, or an upload could reuse
     // the range under it.
+    // NEAR MESH ORDER (12-29). MW's meshes arrive in file order: 1.42 vertex runs per triangle at the docks, 1.02 after. Every arena index
+    // range is therefore stored twice: as it came (the blended draws, whose triangle order is part of the picture) and, right
+    // behind it, the same triangles with equal vertices merged and ordered for the GPU's vertex reuse. Depth-tested draws take
+    // the second one. Knob nearVcache switches at draw time.
+    bool g_nearVcache = true;
+    double   g_vcMs = 0.0;
+    uint64_t g_vcTris = 0;
+    inline uint32_t arenaIndexSolid(uint64_t ibOff, uint32_t indexCount) {
+        return (uint32_t)(ibOff / sizeof(uint16_t)) + (g_nearVcache ? indexCount : 0u);
+    }
+    // The reordered copy of a triangle list (16-bit). A list meshoptimizer cannot take is copied as it is.
+    void vcacheOrder(uint16_t* out, const uint16_t* in, uint32_t ic, const void* verts, uint32_t vc, size_t stride) {
+        uint32_t top = 0;
+        for (uint32_t i = 0; i < ic; ++i) { top = std::max<uint32_t>(top, in[i]); }
+        if (ic < 3u || ic % 3u || top >= vc) { std::memcpy(out, in, (size_t)ic * 2); return; }
+        static thread_local std::vector<uint32_t> a, b;
+        a.assign(in, in + ic); b.resize(ic);
+        meshopt_generateShadowIndexBuffer(b.data(), a.data(), ic, verts, vc, stride, stride);
+        meshopt_optimizeVertexCache(a.data(), b.data(), ic, vc);
+        for (uint32_t i = 0; i < ic; ++i) { out[i] = (uint16_t)a[i]; }
+    }
+
     struct RetiredRange { uint64_t vbOff, vbBytes, ibOff, ibBytes, serial; };
     std::vector<RetiredRange> g_arenaRetire;
 
@@ -29397,7 +29432,11 @@ namespace {
     float    g_reflBandProbe  = 0.0f;     // knob reflBandProbe: MEASUREMENT ONLY, keep just this fraction of rows below the horizon
     bool     g_reflMask       = true;     // knob reflMask: near-depth the mirror texels no water pixel can read (A/B;
                                           // 12-11: EXR byte-identical on/off over land/docks/sea/island, land reflect 4.4 -> 3.6 ms)
-    float    g_reflMaskPad    = 96.0f;    // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
+    bool     g_glowPoolSkip   = true;     // knob glowPoolSkip: glow pools too weak to change a pixel are not drawn (dlDrawGlowBillboards)
+    uint32_t g_lastGlowPoolsSkipped = 0, g_lastGlowPoolsListed = 0;   // ...of which: the light list still carries the lamp
+    bool     g_reflMaskTiles  = true;     // knob reflMaskTiles: also by how far down the water sits (reflmask.srt.h REFLMASK_TILES)
+    float    g_reflMaskReach  = 1.0f;     // knob reflMaskReach: the lobe's reach, in its std. water.frag takes 2.5, but 1 shows no difference (docks, open sea)
+    float    g_reflMaskPad    = 16.0f;    // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
     float    g_reflMaskZ      = 96.0f;    // knob reflMaskZ: near the eye (the displaced rings), scene below water level +
                                           // this counts as water. The swell peaks at A*sum(swSwellAmp) ~ 2*swSwellAmp(30)
                                           // x body amp (<= 1) x swVertGain (1); 96 leaves the sim's crests slack.
@@ -30118,6 +30157,7 @@ namespace {
             // (the `atmos=` cost dial), and the two night lanes, whose whole point is that they are
             // judged at midnight and the harness cannot click a checkbox at midnight either.
             { "dumpAtFrame",        &g_dumpAtFrame        },
+            { "rdocNow",            &g_rdocNow            },
             { "giCapAtFrame",       &g_giCapAtFrame       },
             { "dumpEvery",          &g_dumpEvery          },   // re-arm the dump this many frames later...
             { "dumpCount",          &g_dumpCount          },
@@ -30196,6 +30236,7 @@ namespace {
             { "seabedCullT",        &g_seabedCullT        },
             { "reflAreaProbe",      &g_reflAreaProbe      },   // column transmittance under which default land is hidden
             { "reflMaskPad",        &g_reflMaskPad        },
+            { "reflMaskReach",      &g_reflMaskReach      },
             { "reflBandProbe",      &g_reflBandProbe      },
             { "reflMaskZ",          &g_reflMaskZ          },
             { "reflMaskSteep",      &g_reflMaskSteep      },
@@ -31141,6 +31182,8 @@ namespace {
             { "waterDepthDirect",    &g_waterDepthDirect    },
             { "terrainPatchCull",    &g_terrainPatchCull    },
             { "terrainVcacheOpt",    &g_terrainVcacheOpt    },
+            { "simHold",            &g_simHold            },
+            { "nearVcache",          &g_nearVcache          },   // near meshes: the vertex-reuse order (A/B)
             { "reflHalfRate",        &g_reflHalfRate        },
             { "sunActorCasters",     &g_sunActorCasters     },
             { "weatherSurface",      &g_weatherSurface      },
@@ -31165,6 +31208,8 @@ namespace {
             { "seabedCull",          &g_seabedCull          },
             { "seabedSeaMelt",       &g_seabedSeaMelt       },   // seabed melts on the sea's schedule (0 = the surface fades it)
             { "forgeMarkers",        &g_forgeMarkers        },   // draw the dropped world markers (forge_markers.txt)
+            { "glowPoolSkip",        &g_glowPoolSkip        },
+            { "reflMaskTiles",       &g_reflMaskTiles       },
             { "reflMask",            &g_reflMask            },   // mirror water mask A/B (0 = mirror draws everywhere)   // T6 far-terrain material cache A/B (0 = full shader everywhere)
             { "drawDistLights",      &g_drawDistLights      },   // baked lamps on distant land (G7 has none)
             { "terrainLean",         &g_terrainLean         },
@@ -35840,7 +35885,7 @@ namespace {
     void retireBlockStorage(const ArenaBlock& b) {
         if (b.kind == kBlockArena) {
             const uint64_t vbB = (uint64_t)b.vertexCount * sizeof(IPC::GeomVertexWire);
-            const uint64_t ibB = (uint64_t)b.indexCount * sizeof(uint16_t);
+            const uint64_t ibB = (uint64_t)b.indexCount * sizeof(uint16_t) * 2u;   // both orders (g_nearVcache)
             g_arenaRetire.push_back({ b.vbOff, vbB, b.ibOff, ibB, g_frameSerial });
             g_geoArena.destroyedBytes += vbB + ibB;
             ++g_geoArena.destroys;
@@ -35882,7 +35927,7 @@ namespace {
             // Arena parts own no D3D12 resources — the suballocation is PARKED (g_arenaRetire)
             // until every frame that could still read it has retired.
             g_arenaRetire.push_back({ m.vbOff, (uint64_t)m.vertexCount * sizeof(IPC::GeomVertexWire),
-                                      m.ibOff, (uint64_t)m.indexCount * sizeof(uint16_t), g_frameSerial });
+                                      m.ibOff, (uint64_t)m.indexCount * sizeof(uint16_t) * 2u, g_frameSerial });
             g_geoArena.destroyedBytes += (uint64_t)m.vertexCount * sizeof(IPC::GeomVertexWire)
                                       + (uint64_t)m.indexCount  * sizeof(uint16_t);
             ++g_geoArena.destroys;
@@ -47168,7 +47213,7 @@ void destroyHostWindow(Renderer* R);
                             cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                             cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
                             cmdDrawIndexedInstanced(g_live.pCmd, hm.indexCount,
-                                                    (uint32_t)(hm.ibOff / sizeof(uint16_t)), 1,
+                                                    arenaIndexSolid(hm.ibOff, hm.indexCount), 1,
                                                     (uint32_t)(hm.vbOff / sizeof(IPC::GeomVertexWire)), firstInst);
                         } else {
                             Buffer*  vbs[2]     = { hm.vb, g_live.pShadowInstanceBuf };
@@ -47436,7 +47481,7 @@ void destroyHostWindow(Renderer* R);
                                 cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                                 cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
                                 cmdDrawIndexedInstanced(g_live.pCmd, hm.indexCount,
-                                                        (uint32_t)(hm.ibOff / sizeof(uint16_t)), 1,
+                                                        arenaIndexSolid(hm.ibOff, hm.indexCount), 1,
                                                         (uint32_t)(hm.vbOff / sizeof(IPC::GeomVertexWire)), dm.matIdx);
                             } else {
                                 Buffer*  vbs[2]     = { hm.vb, g_live.pShadowInstanceBuf };
@@ -50781,6 +50826,7 @@ void destroyHostWindow(Renderer* R);
         // host-frame split can defer work past the return, so an end-of-renderScene bracket dropped
         // exactly the passes worth looking at. Closing one frame late costs a sliver of the next
         // frame in the capture and guarantees the whole of the one asked for.
+        if (g_rdocNow > 0.5f) { g_rdocNow = 0.0f; armGpuCapture(1); }
         if (g_rdoc) {
             if (g_rdocCapturing) {
                 uint32_t cap = g_rdoc->EndFrameCapture(nullptr, nullptr);
@@ -51735,6 +51781,7 @@ void destroyHostWindow(Renderer* R);
             // The integral. Accumulating the CLAMPED delta is the point, not a shortcut: a hitch
             // adds at most 0.1 s here, so a load screen cannot fast-forward the sea, the caustics
             // and every grass imprint through the whole stall.
+            if (g_simHold) { g_simDt = 0.0f; }
             g_simClock += (double)g_simDt;
             // MB-2m, derived here so every producer this frame reads ONE answer. g_lastMbRan is the
             // PREVIOUS frame's, which is the point: freeze only onto a field a real blur just used.
@@ -55422,7 +55469,12 @@ void destroyHostWindow(Renderer* R);
                     // inside them. Beyond, the mesh is the flat level +- the snap, plus its bias.
                     rp[32] = std::max(g_swGeoFadeHi, g_swGeoFadeLo + 1.0f) + 256.0f;
                     rp[33] = kWaterMeshSnap + std::fabs(g_waterMeshBias) + 4.0f;
-                    rp[34] = 0.0f; rp[35] = 0.0f;
+                    // The tile map: the lobe's reach (reflectLobe: 2.5 std of 2 atan(alpha / sqrt 2)), with the
+                    // steepest slope this wind gives the water, and the pad in tiles.
+                    const float wf = std::max(waterParams[1], kWaterWindRef);
+                    const float ab = waterAlphaBase(wf), al = std::sqrt(ab * ab + waterResolvedSlopeVar()) * 1.1f;
+                    rp[34] = g_reflMaskReach * 2.0f * std::atan(al * 0.70710678f);
+                    rp[35] = g_reflMaskTiles ? std::ceil(g_reflMaskPad * (float)REFLMASK_TILES / (float)std::max(1u, (uint32_t)reflectSize())) : 0.0f;
                     g_reflMaskStamp = stamp;
                 }
             }
@@ -56693,7 +56745,7 @@ void destroyHostWindow(Renderer* R);
             if (m.inArena) {
                 ArenaTmp t;
                 t.indexCount  = m.indexCount;
-                t.firstIndex  = (uint32_t)(m.ibOff / sizeof(uint16_t));
+                t.firstIndex  = arenaIndexSolid(m.ibOff, m.indexCount);
                 t.firstVertex = (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire));
                 t.local       = i % kBatchSize;
                 t.mirror      = worldMirrored(items[i].world) ? 1 : 0;
@@ -57062,9 +57114,23 @@ void destroyHostWindow(Renderer* R);
                     bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                     cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
                 }
-                cmdBindPipeline(g_live.pCmd, g_live.pReflMaskScanPipeline);
-                cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
-                cmdDispatch(g_live.pCmd, 1, 1, 1);
+                if (g_reflMaskTiles && g_live.pReflMaskGrowPipeline[0] && g_live.pReflMaskGrowPipeline[1] && g_live.pReflMaskGrowPipeline[2]) {
+                    for (int k = 0; k < 3; ++k) {
+                        BufferBarrier bb[2] = {};
+                        bb[0].pBuffer = g_live.pReflMaskBins;
+                        bb[1].pBuffer = g_live.pReflMaskPrefix;
+                        for (BufferBarrier& b : bb) { b.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; b.mNewState = RESOURCE_STATE_UNORDERED_ACCESS; }
+                        cmdResourceBarrier(g_live.pCmd, 2, bb, 0, nullptr, 0, nullptr);
+                        cmdBindPipeline(g_live.pCmd, g_live.pReflMaskGrowPipeline[k]);
+                        cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
+                        cmdDispatch(g_live.pCmd, REFLMASK_TILES / 8u, REFLMASK_TILES / 8u, 1);
+                    }
+                }
+                else {
+                    cmdBindPipeline(g_live.pCmd, g_live.pReflMaskScanPipeline);
+                    cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
+                    cmdDispatch(g_live.pCmd, 1, 1, 1);
+                }
                 {
                     BufferBarrier pb = {}; pb.pBuffer = g_live.pReflMaskPrefix;
                     pb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; pb.mNewState = RESOURCE_STATE_SHADER_RESOURCE;
@@ -86393,7 +86459,7 @@ namespace ForgeRender {
             std::memcpy(wd + (size_t)n * 16u, it.world, 64);
             id[n] = n;
             ++n;
-            s_rigid.push_back({ vb, ib, m.indexCount, m.inArena ? (uint32_t)(m.ibOff / sizeof(uint16_t)) : 0u,
+            s_rigid.push_back({ vb, ib, m.indexCount, m.inArena ? arenaIndexSolid(m.ibOff, m.indexCount) : 0u,
                                 m.inArena ? (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire)) : 0u });
         }
         for (uint32_t k = 0; k < nMM; ++k) {
@@ -88589,7 +88655,7 @@ namespace ForgeRender {
                         cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                         cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
                         cmdDrawIndexedInstanced(g_live.pCmd, hm.indexCount,
-                                                (uint32_t)(hm.ibOff / sizeof(uint16_t)), 1,
+                                                arenaIndexSolid(hm.ibOff, hm.indexCount), 1,
                                                 (uint32_t)(hm.vbOff / sizeof(IPC::GeomVertexWire)), dm.matIdx);
                     } else {
                         Buffer*  vbs[2]     = { hm.vb, g_live.pShadowInstanceBuf };
@@ -88731,6 +88797,8 @@ namespace ForgeRender {
 
         float* out = (float*)fbw(g_live.pGlowInstBuf);
         uint32_t n = 0;
+        const float eSunMin = std::min(vp[20], std::min(vp[21], vp[22])) * std::max(0.0f, -vp[18]);   // sunCol, sunDir.z
+        g_lastGlowPoolsSkipped = g_lastGlowPoolsListed = 0;
         const size_t nSrc = g_glowSrc.size();
         const GlowSrc* src = g_glowSrc.data();
         const uint32_t half = cap;                                 // records: pools [0,half), cores [half,2*half)
@@ -88830,6 +88898,14 @@ namespace ForgeRender {
             float poolSize, poolInt = poolI, coreSize, coreInt = coreOn ? coreI : 0.0f;
             if (coreOn && d < fadeStart) { ++g_lastGlowGapCores; }
             floorPx(poolR, minPx, poolSize, poolInt);
+            // A pool adds scene x E_lamp / E_scene (glow.frag), at most scene x colour x intensity / 0.36 / E_scene.
+            // Under half an 8-bit step of the scene it is not drawn; nor at intensity 0 (a lamp the list still
+            // carries). By day that was 26 boxes, 1.1M pixels, no pixel changed. E_scene from the sun alone: too
+            // small, so it keeps more. A quad of size 0 covers nothing; the record stays (cores pair by index).
+            if (g_glowPoolSkip) {
+                const float top = poolInt * poolM * lum * std::max(hueR, std::max(hueG, hueB)) / 0.36f;
+                if (top <= eSunMin / 512.0f) { poolSize = 1.0e-6f; ++g_lastGlowPoolsSkipped; if (inList) { ++g_lastGlowPoolsListed; } }
+            }
             floorPx(coreR, coreMinPx, coreSize, coreInt);
 
             float* rec = out + (size_t)n * kGlowRecFloats;             // pool: [0, half)
@@ -88881,6 +88957,11 @@ namespace ForgeRender {
             }
         }
         g_lastGlowDrawn = n;
+        {
+            static uint32_t s_say = 0;
+            if ((s_say++ % 400u) == 60u) { LOG::logline(">> [near-order] %.2fM tris reordered at upload, %.1f ms in all", (double)g_vcTris / 1e6, g_vcMs);
+            LOG::logline(">> [glow-pool] lamps %u, pools not drawn %u (%u lit by the list), scene sun %.4f", n, g_lastGlowPoolsSkipped, g_lastGlowPoolsListed, eSunMin); }
+        }
         if (n == 0) { return; }
 
         cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.7f, 0.3f, "DIST GLOW");
@@ -90422,7 +90503,7 @@ namespace ForgeRender {
                 // Sub-allocate the mega VB + IB; write the sub-ranges via BufferUpdateDesc.
                 const double tAlloc0 = hostNowMs();
                 uint64_t vbo = g_arenaVB.alloc(vbBytes);
-                uint64_t ibo = g_arenaIB.alloc(ibBytes);
+                uint64_t ibo = g_arenaIB.alloc(ibBytes * 2u);
                 if (vbo == UINT64_MAX || ibo == UINT64_MAX) {
                     StepTimer gt(tGrowMs);   // mid-batch flush + reclaim + grow-by-copy (also inside alloc)
                     ++nGrow;
@@ -90437,7 +90518,7 @@ namespace ForgeRender {
                     // load releases, or earlier frames' still parked) are reclaimed, then retry.
                     if (reclaimArenaRetired() != 0) {
                         if (vbo == UINT64_MAX) { vbo = g_arenaVB.alloc(vbBytes); }
-                        if (ibo == UINT64_MAX) { ibo = g_arenaIB.alloc(ibBytes); }
+                        if (ibo == UINT64_MAX) { ibo = g_arenaIB.alloc(ibBytes * 2u); }
                     }
                     if (vbo == UINT64_MAX) {
                         growArenaBuffer(&g_live.pArenaVB, g_arenaVB, vbBytes,
@@ -90447,11 +90528,11 @@ namespace ForgeRender {
                         vbo = g_arenaVB.alloc(vbBytes);
                     }
                     if (ibo == UINT64_MAX) {
-                        growArenaBuffer(&g_live.pArenaIB, g_arenaIB, ibBytes,
+                        growArenaBuffer(&g_live.pArenaIB, g_arenaIB, ibBytes * 2u,
                                         sizeof(uint16_t), kArenaIBMaxBytes,
                                         DESCRIPTOR_TYPE_INDEX_BUFFER,
                                         RESOURCE_STATE_INDEX_BUFFER, "arenaIB");
-                        ibo = g_arenaIB.alloc(ibBytes);
+                        ibo = g_arenaIB.alloc(ibBytes * 2u);
                     }
                 }
                 tAllocMs += hostNowMs() - tAlloc0;
@@ -90461,7 +90542,7 @@ namespace ForgeRender {
                     // Counted as consumed (`built`): a client re-send can't help, and an
                     // uncounted part makes the client retry the whole chunk forever.
                     if (vbo != UINT64_MAX) { g_arenaVB.release(vbo, vbBytes); }
-                    if (ibo != UINT64_MAX) { g_arenaIB.release(ibo, ibBytes); }
+                    if (ibo != UINT64_MAX) { g_arenaIB.release(ibo, ibBytes * 2u); }
                     ++built;
                     ++skippedParts;
                     skippedVB += vbBytes;
@@ -90482,9 +90563,16 @@ namespace ForgeRender {
                 BufferUpdateDesc ui = {};
                 ui.pBuffer    = g_live.pArenaIB;
                 ui.mDstOffset = ibo;
-                ui.mSize      = ibBytes;
+                ui.mSize      = ibBytes * 2u;
+                static std::vector<uint16_t> s_order;   // not built in the mapped memory: that is write-combined
+                s_order.resize(hdr.indexCount);
+                const double tOrd0 = hostNowMs();
+                vcacheOrder(s_order.data(), (const uint16_t*)indices, hdr.indexCount, verts, hdr.vertexCount, (size_t)vStride);
+                g_vcMs += hostNowMs() - tOrd0;
+                g_vcTris += hdr.indexCount / 3u;
                 beginUpdateResource(&ui);
                 std::memcpy(ui.pMappedData, indices, (size_t)ibBytes);
+                std::memcpy((uint8_t*)ui.pMappedData + ibBytes, s_order.data(), (size_t)ibBytes);
                 endUpdateResource(&ui);
                 tCopyMs += hostNowMs() - tCopy0;
 
@@ -91287,6 +91375,10 @@ namespace ForgeRender {
         if (g_live.pReflectMipSet)          { removeDescriptorSet(R, g_live.pReflectMipSet); }
         if (g_live.pReflMaskSet)            { removeDescriptorSet(R, g_live.pReflMaskSet); }
         if (g_live.pReflMaskPipeline)       { removePipeline(R, g_live.pReflMaskPipeline); }
+        for (int k = 0; k < 3; ++k) {
+            if (g_live.pReflMaskGrowPipeline[k]) { removePipeline(R, g_live.pReflMaskGrowPipeline[k]); g_live.pReflMaskGrowPipeline[k] = nullptr; }
+            if (g_live.pReflMaskGrowShader[k])   { removeShader(R, g_live.pReflMaskGrowShader[k]);     g_live.pReflMaskGrowShader[k] = nullptr; }
+        }
         if (g_live.pReflMaskScanPipeline)   { removePipeline(R, g_live.pReflMaskScanPipeline); }
         if (g_live.pReflMaskFillPipeline)   { removePipeline(R, g_live.pReflMaskFillPipeline); }
         if (g_live.pReflMaskShader)         { removeShader(R, g_live.pReflMaskShader); }

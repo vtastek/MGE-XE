@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1355 "FSL/shaders.list"
+#line 1370 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskfill.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2099,17 +2099,19 @@ STRUCT(LightData)
 
 
 
+
+
 STRUCT(VSOutput)
 {
     DATA(float4, Position, SV_Position);
     DATA(float2, Uv, TEXCOORD0);
-#line 22
+#line 24
 };
 
 STRUCT(PSOutput)
 {
     DATA(float, Depth, SV_Depth);
-#line 27
+#line 29
 };
 
 uint rmCount(int a, int b)
@@ -2123,6 +2125,15 @@ PSOutput PS_MAIN( VSOutput In )
     //INIT_MAIN;
     PSOutput Out;
     Out.Depth = 1.0f;
+
+
+
+    if (gReflMaskPrefix[ 4096u  + 2u +  ( 128u * 128u ) ] != 0u)
+    {
+        const uint2 tl = min(uint2(In.Uv * (float) 128u ), uint2( 128u  - 1u,  128u  - 1u));
+        if (gReflMaskPrefix[ 4096u  + 2u + tl.y *  128u  + tl.x] != 0u) { discard; }
+        return (Out);
+    }
 
     const float2 ndc = float2(In.Uv.x * 2.0f - 1.0f, 1.0f - In.Uv.y * 2.0f);
     const float4 hpA = mul(gSkyView.invViewProj, float4(ndc, 0.25f, 1.0f));
@@ -2152,4 +2163,4 @@ PSOutput PS_MAIN( VSOutput In )
     if (any != 0u) { discard; }
     return (Out);
 }
-#line 1356 "FSL/shaders.list"
+#line 1371 "FSL/shaders.list"

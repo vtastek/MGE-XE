@@ -14,6 +14,8 @@
 #include "opaque.srt.h"
 
 #define REFLMASK_BINS 4096u
+#define REFLMASK_TILES 128u                 // reflmask.srt.h
+#define REFLMASK_TT    (REFLMASK_TILES * REFLMASK_TILES)
 
 STRUCT(VSOutput)
 {
@@ -37,6 +39,15 @@ PSOutput PS_MAIN( VSOutput In )
     INIT_MAIN;
     PSOutput Out;
     Out.Depth = 1.0f;
+
+    // The tile map (reflmask.srt.h) answers alone when it is on: masked where no water reads this texel. The azimuth test below
+    // is what it replaced (knob reflMaskTiles 0); its scan does not run then.
+    if (gReflMaskPrefix[REFLMASK_BINS + 2u + REFLMASK_TT] != 0u)
+    {
+        const uint2 tl = min(uint2(In.Uv * (float)REFLMASK_TILES), uint2(REFLMASK_TILES - 1u, REFLMASK_TILES - 1u));
+        if (gReflMaskPrefix[REFLMASK_BINS + 2u + tl.y * REFLMASK_TILES + tl.x] != 0u) { discard; }
+        RETURN(Out);
+    }
 
     const float2 ndc = float2(In.Uv.x * 2.0f - 1.0f, 1.0f - In.Uv.y * 2.0f);
     const float4 hpA = mul(gSkyView.invViewProj, float4(ndc, 0.25f, 1.0f));

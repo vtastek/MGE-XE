@@ -54,6 +54,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const uint  b     = min((uint)((phi + 3.14159265f) * ((float)REFLMASK_BINS / 6.28318531f)),
                             REFLMASK_BINS - 1u);
     gRmBins[b] = stamp;
+    const uint2 tl = min(uint2(uv * (float)REFLMASK_TILES), uint2(REFLMASK_TILES - 1u, REFLMASK_TILES - 1u));
+    gRmBins[REFLMASK_BINS + tl.y * REFLMASK_TILES + tl.x] = stamp;
     // Looking steeply down, a facet tap can tilt PAST the nadir and land on the opposite azimuth.
     if (dir.z < -gRmParams.maskParams.y * length(dir)) {
         gRmBins[(b + REFLMASK_BINS / 2u) % REFLMASK_BINS] = stamp;

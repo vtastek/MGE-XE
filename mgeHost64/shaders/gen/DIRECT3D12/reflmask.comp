@@ -976,7 +976,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.comp.fsl"
 #line 10 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
-#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
+#line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
 STRUCT(ReflMaskParams)
 {
     float4x4 invViewProj;
@@ -990,7 +990,8 @@ STRUCT(ReflMaskParams)
 
 
 
-#line 35
+
+#line 45
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
@@ -1044,6 +1045,8 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     const uint b = min((uint)((phi + 3.14159265f) * ((float) 4096u  / 6.28318531f)),
                             4096u  - 1u);
     gRmBins[b] = stamp;
+    const uint2 tl = min(uint2(uv * (float) 128u ), uint2( 128u  - 1u,  128u  - 1u));
+    gRmBins[ 4096u  + tl.y *  128u  + tl.x] = stamp;
 
     if (dir.z < -gRmParams.maskParams.y * length(dir)) {
         gRmBins[(b +  4096u  / 2u) %  4096u ] = stamp;

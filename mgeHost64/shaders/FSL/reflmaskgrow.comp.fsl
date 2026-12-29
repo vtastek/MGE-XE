@@ -1,0 +1,66 @@
+// REFLECTION WATER MASK, the tile map's three grow steps (reflmask.srt.h, REFLMASK_TILES). RM_STEP:
+//   0, 1  the isotropic pad, one axis each (a square: wider than the disc it stands for);
+//   2     a mirror texel at elevation e is read by water at elevation g when |g - e| <= the lobe's reach
+//         (water.frag reflectLobe: |g + th|; its taps go to 2.5 std, 1 shows no difference), in the vertical plane through the eye. March it.
+#include "reflmask.srt.h"
+
+uint rmStamp() { return asuint(gRmParams.maskParams.w); }
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, 8, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const int2 t = int2(DispatchThreadID.xy);
+    const int  n = (int)REFLMASK_TILES;
+    const uint at = (uint)(t.y * n + t.x);
+    const uint stamp = rmStamp();
+#if RM_STEP < 2
+    const int r = (int)gRmParams.liftParams.w;
+    bool hit = false;
+    for (int k = -r; k <= r && !hit; ++k)
+    {
+#if RM_STEP == 0
+        const int x = t.x + k;
+        hit = x >= 0 && x < n && gRmBins[REFLMASK_BINS + (uint)(t.y * n + x)] == stamp;
+#else
+        const int y = t.y + k;
+        hit = y >= 0 && y < n && gRmBins[REFLMASK_BINS + REFLMASK_TT + (uint)(y * n + t.x)] == stamp;
+#endif
+    }
+    if (hit) { gRmBins[REFLMASK_BINS + (uint)(RM_STEP + 1) * REFLMASK_TT + at] = stamp; }
+#else
+    // dir(ndc) = x X + y Y + W (the inverse view-projection's columns; its z column only scales the ray).
+    const float3 X = mul(gRmParams.invViewProj, float4(1.0f, 0.0f, 0.0f, 0.0f)).xyz;
+    const float3 Y = mul(gRmParams.invViewProj, float4(0.0f, 1.0f, 0.0f, 0.0f)).xyz;
+    const float3 W = mul(gRmParams.invViewProj, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+    const float2 uv  = (float2(t) + 0.5f) / (float)n;
+    const float3 d   = normalize(X * (uv.x * 2.0f - 1.0f) + Y * (1.0f - uv.y * 2.0f) + W);
+    const float  h   = length(d.xy);
+    uint need = 0u;
+    if (h < 1.0e-3f) { need = 1u; }                       // straight down: every azimuth
+    else
+    {
+        const float2 hz = d.xy / h;
+        const float  e0 = atan2(-d.z, h);                 // elevation below the horizon
+        const float  R  = gRmParams.liftParams.z;
+        const float3 YW = cross(Y, W), WX = cross(W, X), XY = cross(X, Y);
+        const float  s  = (dot(cross(X, Y), W) < 0.0f) ? -1.0f : 1.0f;
+        const int    N  = 32;                             // steps stay under the pad's width
+        for (int i = -N; i <= N && need == 0u; ++i)
+        {
+            const float e = e0 + R * ((float)i / (float)N);
+            const float3 v = float3(hz * cos(e), -sin(e));
+            const float  q = dot(v, XY) * s;
+            if (q <= 1.0e-6f) { continue; }               // behind the camera
+            const float2 nd = float2(dot(v, YW), dot(v, WX)) * (s / q);
+            const int2   p  = int2(floor(float2(nd.x * 0.5f + 0.5f, 0.5f - nd.y * 0.5f) * (float)n));
+            if (p.x < 0 || p.y < 0 || p.x >= n || p.y >= n) { continue; }
+            if (gRmBins[REFLMASK_BINS + 2u * REFLMASK_TT + (uint)(p.y * n + p.x)] == stamp) { need = 1u; }
+        }
+    }
+    gRmPrefix[REFLMASK_BINS + 2u + at] = need;
+    if (at == 0u) { gRmPrefix[REFLMASK_BINS + 2u + REFLMASK_TT] = 1u; }
+#endif
+    RETURN();
+}

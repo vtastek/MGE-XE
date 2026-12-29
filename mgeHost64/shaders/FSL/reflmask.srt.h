@@ -19,6 +19,15 @@
 
 #define REFLMASK_BINS 4096u
 
+// THE TILE MAP (2026-12-29, knob reflMaskTiles; the idea is scene-walk-v2's cullReflectionSurvivors). An azimuth
+// says nothing about HOW FAR DOWN the water sits, so everything mirrored above and below it was drawn. One stamp per
+// REFLMASK_TILES^2 screen tile that shows water; reflmaskgrow (3 steps) widens it by the isotropic pad and then by
+// the water lobe's reach along each tile's own vertical plane; the fill masks what is left out. Mirror texels and
+// main-view pixels share screen uv. gRmBins: [BINS + step * T*T) = stamped / grown in x / grown in y;
+// gRmPrefix: [BINS + 2 + tile] = 1 needed, [BINS + 2 + T*T] = 1 the map is on.
+#define REFLMASK_TILES 128u
+#define REFLMASK_TT    (REFLMASK_TILES * REFLMASK_TILES)
+
 STRUCT(ReflMaskParams)
 {
     DATA(float4x4, invViewProj,  None);   //  0..15 inverse of the MAIN reverse-Z world->clip
@@ -31,7 +40,8 @@ STRUCT(ReflMaskParams)
     DATA(float4,   liftParams,   None);   // 32..35 the mesh's vertical reach above the level: x = Chebyshev xy
                                           //        radius of the displaced rings (swell + sim), y = the flat
                                           //        mesh's offset beyond it (snap + bias + slack); maskParams.x
-                                          //        is the reach INSIDE the radius
+                                          //        is the reach INSIDE the radius; z = the lobe's reach
+                                          //        (radians of elevation), w = the pad in tiles (0 = tile map off)
 };
 
 BEGIN_SRT(ReflMaskSrtData)
