@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 200 "FSL/shaders.list"
+#line 221 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadow_mm.frag.fsl"
 #line 6 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadow_mm.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2283,4 +2283,4 @@ PsOut PS_MAIN( VSOutput In )
     Out.moments = PackMoments(float4(d, d*d, d*d*d, d*d*d*d));
     return (Out);
 }
-#line 201 "FSL/shaders.list"
+#line 222 "FSL/shaders.list"

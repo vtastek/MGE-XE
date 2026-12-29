@@ -3436,7 +3436,7 @@ float sunShadowVisibility(float3 worldPosRel, float3 N)
 #line 56 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
-#line 69 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 78 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
 #line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waterplane.h.fsl"
 bool waterFogActive()
@@ -3518,8 +3518,8 @@ float fresnelDielectricRoughVis(float cosI, float alpha, float eta)
     const float sw = w.x + w.y + w.z;
     return (sw > 1.0e-6f) ? dot(w, F) / sw : fresnelDielectric(saturate(cosI), eta);
 }
-#line 70 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
-#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 79 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 99 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyAOVisibility(float3 worldAbs)
 {
     float4 m = gShadowParams.skyAOMap;
@@ -3542,7 +3542,7 @@ float skyAOVisibility(float3 worldAbs)
 
     float logRatio = log2(max(outer / max(inner, 1.0f), 1.0f));
     float myH = worldAbs.z;
-#line 144 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 153 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     float selfH = SampleLvlTex2D(gSkyHeight, gSamplerPointClamp, uv, 0).r;
     float above = selfH - myH;
     float trust = 1.0f - (1.0f - gShadowParams.skyAO2.z)
@@ -3618,7 +3618,7 @@ float skyAOVisibility(float3 worldAbs)
 
     return lerp(1.0f, ao, gShadowParams.skyParams.y * edge);
 }
-#line 233 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 242 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyAOTerm(float3 N, float3 worldPosRel)
 {
     return (gShadowParams.skyParams.y > 0.0f) ? skyAOVisibility(worldPosRel + gFrameData.lodEye.xyz)
@@ -3719,7 +3719,7 @@ float3 pgiWorldFactor(float3 N, float3 fSky)
 
 float3 skyAmbFactorAO(float3 N, float ao)
 {
-#line 344 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 353 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     float ambL = dot(gFrameData.ambCol.rgb, float3(0.299f, 0.587f, 0.114f));
     float fl = (ambL > 1.0e-6f) ? min(gShadowParams.skyAOFloor.x / ambL, gShadowParams.skyAOFloor.y) : 0.0f;
     float fill = fl * (1.0f - ao);
@@ -3748,7 +3748,7 @@ float3 skyAmbFactorAO(float3 N, float ao)
 
     return fs * ao + f3(fill);
 }
-#line 388 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 397 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyLateralFree(float2 uv, float z)
 {
 
@@ -3775,7 +3775,7 @@ float skyLateralOpen(float3 worldAbs, float R)
     }
     return sum * 0.2f;
 }
-#line 438 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 447 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 bool pgiCapEmisPx(float2 pos) { return ((((uint)pos.x) ^ ((uint)pos.y)) & 1u) != 0u; }
 
 bool pgiCapEmisPxD(uint d, float2 pos) { return d ==  67u  || pgiCapEmisPx(pos); }
@@ -3784,7 +3784,7 @@ bool pgiCapEmisPxD(uint d, float2 pos) { return d ==  67u  || pgiCapEmisPx(pos);
 
 
 float3 pgiCapTint(uint vColSource, float3 vcol, float3 matDiffuse) { return (vColSource == 2u) ? vcol : matDiffuse; }
-#line 457 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 466 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 physAlbedo(float3 a)
 {
     const float g = gShadowParams.calParams.z;
@@ -3796,19 +3796,19 @@ float3 physAlbedo(float3 a)
     const float mx = max(max(o.r, o.g), o.b);
     return (mx > 0.9f) ? o * (0.9f / mx) : o;
 }
-#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 489 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float vcolAmbShare()
 {
-    return (float)((((uint)(gShadowParams.pgiParams1.w + 0.5f)) >> 4u) & 15u) * 0.125f;
+    return (float)((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) >> 4u) & 15u) * 0.125f;
 }
 float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 {
     if (vColSource != 2u || (flags & 128u) == 0u || ref <= 1.0e-3f) { return 0.0f; }
     return max(0.0f, ref - max(max(vcol.r, vcol.g), vcol.b));
 }
-#line 501 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 510 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 uint pgiOracleAsView(uint d) { return (d ==  68u  || d ==  70u ) ? 6u : d ==  69u  ? 7u : d; }
-#line 541 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 550 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
 #line 33 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgivis.h.fsl"
 float2 pgiOctEncode(float3 d)
@@ -3829,8 +3829,8 @@ int2 pgiVisTile(uint p)
 {
     return int2((int)((p %  48u ) *  34u ) + 1, (int)((p /  48u ) *  34u ) + 1);
 }
-#line 542 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 #line 551 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 560 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float4 pgiIrradiance(float3 N, float3 worldAbs, out float below)
 {
     below = 0.0f;
@@ -3909,7 +3909,7 @@ float4 pgiIrradiance(float3 N, float3 worldAbs, out float below)
     }
     return float4(max(E, f3(0.0f)), edge * saturate(conf) * vis);
 }
-#line 645 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 654 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 static float sPgiVolEdge = 1.0f;
 
 
@@ -3918,7 +3918,7 @@ static float3 sPgiSmoothN = float3(0.0f, 0.0f, 0.0f);
 
 
 static bool sPgiSkinned = false;
-#line 661 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 670 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 static float3 sPgiR2 = float3(0.0f, 0.0f, 1.0f);
 static float3 sPgiBw2 = float3(1.0f, 1.0f, 1.0f);
 static float3 sPgiE2 = float3(0.0f, 0.0f, 0.0f);
@@ -4032,7 +4032,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
     {
-        const uint fl0 = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+        const uint fl0 =  ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ;
         const float3 r0 = worldAbs * invVox - o;
         const float3 dims = float3(VX, VX, VZ);
         const float3 m0 = ((fl0 & (2097152u | 4194304u)) != 0u) ? dims : f3(16.0f);
@@ -4062,16 +4062,16 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
 
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 512u) != 0u) { bd = nn + Vd; }
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 512u) != 0u) { bd = nn + Vd; }
 
 
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
     float3 push = bd * ((wq - 4.0f * vk) / invVox);
 
 
 
 
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4096u) != 0u) {
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 4096u) != 0u) {
         const float pl = length(push), cap = 0.75f * length(eyeG - worldAbs);
         if (pl > cap) { push *= cap / max(pl, 1.0e-3f); }
     }
@@ -4079,12 +4079,12 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
 
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 2048u) != 0u) {
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 2048u) != 0u) {
         c = clamp(c, min(worldAbs, eyeG) * invVox, max(worldAbs, eyeG) * invVox);
     }
 
 
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 8u) != 0u) {
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 8u) != 0u) {
 
 
         const float3 nsb = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
@@ -4094,7 +4094,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
 
-        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 524288u) != 0u) { fr += smoothstep(f3(0.75f), f3(1.0f), frac(g0)); }
+        if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 524288u) != 0u) { fr += smoothstep(f3(0.75f), f3(1.0f), frac(g0)); }
         c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nsb)));
     }
 
@@ -4104,7 +4104,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
 
-    const uint evF = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+    const uint evF =  ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ;
     if (base < 0.5f && (evF & 8192u) != 0u) {
         const bool inv = (evF & 16384u) != 0u;
 
@@ -4441,7 +4441,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
     float dirG = 1.0f;
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 256u) != 0u) {
 
 
 
@@ -4450,7 +4450,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
 
 
 
-        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 65536u) != 0u) {
+        if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 65536u) != 0u) {
             const float3 cg = worldAbs * invVox + nw * 0.5f;
             const float3 rg = cg - o;
             if (all(rg >= f3(0.0f)) && all(rg < float3(VX, VX, VZ))) {
@@ -4595,7 +4595,7 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
     const float4 lanS = pl[8];
     lan = lanS.rgb * inv;
     float dirG = 1.0f;
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {
+    if ((( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 256u) != 0u) {
         dirG = saturate(1.0f + 2.0f * dot(nw, float3(m.z, m.w, lanS.w) * inv));
         lan *= dirG;
     }
@@ -4624,7 +4624,9 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
 float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr)
 {
     const float4 P2 = gShadowParams.pgiParams2;
+
     if (gShadowParams.pgiFine1.z > 0.0f) { return pgiFlowWindow(N, worldAbs, bw, vis, lan, eIrr); }
+
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
     if (gShadowParams.pgiFine1.x < 0.5f) { return C; }
     float visF; float3 lanF, eIrrF;
@@ -4635,7 +4637,7 @@ float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, 
     const float wF = saturate(F.a);
 
     if (wF <= 0.0f) { sPgiE2 = E2C; sPgiI2 = I2C; return C; }
-#line 1380 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1391 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const float wC = saturate(C.a) * (1.0f - wF);
     const float a = wC + wF;
     const float ia = 1.0f / a;
@@ -4878,7 +4880,7 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
     eIrr = max(Ei, f3(0.0f));
     return float4(max(E, f3(0.0f)), saturate(triReady / triIn));
 }
-#line 1659 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1670 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float4 pgiSideFetch(float3 N, float3 worldAbs, float3 bw, out float3 eIrr, bool spec)
 {
     eIrr = f3(0.0f);
@@ -5096,7 +5098,7 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
 
 
     float4 C = pgiVolCascades(N, worldAbs, vis, lan, bw, eIrr);
-#line 1889 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1900 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     if (V.a > 0.0f) {
         C.rgb = lerp(C.rgb, V.rgb, V.a);
         eIrr = lerp(eIrr, eS, V.a);
@@ -5106,7 +5108,7 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
         sPgiI2 = lerp(sPgiI2, I2S, V.a);
 
     }
-#line 1930 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1941 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     return C;
 }
 float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan)
@@ -5121,7 +5123,7 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
 
 bool pgiFogFieldOn()
 {
-    return gShadowParams.pgiParams0.x > 0.0f && (((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4u) != 0u;
+    return gShadowParams.pgiParams0.x > 0.0f && (( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 4u) != 0u;
 }
 float4 pgiFogField(float3 worldAbs)
 {
@@ -5141,7 +5143,7 @@ float4 pgiFogField(float3 worldAbs)
     const float3 l0 = lerp( gPgiVol.SampleLevel(gSamplerBilinearWrap, float3(uv, (float)(s0)), 0.0f) .xyz,  gPgiVol.SampleLevel(gSamplerBilinearWrap, float3(uv, (float)(s1)), 0.0f) .xyz, t) / m;
     return float4(max(l0 * 0.282095f, f3(0.0f)) * gShadowParams.pgiParams0.x, saturate(m) * edge);
 }
-#line 1979 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 1990 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float3 pgiSpecBands(float rough, float k)
 {
     const float a2 = max(rough * rough * rough * rough, 1.0e-4f);
@@ -5177,7 +5179,7 @@ float3 pgiWorldE(float3 N, float3 bw, out float valid)
     UNROLL for (int b = 0; b < 9; ++b) { E += float3(f[3 * b + 0], f[3 * b + 1], f[3 * b + 2]) * Y[b]; }
     return max(E, f3(0.0f));
 }
-#line 2033 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2044 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float pgiCubeLod(float rough, float cut)
 {
     const float K = gShadowParams.pgiTrace.z;
@@ -5356,7 +5358,7 @@ bool pgiNearLayerHit(float3 d, float3 R, uint which, float range, float tMax, ou
     }
     return false;
 }
-#line 2224 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2235 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hitK, out(float) tHit)
 {
     dir = R;
@@ -5482,7 +5484,7 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
 
     const float mw = 1.0f - smoothstep(0.08f, 0.2f, rough);
     const float3 Ec = Ep;
-#line 2361 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2372 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const int m = 0;
 
     if (m <= 0 && use == c) { dir = pgiNearSphereDir(P - nP.xyz, Rn, c, hitK, tHit); }
@@ -5491,7 +5493,7 @@ float4 pgiNearOne(uint c, int alt, float3 P, float3 R, float rough, float cut, f
 
 
     float4 Lc = f4(0.0f);
-#line 2392 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2403 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
     const bool hasLc = Lc.a > 0.0f;
 
     float near = pgiNearHitFade(tHit);
@@ -5739,7 +5741,7 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     const float under = gShadowParams.skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
 }
-#line 2654 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2665 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyOpenness(float ao, float3 worldPosRel)
 {
     const float openRef = gShadowParams.skyAOGround.y;
@@ -5864,7 +5866,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             if (pg.a > 0.0f && below > 0.0f) { pg.a *= lerp(1.0f, skyOpenness(ao, worldPosRel), below); }
         }
 
-        const uint pgiFl = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+        const uint pgiFl =  ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ;
 
 
         if ((pgiFl & 1u) != 0u) {
@@ -5920,7 +5922,7 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
     if (!vol) { spec = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(R, ao, worldPosRel); return E; }
-    const uint pgiFl = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+    const uint pgiFl =  ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ;
     const float rv = gShadowParams.giDebug.z;
     if ((pgiFl & 1u) != 0u || (rv > 2.5f && rv < 3.5f)) { spec = E; return E; }
     const float a = sPgiPg.a;
@@ -6006,7 +6008,7 @@ float3 skyAmbSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbFactorAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 2923 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2934 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 
 
@@ -6017,7 +6019,7 @@ float3 skyAmbSpecPxAO(float3 R, float rough, float3 worldPosRel, float ao)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbFactorAOpW(R, ao, worldPosRel, bw, rough);
-#line 2936 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2947 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 
 float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
@@ -6025,7 +6027,7 @@ float3 skyAmbientSpecPx(float3 R, float rough, float3 worldPosRel, float2 svPos)
 
     const float3 bw = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     return skyAmbientAOpW(R, skyAOTermPxOrArms(R, worldPosRel, svPos), worldPosRel, bw, rough);
-#line 2946 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
+#line 2957 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 }
 #line 62 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/weather.h.fsl"
@@ -8744,7 +8746,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))  : In.WorldPos;
-    float sunVis = sunShadowVisibility(sunP, normalize(In.Normal));
+    float sunVis = 1.0f;
+    if (ndl > 0.0f) { sunVis = sunShadowVisibility(sunP, normalize(In.Normal)); }
 
 
 
@@ -8756,7 +8759,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
-#line 471 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 472 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu) {
         const float4x4 oM = gBatch.worlds[In.DrawIdx];
         sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
@@ -8968,10 +8971,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     d *= gFrameData.dbgScales.y;
     const float3 svViewDirect = d;
-#line 696 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 697 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 emis = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive)
                 * gShadowParams.calParams.x;
-#line 722 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 723 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 albedo;
     if (paraLive) {
         albedo = sampleBaseGrad(In.TexIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy,
@@ -8982,7 +8985,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     mipFeedback(In.TexIndex, In.Uv);
     if (In.ParamIndex != 0u) { mipFeedback(In.ParamIndex, In.Uv); }
     if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
-#line 744 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 745 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.OverlayIndex != 0u) {
         float3 ov;
         if (paraLive) {
@@ -8997,7 +9000,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     albedo.rgb = physAlbedo(albedo.rgb);
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);
-#line 770 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 771 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -9005,10 +9008,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     const bool svNear = (aoFlags & ( 256u  |  4096u )) == ( 256u  |  4096u ) && aoValid;
-#line 795 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 796 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
     const float3 svViewAmb = a;
-#line 812 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 813 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (pbrSigma > 0.0f && gShadowParams.pbrShade.y > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
@@ -9035,7 +9038,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
     float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
-#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 853 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (a2cCoverageMask(albedo.a, In.AlphaRef) == 0u) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
@@ -9066,7 +9069,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         const float3 R = reflect(-pbrV, pbrNb);
         float3 env = envPair * pbrTAmb * gFrameData.dbgScales.x;
-#line 896 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 897 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
         float envOcc = 1.0f;
         if ((aoFlags & 64u) != 0u && aoValid && !svNear)
         {
@@ -9093,7 +9096,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
             dbgSpec += msAdd;
         }
     }
-#line 945 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 946 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;
     c = tonemapInPass(c);
@@ -9101,7 +9104,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     c = applyFog(c, In.WorldPos, In.Position.xy);
-#line 1048 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 1049 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     return (float4(c, 1.0f));
 }
 #line 41 "FSL/shaders.list"

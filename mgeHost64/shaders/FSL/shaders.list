@@ -58,7 +58,20 @@
 #include "opaque.frag.fsl"
 #end
 
+#frag opaque_main_out.frag
+#define PGI_OUTDOOR
+#define OPAQUE_VIEW_MAIN
+#include "opaque.frag.fsl"
+#end
+
 #frag opaque_mirror.frag
+#define OPAQUE_VIEW_MIRROR
+#include "opaque.frag.fsl"
+#end
+
+// ...the mirror outdoors
+#frag opaque_mirror_out.frag
+#define PGI_OUTDOOR
 #define OPAQUE_VIEW_MIRROR
 #include "opaque.frag.fsl"
 #end
@@ -67,12 +80,14 @@
 #frag opaque_main_open.frag
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #include "opaque.frag.fsl"
 #end
 
 #frag opaque_mirror_open.frag
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #include "opaque.frag.fsl"
 #end
 
@@ -80,6 +95,7 @@
 #frag opaque_main_open_air.frag
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define AIR_ONLY
 #include "opaque.frag.fsl"
 #end
@@ -87,6 +103,7 @@
 #frag opaque_main_open_plain.frag
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define NEAR_PLAIN
 #include "opaque.frag.fsl"
 #end
@@ -94,6 +111,7 @@
 #frag opaque_main_open_airplain.frag
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define AIR_ONLY
 #define NEAR_PLAIN
 #include "opaque.frag.fsl"
@@ -102,6 +120,7 @@
 #frag opaque_mirror_open_air.frag
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define AIR_ONLY
 #include "opaque.frag.fsl"
 #end
@@ -109,6 +128,7 @@
 #frag opaque_mirror_open_plain.frag
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define NEAR_PLAIN
 #include "opaque.frag.fsl"
 #end
@@ -116,6 +136,7 @@
 #frag opaque_mirror_open_airplain.frag
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
+#define PGI_OUTDOOR
 #define AIR_ONLY
 #define NEAR_PLAIN
 #include "opaque.frag.fsl"

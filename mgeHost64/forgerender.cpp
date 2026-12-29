@@ -3090,10 +3090,13 @@ namespace {
         Shader*        pOpaqueShaderMain = nullptr;    // opaque_main.frag / opaque_mirror.frag: one view each (OpaqueTwin.view)
         Shader*        pOpaqueShaderMirror = nullptr;
         Shader*        pSkinnedShaderMain = nullptr;
+        Shader*        pOpaqueShaderMainOut = nullptr;   // ...and those three without what is only ever armed indoors (skyamb.h.fsl PGI_OUTDOOR)
+        Shader*        pOpaqueShaderMirrorOut = nullptr;
+        Shader*        pSkinnedShaderMainOut = nullptr;
         // The near draws' cheaper builds (nearClass, knobs opaqueOpen / opaqueSplit): opaque_<main|mirror>_open[_air|_plain|_airplain].
         Shader*        pOpaqueShaderOpen[2][4] = {};
         Pipeline*      pNearOpenPipeline[2][2][4] = {};    // [main, water mirror][front face CW][nearClass - 1]
-        Pipeline*      pReflNearColorPipeline[2] = {};  // the mirror's early-Z near colour [front face CW]
+        Pipeline*      pReflNearColorPipeline[4] = {};  // the mirror's early-Z near colour [front face CW + 2 x outdoors]
         Shader*        pOpaqueShaderFull = nullptr;    // opaque_full.frag: SPECVIS + debug views (OpaqueTwin)
         // LATE-Z builds (*_fp.frag) for the depth-WRITING FP / reflection-walk pipes: opaque.frag forces the
         // early test (its mip-feedback UAV would otherwise push the test after the shader), which is only
@@ -8649,6 +8652,7 @@ namespace {
     // 1 = when the maps are incomplete (exterior entry, layout change) draw ALL of them in that one
     // frame, so the maps are armed from the first frame shown; 0 = fill one per frame (the old ramp).
     float    g_svmFill      = 1.0f;
+    float    g_svmMoved     = 64.0f;         // knob svmMoved: a direction is redrawn once the eye is this far from where it was drawn; 0 = one every frame
     // SKY-AO FLOOR (shadowparams.h.fsl skyAOFloor). The ambient a fully sky-occluded spot keeps, as
     // an AUTHORED sRGB grey — what an interior cell's ambient is written in (a logged interior:
     // (0.176,0.118,0.118)). 0 = the old pitch-black tunnel. The cap keeps a floor from exceeding
@@ -12531,17 +12535,17 @@ namespace {
     // opaqueVariantSelect swaps the live pointers while a debug view, SPECVIS or a probe-oracle job needs it, so no draw
     // site changes. A twin that failed to build leaves its lean PSO live (debug views then show the plain frame).
     // `view` = the main view's own build (opaque_main.frag, knob opaqueViews), null where the PSO serves other views.
-    struct OpaqueTwin { Pipeline** live; Pipeline* lean; Pipeline* full; Pipeline* view; };
+    struct OpaqueTwin { Pipeline** live; Pipeline* lean; Pipeline* full; Pipeline* view; Pipeline* out; };   // out = the view's outdoor build
     constexpr uint32_t kOpaqueTwinMax = 9u;   // 5 rigid (main, mirror, FP x3) + 4 skinned (main, mirror, FP x2)
     OpaqueTwin g_opaqueTwins[kOpaqueTwinMax] = {};
     uint32_t   g_opaqueTwinN = 0u;
-    uint32_t   g_opaqueLive = 0u;       // which build is live: 0 lean, 1 full, 2 view
+    uint32_t   g_opaqueLive = 0u;       // which build is live: 0 lean, 1 full, 2 view, 3 view outdoors
     float      g_opaqueOpen = 1.0f;     // knob opaqueOpen: near draws outside the probe volume take the build without it; 2 = all (test)
     bool       g_reflNearGrid = true;   // knob reflNearGrid: the mirror's near draws read a lamp grid of their own
     bool       g_opaqueSplit = true;    // knob opaqueSplit: ...and of those, builds without the water and horizon fog / without the material (nearClass)
     bool       g_opaqueViews = true;    // knob opaqueViews: main view and mirror draw their own builds of opaque.frag
     // Right after the lean PSO is added from pd: the same description with the full shader.
-    void opaqueTwinAdd(Renderer* R, PipelineDesc& pd, Shader* full, Pipeline** live, Shader* view = nullptr)
+    void opaqueTwinAdd(Renderer* R, PipelineDesc& pd, Shader* full, Pipeline** live, Shader* view = nullptr, Shader* out = nullptr)
     {
         if (!full || !*live || g_opaqueTwinN >= kOpaqueTwinMax) { return; }
         Shader* lean = pd.mGraphicsDesc.pShaderProgram;
@@ -12550,8 +12554,10 @@ namespace {
         addPipeline(R, &pd, &p);
         Pipeline* v = nullptr;
         if (view) { pd.mGraphicsDesc.pShaderProgram = view; addPipeline(R, &pd, &v); }
+        Pipeline* o = nullptr;
+        if (out) { pd.mGraphicsDesc.pShaderProgram = out; addPipeline(R, &pd, &o); }
         pd.mGraphicsDesc.pShaderProgram = lean;
-        if (p) { g_opaqueTwins[g_opaqueTwinN++] = { live, *live, p, v }; }
+        if (p) { g_opaqueTwins[g_opaqueTwinN++] = { live, *live, p, v, o }; }
         else   { std::printf("[forge] opaque_full twin PSO FAILED (debug views fall back to the plain frame)\n"); }
     }
     // Teardown: the lean PSOs go back live (the existing removes free them), the full ones are freed here.
@@ -12561,6 +12567,7 @@ namespace {
             *g_opaqueTwins[i].live = g_opaqueTwins[i].lean;
             if (g_opaqueTwins[i].full) { removePipeline(R, g_opaqueTwins[i].full); }
             if (g_opaqueTwins[i].view) { removePipeline(R, g_opaqueTwins[i].view); }
+            if (g_opaqueTwins[i].out)  { removePipeline(R, g_opaqueTwins[i].out); }
         }
         g_opaqueTwinN = 0u;
         g_opaqueLive = 0u;
@@ -13641,6 +13648,11 @@ namespace {
             addShader(R, &d, &g_live.pOpaqueShaderMain);
             d.mFrag.pFileName = "opaque_mirror.frag";
             addShader(R, &d, &g_live.pOpaqueShaderMirror);
+            d.mFrag.pFileName = "opaque_main_out.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderMainOut);
+            d.mFrag.pFileName = "opaque_mirror_out.frag";
+            addShader(R, &d, &g_live.pOpaqueShaderMirrorOut);
+            if (!g_live.pOpaqueShaderMainOut || !g_live.pOpaqueShaderMirrorOut) { LOG::logline("!! [forge] opaque_main_out / opaque_mirror_out FAILED"); }
             if (!g_live.pOpaqueShaderMain || !g_live.pOpaqueShaderMirror) { LOG::logline("!! [forge] opaque_main / opaque_mirror FAILED"); }
             static const char* const kOpen[2][4] = {
                 { "opaque_main_open.frag",   "opaque_main_open_air.frag",   "opaque_main_open_plain.frag",   "opaque_main_open_airplain.frag" },
@@ -13777,7 +13789,7 @@ namespace {
             std::printf("[forge] addPipeline(opaque) FAILED\n");
             return false;
         }
-        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipeline, g_live.pOpaqueShaderMain);
+        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipeline, g_live.pOpaqueShaderMain, g_live.pOpaqueShaderMainOut);
 
         // Mirror variant: same pipeline with the OPPOSITE front face (CW). Negative-
         // determinant (mirrored) world transforms flip triangle winding, so their front
@@ -13788,12 +13800,15 @@ namespace {
         rasterMirror.mFrontFace = FRONT_FACE_CW;
         g.pRasterizerState = &rasterMirror;
         addPipeline(R, &pd, &g_live.pOpaquePipelineMirror);
-        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipelineMirror, g_live.pOpaqueShaderMain);
+        opaqueTwinAdd(R, pd, g_live.pOpaqueShaderFull, &g_live.pOpaquePipelineMirror, g_live.pOpaqueShaderMain, g_live.pOpaqueShaderMainOut);
         if (g_live.pOpaqueShaderMirror) {
-            g.pShaderProgram = g_live.pOpaqueShaderMirror;
-            addPipeline(R, &pd, &g_live.pReflNearColorPipeline[1]);
-            g.pRasterizerState = &rasterDesc;
-            addPipeline(R, &pd, &g_live.pReflNearColorPipeline[0]);
+            for (uint32_t q = 0; q < 4; ++q) {
+                Shader* const sh = (q & 2u) ? g_live.pOpaqueShaderMirrorOut : g_live.pOpaqueShaderMirror;
+                if (!sh) { continue; }
+                g.pShaderProgram = sh;
+                g.pRasterizerState = (q & 1u) ? &rasterMirror : &rasterDesc;
+                addPipeline(R, &pd, &g_live.pReflNearColorPipeline[q]);
+            }
             g.pShaderProgram = g_live.pOpaqueShader;
         }
         for (uint32_t q = 0; q < 8; ++q) {
@@ -14837,6 +14852,8 @@ namespace {
                 if (!g_live.pSkinnedShaderFull) { std::printf("[forge] addShader(skinned full) FAILED\n"); }
                 skF.mFrag.pFileName = "opaque_main.frag";   // the main view's own build (knob opaqueViews)
                 addShader(R, &skF, &g_live.pSkinnedShaderMain);
+                skF.mFrag.pFileName = "opaque_main_out.frag";
+                addShader(R, &skF, &g_live.pSkinnedShaderMainOut);
                 if (!g_live.pSkinnedShaderMain) { LOG::logline("!! [forge] addShader(skinned main) FAILED"); }
             }
             {   // late-Z builds for the depth-writing FP skinned pipes (see pOpaqueShaderFP)
@@ -14932,7 +14949,7 @@ namespace {
                 std::printf("[forge] addPipeline(skinned) FAILED\n");
                 return false;
             }
-            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipeline, g_live.pSkinnedShaderMain);
+            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipeline, g_live.pSkinnedShaderMain, g_live.pSkinnedShaderMainOut);
             // Mirror variant (CW) for negative-determinant (mirrored left-side) parts.
             RasterizerStateDesc skRasterMirror = skRaster;
             skRasterMirror.mFrontFace = FRONT_FACE_CW;
@@ -14942,7 +14959,7 @@ namespace {
                 std::printf("[forge] addPipeline(skinned mirror) FAILED\n");
                 return false;
             }
-            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipelineMirror, g_live.pSkinnedShaderMain);
+            opaqueTwinAdd(R, skPd, g_live.pSkinnedShaderFull, &g_live.pSkinnedPipelineMirror, g_live.pSkinnedShaderMain, g_live.pSkinnedShaderMainOut);
 
             // FP1a: first-person skinned colour PSOs — GEQUAL + WRITE (the FP pass clears
             // depth and has no skinned Z-prepass; the main pass's EQUAL would never match).
@@ -25949,17 +25966,18 @@ namespace {
 
     // The lean / full opaque.frag (see OpaqueTwin): the full one while anything it alone carries is asked for. Idempotent;
     // called at the frame's FrameData fill and again where the capture pass begins (g_capFace is latched by then).
-    void opaqueVariantSelect()
+    void opaqueVariantSelect(bool outdoors)
     {
         const bool want = g_debugMode != 0u
                        || (g_specVis && g_live.specVisReady && g_live.specVisInSR) || svUnitsView() || svViewMode() != 0u
                        || (g_capFace.active && !g_capFace.pgi);   // probe-oracle jobs read the end-of-shader views
-        const uint32_t pick = want ? 1u : (g_opaqueViews && g_live.pReflNearColorPipeline[0] && g_live.pReflNearColorPipeline[1] ? 2u : 0u);
+        const uint32_t pick = want ? 1u : (g_opaqueViews && g_live.pReflNearColorPipeline[0] && g_live.pReflNearColorPipeline[1]
+                                         ? (outdoors ? 3u : 2u) : 0u);
         if (pick == g_opaqueLive) { return; }
         g_opaqueLive = pick;
         for (uint32_t i = 0; i < g_opaqueTwinN; ++i) {
             const OpaqueTwin& t = g_opaqueTwins[i];
-            *t.live = (pick == 1u) ? t.full : (pick == 2u && t.view) ? t.view : t.lean;
+            *t.live = (pick == 1u) ? t.full : (pick == 3u && t.out) ? t.out : (pick >= 2u && t.view) ? t.view : t.lean;
         }
     }
 
@@ -30308,7 +30326,7 @@ namespace {
             { "svmExtent",          &g_svmExtent          },
             { "svmDepthHalf",       &g_svmDepthHalf       },
             { "svmMinRadius",       &g_svmMinRadius       },
-            { "svmFill",            &g_svmFill            },
+            { "svmMoved", &g_svmMoved }, { "svmFill",            &g_svmFill            },
             { "giSunPartsNear",     &g_giSunPartsNear     },   // the probes' sun map: frames per near / far redraw
             { "giSunBias",           &g_giSunBias           },
             { "giSunPartsFar",      &g_giSunPartsFar      },
@@ -51690,7 +51708,7 @@ void destroyHostWindow(Renderer* R);
         // F12 debug view: debugParams.x at float index 40 (160B = viewProj 16f + 6×float4 24f).
         // 0=normal (frag is byte-for-byte unchanged), 1=depth world-distance grayscale,
         // 3=AO, 4=bent normal (both sample gAO at SV_Position * debugParams.yz = invScreen).
-        opaqueVariantSelect();   // lean / full opaque.frag for this frame's views (OpaqueTwin)
+        opaqueVariantSelect(g_dlExterior);   // lean / full opaque.frag for this frame's views (OpaqueTwin)
         {
             float* dp = (float*)fbw(g_live.pFrameCbv);
             dp[40] = (float)g_debugMode;
@@ -57852,7 +57870,7 @@ void destroyHostWindow(Renderer* R);
                 boundMirror = (int)mir;
             }
             // The colour PSO doesn't care about the prepass at split — walk both at blocks, one pass per nearClass.
-            const bool byCls = g_opaqueLive == 2u && g_live.pNearOpenPipeline[0][mir][0];
+            const bool byCls = g_opaqueLive >= 2u && g_live.pNearOpenPipeline[0][mir][0];
             for (uint32_t pass = 0; pass < (byCls ? kNearCls : 1u); ++pass) {
                 bool bound = pass == 0u;
                 for (uint32_t at = 0; at < 2; ++at) {
@@ -79042,6 +79060,18 @@ namespace ForgeRender {
         // finished look. After that, one direction per frame round-robin keeps them following.
         const bool     fill = g_svmFill > 0.5f && g_svmDrawn < K;
         const uint32_t nDraw = fill ? K : 1u;
+        // A map depends on where the eye stands and on the world: with neither changed, the redraw returns the map there is. So the
+        // round-robin skips to the next direction the eye has left, and with none it refreshes one in eight frames (the world's part).
+        if (!fill && g_svmMoved > 0.0f && g_svmDrawn >= K) {
+            uint32_t q = 0;
+            for (; q < K; ++q) {
+                const SvmTile& T = g_svmTile[(g_svmNext + q) % K];
+                const float dx = g_dlEye[0] - T.eye[0], dy = g_dlEye[1] - T.eye[1], dz = g_dlEye[2] - T.eye[2];
+                if (dx * dx + dy * dy + dz * dz > g_svmMoved * g_svmMoved) { break; }
+            }
+            if (q == K) { if ((g_renderFrame & 7u) != 0u) { return; } }
+            else { g_svmNext = (g_svmNext + q) % K; }
+        }
 
         // gFrameData once, off the write-combined CBV (not once per direction).
         alignas(16) uint8_t fdCopy[kFrameDataBytes];
@@ -89153,7 +89183,7 @@ namespace ForgeRender {
     // froxel grid) are tagged off inside opaque.frag — they are MAIN-VIEW buffers and would read
     // garbage when indexed by this 1024² RT's pixels.
     void reflRecordNear(const ReflNearInput& in) {
-        opaqueVariantSelect();   // a probe-oracle face latched since the FrameData fill takes the full opaque.frag (OpaqueTwin)
+        opaqueVariantSelect(g_dlExterior);   // a probe-oracle face latched since the FrameData fill takes the full opaque.frag (OpaqueTwin)
         if (!g_live.pFPOpaquePipeline || !g_live.pFPOpaquePipelineMirror) { return; }
         cmdBeginDebugMarker(g_live.pCmd, 0.5f, 0.8f, 0.9f, "NEAR SCENE (reflect)");
 
@@ -89214,9 +89244,10 @@ namespace ForgeRender {
         // With the depth laid down (reflRecordNearDepth) they take the main view's own PSOs: EQUAL, early Z.
         const bool early = !keep && g_reflNearDepthDone;
         // pOpaquePipeline may be the MAIN VIEW's build (opaqueViews), which cannot draw a mirror: the mirror has its own.
-        Pipeline* const ccw = g_live.pReflNearColorPipeline[0];
-        Pipeline* const cw  = g_live.pReflNearColorPipeline[1];
-        const bool own = g_opaqueLive == 2u;
+        const uint32_t outd = (g_dlExterior && g_live.pReflNearColorPipeline[2] && g_live.pReflNearColorPipeline[3]) ? 2u : 0u;
+        Pipeline* const ccw = g_live.pReflNearColorPipeline[outd];
+        Pipeline* const cw  = g_live.pReflNearColorPipeline[outd + 1u];
+        const bool own = g_opaqueLive >= 2u;
         Pipeline* const groupPSO[2] = {
             g_reflNearSwapWinding ? (own ? cw : g_live.pOpaquePipelineMirror) : (own ? ccw : g_live.pOpaquePipeline),
             g_reflNearSwapWinding ? (own ? ccw : g_live.pOpaquePipeline) : (own ? cw : g_live.pOpaquePipelineMirror),
@@ -90699,7 +90730,8 @@ namespace ForgeRender {
         for (auto& row : g_live.pNearOpenPipeline) { for (auto& cw : row) { for (Pipeline*& q : cw) { if (q) { removePipeline(R, q); q = nullptr; } } } }
         for (auto& row : g_live.pOpaqueShaderOpen) { for (Shader*& q : row) { if (q) { removeShader(R, q); q = nullptr; } } }
         for (Pipeline*& q : g_live.pReflNearColorPipeline) { if (q) { removePipeline(R, q); q = nullptr; } }
-        for (Shader** q : { &g_live.pOpaqueShaderMain, &g_live.pOpaqueShaderMirror, &g_live.pSkinnedShaderMain }) {
+        for (Shader** q : { &g_live.pOpaqueShaderMain, &g_live.pOpaqueShaderMirror, &g_live.pSkinnedShaderMain,
+                            &g_live.pOpaqueShaderMainOut, &g_live.pOpaqueShaderMirrorOut, &g_live.pSkinnedShaderMainOut }) {
             if (*q) { removeShader(R, *q); *q = nullptr; }
         }
         if (g_live.pSkinnedShaderFull) { removeShader(R, g_live.pSkinnedShaderFull); g_live.pSkinnedShaderFull = nullptr; }

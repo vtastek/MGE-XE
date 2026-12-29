@@ -38,6 +38,7 @@
 #include "texsample.h.fsl" // TEX_ADDR_MASK / the static samplers — pbrmaterial.h.fsl's prerequisite
 #include "pbrmaterial.h.fsl" // pbrPerturb / pbrSpecTerms / pbrEnvBRDF / pbrRoughness / pbrMetalness
 #include "parallax.h.fsl"    // parallaxLimitUV / parallaxApplyUV / parallaxViewTS — the shared parallax math
+#define PGI_OUTDOOR   // distant land is only drawn outdoors (skyamb.h.fsl)
 #include "skyamb.h.fsl"    // skyAmbFactor() — the SH1 sky the specular environment is read from
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "a2c.h.fsl"       // a2cCoverageMask() — SHARED cutout coverage
@@ -272,7 +273,10 @@ PSOut PS_MAIN( VSOutput In )
     // loop's own `N`) because the PBR block below needs to keep it apart from the perturbed one.
     // Same expression, so this is not a change: `normalize(In.WorldNormal)` either way.
     const float3 nGeom = normalize(In.WorldNormal);
-    float sunVis = sunShadowVisibility(In.WorldPos, nGeom);
+    float sunVis = 1.0f;
+    // Past geom_vis every sun term below is 0: nothing to shadow.
+    if (dot(nGeom, -gFrameData.sunDir.xyz) > -0.125f || gShadowParams.pbrStatics.z == 0.0f)
+    { sunVis = sunShadowVisibility(In.WorldPos, nGeom); }
     // W7b + W23 — the water column above a SUBMERGED distant static (waterfog.h.fsl): the sun's
     // transmittance along its refracted path, with the caustic gain folded in. Exactly 1 above the
     // surface. Multiplies every SUN term below (diffuse, EON, specular) and nothing else; the

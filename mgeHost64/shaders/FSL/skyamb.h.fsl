@@ -65,6 +65,15 @@
 
 #ifndef SKY_AMB_H
 #define SKY_AMB_H
+// THE LOOKUP'S FLAGS (pgiParams1.w, host pgiPublish). Everything past bit 1 is only ever set indoors, and so are the flow field and the
+// one-probe-per-side record. A program that is only drawn outdoors defines PGI_OUTDOOR and none of it is compiled: it never ran
+// there, but every pixel paid for its registers.
+#ifdef PGI_OUTDOOR
+#define PGI_FLAGS (((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 3u)
+#define PGI_SIDE_RECV 0
+#else
+#define PGI_FLAGS ((uint)(gShadowParams.pgiParams1.w + 0.5f))
+#endif
 
 #include "waterplane.h.fsl"   // waterPlaneValid() + kWaterIOR — the underwater Snell window below
 
@@ -479,7 +488,7 @@ float3 physAlbedo(float3 a)
 // vcol ~0.15, so their shadows, lit by ambient alone, sat at a tenth of the truth (user 2026-11-02, "too dark").
 float vcolAmbShare()
 {
-    return (float)((((uint)(gShadowParams.pgiParams1.w + 0.5f)) >> 4u) & 15u) * 0.125f;
+    return (float)(((PGI_FLAGS) >> 4u) & 15u) * 0.125f;
 }
 float vcolSplitLift(uint vColSource, float3 vcol, float ref, uint flags)
 {
@@ -771,7 +780,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // them too, exactly. The wall clamp (flags 2097152 / 4194304; interiors) keeps a whole window's margin. Not under the
     // debug views, which paint their own colour on any point (flags 16384 / 8388608 / 16777216).
     {
-        const uint fl0 = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+        const uint fl0 = PGI_FLAGS;
         const float3 r0 = worldAbs * invVox - o;
         const float3 dims = float3(VX, VX, VZ);
         const float3 m0 = ((fl0 & (2097152u | 4194304u)) != 0u) ? dims : f3(16.0f);
@@ -801,16 +810,16 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // FLOORS TOO, indoors (knob pgiFloorView, pgiParams1.w flag 512; Majercik et al 2021 sec 3.4, the query moved back along the view path): a floor
     // keeps its lift along N and also steps toward the camera, which stands on this side of the wall; N alone leaves a floor at a wall's foot
     // blending with the voxels behind that wall.
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 512u) != 0u) { bd = nn + Vd; }
+    if (((PGI_FLAGS) & 512u) != 0u) { bd = nn + Vd; }
     // NO PUSH DOWN (knob pgiNoDown, pgiParams1.w flag 1024; user 2026-11-02, objects and wall feet lit from below the floor): an underside just over a floor,
     // a basket's belly, pushed along its own normal lands under that floor and reads the room below. The camera's side stays: it is open air by construction.
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
+    if (((PGI_FLAGS) & 1024u) != 0u) { bd = float3(nn.x, nn.y, max(nn.z, 0.0f)) + Vd; }
     float3 push = bd * ((wq - 4.0f * vk) / invVox);
     // THE PUSH STOPS SHORT OF THE EYE (knob pgiEyeCap, pgiParams1.w flag 4096; user 2026-11-05, ibofortancyliseasternpointleak): the
     // push keeps its direction but is at most 0.75 x the distance to the camera. A wall 55 u in front of the camera pushed N + V
     // ~190 u, past the eye into the lit cells behind it: an oval centred on the view that moved with the camera. Unlike pgiEyeBox
     // (per axis), a surface level with the eye on one axis keeps its push.
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4096u) != 0u) {
+    if (((PGI_FLAGS) & 4096u) != 0u) {
         const float pl = length(push), cap = 0.75f * length(eyeG - worldAbs);
         if (pl > cap) { push *= cap / max(pl, 1.0e-3f); }
     }
@@ -818,12 +827,12 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // THE LOOKUP STAYS BETWEEN THE SURFACE AND THE EYE (knob pgiEyeBox, pgiParams1.w flag 2048; user 2026-11-02, a barrel lid under a ceiling, baskets over a floor): per
     // axis, the push may not pass the camera or go behind the surface. N + V reaches 2 voxels straight up from a lid seen from above, through the ceiling; a belly over a
     // floor goes through the floor. A visible surface shares at least one axis with its view ray, so a wall still leaves its wall.
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 2048u) != 0u) {
+    if (((PGI_FLAGS) & 2048u) != 0u) {
         c = clamp(c, min(worldAbs, eyeG) * invVox, max(worldAbs, eyeG) * invVox);
     }
     // BACK SNAP (knob pgiBackSnap, pgiParams1.w flag 8): along an axis the normal mostly points down, the lookup sits ON the first voxel
     // centre in front of the surface, so the hardware blend cannot reach the voxel behind a wall thinner than a voxel. No extra taps.
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 8u) != 0u) {
+    if (((PGI_FLAGS) & 8u) != 0u) {
         // At WALL level (user 2026-11-10: it "changes at the normal-map level, not the whole wall"): the axis and the side come from the
         // smooth vertex normal (sPgiSmoothN), not the bump normal, so every pixel of a wall snaps to the same voxel centres.
         const float3 nsb = (dot(sPgiSmoothN, sPgiSmoothN) > 0.25f) ? normalize(sPgiSmoothN) : nn;
@@ -833,7 +842,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
         // SOFT (knob pgiBackSnapSoft, flag 524288; user 2026-11-10: the hard snap left faint seams where a curved or sloped surface crosses
         // a voxel boundary along its normal - the target jumped a whole voxel there): over the last quarter voxel before that jump the
         // target slides to the next centre, so it is continuous. Elsewhere it is the hard snap.
-        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 524288u) != 0u) { fr += smoothstep(f3(0.75f), f3(1.0f), frac(g0)); }
+        if (((PGI_FLAGS) & 524288u) != 0u) { fr += smoothstep(f3(0.75f), f3(1.0f), frac(g0)); }
         c = lerp(c, fr, smoothstep(f3(0.5f), f3(0.8f), abs(nsb)));
     }
     // THE EYE'S SPACE (knob pgiEyeVis, pgiParams1.w flag 8192; pgi.comp.fsl PGI_EYEVIS, plane 18 = seen from the eye; user
@@ -843,7 +852,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // hardware blend lands on the seen side. A wall along an axis (every hidden corner on one side) is exact. No corner seen:
     // unchanged (a point seen through a gap narrower than the voxels). Flag 16384 (debug, pgiEyeVis 2): the HIDDEN corners
     // only - what the mask takes away.
-    const uint evF = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+    const uint evF = PGI_FLAGS;
     if (base < 0.5f && (evF & 8192u) != 0u) {
         const bool inv = (evF & 16384u) != 0u;
         // BACK TO THE EYE'S SIDE (knob pgiEyeVisBack, flag 131072; user 2026-11-08, an orange jamb in the blue arm of a U): a push that
@@ -1180,7 +1189,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
     // voxel keeps the mean direction to the probes it took (pgi.comp.fsl); a mean behind this surface's plane is light from the far side of it.
     // Probes all round: the mean is ~0, nothing changes. 1 down to 0 as the mean goes from the surface's plane to half a unit behind it.
     float dirG = 1.0f;
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {
+    if (((PGI_FLAGS) & 256u) != 0u) {
         // WALL-LEVEL NORMAL (user 2026-11-10: "GI is low frequency, the decision should be at the wall normal's level"): the facing test
         // and the surface's own voxel use the SMOOTH vertex normal (sPgiSmoothN, set by opaque / multimap / alpha), not the bump normal
         // or a specular lookup's reflection. Per pixel, the bumps that tilted toward the probes behind a wall were lit.
@@ -1189,7 +1198,7 @@ float4 pgiVolWindow(float3 N, float3 worldAbs, float3 bw, float invVox, float3 o
         // AT THE SURFACE (pgiDirGate 2, flag 65536; user 2026-11-08, blotches that move with the camera): the mean direction is read at the
         // surface's own voxel, half a voxel out along N, not at the lookup point. That point is pushed toward the camera (view bias, floor
         // view) and pulled to the corners the eye sees (pgiEyeVis), so the same wall judged a different voxel from every viewpoint.
-        if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 65536u) != 0u) {
+        if (((PGI_FLAGS) & 65536u) != 0u) {
             const float3 cg = worldAbs * invVox + nw * 0.5f;
             const float3 rg = cg - o;
             if (all(rg >= f3(0.0f)) && all(rg < float3(VX, VX, VZ))) {
@@ -1334,7 +1343,7 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
     const float4 lanS = pl[8];
     lan = lanS.rgb * inv;
     float dirG = 1.0f;
-    if ((((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 256u) != 0u) {   // knob pgiDirGate, as pgiVolWindow
+    if (((PGI_FLAGS) & 256u) != 0u) {   // knob pgiDirGate, as pgiVolWindow
         dirG = saturate(1.0f + 2.0f * dot(nw, float3(m.z, m.w, lanS.w) * inv));
         lan *= dirG;
     }
@@ -1363,7 +1372,9 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
 float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, float3 bw, out float3 eIrr)
 {
     const float4 P2 = gShadowParams.pgiParams2;
+#ifndef PGI_OUTDOOR
     if (gShadowParams.pgiFine1.z > 0.0f) { return pgiFlowWindow(N, worldAbs, bw, vis, lan, eIrr); }
+#endif
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
     if (gShadowParams.pgiFine1.x < 0.5f) { return C; }
     float visF; float3 lanF, eIrrF;
@@ -1941,7 +1952,7 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
 #define PGI_FOG_FIELD 1
 bool pgiFogFieldOn()
 {
-    return gShadowParams.pgiParams0.x > 0.0f && (((uint)(gShadowParams.pgiParams1.w + 0.5f)) & 4u) != 0u;
+    return gShadowParams.pgiParams0.x > 0.0f && ((PGI_FLAGS) & 4u) != 0u;
 }
 float4 pgiFogField(float3 worldAbs)
 {
@@ -2775,7 +2786,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             if (pg.a > 0.0f && below > 0.0f) { pg.a *= lerp(1.0f, skyOpenness(ao, worldPosRel), below); }
         }
         // pgiParams1.w FLAGS: 1 = the share tint below, 2 = MW's ambient SEVERED (host knob pgiSeverMW).
-        const uint pgiFl = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+        const uint pgiFl = PGI_FLAGS;
         // DEBUG (pgiDebug 2): the ambient becomes a tint of WHO lights this point — red the old model,
         // green the probe field, the blend between them by the field's confidence here.
         if ((pgiFl & 1u) != 0u) {
@@ -2831,7 +2842,7 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
     if (!vol) { spec = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(R, ao, worldPosRel); return E; }
-    const uint pgiFl = (uint)(gShadowParams.pgiParams1.w + 0.5f);
+    const uint pgiFl = PGI_FLAGS;
     const float rv = gShadowParams.giDebug.z;
     if ((pgiFl & 1u) != 0u || (rv > 2.5f && rv < 3.5f)) { spec = E; return E; }   // the debug tints
     const float a = sPgiPg.a;

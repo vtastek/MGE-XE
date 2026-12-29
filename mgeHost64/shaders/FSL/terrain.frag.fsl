@@ -37,6 +37,7 @@
 #if !defined(TERRAIN_FAR) && !defined(TERRAIN_NO_PBR) && !defined(TERRAIN_NO_SKYAO) && !defined(TERRAIN_CACHE_BUILD)
 #define PGI_TWO_DIR 1   // the ambient and the PBR environment from one probe lookup (skyAmbientPair)
 #endif
+#define PGI_OUTDOOR   // land is only drawn outdoors (skyamb.h.fsl)
 #include "skyamb.h.fsl"    // skyAmbFactor() — SH-L1 sky ambient (SH1) + sky AO (SH2)
 #include "weather.h.fsl"   // weatherApply() — wetness + snow cover (identity when dry)
 #include "tonemap.h.fsl"   // tonemap() — the shared semi-HDR curve (was six byte-identical copies)
@@ -1201,7 +1202,8 @@ float4 PS_MAIN( VSOutput In )
 
     // (`normal` is declared up with the uv gradients now — the tangent frame the parallax block
     //  builds needs it before the albedo blend.)
-    float  sunVis = ((tCut & 256u) != 0u) ? 1.0f : sunShadowVisibility(In.WorldPos, normal);
+    float  sunVis = 1.0f;   // past geom_vis every sun term below is 0: nothing to shadow
+    if ((tCut & 256u) == 0u && dot(normal, -gFrameData.sunDir.xyz) > -0.125f) { sunVis = sunShadowVisibility(In.WorldPos, normal); }
     // D5 — the height field's own shadow, folded into the SAME visibility the cascades write, so it
     // reaches the sun's diffuse and its specular lobe from one place. ⚠ The multiply is INSIDE the
     // branch rather than a `* 1.0` outside it: the house rule this file states for the W32 caustic

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 211 "FSL/shaders.list"
+#line 232 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/seaskytab.frag.fsl"
 #line 12 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/seaskytab.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -4281,4 +4281,4 @@ PSOut PS_MAIN( VSOutput In )
     Out.AirSky = float4(apSkyMatchSky(dir), 1.0f);
     return (Out);
 }
-#line 212 "FSL/shaders.list"
+#line 233 "FSL/shaders.list"
