@@ -216,9 +216,34 @@ local function loadArm()
     return out
 end
 
+-- DIAGONAL STEPS. The mod Animation Blending turns the hips up to 45 degrees into them, on the 3rd-person body only while it is in view:
+-- the hidden one stayed straight, jumped sideways at a switch to 3rd person and swung back (2026-12-29: 23 degrees). The same turn by the
+-- same rule (its diagonalMovement.lua), followed in both views, so the two agree at the switch. Without that mod: nothing.
+local blending = include("animationBlending.config")
+local hipTurn = 0
+local function followHips(mobile)
+    if not (blending and blending.enabled and blending.diagonalMovement) then hipTurn = 0 return end
+    local f, b, l, r = mobile.isMovingForward, mobile.isMovingBack, mobile.isMovingLeft, mobile.isMovingRight
+    local target = ((f and l) or (b and r)) and -math.pi / 4 or ((f and r) or (b and l)) and math.pi / 4 or 0
+    local diff = target - hipTurn
+    hipTurn = math.abs(diff) > 0.005 and hipTurn + 8 * tes3.worldController.deltaTime * diff or target
+end
+local function turnHips(body)
+    if math.abs(hipTurn) < 1e-4 then return end
+    for name, part in pairs({ ["Bip01 Pelvis"] = 1, ["Bip01 Neck"] = -0.1, ["Bip01 Head"] = -0.7 }) do
+        local n = body:getObjectByName(name)
+        if n then
+            local m = tes3matrix33.new()
+            m:toRotationX(hipTurn * part)
+            n.rotation = n.rotation * m
+        end
+    end
+end
+
 local function onSimulated()
     if not config.enabled then return end
     local mobile = tes3.mobilePlayer
+    if mobile then followHips(mobile) end
     if mobile and mobile.is3rdPerson then
         local a = tes3.player.attachments and tes3.player.attachments.animation
         local body = tes3.player.sceneNode
@@ -279,6 +304,7 @@ local function onSimulated()
     if torchArm and not mwArm then mwArm = loadArm() end   -- a pose recorded in an earlier session
     if torchArm and mwArm then applyArm(body) end
 
+    turnHips(body)
     if root then
         centre(root)
         body:update()   -- re-propagate world transforms from the restored root (no controllers)

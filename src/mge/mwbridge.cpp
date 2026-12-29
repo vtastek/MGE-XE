@@ -1120,6 +1120,13 @@ bool MWBridge::is3rdPerson() {
 
 //-----------------------------------------------------------------------------
 
+bool MWBridge::isMouseLookDisabled() {
+    DWORD macp = getPlayerMACP();
+    return macp != 0 && read_byte(macp + 0x5b2) != 0;   // MWSE: MobilePlayer::mouseLookDisabled
+}
+
+//-----------------------------------------------------------------------------
+
 // getPlayer3rdPersonNode - the player reference's scene node (the 3rd-person body).
 // MACP -> TES3::MobileObject::reference (+0x14) -> TES3::Object::sceneNode (+0x10).
 NI::Node* MWBridge::getPlayer3rdPersonNode() {

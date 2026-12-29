@@ -10273,6 +10273,7 @@ namespace RenderProcess {
         struct Step { float shown; bool keepAlive; float mw; };
         std::vector<Step> steps;          // [motion]: how far each picture moved the camera, around a stop
         double mwStepEye[3] = {}, mwStepDir[2] = {};
+        double orbit[3] = {}; bool orbitOn = false;   // 3rd person: the camera from the player, at main's last fire (kaFollowOrbit)
         double mwRaw[3] = {}, pend[3] = {};  // MW's camera as it came; a move of the player (kaMovePlayer) it does not show yet
         int    pendFrames = 0;
         bool   fast = false; int fastFrames = 0;   // the player outruns MW (kaNoteSpeed)
@@ -10399,6 +10400,7 @@ namespace RenderProcess {
         static MotionLog* m = [] { auto* p = new MotionLog; char v[8] = {}; p->on = GetEnvironmentVariableA("MGE_MOTIONLOG", v, sizeof v) && v[0] == '1'; return p; }();
         return *m;
     }
+    int g_switchTrace = 0, g_switchFilm = 0; double g_switchT0 = 0.0;   // MGE_SWITCHTRACE; MGE_FILM=4 = the 16 pictures after each switch to 3rd person
     // MGE_FILM=1 (tests): 40 pictures in a row from high up; 2 = the three after each of MW's bars. mge3\\film\\NN.bmp.
     // 3 = every 6th picture in play, 120 of them, from the 300th on (what pulses?): hdrdump\\film\\NNN.bmp, times in the log.
     void kaFilm() {
@@ -10411,6 +10413,16 @@ namespace RenderProcess {
             char path[64];
             std::snprintf(path, sizeof path, "hdrdump\\film\\%03d.bmp", s_got++);
             LOG::logline("-- [film] %s at %.1f ms", path, nowMs());
+            D3D11Present::saveNextPicture(path);
+            return;
+        }
+        if (s_on == '4') {
+            static int s_shot = 0;
+            if (g_switchFilm <= 0) { return; }
+            --g_switchFilm;
+            char path[64];
+            std::snprintf(path, sizeof path, "mge3\\film\\s%03d%c.bmp", s_shot++, g_ka.inStep ? 'K' : 'M');
+            LOG::logline("-- [film] %s at %.1f ms", path, nowMs() - g_switchT0);
             D3D11Present::saveNextPicture(path);
             return;
         }
@@ -10688,10 +10700,31 @@ namespace RenderProcess {
         static unsigned s_said = 0;
         if (s_said++ < 40) { LOG::logline(">> [keepalive] %.0f units a second: %s", sp, now ? "the stops are MW's" : "the stops are covered"); }
     }
+    double g_flyAimMs = -1.0e9;   // the last frame the fly-by's landing had the camera (flyAim)
+    // THE CAMERA GOING ROUND THE PLAYER IS NO WAY TRAVELLED (user 12-29: a mouse turn right after the switch to 3rd person swung the body
+    // about). It moved at thousands of units/s with the player standing, a stop carried that on in a straight line, and camera and body
+    // were up to 280 units off, given back over half a second. So every place kept from earlier frames goes round with it: what is left
+    // of the camera's way is the player's own. A mod's camera (the player may not look around; the landing) does travel, and keeps its speed.
+    void kaFollowOrbit(const double raw[3]) {
+        auto* mwb = MWBridge::get();
+        double at[3]; float m[9];
+        if (!mwb->is3rdPerson() || mwb->isMouseLookDisabled() || nowMs() - g_flyAimMs < 500.0 || !MGE::GeometryCache::playerRootXform(at, m)) {
+            g_ka.orbitOn = false;
+            return;
+        }
+        for (int i = 0; i < 3; ++i) {
+            const double off = raw[i] - at[i], d = g_ka.orbitOn ? off - g_ka.orbit[i] : 0.0;
+            g_ka.orbit[i] = off;
+            for (double* p : { g_ka.mwRaw, g_ka.mwEye, g_ka.mwStepEye, g_ka.stepEye, g_ka.shownEye, g_ka.baseEyeAbs, g_ka.high.pos }) { p[i] += d; }
+            for (auto& e : g_ka.eyes) { e.eye[i] += d; }
+        }
+        g_ka.orbitOn = true;
+    }
     void kaBeginFire() {
         const double* raw = MGE::ExactPos::eye();
         const float mw = MWBridge::get()->simulationTime();
         const double dMw = (double)mw - g_ka.mwSim;
+        kaFollowOrbit(raw);
         if (g_ka.pendFrames) {   // the player was moved: does this camera show it? (a frame or two later)
             double with = 0.0, without = 0.0;
             for (int i = 0; i < 3; ++i) {
@@ -11008,6 +11041,7 @@ namespace RenderProcess {
         const bool turns = kaTurns();
         if (turns) { kaLookNow(); }
         kaNoteStep(shownEye, true);
+        if (g_switchTrace > 0) { LOG::logline(">> [switch] again %.1f ms: eye (%.2f %.2f) ka v (%.0f %.0f) shown %.1f ms", nowMs() - g_switchT0, shownEye[0], shownEye[1], g_ka.velocity[0], g_ka.velocity[1], 1000.0 * shown); }
         if (step[0] != 0.0f || step[1] != 0.0f || step[2] != 0.0f) { kaMoveAttached(step); }
 
         IPC::Client::AgainPatch a = {};
@@ -11537,6 +11571,33 @@ namespace RenderProcess {
                             T[2] += dz;
                         }
                     }
+                }
+            }
+        }
+
+        // MGE_SWITCHTRACE=1, or an install with the full log: where the player's body and the camera really are in the pictures after a switch of the view.
+        {
+            static const bool s_on = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_SWITCHTRACE", v, sizeof v) ? v[0] == '1' : LOG::verbose(); }();
+            static bool s_third = false; int& s_left = g_switchTrace; double& s_t0 = g_switchT0;
+            if (s_on) {
+                if (const bool third = MWBridge::get()->is3rdPerson(); third != s_third) { s_third = third; s_left = 60; s_t0 = nowMs(); if (third) { g_switchFilm = 16; } }
+                double now[3]; float mn[9];
+                if (s_left > 0 && MGE::GeometryCache::playerRootXform(now, mn)) {
+                    --s_left;
+                    const double* e = kaEye();
+                    double bone[3] = {}, boneYaw = 0.0;
+                    for (const PlayerPatch& q : g_playerPatch) {
+                        if (q.scratch != 1 || (std::size_t)q.at + 12 > g_skinnedScratch.size()) { continue; }
+                        const float* T = reinterpret_cast<const float*>(g_skinnedScratch.data() + q.at);
+                        for (int i = 0; i < 3; ++i) { bone[i] = T[i] + bakeEye[i] - now[i]; }  boneYaw = 57.29578 * std::atan2(T[-11], T[-12]);
+                        break;
+                    }
+                    LOG::logline(">> [switch] %s %.1f ms: eye (%.2f %.2f) eye-player (%.2f %.2f %.2f) lead (%.2f %.2f %.2f) | bake-now (%.2f %.2f %.2f) yaw body %.1f eye %.1f turn %.4f | body bone-player (%.2f %.2f %.2f) turned %.1f of %u | ka v (%.0f %.0f) moved (%.1f %.1f) mwV (%.0f %.0f) catch %d owed %.1f",
+                                 s_third ? "3rd" : "1st", nowMs() - s_t0, e[0], e[1], e[0] - now[0], e[1] - now[1], e[2] - now[2],
+                                 e[0] - MGE::ExactPos::eye()[0], e[1] - MGE::ExactPos::eye()[1], e[2] - MGE::ExactPos::eye()[2],
+                                 g_playerBake[0] - now[0], g_playerBake[1] - now[1], g_playerBake[2] - now[2],
+                                 57.29578 * std::atan2(mn[1], mn[0]), 57.29578 * std::atan2(e[0] - now[0], e[1] - now[1]), (double)(g_playerBakeM[1] - mn[1]), bone[0], bone[1], bone[2], boneYaw, (unsigned)g_playerPatch.size(),
+                                 g_ka.velocity[0], g_ka.velocity[1], g_ka.moved[0], g_ka.moved[1], g_ka.mwV[0], g_ka.mwV[1], g_ka.catchUp ? 1 : 0, 1000.0 * g_ka.owedS);
                 }
             }
         }
@@ -15802,6 +15863,7 @@ namespace RenderProcess {
     void flyAim(const float eye[3], float yaw, float pitch, const float open[6]) {
         Flight& f = g_fly;
         const double now = nowMs();
+        g_flyAimMs = now;
         std::lock_guard<std::mutex> l(f.wayMx);
         std::memcpy(f.way.aim, eye, sizeof f.way.aim);
         f.way.aimYaw = yaw; f.way.aimPitch = pitch;
