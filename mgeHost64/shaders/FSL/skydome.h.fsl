@@ -698,6 +698,17 @@ bool apSeabedMelts()
         && waterFogPlaneRelZ() < 0.0f;
 }
 
+// AIR_ONLY (host nearClass): the eye and the whole draw stand above the water, nearer than the dome's melt, and the air volume
+// is on. Then the water terms are identities and the melt weighs 0, and this is all apApplyFog does. The rest of the fog
+// was half of the near shader's code.
+#ifdef AIR_ONLY
+float3 apApplyFogAir(float3 lit, float3 worldPosRel)
+{
+    float3 T, L;
+    apSampleAir(worldPosRel, length(worldPosRel), T, L);
+    return lit * T + apSkyMatch(worldPosRel, L);
+}
+#endif
 float3 apApplyFog(float3 lit, float3 worldPosRel)
 {
     float2 wf = waterFogSample(worldPosRel);
@@ -733,6 +744,9 @@ float3 apApplyFog(float3 lit, float3 worldPosRel)
 float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
 {
     // S3.4: the aerial-perspective volume replaces everything below when the host arms it.
+#ifdef AIR_ONLY
+    return apApplyFogAir(lit, worldPosRel);
+#else
     if (apFogActive()) { return apApplyFog(lit, worldPosRel); }
 
     // PER PIXEL (fog.h.fsl mwFogFactorAt): the interpolated vertex fog a long wall carried was the
@@ -974,6 +988,7 @@ float3 applyFog(float3 lit, float3 worldPosRel, float2 pixelXy)
     }
 #endif
     return lerp(fogSkyTarget(s, fogSkyShare(fogAir), fogHazeTarget(worldPosRel, fogAir)), behind, fogAir);
+#endif
 }
 
 #endif // SKY_DOME_H

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 254 "FSL/shaders.list"
+#line 299 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphadepth.frag.fsl"
 #line 45 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphadepth.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -2295,4 +2295,4 @@ PSOut PS_MAIN( VSOutput In )
     return (Out);
 #line 106 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alphadepth.frag.fsl"
 }
-#line 255 "FSL/shaders.list"
+#line 300 "FSL/shaders.list"

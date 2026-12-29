@@ -419,6 +419,9 @@ float3 waterAmbTransmit(float3 worldPosRel)
 // survives too bright is the rim, and mostly in the environment term.
 float3 waterImmersedF0(float3 f0, float3 worldPosRel)
 {
+#ifdef AIR_ONLY
+    return f0;
+#else
     if (!waterFogActive()) { return f0; }
     float w = saturate(waterFogDepthBelow(worldPosRel) / kWaterSurfaceBlend);
     if (w <= 0.0f) { return f0; }
@@ -426,6 +429,7 @@ float3 waterImmersedF0(float3 f0, float3 worldPosRel)
     float3 n = (f3(1.0f) + s) / (f3(1.0f) - s);
     float3 r = (n - f3(kWaterIOR)) / (n + f3(kWaterIOR));
     return lerp(f0, r * r, w);
+#endif
 }
 
 void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
@@ -433,6 +437,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
     tSun = float3(1.0f, 1.0f, 1.0f);
     tAmb = tSun;
 
+#ifndef AIR_ONLY   // above the water: nothing on the way in (skydome.h.fsl)
     float depth, strength; float3 k;
     if (!submergedColumn(worldPosRel, depth, k, strength)) { return; }
 
@@ -812,6 +817,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
         // three layers ride it together, which is correct — they are hidden by the same distortion.
         tSun *= lerp(float3(1.0f, 1.0f, 1.0f), caustic, saturate(causStr) * dfade * cdecay);
     }
+#endif
 }
 
 // ─── W32: A SUBMERGED LAMP IS A CAUSTIC PROJECTOR, AND IT CASTS BY REFLECTION ───────────────────

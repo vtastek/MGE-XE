@@ -125,7 +125,11 @@ float4 PS_MAIN( VSOutput In )
     const float3 pbrDPdy  = ddy(In.WorldPos);
     const float2 pbrDUVdx = ddx(In.Uv);
     const float2 pbrDUVdy = ddy(In.Uv);
+#ifdef NEAR_PLAIN            // the host checked: no _paramh map on the draw (nearClass)
+    const bool   pbrOn    = false;
+#else
     const bool   pbrOn    = (In.ParamIndex != 0u);
+#endif
     const float3 pbrNg    = N;                       // geometric (interpolated) normal
     // ─── PROBE CAPTURE, LEAN (tasks/forge-gi.md "Light events + lean captures") ─────────────────────
     // A capture needs the surface's REFLECTANCE and its EMISSION, nothing else: the relight lights it,

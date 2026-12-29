@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 281 "FSL/shaders.list"
+#line 326 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowclear.frag.fsl"
 
 
@@ -989,4 +989,4 @@ void PS_MAIN( VSOut In )
     INIT_MAIN;
     return;
 }
-#line 282 "FSL/shaders.list"
+#line 327 "FSL/shaders.list"
