@@ -25,7 +25,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // NB: every RETURN() MUST start its own line — fsl.py only rewrites RETURN()->return when the
     // line begins (after whitespace) with RETURN (generators/d3d.py); inline `{ RETURN(); }` is
     // left untransformed and fails DXC as `return()`.
-    uint i = DispatchThreadID.x;
+    // eye.w = N * 256 + k: only every N-th instance, from k (the probes' sun map, drawn in N parts). 0 = all of them.
+    const uint part = (uint)gCullParams.eye.w;
+    uint i = (part >= 256u) ? DispatchThreadID.x * (part >> 8u) + (part & 255u) : DispatchThreadID.x;
     if (i >= (uint)gCullParams.misc.x)
         RETURN();
 

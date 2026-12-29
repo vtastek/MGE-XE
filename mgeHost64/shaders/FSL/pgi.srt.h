@@ -132,7 +132,7 @@ BEGIN_SRT(PgiSrtData)
         DECL_BUFFER   (PerBatch, Buffer(uint),  gPgiTerrainHeights)         // = gSkyTerrainHeights
         DECL_BUFFER   (PerBatch, Buffer(uint),  gPgiTerrainCellGrid)        // = gSkyTerrainCellGrid
         DECL_RWTEXTURE(PerBatch, RWTex2D(float4),       gPgiPeek)           // debug: raw captures (pgiDebug 8)
-        DECL_TEXTURE  (PerBatch, Tex2D(float),  gPgiSunDepth)               // = gSunDepth (cascades side by side)
+        DECL_TEXTURE  (PerBatch, Tex2DArray(float),  gPgiSunDepth)          // the probes' own sun map (shadowparams giSunVP)
         DECL_TEXTURE  (PerBatch, Tex2D(float),  gPgiCamDepth)               // = pLinearDepth (device reverse-Z)
         DECL_RWBUFFER (PerBatch, RWBuffer(float4),      gPgiBallOut)        // BALLS: 2 per ball (pos+type, normal)
         DECL_RWTEXTURE(PerBatch, RWTex2DArray(float4),  gPgiVolOut)         // SPLAT: the volume (opaque.srt.h gPgiVol)

@@ -86,7 +86,7 @@ STRUCT(HeightOccParams)
 STRUCT(CullParams)
 {
     DATA(float4, planes[6], None);  // 96B  Gribb-Hartmann planes (a,b,c,d); inside == a·x+b·y+c·z+d >= 0
-    DATA(float4, eye,       None);  // xyz = camera eye (absolute world)
+    DATA(float4, eye,       None);  // xyz = camera eye (absolute world), w = cull.comp's part of the instances (0 = all)
     DATA(float4, ranges,    None);  // x=nearEnd² y=farEnd² z=vfarEnd² w=nearCut² (0 when cellOwn is armed)
     DATA(float4, misc,      None);  // x = instance count, y = subset count (as floats; uint4 not C++-safe)
                                     // z = MW's view distance = the near/far HANDOVER SLAB (view-Z plane)

@@ -3591,8 +3591,8 @@ namespace {
         // pPerFrameSetSkyHeight / pSkyCullSet; instance 0 stays the height map's). Both are
         // CPU-written and read at execution, so directions sharing one would all draw with the last
         // one's matrix — per-direction copies are what let the loading frame draw all of them.
-        Buffer*        pSvmFrameCbv[34] = {};      // [32] = the local-map tile (kMapTileInst), [33] = the rain's shelter map (kRainMapInst)
-        Buffer*        pSvmCullCbv[34]  = {};
+        Buffer*        pSvmFrameCbv[36] = {};      // [32] = the local-map tile (kMapTileInst), [33] = the rain's shelter map (kRainMapInst), [34..35] = the probes' sun map (kGiSunInst)
+        Buffer*        pSvmCullCbv[36]  = {};
         Shader*        pRainShader = nullptr;      // the host's rain (passRain)
         Pipeline*      pRainPipeline = nullptr;
         Shader*        pBoltShader = nullptr;      // the naked lightning (passBolt)
@@ -4487,6 +4487,7 @@ namespace {
         // every receiver's single gSunMoments binding, so adding cascades touched no PerFrame set.
         RenderTarget*  pSunMoments = nullptr;               // (kSunShadowRes*kSunCascades) x kSunShadowRes RGBA16_UNORM
         RenderTarget*  pSunMomentsDepth = nullptr;          // same dims, D32 reverse-Z (sun pass z-test)
+        RenderTarget*  pGiSunDepth = nullptr; // the probes' own sun map: D16 array, one slice per cascade + the one being drawn
         RenderTarget*  pSvmDepth = nullptr;   // sky-visibility maps: D16 array, kSvmMaxDirs x svmRes²
         // ...and the SCREEN pass that averages them once per half-res pixel (skyvis.comp):
         // (vis, distance, coverage, 0), read by the main camera's lit frags as gSkyVisScreen.
@@ -5351,6 +5352,7 @@ namespace {
            kGpuPhaseWaterRefr,     // inside Water: the pRefractColor copy (MSAA resolve)
            kGpuPhaseStaticsDepth,  // inside Prepass: the distant statics Z-prepass (staticsPrepass)
            kGpuPhaseSunBlur,       // inside ShadowSun: the moments blur alone (fused or two-pass)
+           kGpuPhaseSunGi,         // inside ShadowSun: this frame's part of the probes' sun map (giSunFrame)
            kGpuPhasePgi,           // inside Reflect: probe GI compute (place, relight, splat, balls)
            kGpuPhaseDof,           // depth of field (autofocus + CoC/gather), after the motion blur
            kGpuPhasePgiCap,        // inside Reflect: probe GI's own capture pass (a face + its resolve + gather)
@@ -5417,7 +5419,7 @@ namespace {
         "ObjVel", "ObjVelFP", "MotionBlur", "AODown", "AOSearch", "AOBlur", "AOUp", "ResolveFilter",
         "HizMip0", "ReLinear", "Apl", "GrassDepth", "GrassColor", "SkyVis", "SkyVisScreen",
         "RippleSim", "FbCopyA", "FbCopyB", "CullCam", "CullScan", "CullSun", "CullGrass", "CullCount",
-        "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "Pgi", "Dof", "PgiCap",
+        "CullScatter", "SkySnap", "WaterRefr", "StaticsDepth", "SunBlur", "SunGi", "Pgi", "Dof", "PgiCap",
         "SpecVis", "SpecVisCopy", "Ddgi", "DofPrep", "DofH",
         "PgiRelight", "PgiFlow", "PgiBalls", "PgiWall", "PgiVox", "PgiSide", "PgiPlace", "PgiVisList", "PgiSplat",
         "AlphaSkinN", "AlphaList", "AlphaSkinT", "AlphaHero", "AlphaMM", "AddGroup",
@@ -8065,7 +8067,7 @@ namespace {
     float g_pgiSunMarch   = 0.0f;     // knob pgiSunMarch: past the cascades, the relight's own height-field march (A/B; 0 = gSunOcc)
     float g_pgiSunGain    = 1.0f;     // knob pgiSunGain (test): the relight's sun term share
     float g_aplExcl[4]    = {};       // this frame's preview rect in output uv (apl.srt.h excl), reset by the APL write
-    float g_pgiSunVP[32] = {};        // the sun cascades' view*proj this frame (camera-relative), for the balls
+    float g_pgiSunVP[32] = {};        // the probes' sun map's view*proj, for this frame's camera-relative positions (giSunFrame)
     bool  g_pgiSunVPValid = false;
     struct PgiBall {
         float p[3]; float n[3]; uint32_t type; uint32_t hits; double t;
@@ -8582,7 +8584,7 @@ namespace {
     // tools/skyao_fit.py. Nothing samples them yet.
     constexpr uint32_t kSvmMaxDirs = 32;
     constexpr uint32_t kMapTileInst = 32;   // the lane after the last direction: the local-map tile's own CBVs and set instance
-    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+34 set instances are sized 32 (+2)");
+    static_assert(kSvmMaxDirs == 32, "pSvmFrameCbv/pSvmCullCbv/g_terrainSvmV and the 1+36 set instances are sized 32 (+4)");
     // DEFAULT ON (2026-09-27, the user's call after the oracle and the look). Allocation happens at
     // startup only when this is true, so svm=0 in MGE_HOST_KNOBS is the no-VRAM arm; the panel
     // checkbox is a live A/B against the march on top of the allocated maps.
@@ -8615,9 +8617,16 @@ namespace {
     // The screen pass keeps last frame's value where the same surface was visible, and computes one 8x8 tile in four
     // plus whatever is new to the view. The value is a function of world position over a static world.
     bool     g_svmReuse        = true;
-    // EXPERIMENT, off: drop sun casters whose swept shadow cannot reach the view cone. The probes read the sun map
-    // off-screen too, so this alone would leak sun into them.
-    bool     g_sunViewCull     = false;
+    // Sun casters whose swept shadow cannot reach the view are not drawn (sunViewPlanes). The probes, which look
+    // everywhere, have a map of their own (giSunFrame), so nothing off screen is lost to them.
+    bool     g_sunViewCull     = true;
+    uint32_t g_sunViewPlanes   = 0;          // planes in use this frame (0..2), for the log
+    // The probes' sun map: into how many parts the near and the far cascade's casters are cut, one part drawn per frame. The far
+    // one is drawn once for every two near ones, so near is new every 14-30 frames, far every 44. The two numbers make the parts
+    // cost the same (0.15 ms each in Old Ebonheart; with 7 near parts those took 0.27); the land's frames are 0.06 and 0.14.
+    float    g_giSunPartsNear  = 13.0f;
+    float    g_giSunBias       = 1.0f;   // units added to the sun map's own bias: the D16 steps are half a unit
+    float    g_giSunPartsFar   = 15.0f;
     float    g_svmDepthHalf = 16384.0f;      // half the depth slab (D16: 0.5 u steps)
     float    g_svmMinRadius = 0.0f;          // statics with a smaller bound radius do not cast
     // 1 = when the maps are incomplete (exterior entry, layout change) draw ALL of them in that one
@@ -9033,6 +9042,7 @@ namespace {
     constexpr uint32_t kRainFloat             = kLaneReqFloat + 8;                  // rainBox .. rainMap (13 float4), written by passRain
     constexpr uint32_t kRainFloats            = 11 * 4 + 16;
     constexpr uint32_t kBoltFloat             = kRainFloat + kRainFloats;           // boltFoot / boltTop / boltLook, written by passBolt
+    constexpr uint32_t kGiSunFloat            = kBoltFloat + 12;                    // giSunVP[2] / giSunInfo[2], written by giSunFrame
     constexpr uint32_t kShadowParamsBytes = 12288;
     // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
     constexpr uint32_t laneF4(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 4u : hi + (gl - kLaneHalf) * 4u; }
@@ -9168,7 +9178,8 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, laneReq) == kLaneReqFloat * sizeof(float), "kLaneReqFloat does not land on laneReq");
     static_assert(offsetof(ShadowMaskParams, rainBox) == kRainFloat * sizeof(float), "kRainFloat does not land on rainBox");
     static_assert(offsetof(ShadowMaskParams, boltFoot) == kBoltFloat * sizeof(float), "kBoltFloat does not land on boltFoot");
-    static_assert(sizeof(ShadowMaskParams) == (kBoltFloat + 12) * sizeof(float), "boltLook is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, giSunVP) == kGiSunFloat * sizeof(float), "kGiSunFloat does not land on giSunVP");
+    static_assert(sizeof(ShadowMaskParams) == (kGiSunFloat + 40) * sizeof(float), "giSunInfo is not the last field / wrong size");
     static_assert(sizeof(ShadowMaskParams) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
@@ -13115,6 +13126,10 @@ namespace {
                     vd.pName = "skyVisMaps";
                     addRenderTarget(R, &vd, &g_live.pSvmDepth);
                     if (!g_live.pSvmDepth) { g_svmAllocRes = 0; std::printf("[forge][svm] sky-visibility maps alloc FAILED\n"); }
+                    vd.mWidth = vd.mHeight = kSunShadowRes;
+                    vd.mArraySize = kSunCascades + 1u;
+                    vd.pName = "giSunMap";
+                    addRenderTarget(R, &vd, &g_live.pGiSunDepth);
                 }
                 // ...and the screen pass that reads them (skyvis.comp): a half-res (vis, distance,
                 // coverage) texture over this camera's prepass depth, its params CBV, pipeline, set.
@@ -13258,7 +13273,7 @@ namespace {
                 shf.pData = nullptr;
                 shf.ppBuffer = &g_live.pSkyHeightFrameCbv;
                 addFrameBuf(&shf);
-                for (uint32_t d = 0; d < 34; ++d) {
+                for (uint32_t d = 0; d < 36; ++d) {
                     shf.mDesc.pName = "svmFrameCbv";
                     shf.ppBuffer = &g_live.pSvmFrameCbv[d];
                     addFrameBuf(&shf);
@@ -18190,7 +18205,7 @@ namespace {
             // (skyheight_statics.frag ignores Out.Color entirely), so a type-valid stand-in is
             // exactly right; what matters is that the descriptor is not the target we are drawing to.
             if (g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 34, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain
+                DescriptorSetDesc khDesc = SRT_SET_DESC(SrtData, PerFrame, 1 + 36, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain, 35 / 36 = the probes' sun map
                 addDescriptorSet(R, &khDesc, &g_live.pPerFrameSetSkyHeight);
                 if (g_live.pPerFrameSetSkyHeight) {
                     Texture* khVol = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
@@ -18305,7 +18320,7 @@ namespace {
                     }
                     // Every instance binds the same set; only gFrameData differs (a direction whose
                     // CBV failed to allocate shares the height map's, and renderSkyVisMaps skips it).
-                    for (uint32_t si = 0; si <= 34; ++si) {
+                    for (uint32_t si = 0; si <= 36; ++si) {
                         Buffer* fb = (si > 0 && g_live.pSvmFrameCbv[si - 1]) ? g_live.pSvmFrameCbv[si - 1]
                                                                                    : g_live.pSkyHeightFrameCbv;
                         p[0].ppBuffers = &fb;
@@ -26014,6 +26029,9 @@ namespace {
     // exists because "how strong should the refraction read" is a look call sitting on top of a
     // derivation, and folding the two into one slider is how the derivation stops being checkable.
     float g_waterDistortGain    = 1.0f;
+    // The refraction's offset follows how far the bent ray runs under water beside its whole way (water.frag bendRun): a deep
+    // seabed close by swims, a shallow or a distant one hardly moves. 0 = the same angle everywhere.
+    bool  g_waterBendByDepth    = true;
     // ─── W22h: THE REFRACTION AS AN OWN TERM RATHER THAN THE BLEND'S DESTINATION ─────────────────
     // The blend delivers the destination AT THIS PIXEL and cannot move it, so the residual has to
     // cancel it by subtraction — and that cancellation is only as exact as `refrFlat` matching what
@@ -28268,7 +28286,7 @@ namespace {
     float g_causticProjMaxMag = 3.0f;
     // Camera distance (world units) at which a lamp's caustic on something ABOVE the water has faded out, from half of it
     // on. 0 = no rule of its own: the submerged ones' distance.
-    float g_causticDryFar     = 0.0f;
+    float g_causticDryFar     = 8192.0f;
     // ─── W33: THE OTHER HALF OF THAT LAMP'S OUTPUT, WHICH LIGHTS WHAT IS ABOVE THE WATER ────────
     // *"caustics are visible underwater. but I want them for above water too."* Same lamp, same
     // surface, the complementary half of its upward output: rays leaving it WITHIN 48.6 deg of
@@ -28778,6 +28796,8 @@ namespace {
     // The three WT4d floats water.frag reads out of worlds[6] group 3, in one place so the live pass
     // and the --forge-view viewer cannot drift apart (they already write two independent copies of
     // this param block, and every past divergence between them has been a silent one).
+    // worlds[6] lane 2: does the refraction's offset follow the water's depth, and is the ground's height map this world's.
+    float waterBendWord();
     inline float waterFlagsWord() {
         // bits 0-1 = debug view. Roughness (3) wins over the two RT views so a single stray
         // checkbox can't leave two of them fighting over the same two bits.
@@ -30165,6 +30185,9 @@ namespace {
             { "svmDepthHalf",       &g_svmDepthHalf       },
             { "svmMinRadius",       &g_svmMinRadius       },
             { "svmFill",            &g_svmFill            },
+            { "giSunPartsNear",     &g_giSunPartsNear     },   // the probes' sun map: frames per near / far redraw
+            { "giSunBias",           &g_giSunBias           },
+            { "giSunPartsFar",      &g_giSunPartsFar      },
             { "skyAOFloorAmb",      &g_skyAOFloorAmb      },
             { "skyAOFloorMax",      &g_skyAOFloorMax      },
             { "svmBias",            &g_svmBias            },
@@ -30953,6 +30976,7 @@ namespace {
             { "skyVrs",              &g_skyVrs              },
             { "cullSurvivorList",    &g_cullSurvivorList    },
             { "skyDeferred",         &g_skyDeferred         },
+            { "waterBendByDepth",    &g_waterBendByDepth    },   // the refraction's offset by the depth of the water
             { "waterRefractRegion",  &g_waterRefractRegion  },
             { "nearLightsOff",       &g_nearLightsOff       },   // test: no near point lights
             { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
@@ -31074,7 +31098,7 @@ namespace {
             { "shadowEnable",       &g_shadowEnable       },
             { "drawWater",          &g_drawWater          },   // F7 / "Draw: water" — 0 reads the seabed bare
             { "waterFog",           &g_waterFog           },   // the unified water fog (view path + light model)
-            { "sunViewCull",        &g_sunViewCull        },   // EXPERIMENT: sun casters whose shadow misses the view
+            { "sunViewCull",        &g_sunViewCull        },   // sun casters whose shadow misses the view are not drawn
             { "svmReuse",           &g_svmReuse           },   // last frame's sky visibility where the surface was visible
             { "causticGate",        &g_causticViewGate    },   // no caustic map while no water can be seen
             { "svmSnell",           &g_svmSnell           },   // underwater Snell window in the direction maps
@@ -34492,6 +34516,7 @@ namespace {
           // the far field the way this change assumes it is.
           t.sliderF("Water: distortion ANGULAR (0 = legacy distance ramp, the A/B)",
                     &g_waterDistortAngular, 0.0f, 1.0f, 0.05f, "%.02f");
+          t.checkbox("Water: bending follows the water's depth", &g_waterBendByDepth);
           t.sliderF("Water: distortion gain (1 = as derived)",
                     &g_waterDistortGain, 0.0f, 4.0f, 0.05f, "%.02f");
           // W22h. 0 = the refraction comes from the blend's destination and the offset is a residual
@@ -35016,6 +35041,9 @@ namespace {
           t.sliderF("  handover: the DISC above this one (18 = where MW's two arcs cross)",
                     &g_sunLightDiscHiDeg, -10.0f, 60.0f, 0.5f, "%.1f");
           t.checkbox("Sun shadow: render the caster pass", &g_drawSunShadow);
+          t.checkbox("Sun shadow: skip casters whose shadow is out of view", &g_sunViewCull);
+          t.sliderF("Sun shadow for the GI: near part per frame, 1 /", &g_giSunPartsNear, 1.0f, 63.0f, 1.0f, "%.0f");
+          t.sliderF("Sun shadow for the GI: far part per frame, 1 /", &g_giSunPartsFar, 1.0f, 63.0f, 1.0f, "%.0f");
           t.sliderF("Sun shadow: STRENGTH (0 = off, the A/B)", &g_sunShadowStrength, 0.0f, 1.0f, 0.05f);
           t.sliderF("Sun shadow: FAR cascade half-extent (world u)", &g_sunShadowRange, 1024.0f, 32768.0f, 256.0f);
           t.sliderF("Sun shadow: NEAR cascade half-extent (world u)", &g_sunShadowNearRange, 256.0f, 16384.0f, 128.0f);
@@ -41353,6 +41381,7 @@ void destroyHostWindow(Renderer* R);
     // SH1 sky-ambient publish is gated on exterior-ness, and it happens up with the per-frame camera
     // write, not down in the DL cull.
     extern bool g_dlExterior;
+    float waterBendWord() { return !g_waterBendByDepth ? 0.0f : (g_dlExterior && g_skyHeightValid) ? 2.0f : 1.0f; }
     // Probe GI runs here: every exterior, and an interior under pgiInterior.
     inline bool pgiIndoor() { return !g_dlExterior && g_pgiInterior > 0.5f; }
     // The pool's merge radius R0 + Rk x distance to the camera: the indoor pair inside (I1).
@@ -44607,7 +44636,7 @@ void destroyHostWindow(Renderer* R);
             { kGpuPhaseCullCount, "cull count" }, { kGpuPhaseCullScatter, "cull scatter" },
             { kGpuPhaseSkySnap, "sky snapshot" }, { kGpuPhaseWaterRefr, "water refract copy" },
             { kGpuPhaseStaticsDepth, "statics depth" },
-            { kGpuPhaseSunBlur, "sun blur" }, { kGpuPhasePgi, "pgi" }, { kGpuPhaseDof, "dof" },
+            { kGpuPhaseSunBlur, "sun blur" }, { kGpuPhaseSunGi, "sun gi" }, { kGpuPhasePgi, "pgi" }, { kGpuPhaseDof, "dof" },
             { kGpuPhasePgiCap, "pgi capture" }, { kGpuPhaseSpecVis, "specvis" },
             { kGpuPhaseSpecVisCopy, "specvis copy" }, { kGpuPhaseDdgi, "ddgi" },
             { kGpuPhaseDofPrep, "dof prep" }, { kGpuPhaseDofH, "dof h" },
@@ -45789,7 +45818,7 @@ void destroyHostWindow(Renderer* R);
                 float p[16] = {};
                 p[0] = waterLevelAbs - eyeAbsZ;                 // waterLevelRel (water-cut feature)
                 p[1] = waterParams ? waterParams[1] : 0.013f;  // windFactor
-                p[2] = waterParams ? waterParams[2] : 24.0f;   // shoreDepthBias
+                p[2] = waterBendWord();
                 // Water animation time. MUST be wrapped on the HOST (double) before the float cast:
                 // hostNowMs() is steady_clock-since-BOOT, so seconds is ~1e5-1e6 → float32 ULP
                 // ~0.02-0.13s quantizes t into coarse steps ("low frame rate" normals).
@@ -52497,7 +52526,7 @@ void destroyHostWindow(Renderer* R);
             // W28c — the cut's own float4: x = the glass box's HEIGHT, yzw spare.
             cp[kWaterCutFloat + 0] = std::max(0.0f, g_waterCutHeight);
             cp[kWaterCutFloat + 1] = std::max(0.0f, g_reflEyeCarve);   // W28u: the mirror's eye carve (opaque/multimap/alpha.frag)
-            cp[kWaterCutFloat + 2] = 0.0f;
+            cp[kWaterCutFloat + 2] = std::max(0.0f, g_causticDryFar);
             cp[kWaterCutFloat + 3] = 0.0f;
             // W23 — caustics. From the same unconditional block and for the same reason: the map is
             // a MULTIPLIER on sunlight, so a receiver reading a stale or partial lane is a
@@ -52648,7 +52677,6 @@ void destroyHostWindow(Renderer* R);
                 // W27e — the wake depth-scale pin. See g_causticWakePin: a diagnostic that makes
                 // "the map is empty" and "the map is scaled to nothing" tell themselves apart.
                 cp[kWaterCaustic3Float + 2] = std::max(0.0f, std::min(g_causticWakePin, 1.0f));
-                cp[kWaterCaustic3Float + 3] = std::max(0.0f, g_causticDryFar);
                 // W32 — the submerged-lamp projector's strength, WITH THE GENERATOR'S OWN ARMING
                 // CONDITION FOLDED IN. It reads the same static/ripple/wake slices the sun path
                 // does, so it must go dark under exactly the conditions that stop those slices from
@@ -68397,7 +68425,7 @@ void destroyHostWindow(Renderer* R);
             // far bright, and camera-dependent, the signature that found it (terrain mode 30 +
             // svmDebugMap showed the stored surface flat at ~0 over a basin).
             if (g_live.pPerFrameSetSkyHeight) {
-                for (uint32_t si = 0; si <= 34; ++si) {
+                for (uint32_t si = 0; si <= 36; ++si) {
                     updateDescriptorSet(R, si, g_live.pPerFrameSetSkyHeight, nTp, tp);
                 }
             }
@@ -71429,7 +71457,7 @@ void destroyHostWindow(Renderer* R);
             float p[16] = {};
             p[0] = waterLevelAbs - eye[2];                 // waterLevelRel (water-cut feature)
             p[1] = 0.013f;                                 // windFactor
-            p[2] = 24.0f;                                  // shoreDepthBias
+            p[2] = waterBendWord();
             p[3] = (float)std::fmod(g_simClock, 20.0);  // anim time, SIM clock (see the live pass)
             p[4] = depthBase[0]; p[5] = depthBase[1]; p[6] = depthBase[2];
             p[7] = underwater ? 1.0f : 0.0f;
@@ -75463,7 +75491,7 @@ void destroyHostWindow(Renderer* R);
             kpc.mDesc.pName        = "skyCullParamsCbv";
             kpc.ppBuffer           = &g_live.pSkyCullParamsCbv;
             addFrameBuf(&kpc);
-            for (uint32_t d = 0; d < 34; ++d) {
+            for (uint32_t d = 0; d < 36; ++d) {
                 kpc.mDesc.pName = "svmCullParamsCbv";
                 kpc.ppBuffer    = &g_live.pSvmCullCbv[d];
                 addFrameBuf(&kpc);
@@ -75520,7 +75548,7 @@ void destroyHostWindow(Renderer* R);
             if (g_live.pSkyCullParamsCbv && g_live.pSkyCullCount && g_live.pSkySubsetCount
                 && g_live.pSkySubsetOffset && g_live.pSkySubsetCursor && g_live.pSkyArgs
                 && g_live.pSkyInstOut && g_live.pSkyHeightFrameCbv) {
-                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 34, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain
+                DescriptorSetDesc kset = SRT_SET_DESC(CullSrtData, PerBatch, 1 + 36, 0);   // 0 = height map, 1+k = map k, 33 = map tile, 34 = rain, 35 / 36 = the probes' sun map
                 addDescriptorSet(R, &kset, &g_live.pSkyCullSet);
                 if (g_live.pSkyCullSet) {
                     DescriptorData kd[14] = {};
@@ -75558,7 +75586,7 @@ void destroyHostWindow(Renderer* R);
                                                                    : &g_live.pSkyHeight->pTexture; ++kn;
                     kd[kn].mIndex = SRT_RES_IDX(CullSrtData, PerBatch, gSurvivors);
                     kd[kn].mCount = 1; kd[kn].ppBuffers = &g_live.pSurvivors[kSurvSky]; ++kn;
-                    for (uint32_t si = 0; si <= 34; ++si) {   // only gCullParams (kd[0]) differs
+                    for (uint32_t si = 0; si <= 36; ++si) {   // only gCullParams (kd[0]) differs
                         Buffer* cb = (si > 0 && g_live.pSvmCullCbv[si - 1]) ? g_live.pSvmCullCbv[si - 1]
                                                                                  : g_live.pSkyCullParamsCbv;
                         kd[0].ppBuffers = &cb;
@@ -77578,28 +77606,77 @@ namespace ForgeRender {
     // on the camera, nearCut=0, tier ranges huge, Hi-Z off) → its own pSunArgs/pSunInstOut. So DL
     // statics cast into the near scene AND from off-screen, which the camera-culled A1 set can't.
     // Pure compute; runs in the cull phase after the camera cull.
-    // The camera planes that still bound a SHADOW: sweeping a caster along the light only ever leaves a plane whose
-    // inward normal the light runs against; one it runs along can always be entered further down. Up to two go into
-    // `out` (over the depth-slab faces, which only bound the map's depth range).
+    // WHAT THE VIEW CAN SEE OF THE SUN'S SHADOWS (sunViewCull). Sweeping a caster along the light only ever leaves a plane
+    // whose inward normal the light runs against; one it runs along can always be entered further down. Up to two such planes
+    // of the view go into `out` (over the depth-slab faces, which only bound the map's depth range).
+    // With water in view the mirror shades what stands behind and above the frame too, so the planes are then the upright
+    // wedge round the view's footprint: the mirrored view has the same one. The fog's march stays inside the view.
     void sunViewPlanes(const float* sunDir, float* out) {
-        if (!g_sunViewCull || !g_live.pCullParamsCbv || !fbr(g_live.pCullParamsCbv)) { return; }
+        g_sunViewPlanes = 0;
+        if (!g_sunViewCull || !g_live.pGiSunDepth || !g_live.pCullParamsCbv || !fbr(g_live.pCullParamsCbv)) { return; }
         float cp[24];
         std::memcpy(cp, fbr(g_live.pCullParamsCbv), sizeof(cp));
-        uint32_t n = 0;
+        float cand[6][4];
+        int   nc = 0;
+        if (g_waterOutOfView) {
+            for (int i = 0; i < 6; ++i) { if (std::fabs(cp[4 * i + 3]) <= 64.0f) { std::memcpy(cand[nc++], cp + 4 * i, 16); } }
+        } else {
+            // The four corner rays, each on two neighbouring side planes: the crossings no other side plane rejects.
+            float side[6][3]; int ns = 0;
+            for (int i = 0; i < 6; ++i) { if (std::fabs(cp[4 * i + 3]) <= 64.0f) { std::memcpy(side[ns++], cp + 4 * i, 12); } }
+            float ray[16][2]; int nr = 0;
+            float fx = 0.0f, fy = 0.0f;
+            bool  poleUp = true, poleDown = true;
+            for (int a = 0; a < ns; ++a) { poleUp = poleUp && side[a][2] > -0.05f; poleDown = poleDown && side[a][2] < 0.05f; }
+            for (int a = 0; a < ns; ++a) {
+                for (int b = a + 1; b < ns; ++b) {
+                    const float* A = side[a]; const float* B = side[b];
+                    const float r[3] = { A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0] };
+                    const float len = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+                    if (len < 1.0e-3f) { continue; }
+                    for (int sg = -1; sg <= 1; sg += 2) {
+                        bool in = nr < 16;
+                        for (int c = 0; c < ns && in; ++c) {
+                            in = (side[c][0] * r[0] + side[c][1] * r[1] + side[c][2] * r[2]) * (float)sg > -1.0e-3f * len;
+                        }
+                        const float h = std::sqrt(r[0] * r[0] + r[1] * r[1]);
+                        if (!in || h < 1.0e-4f * len) { continue; }
+                        ray[nr][0] = (float)sg * r[0] / h; ray[nr][1] = (float)sg * r[1] / h;
+                        fx += ray[nr][0]; fy += ray[nr][1]; ++nr;
+                    }
+                }
+            }
+            const float fl = std::sqrt(fx * fx + fy * fy);
+            if (nr >= 4 && fl > 0.5f && !poleUp && !poleDown) {
+                fx /= fl; fy /= fl;
+                float lo = 0.0f, hi = 0.0f;   // angles from the middle; 3 degrees of slack for the waves' offset
+                for (int k = 0; k < nr; ++k) {
+                    const float an = std::atan2(fx * ray[k][1] - fy * ray[k][0], fx * ray[k][0] + fy * ray[k][1]);
+                    lo = std::min(lo, an); hi = std::max(hi, an);
+                }
+                lo -= 0.0524f; hi += 0.0524f;
+                if (hi - lo < 2.9f) {
+                    const float l[2] = { fx * std::cos(lo) - fy * std::sin(lo), fy * std::cos(lo) + fx * std::sin(lo) };
+                    const float h[2] = { fx * std::cos(hi) - fy * std::sin(hi), fy * std::cos(hi) + fx * std::sin(hi) };
+                    const float w[2][4] = { { -l[1], l[0], 0.0f, 0.0f }, { h[1], -h[0], 0.0f, 0.0f } };
+                    std::memcpy(cand, w, sizeof(w)); nc = 2;
+                }
+            }
+        }
         bool used[6] = {};
-        while (n < 2) {
+        while (g_sunViewPlanes < 2u) {
             int best = -1;
-            for (int i = 0; i < 6; ++i) {
-                const float* q = cp + 4 * i;
-                if (used[i] || std::fabs(q[3]) > 64.0f || q[0] * sunDir[0] + q[1] * sunDir[1] + q[2] * sunDir[2] > 0.0f) { continue; }
-                if (best < 0 || std::fabs(q[2]) < std::fabs(cp[4 * best + 2])) { best = i; }
+            for (int i = 0; i < nc; ++i) {
+                const float* q = cand[i];
+                if (used[i] || q[0] * sunDir[0] + q[1] * sunDir[1] + q[2] * sunDir[2] > 0.0f) { continue; }
+                if (best < 0 || std::fabs(q[2]) < std::fabs(cand[best][2])) { best = i; }
             }
             if (best < 0) { break; }
             used[best] = true;
-            std::memcpy(out + 4 * n++, cp + 4 * best, 4 * sizeof(float));
+            float* o = out + 4 * g_sunViewPlanes++;
+            std::memcpy(o, cand[best], 4 * sizeof(float));
+            o[3] += 64.0f;   // the penumbra's width and the receivers' normal offset
         }
-        static uint32_t s_log = 0;
-        if ((s_log++ % 600u) == 0u) { LOG::logline(">> [sun-view-cull] %u view planes in use", n); }
     }
 
     void dispatchSunCull() {
@@ -78351,8 +78428,12 @@ namespace ForgeRender {
     // instance 0) and the sky-visibility maps (dir k: its own CBV, instance 1+k). The params are
     // CPU-written and read at execution, so each user owns its own; the GPU outputs are reused in
     // command order, which the barriers below serialise. The caller checks the lane is ready.
-    void skyLaneCull(const float box[24], float minRadius, uint32_t dir = ~0u) {
-        const bool     perDir = dir < 34u && g_live.pSvmCullCbv[dir];
+    // `eye` (absolute; null = the camera's) is what the box and the survivors' rows are relative to; `parts` > 1 takes only
+    // every parts-th instance, from `part`: cells are filed one after the other, so each part is spread over all of them.
+    void skyLaneCull(const float box[24], float minRadius, uint32_t dir = ~0u, const float* eye = nullptr,
+                     uint32_t parts = 1, uint32_t part = 0) {
+        const uint32_t groups = ((g_live.cullInstCount + parts - 1u) / parts + 63u) / 64u;
+        const bool     perDir = dir < 36u && g_live.pSvmCullCbv[dir];
         Buffer* const  kcbv   = perDir ? g_live.pSvmCullCbv[dir] : g_live.pSkyCullParamsCbv;
         const uint32_t kset   = perDir ? 1u + dir : 0u;
         ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
@@ -78372,6 +78453,8 @@ namespace ForgeRender {
 
         // Six box planes, camera-relative: inside == dot(n, c - eye) + d >= -r.
         std::memcpy(kp, box, 24 * sizeof(float));
+        if (eye) { std::memcpy(kp + 24, eye, 3 * sizeof(float)); }
+        kp[27] = parts > 1u ? (float)(parts * 256u + part) : 0.0f;
         // EVERY tier passes, unbounded. The first cut of this used the LOD tier as a free size
         // filter (ranges.x = 0, rejecting tier 0) — but the tier answers "is this worth a draw
         // call from far away", a question about silhouette at distance, and it threw away
@@ -78407,7 +78490,7 @@ namespace ForgeRender {
 
         cmdBindPipeline(g_live.pCmd, g_live.pCullPipeline);
         cmdBindDescriptorSet(g_live.pCmd, kset, g_live.pSkyCullSet);
-        cmdDispatch(g_live.pCmd, (g_live.cullInstCount + 63u) / 64u, 1, 1);
+        cmdDispatch(g_live.pCmd, groups, 1, 1);
         cullUavAll();
         uavBarrier(g_live.pSkySubsetCount);
         cullScanDispatch(g_live.pSkyCullSet, kset, g_live.cullSubsetCount, g_live.pSkyArgs);
@@ -78416,7 +78499,7 @@ namespace ForgeRender {
         uavBarrier(g_live.pSkyArgs);
         cmdBindPipeline(g_live.pCmd, cullScatterPipe());
         cmdBindDescriptorSet(g_live.pCmd, kset, g_live.pSkyCullSet);
-        cmdDispatch(g_live.pCmd, (g_live.cullInstCount + 63u) / 64u, 1, 1);
+        cmdDispatch(g_live.pCmd, groups, 1, 1);
         uavBarrier(g_live.pSkyInstOut);
         bufBarrier(g_live.pSkyArgs,    RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_INDIRECT_ARGUMENT);
         bufBarrier(g_live.pSkyInstOut, RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
@@ -83079,9 +83162,10 @@ namespace ForgeRender {
         if (!g_pgi.set) { return fail("addDescriptorSet"); }
         Texture* skyTop = g_live.pSkyHeight->pTexture;
         Texture* skyLow = g_live.pSkyHeightLow->pTexture;
-        // The balls' rays: the sun cascades' raw depth (else the camera depth stands in, never read —
-        // ballsMisc.x is 0 then) and the camera's resolved depth.
-        Texture* sunDepth = g_live.pSunMomentsDepth ? g_live.pSunMomentsDepth->pTexture : g_live.pLinearDepth;
+        // The balls' rays: the probes' own sun map (else any array of the right kind stands in, never read —
+        // ballsMisc.x and giSunInfo.w are 0 then) and the camera's resolved depth.
+        Texture* sunDepth = g_live.pGiSunDepth ? g_live.pGiSunDepth->pTexture : g_live.pWaterNormalVol;
+        if (!sunDepth) { return fail("sun map"); }
         Texture* camDepth = g_live.pLinearDepth;
         if (!camDepth) { return fail("camera depth"); }
         for (uint32_t i = 0; i < kPgiSetN; ++i) {
@@ -87291,7 +87375,7 @@ namespace ForgeRender {
                 return true;
             };
             float inv[32];
-            const bool sunOk = g_pgiSunVPValid && g_live.pSunMomentsDepth
+            const bool sunOk = g_pgiSunVPValid && g_live.pGiSunDepth
                             && invD(g_pgiSunVP, inv) && invD(g_pgiSunVP + 16, inv + 16);
             if (sunOk) {
                 std::memcpy((float*)&P->sunInv0, inv, 64);
@@ -87817,6 +87901,152 @@ namespace ForgeRender {
         mp[kPgiNearFloat + 15] = !capRefl ? 0.0f : (g_pgi.capNear >= 0 && g_pgi.nearGridOn && g_pgiCapReflNear > 0.5f) ? 2.0f : 1.0f;
     }
 
+    // ─── THE PROBES' OWN SUN MAP ────────────────────────────────────────────────────────────────
+    // The probes ask for the sun everywhere, the picture only where it looks (sunViewPlanes); and the probes can wait (user
+    // 12-29: "sun shadows in gi can update slower, slower in distance ... so it doesn't cause frametime fluctuations"). So
+    // they have their own map, of the world alone, and every frame draws ONE EQUAL PART of one cascade's casters into the
+    // spare slice: near, near, far, and round again. A finished slice takes its cascade over and that one's old slice becomes
+    // the spare. A cascade is frozen at the eye it was begun from; what is published turns this frame's positions back to that.
+    // Only when the map is no use at all (a world entered, a jump, another light) both are drawn whole in the one frame.
+    constexpr uint32_t kGiSunInst = 34;   // pSvmFrameCbv / pSvmCullCbv / the 1+k set instances: +0 the running part, +1 the second of a whole draw
+    struct GiSunCasc { bool ok; uint32_t slice; float vp[16]; double eye[3]; float dir[3]; float texel, ext; };
+    struct GiSunState {
+        GiSunCasc casc[2] = {};
+        GiSunCasc cur = {};                // the one being drawn
+        float     planes[24] = {};
+        alignas(16) uint8_t fd[kFrameDataBytes] = {};   // gFrameData as it was when it began
+        uint32_t  seq = 0, part = 0;       // seq: near, near, far; part 0 = nothing begun
+        uint32_t  whole = 0;
+        float     msMin = 1.0e9f, msMax = 0.0f;   // since the last log line
+        uint32_t  hold = 0;               // frames still drawn whole
+        uint32_t  insts = 0;              // the world's instance count it was built for
+    } g_giSun;
+    // Entering a world (or a place far off), the map is drawn whole for this many frames: the statics and their cutout textures
+    // are still arriving, and probes placed from a map a second old kept that light (two too bright at a wall's foot, 12-29).
+    constexpr uint32_t kGiSunHold = 90;
+
+    // Part `part` of `parts` of the current cascade into its slice; part 0 clears it and draws the land instead.
+    void giSunPart(uint32_t inst, uint32_t part, uint32_t parts, bool both) {
+        GiSunState& S = g_giSun;
+        const uint32_t k = kGiSunInst + inst;
+        const float eye[3] = { (float)S.cur.eye[0], (float)S.cur.eye[1], (float)S.cur.eye[2] };
+        const bool land = part == 0u, statics = both || part > 0u;
+        if (statics) { skyLaneCull(S.planes, 0.0f, k, eye, both ? 1u : parts, both ? 0u : part - 1u); }
+        std::memcpy(fbw(g_live.pSvmFrameCbv[k]), S.fd, kFrameDataBytes);
+        BindRenderTargetsDesc b = {};
+        b.mDepthStencil = { g_live.pGiSunDepth, land ? LOAD_ACTION_CLEAR : LOAD_ACTION_LOAD };
+        b.mDepthStencil.mArraySlice = S.cur.slice;
+        b.mDepthStencil.mUseArraySlice = 1;
+        cmdBindRenderTargets(g_live.pCmd, &b);
+        cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)kSunShadowRes, (float)kSunShadowRes, 0.0f, 1.0f);
+        cmdSetScissor(g_live.pCmd, 0, 0, kSunShadowRes, kSunShadowRes);
+        if (statics) {
+            cmdBindPipeline(g_live.pCmd, g_pSvmStaticsPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSetDist ? g_live.pPerLightsSetDist : g_live.pPerLightsSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
+            cmdBindDescriptorSet(g_live.pCmd, 1u + k, g_live.pPerFrameSetSkyHeight);
+            Buffer*  vbs[2]     = { g_pStaticsVB, g_live.pSkyInstOut };
+            uint32_t strides[2] = { 20, kStaticsInstStride };
+            cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
+            cmdBindIndexBuffer(g_live.pCmd, g_pStaticsIB, INDEX_TYPE_UINT16, 0);
+            cullLaneExecute(g_live.pSkyArgs);
+        }
+        if (land && g_pSvmTerrainPipeline) {   // renderSunShadow's own cull of the land, made this frame from this eye
+            terrainRecord(g_live.pCmd, g_terrainSun, g_live.pPerFrameSetSkyHeight, /*mirror*/false, 1u + k, g_pSvmTerrainPipeline);
+        }
+        cmdBindRenderTargets(g_live.pCmd, nullptr);
+    }
+
+    // `on` = the sun map was drawn this frame (sunVP / texel: its cascades). Records, then publishes.
+    void giSunFrame(bool on, const float* sunVP, const float* texel, const float* xa, const float* ya, const float* za) {
+        GiSunState& S = g_giSun;
+        const bool can = on && g_live.pGiSunDepth && g_pSvmStaticsPipeline && g_live.skyCullReady && g_live.pPerFrameSetSkyHeight
+                      && g_live.pSvmFrameCbv[kGiSunInst + 1] && g_live.pSvmCullCbv[kGiSunInst + 1]
+                      && g_live.pCullPipeline && g_live.cullInstCount && g_live.pCullParamsCbv && fbr(g_live.pCullParamsCbv);
+        if (!can) {
+            S.casc[0].ok = S.casc[1].ok = false; S.part = 0; S.seq = 0; S.hold = kGiSunHold;
+        } else {
+            if (S.insts != g_live.cullInstCount) { S.insts = g_live.cullInstCount; S.hold = kGiSunHold; }
+            const float* mfd = (const float*)fbr(g_live.pFrameCbv);
+            const float  dir[3] = { mfd[16], mfd[17], mfd[18] };
+            // Still about this place, and this light?
+            for (GiSunCasc& C : S.casc) {
+                const double dx = g_dlEye[0] - C.eye[0], dy = g_dlEye[1] - C.eye[1], dz = g_dlEye[2] - C.eye[2];
+                const double far0 = 0.75 * sunCascadeExtent(kSunCascades - 1);
+                if (dx * dx + dy * dy + dz * dz > far0 * far0) { C.ok = false; S.hold = kGiSunHold; }
+                if (C.dir[0] * dir[0] + C.dir[1] * dir[1] + C.dir[2] * dir[2] < 0.99f) { C.ok = false; }
+            }
+            const bool whole = !S.casc[0].ok || !S.casc[1].ok || S.hold > 0u;
+            if (S.hold) { --S.hold; }
+            auto begin = [&](uint32_t c, uint32_t slice) {
+                S.cur = {};
+                S.cur.slice = slice;
+                std::memcpy(S.cur.vp, sunVP + 16 * c, sizeof(S.cur.vp));
+                for (int i = 0; i < 3; ++i) { S.cur.eye[i] = g_dlEye[i]; S.cur.dir[i] = dir[i]; }
+                S.cur.texel = texel[c];
+                S.cur.ext = sunCascadeExtent(c);
+                std::memcpy(S.fd, mfd, kFrameDataBytes);
+                std::memcpy(S.fd, S.cur.vp, sizeof(S.cur.vp));
+                const float e = S.cur.ext + texel[c], dh = 2.0f * g_sunShadowRange;
+                const float pl[24] = { -xa[0], -xa[1], -xa[2], e,   xa[0], xa[1], xa[2], e,
+                                       -ya[0], -ya[1], -ya[2], e,   ya[0], ya[1], ya[2], e,
+                                       -za[0], -za[1], -za[2], dh,  za[0], za[1], za[2], dh };
+                std::memcpy(S.planes, pl, sizeof(pl));
+            };
+            cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.7f, 0.4f, whole ? "GI SUN MAP (whole)" : "GI SUN MAP (part)");
+            RenderTargetBarrier rtb = {};
+            rtb.pRenderTarget = g_live.pGiSunDepth;
+            rtb.mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
+            rtb.mNewState     = RESOURCE_STATE_DEPTH_WRITE;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rtb);
+            if (whole) {
+                for (uint32_t c = 0; c < 2; ++c) {
+                    begin(c, c);
+                    giSunPart(c, 0, 1, /*both*/true);
+                    S.casc[c] = S.cur; S.casc[c].ok = true;
+                }
+                S.part = 0; S.seq = 0; ++S.whole;
+            } else {
+                const uint32_t c     = (S.seq % 3u) == 2u ? 1u : 0u;
+                const uint32_t parts = (uint32_t)std::clamp(c ? g_giSunPartsFar : g_giSunPartsNear, 1.0f, 63.0f);
+                if (S.part == 0u) { begin(c, 3u - S.casc[0].slice - S.casc[1].slice); }   // the spare of slices 0, 1, 2
+                giSunPart(0, S.part, parts, /*both*/false);
+                if (++S.part > parts) {
+                    S.casc[c] = S.cur; S.casc[c].ok = true;
+                    S.part = 0; ++S.seq;
+                }
+            }
+            rtb.mCurrentState = RESOURCE_STATE_DEPTH_WRITE;
+            rtb.mNewState     = RESOURCE_STATE_SHADER_RESOURCE;
+            cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rtb);
+            cmdEndDebugMarker(g_live.pCmd);
+            cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
+            cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
+        }
+        g_pgiSunVPValid = S.casc[0].ok && S.casc[1].ok;
+        if (can) {   // is every frame's part the same work? (read some frames late: the span's last resolved value)
+            const float ms = (float)g_lastGpuPhaseMs[kGpuPhaseSunGi];
+            S.msMin = std::min(S.msMin, ms); S.msMax = std::max(S.msMax, ms);
+        }
+        float* mp = (g_live.pShadowMaskParamsCbv && fbr(g_live.pShadowMaskParamsCbv)) ? (float*)fbw(g_live.pShadowMaskParamsCbv) : nullptr;
+        for (uint32_t c = 0; c < 2; ++c) {
+            const GiSunCasc& C = S.casc[c];
+            float* vp = g_pgiSunVP + 16 * c;
+            std::memcpy(vp, C.vp, sizeof(C.vp));
+            for (int i = 0; i < 3; ++i) {
+                const float d = (float)((double)g_dlEye[i] - C.eye[i]);
+                for (int k = 0; k < 3; ++k) { vp[12 + k] += d * C.vp[4 * i + k]; }
+            }
+            if (!mp) { continue; }
+            std::memcpy(mp + kGiSunFloat + 16 * c, vp, 16 * sizeof(float));
+            float* o = mp + kGiSunFloat + 32 + 4 * c;
+            o[0] = (float)C.slice; o[1] = C.texel;
+            o[2] = g_giSunBias / (4.0f * std::max(g_sunShadowRange, 1.0f));
+            o[3] = g_pgiSunVPValid ? (float)kSunShadowRes : 0.0f;
+        }
+    }
+
     void renderSunShadow() {
         g_lastSunActorDraws = 0;
         // A2: prefer the sun cull (near + off-screen casters). Fall back to the camera-culled set (A1,
@@ -87829,7 +88059,7 @@ namespace ForgeRender {
                         && g_dlExterior && g_dlLiveInit && g_staticsLiveOk
                         && (sunDraw || gpuDraw || g_liveLastSubsets > 0);
         // Single exit for "no map this frame": disarm every receiver before returning.
-        if (!ready) { g_live.sunShadowReady = false; g_pgiSunVPValid = false; publishSunShadowParams(nullptr, nullptr, false); return; }
+        if (!ready) { g_live.sunShadowReady = false; publishSunShadowParams(nullptr, nullptr, false); giSunFrame(false, nullptr, nullptr, nullptr, nullptr, nullptr); return; }
 
         // Per-cascade sun frame CBV = copy of the main frame data, viewProj := that cascade's ortho VP
         // built from gFrameData.sunDir (float[16..18], camera-relative space — same as statics.vert
@@ -87860,9 +88090,6 @@ namespace ForgeRender {
         // Phase B: hand the SAME matrices to the receivers. Caster and receiver must project by one
         // matrix or the shadow slides — this is the only place they are built.
         publishSunShadowParams(sunVP, cascadeTexel, true);
-        static_assert(kSunCascades >= 2, "probe balls read two cascades");
-        std::memcpy(g_pgiSunVP, sunVP, sizeof(g_pgiSunVP));   // ...and the probe balls' sun rays
-        g_pgiSunVPValid = true;
 
         // --- TERRAIN caster cull (P1) -------------------------------------------------------------
         // The landscape joins the caster set. Cull it against the OUTERMOST cascade's ortho box, the
@@ -87889,7 +88116,6 @@ namespace ForgeRender {
             // carves at 128 u while the camera carves at 8 u, so a shadow can disagree with its
             // own geometry by at most `displacementScale`: the same bounded disagreement 4a
             // already ships, and cheap next to what removing the floor would cost.
-            sunViewPlanes(&mfd[16], &planes[4][0]);
             terrainCullAndBuild(g_terrainSun, /*primary*/false, planes, eye, /*nearCut*/0.0f,
                                 /*lodBias*/0u, /*lodFloor*/kTerrainBaseLod);
         }
@@ -88070,15 +88296,21 @@ namespace ForgeRender {
         blurSunMoments();
         gpuPhaseEndG(kGpuPhaseSunBlur);
         g_live.sunShadowReady = true;
+        static_assert(kSunCascades == 2, "the probes' sun map keeps two cascades");
+        gpuPhaseBeginG(kGpuPhaseSunGi);
+        giSunFrame(true, sunVP, cascadeTexel, xa, ya, za);
+        gpuPhaseEndG(kGpuPhaseSunGi);
 
         static uint32_t s_sunLog = 0;
         if ((s_sunLog++ % 300) == 0) {
             LOG::logline(">> [sun-shadow] subsets=%u src=%s terrainCells=%u%s cascades=%u"
-                         " ext=%.0f..%.0f texel=%.2f..%.2f sunDir=(%.3f,%.3f,%.3f)",
+                         " ext=%.0f..%.0f texel=%.2f..%.2f sunDir=(%.3f,%.3f,%.3f) viewPlanes=%u%s gi: whole=%u cycle=%u %.3f..%.3f ms",
                  argCount, sunDraw ? "A2-suncull" : (gpuDraw ? "A1-cameracull" : "cpu-ring"),
                  g_terrainSun.cells, g_pSunShadowTerrainPipeline ? "" : " (NO terrain PSO)",
                  kSunCascades, sunCascadeExtent(0), sunCascadeExtent(kSunCascades - 1),
-                 cascadeTexel[0], cascadeTexel[kSunCascades - 1], mfd[16], mfd[17], mfd[18]);
+                 cascadeTexel[0], cascadeTexel[kSunCascades - 1], mfd[16], mfd[17], mfd[18],
+                 g_sunViewPlanes, g_waterOutOfView ? "" : " (water)", g_giSun.whole, g_giSun.seq, g_giSun.msMin, g_giSun.msMax);
+            g_giSun.msMin = 1.0e9f; g_giSun.msMax = 0.0f;
         }
     }
 
@@ -90688,6 +90920,7 @@ namespace ForgeRender {
         if (g_mapTile.rb)                { removeResource(g_mapTile.rb); }
         g_mapTile = {};
         if (g_live.pSvmDepth)            { removeRenderTarget(R, g_live.pSvmDepth); g_live.pSvmDepth = nullptr; }
+        if (g_live.pGiSunDepth)          { removeRenderTarget(R, g_live.pGiSunDepth); g_live.pGiSunDepth = nullptr; }
         if (g_live.pSkyVisSet)           { removeDescriptorSet(R, g_live.pSkyVisSet); g_live.pSkyVisSet = nullptr; }
         if (g_live.pSkyVisPipeline)      { removePipeline(R, g_live.pSkyVisPipeline); g_live.pSkyVisPipeline = nullptr; }
         if (g_live.pSkyVisShader)        { removeShader(R, g_live.pSkyVisShader); g_live.pSkyVisShader = nullptr; }
@@ -90702,7 +90935,7 @@ namespace ForgeRender {
         if (g_live.pRainShader)   { removeShader(R, g_live.pRainShader); g_live.pRainShader = nullptr; }
         if (g_live.pRainMap)      { removeRenderTarget(R, g_live.pRainMap); g_live.pRainMap = nullptr; }
         g_live.rainMapBound = nullptr;
-        for (uint32_t d = 0; d < 34; ++d) {
+        for (uint32_t d = 0; d < 36; ++d) {
             if (g_live.pSvmFrameCbv[d]) { removeFrameBuf(g_live.pSvmFrameCbv[d]); g_live.pSvmFrameCbv[d] = nullptr; }
             if (g_live.pSvmCullCbv[d])  { removeFrameBuf(g_live.pSvmCullCbv[d]);  g_live.pSvmCullCbv[d]  = nullptr; }
         }

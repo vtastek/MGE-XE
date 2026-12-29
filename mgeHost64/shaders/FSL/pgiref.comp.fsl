@@ -1163,15 +1163,13 @@ float pgiSunVis(float3 P, float3 S)
 float pgiSunOccVis(float3 worldAbs);   // below
 float pgiSunVisMap(float3 P, float3 N)
 {
-    if (gPgiShadow.sunParams.x <= 0.0f) { return -1.0f; }
+    if (gPgiShadow.sunParams.x <= 0.0f || gPgiShadow.giSunInfo[0].w <= 0.0f) { return -1.0f; }
     // The renderer's own offsets (msmrecv.h.fsl sunShadowVisibilityMode): the normal offset in texels of
     // the sampled cascade (sunParams.w), the PCF bias + its slope term — a 2-texel lean and a doubled
     // bias of our own disagreed with the shadows on screen.
     const float3 Sd = -normalize(gPgiParams.sunDir.xyz);
     const float NdotL = saturate(dot(N, Sd));
     const float slopeBias = gPgiShadow.sunPcf1.y * min(sqrt(1.0f - NdotL * NdotL) / max(NdotL, 0.1f), 10.0f);
-    int2 dimsI = GetDimensions(gPgiSunDepth, NO_SAMPLER);
-    const float2 tile = float2((float)dimsI.x / (float)SUN_CASCADES, (float)dimsI.y);
     const float3 rel = P - gPgiParams.lodEye.xyz;
     // knob pgiSunTap (sunDir.w): 0 the renderer's offsets + 3 x 3; 1 ONE exact tap ("we don't need soft
     // shadows, penumbra here, just accuracy", user 2026-10-15); 2 = 1, and the long-range map's answer too
@@ -1180,16 +1178,17 @@ float pgiSunVisMap(float3 P, float3 N)
     // the probe preview was solid acne (user 2026-10-17, ibomenaanacne).
     const uint tapMode = (uint)(gPgiParams.sunDir.w + 0.5f);
     UNROLL for (int c = 0; c < SUN_CASCADES; ++c) {
-        const float3 p = rel + N * (gPgiShadow.sunParams.w * gPgiShadow.sunCascadeTexel[c]);
-        float4 q = mul(gPgiShadow.sunViewProj[c], float4(p, 1.0f));
+        const float3 p = rel + N * (gPgiShadow.sunParams.w * gPgiShadow.giSunInfo[c].y);
+        float4 q = mul(gPgiShadow.giSunVP[c], float4(p, 1.0f));
         q.xyz /= q.w;
         if (max(abs(q.x), abs(q.y)) < 0.98f && q.z > 0.0f && q.z < 1.0f) {
             const float2 uv = q.xy * float2(0.5f, -0.5f) + 0.5f;
-            const int2 base = int2(((float)c + uv.x) * tile.x, uv.y * tile.y);
-            const int2 lo = int2((int)((float)c * tile.x), 0), hi = int2((int)((float)(c + 1) * tile.x) - 1, dimsI.y - 1);
-            const float ref = q.z + gPgiShadow.sunPcf1.x + slopeBias;   // reverse-Z: toward the sun
+            const int side = (int)gPgiShadow.giSunInfo[c].w, layer = (int)gPgiShadow.giSunInfo[c].x;
+            const int2 base = int2(uv * (float)side);
+            const int2 lo = int2(0, 0), hi = int2(side - 1, side - 1);
+            const float ref = q.z + gPgiShadow.sunPcf1.x + gPgiShadow.giSunInfo[c].z + slopeBias;   // reverse-Z: toward the sun
             if (tapMode != 0u) {
-                const float dS = LoadTex2D(gPgiSunDepth, NO_SAMPLER, clamp(base, lo, hi), 0).r;
+                const float dS = gPgiSunDepth.Load(int4(clamp(base, lo, hi), layer, 0));
                 float v = (dS > ref) ? 0.0f : 1.0f;
                 if (tapMode == 2u) { v = min(v, pgiSunOccVis(P)); }
                 return v;
@@ -1197,7 +1196,7 @@ float pgiSunVisMap(float3 P, float3 N)
             float occ = 0.0f;
             for (int j = -1; j <= 1; ++j) {
                 for (int i = -1; i <= 1; ++i) {
-                    const float dS = LoadTex2D(gPgiSunDepth, NO_SAMPLER, clamp(base + int2(i, j), lo, hi), 0).r;
+                    const float dS = gPgiSunDepth.Load(int4(clamp(base + int2(i, j), lo, hi), layer, 0));
                     occ += (dS > ref) ? 1.0f : 0.0f;
                 }
             }
@@ -1981,11 +1980,11 @@ float3 pgibCamPos(int2 p, float2 dims, out bool hit)
 // A ball stands off its surface along the normal only when that normal faces back up the ray it came
 // on by at least this cosine; past grazing, a wrong normal carries it through the surface.
 #define PGIB_GRAZE 0.3f
-// Sun atlas texel of cascade c -> camera-relative position (the cascade's ortho inverse).
-float3 pgibSunPos(uint c, int2 p, float2 tile)
+// Sun map texel of cascade c -> camera-relative position (the cascade's ortho inverse).
+float3 pgibSunPos(uint c, int2 p, float side)
 {
-    const float d = LoadTex2D(gPgiSunDepth, NO_SAMPLER, p, 0).r;
-    const float2 uv = float2(((float)p.x + 0.5f) - (float)c * tile.x, (float)p.y + 0.5f) / tile;
+    const float d = gPgiSunDepth.Load(int4(p, (int)gPgiShadow.giSunInfo[c].x, 0));
+    const float2 uv = (float2(p) + 0.5f) / side;
     const float4 q = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, d, 1.0f);
     const float4 w = (c == 0u) ? mul(gPgiParams.sunInv0, q) : mul(gPgiParams.sunInv1, q);
     return w.xyz / w.w;
@@ -2203,15 +2202,14 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // SUN: half the balls in each cascade, around its centre (the camera); the stored depth is
             // where that sun ray stopped.
             const uint c = (i - nCam) & 1u;
-            int2 dimsI = GetDimensions(gPgiSunDepth, NO_SAMPLER);
-            const float2 tile = float2((float)dimsI.x * 0.5f, (float)dimsI.y);
+            const float side = gPgiShadow.giSunInfo[c].w;
             const float2 uv = clamp(0.5f + pgibGauss(s) * 0.2f, f2(0.01f), f2(0.98f));
-            const int2 p = int2(((float)c + uv.x) * tile.x, uv.y * tile.y);
-            const float d = LoadTex2D(gPgiSunDepth, NO_SAMPLER, p, 0).r;
+            const int2 p = int2(uv * side);
+            const float d = gPgiSunDepth.Load(int4(p, (int)gPgiShadow.giSunInfo[c].x, 0));
             if (d > 0.0f && d < 1.0f) {
-                const float3 P  = pgibSunPos(c, p, tile);
-                const float3 Pr = pgibSunPos(c, p + int2(1, 0), tile);
-                const float3 Pd = pgibSunPos(c, p + int2(0, 1), tile);
+                const float3 P  = pgibSunPos(c, p, side);
+                const float3 Pr = pgibSunPos(c, p + int2(1, 0), side);
+                const float3 Pd = pgibSunPos(c, p + int2(0, 1), side);
                 const float3 toSun = -normalize(gPgiParams.sunDir.xyz);
                 float3 n = cross(Pr - P, Pd - P);
                 n = (dot(n, n) > 1.0e-12f) ? normalize(n) : toSun;

@@ -14,7 +14,7 @@
 //     gBatch.worlds[7] = invViewProj (camera-relative, same as GTAO's reconstructWorld).
 //   - Flow map, Gerstner crests, foam, dynamic ripples are follow-ups (not ported).
 // Params ride gBatch.worlds[6] (host writes 4 contiguous float4 groups; transpose to read them):
-//   g0 = (waterLevelRel, windFactor, shoreDepthBias, time)
+//   g0 = (waterLevelRel, windFactor, refraction by depth: 0 off / 1 scene depth / 2 and the ground map, time)
 //   g1 = (depthBaseColor.rgb, underwater)
 //   g2 = (camFwd.xyz, distortFrac)     // .w WAS an unread duplicate of nearViewRange; it is now a
 //                                      //    FRACTION of the live one (gFrameData.lodParams.w)
@@ -471,7 +471,7 @@ float4 PS_MAIN( VSOutput In )
     float4x4 invVP = gBatch.worlds[7];             // used directly with mul() (GTAO convention)
     float  waterLevelRel = P[0].x;
     float  windFactor    = P[0].y;
-    float  shoreDepthBias= P[0].z;
+    float  bendByDepth   = P[0].z;
     float  time          = P[0].w;
     float3 depthBaseColor= P[1].xyz;
     bool   underwater    = P[1].w > 0.5f;
@@ -2171,7 +2171,29 @@ float4 PS_MAIN( VSOutput In )
     // Folding it HERE rather than at the composite is what makes that exact — reffactorR is what
     // `ruv`, the depth probe `distUV`, and `wOwn` are all built from, so one multiply takes the
     // distortion out of every one of them at once instead of three places agreeing to.
-    float2 reffactorR = (1.0f - fresnel) * shoreCancel * wcut * reffactor;
+    //
+    // AND HOW FAR THE BENT RAY RUNS UNDER WATER. The surface turns the ray by an angle AT the surface, but the eye sees that
+    // angle only as large as the run under water is beside the whole way: run / (distance + run). Without it the offset was
+    // the same number of pixels from a high dock as from the waterline, tens of units of sideways shift on a seabed close
+    // under the surface, and lamp light down there was torn into stars (user 12-29: "the water bending too strongly").
+    // The depth is the ground's (gSkyHeight: smooth, and the same under a fish as beside it, so outlines do not tear), or that
+    // of whatever is seen through this pixel where it is deeper (under a pier the map holds the pier).
+    float bendRun = 1.0f;
+    if (bendByDepth > 0.5f) {
+        const float seenZ = waterSceneDevZ(baseUV);
+        float deep = (seenZ > 0.0f) ? surfPos.z - reconstructScene(invVP, baseUV * texToVp, seenZ).z : 0.0f;
+        if (bendByDepth > 1.5f) {
+            const float4 sm  = gShadowParams.skyAOMap;
+            const float2 suv = (surfPos.xy + gFrameData.lodEye.xy - sm.xy) * sm.z;
+            if (all(suv > f2(0.01f)) && all(suv < f2(0.99f))) {
+                deep = max(deep, surfPos.z + gFrameData.lodEye.z - SampleLvlTex2D(gSkyHeight, gSamplerBilinearClamp, suv, 0.0f).r);
+            }
+        }
+        const float run = clamp(deep, 0.0f, 8192.0f)
+                        / sqrt(1.0f - (1.0f - EyeVec.z * EyeVec.z) / (kWaterIOR * kWaterIOR));   // along the bent ray
+        bendRun = run / max(dist + run, 1.0f);
+    }
+    float2 reffactorR = (1.0f - fresnel) * shoreCancel * wcut * bendRun * reffactor;
 
     // --- refraction (depth-gated, distorted) ---
     float2 distUV   = clampAllocUV(baseUV + reffactorR.yx * invAlloc);
@@ -2210,9 +2232,6 @@ float4 PS_MAIN( VSOutput In )
     // What is left is a guard that suppressed distortion on submerged objects, which are the one
     // class of content whose distortion is most visible and most wanted.
     //
-    // ⚠ shoreDepthBias (P[0].z) now has NO reader. Left published rather than ripped out, so the
-    // param layout at the top of this file stays true; it is a dead lane and should be reclaimed
-    // deliberately, not as a side effect of this fix.
     // ...and the same question asked as a WEIGHT rather than a verdict, off the fetch we already
     // made. (`aboveWater`, the thresholded form of this signal, went with the legacy arm — it was
     // the hard silhouette discard, and the walk-back below replaced it.)

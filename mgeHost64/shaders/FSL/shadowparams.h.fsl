@@ -595,7 +595,9 @@ STRUCT(ShadowMaskParams)
     //   surface's REFLECTION — which the premise of the cut says is not there. A radius floor is
     //   worse: the disc opened on the water plane has radius sqrt(R^2 - above^2) and is empty until
     //   R exceeds the eye's height, so a floor silently BECOMES the switch-on height. Size and
-    //   activation are separate questions. The cut's strength is 0 or 1, never between. yzw spare.
+    //   activation are separate questions. The cut's strength is 0 or 1, never between.
+    // y = the mirror's eye carve (opaque / multimap / alpha.frag). z = how far away the lamps' caustics on DRY walls end,
+    // world units (0 = as under water). w spare.
     DATA(float4,   waterCut,         None);
     // ─── W32: A SUBMERGED LAMP IS A CAUSTIC PROJECTOR ───────────────────────────────────────────
     // x = the strength of the TIR-mirror caustic gobo a light BELOW the surface casts on the world
@@ -1273,6 +1275,12 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   boltFoot,         None);
     DATA(float4,   boltTop,          None);
     DATA(float4,   boltLook,         None);
+    // THE PROBES' OWN SUN MAP (gPgiSunDepth; host giSunFrame): the world's casters with nothing left out for the view, drawn a
+    // slice per frame, so older than the frame. giSunVP[c] projects THIS frame's camera-relative positions into it.
+    // giSunInfo[c]: x = array slice, y = texel (units), z = constant depth bias (map depth), w = side in texels (0 = no map).
+    // Appended last.
+    DATA(float4x4, giSunVP[2],       None);
+    DATA(float4,   giSunInfo[2],     None);
 };
 // PER-LANE ACCESSORS (64 lanes, 12-20). `P` names the cbuffer (gShadowMaskParams / gShadowParams / gPgiShadow), s = the
 // lane (uint, < MAX_SHADOW_LANES). Lanes 0-31 read the original arrays, 32-63 their ...Hi twins; both index with s & 31.

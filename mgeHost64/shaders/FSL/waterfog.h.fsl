@@ -82,6 +82,10 @@ float waterFogPlaneRelZ()
 // — only the position moves. Explicit LOD for the reason the macro above states.
 // Which of the map's levels a fragment reads: the ground a pixel covers there (stretched by how flat it is seen) in the map's texels.
 // At full detail a thread thinner than a pixel sparkled in the views from high up (user 2026-12-25).
+// Every caustic's fade with the camera's distance `d`: gone at `far`, and coming in over nearly all of it, so walking up to
+// the water brings them up slowly instead of over the last stretch (user 12-29).
+float causticFarFade(float d, float far) { return 1.0f - smoothstep(0.1f * far, far, d); }
+
 float causticPx(float3 worldPosRel)
 {
     const float d = length(worldPosRel);
@@ -497,7 +501,7 @@ void waterLightTransmit(float3 worldPosRel, out float3 tSun, out float3 tAmb)
     float causStr = gShadowParams.waterCaustic.x;
     float dFar    = gShadowParams.waterCaustic2.y * max(gFrameData.lodParams.w, 4096.0f);
     float dfade   = (dFar > 0.0f)
-                        ? 1.0f - smoothstep(0.5f * dFar, dFar, length(worldPosRel))
+                        ? causticFarFade(length(worldPosRel), dFar)
                         : 1.0f;
     // ⚠ W26a — THE MEDIUM'S OWN DEPTH DECAY, AND IT IS NOT A LADDER FADE. Forward scattering
     // spreads a beam as depth^1.5 while the refraction displacement it has to compete with only
@@ -1056,15 +1060,15 @@ float causticProjector(float3 worldPosRel, float3 lightPosRel)
     // what was left on the far seabed was this channel alone: long paths index the deep, slow
     // slices, so it read as the caustics PAUSING at a distance (sheogorad causticsstop, 12-19).
     float  pdFar  = gShadowParams.waterCaustic2.y * max(gFrameData.lodParams.w, 4096.0f);
-    float  pdfade = (pdFar > 0.0f) ? 1.0f - smoothstep(0.5f * pdFar, pdFar, length(worldPosRel)) : 1.0f;
+    float  pdfade = (pdFar > 0.0f) ? causticFarFade(length(worldPosRel), pdFar) : 1.0f;
     // THE PATTERN'S ENLARGEMENT on the receiver. The surface is projected from the lamp's image, so the pattern grows by
     // 1 / t = 1 + receiver distance / lamp distance (both from the plane): a lamp just under the surface threw one 10-15x
     // too large up whole buildings (user 12-28). It fades to plain light from 0.4 of the largest allowed (.w) up.
     const float maxMag = gShadowParams.waterCausticProj.w;
     float mfade = (maxMag > 0.0f) ? 1.0f - smoothstep(0.4f * maxMag, maxMag, 1.0f / max(t, 1.0e-4f)) : 1.0f;
-    // ON DRY WALLS it is a detail of standing beside the water: its own, much shorter camera distance.
-    const float dryFar = gShadowParams.waterCaustic3.w;
-    if (!fragBelow && dryFar > 0.0f) { mfade *= 1.0f - smoothstep(0.5f * dryFar, dryFar, length(worldPosRel)); }
+    // ON DRY WALLS it is a detail of being near the water: its own, shorter camera distance.
+    const float dryFar = gShadowParams.waterCut.z;
+    if (!fragBelow && dryFar > 0.0f) { mfade *= causticFarFade(length(worldPosRel), dryFar); }
     float  k = saturate(strength) * tir * cdecay * pdfade * mfade;
     if (k <= 0.0f) { return 1.0f; }
 

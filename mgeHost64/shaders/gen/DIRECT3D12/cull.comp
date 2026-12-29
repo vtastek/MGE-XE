@@ -1340,7 +1340,9 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
-    uint i = DispatchThreadID.x;
+
+    const uint part = (uint)gCullParams.eye.w;
+    uint i = (part >= 256u) ? DispatchThreadID.x * (part >> 8u) + (part & 255u) : DispatchThreadID.x;
     if (i >= (uint)gCullParams.misc.x)
         return;
 
