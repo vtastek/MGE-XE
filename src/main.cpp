@@ -152,8 +152,11 @@ void setDPIScalingAware() {
 // inherits it: forgerender.cpp reads MGE_D3D11_PRESENT). Takeover = MGE_HOST_UI=1 + MGE_D3D11_PRESENT=1 (the host draws
 // the UI, Morrowind's process presents through D3D11, d3d11present.h). A variable already in the environment wins, so a
 // dev launcher can still A/B. _putenv_s updates the CRT copy (std::getenv readers) and the Win32 block (children).
+// Takeover also keeps the picture alive while Morrowind loads (MGE_KEEPALIVE=1: fly-by, loading pictures).
+// Wine / Proton has no takeover path yet: there Takeover falls back to the composite; the same variables set by hand still win.
 static void applyRenderMode() {
-    const bool takeover = Configuration.RenderMode == RENDER_MODE_TAKEOVER;
+    const bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr;
+    const bool takeover = Configuration.RenderMode == RENDER_MODE_TAKEOVER && !wine;
     if (takeover) {
         static const char* const kVars[] = { "MGE_HOST_UI", "MGE_D3D11_PRESENT" };
         for (const char* name : kVars) {
@@ -164,6 +167,9 @@ static void applyRenderMode() {
                 LOG::logline("Render Mode: %s=%s from the environment (overrides MGE.ini)", name, v);
             }
         }
+        char ui[8] = {}, ka[8] = {};
+        GetEnvironmentVariableA("MGE_HOST_UI", ui, sizeof(ui));
+        if (ui[0] == '1' && GetEnvironmentVariableA("MGE_KEEPALIVE", ka, sizeof(ka)) == 0) { _putenv_s("MGE_KEEPALIVE", "1"); }
     }
-    LOG::logline("Render Mode: %s", takeover ? "Takeover (D3D11 present)" : "Composite (dev A/B, F11)");
+    LOG::logline("Render Mode: %s", takeover ? "Takeover (D3D11 present)" : wine ? "Composite (Wine: no takeover path yet)" : "Composite (dev A/B, F11)");
 }
