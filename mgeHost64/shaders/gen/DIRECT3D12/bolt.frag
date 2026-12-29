@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 493 "FSL/shaders.list"
+#line 503 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bolt.frag.fsl"
 #line 2 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/bolt.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1478,6 +1478,9 @@ STRUCT(ShadowMaskParams)
     float4 ownLean;
 #line 1288
 };
+#line 1316 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
+#line 1317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
@@ -2109,4 +2112,4 @@ float4 PS_MAIN( VSOutput In ) : SV_Target: SV_TARGET
     const float s = 1.0f - In.Across * In.Across;
     return (float4(In.Light * (s * s), 0.0f));
 }
-#line 494 "FSL/shaders.list"
+#line 504 "FSL/shaders.list"

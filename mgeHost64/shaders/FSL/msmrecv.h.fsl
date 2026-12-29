@@ -392,7 +392,7 @@ float sunShadowVolumetric(float3 p)
 // weight (measured: 4.63 ms -> 1.11 ms with the receiver removed entirely).
 float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias, int cheap)
 {
-    if (cheap == 0 && gShadowParams.sunPcf1.z > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
+    if (cheap == 0 && FZ(sunPcf1, z) > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
     return sunCascadeOcclusion(c, p, zBias);
 }
 
@@ -495,7 +495,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
     // shadow grew by nearly its whole PCF radius and its penumbra became a hard edge ("shadows are
     // blobby", "I look like the creeper from minecraft", user 2026-10-20). It rode the PCSS path from
     // the day PCSS replaced MSM on hard surfaces.
-    if (cheap != 0 || gShadowParams.sunPcf1.z <= 0.5f)
+    if (cheap != 0 || FZ(sunPcf1, z) <= 0.5f)
     {
         float lbr = gShadowParams.sunParams.z;
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));

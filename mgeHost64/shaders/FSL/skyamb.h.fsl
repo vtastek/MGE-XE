@@ -241,7 +241,7 @@ float skyAOVisibility(float3 worldAbs)
 // Bound only into the MAIN PerFrame set; elsewhere it reads 0, whose distance matches nothing.
 float skyAOTerm(float3 N, float3 worldPosRel)
 {
-    return (gShadowParams.skyParams.y > 0.0f) ? skyAOVisibility(worldPosRel + gFrameData.lodEye.xyz)
+    return (FZ(skyParams, y) > 0.0f) ? skyAOVisibility(worldPosRel + gFrameData.lodEye.xyz)
                                               : 1.0f;
 }
 
@@ -1330,7 +1330,7 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
         return float4(wc, 1.0f);
     }
     const float pr = pl[9].x;
-    const float fS = max(gShadowParams.pgiFine1.x, 1.0f);   // the planes' scale (knob pgiFlowScale; host forgerender pgiFlowRefresh)
+    const float fS = max(FZ(pgiFine1, x), 1.0f);   // the planes' scale (knob pgiFlowScale; host forgerender pgiFlowRefresh)
     if (fView > 0.5f) {
         const float3 wc = ((pr < 0.05f) ? float3(0.03f, 0.0f, 0.0f) : (pr < 0.25f) ? float3(0.03f, 0.03f, 0.0f) : (pr < 0.999f) ? float3(0.0f, 0.03f, 0.0f) : float3(0.0f, 0.0f, 0.03f))
                           * (30.0f * 0.9f / max(gShadowParams.calParams.y, 1.0e-6f));
@@ -1376,7 +1376,7 @@ float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, 
     if (gShadowParams.pgiFine1.z > 0.0f) { return pgiFlowWindow(N, worldAbs, bw, vis, lan, eIrr); }
 #endif
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
-    if (gShadowParams.pgiFine1.x < 0.5f) { return C; }
+    if (FZ(pgiFine1, x) < 0.5f) { return C; }
     float visF; float3 lanF, eIrrF;
 #if PGI_TWO_DIR
     const float3 E2C = sPgiE2, I2C = sPgiI2;
@@ -1539,7 +1539,7 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
     // ONE PROBE PER SIDE (knob pgiSide): the point's wall-map cell says, per corner, which of its probes stands on the point's
     // side of any wall and whether the walk to it is in reach; out of reach = drops out like a missing node. A point whose
     // cell is not open (no word) hands back to the volume.
-    const bool sideOn = gShadowParams.ddgiR2.y > 0.5f;
+    const bool sideOn = FZ(ddgiR2, y) > 0.5f;
     uint sideW = 0u;
     if (sideOn) {
         const int3 sc = int3(floor(g * ((float)PGI_SIDE_RATIO * max(1.0f, floor(gShadowParams.pgiVis1.z + 0.5f)))));
@@ -1864,13 +1864,13 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
     // THE RECORD FIRST (12-28). Where it answers in full, the volume under it is multiplied by 0: 20-60 samples of the flow field per
     // pixel, thrown away. Read it before, and skip the volume there. vis and lan are the volume's and have one reader, the receivers'
     // sky gate (giDebug.z), which is off in an interior, where the flow field lives; the window's edge is the field's own.
-    const bool sideOn = gShadowParams.ddgiR2.y > 0.5f && gShadowParams.ddgiR2.z > 0.5f;
+    const bool sideOn = FZ(ddgiR2, y) > 0.5f && gShadowParams.ddgiR2.z > 0.5f;
     float4 V = f4(0.0f);
     float3 eS = f3(0.0f);
     if (sideOn) {
         V = pgiSideFetch(N, worldAbs, bw, eS, spec);
         if (V.a >= 0.999f && gShadowParams.pgiFine1.z > 0.0f && gShadowParams.pgiFine1.w < 0.5f + 4.0f * floor(gShadowParams.pgiFine1.w * 0.25f)
-            && gShadowParams.giDebug.z <= 0.0f) {
+            && FZ(giDebug, z) <= 0.0f) {
             vis = 1.0f; lan = f3(0.0f); eIrr = eS;
             const float VX = gShadowParams.pgiParams2.y, VZ = gShadowParams.pgiParams2.z;
             const float3 r = worldAbs * gShadowParams.pgiParams2.x - gShadowParams.pgiParams3.xyz;
@@ -1885,7 +1885,7 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
 #endif
     float4 C = pgiVolCascades(N, worldAbs, vis, lan, bw, eIrr);
 #if PGI_VIS_RECV
-    if (gShadowParams.pgiVis0.x > 0.5f) {
+    if (FZ(pgiVis0, x) > 0.5f) {
         float3 eV;
         const float4 V = (gShadowParams.pgiGrid0.x > 0.0f) ? pgiGridLookup(N, worldAbs, bw, eV) : pgiVisLookup(N, worldAbs, bw, eV);
         if (V.a > 0.0f) {
@@ -1909,7 +1909,7 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
 #elif PGI_SIDE_RECV
     // ONE PROBE PER SIDE: where its probes answer they win over the volume (and the grid / vis lookups above).
     // ...read from the half-res record (ddgiR2.z: the selection pass ran this frame).
-    if (gShadowParams.ddgiR2.y > 0.5f && gShadowParams.ddgiR2.z > 0.5f) {
+    if (FZ(ddgiR2, y) > 0.5f && gShadowParams.ddgiR2.z > 0.5f) {
         float3 eS;
 #if PGI_TWO_DIR
         const float3 E2V = sPgiE2, I2V = sPgiI2;   // the volume's
@@ -1952,7 +1952,7 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
 #define PGI_FOG_FIELD 1
 bool pgiFogFieldOn()
 {
-    return gShadowParams.pgiParams0.x > 0.0f && ((PGI_FLAGS) & 4u) != 0u;
+    return FZ(pgiParams0, x) > 0.0f && ((PGI_FLAGS) & 4u) != 0u;
 }
 float4 pgiFogField(float3 worldAbs)
 {
@@ -2237,7 +2237,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
     dir = R;
     hitK = 1.0f;
     tHit = PGI_NEAR_NOHIT;
-    const float steps = gShadowParams.pgiTrace.x;
+    const float steps = FZ(pgiTrace, x);
     if (steps < 1.0f) { return 0; }
     const int   n    = (int)min(steps, 32.0f);
     const float tFar = max(gShadowParams.pgiTrace.y, 128.0f);
@@ -2683,7 +2683,7 @@ float skyAOTermEye(float3 N, float3 worldPosRel)
 {
 #ifndef PGI_COMPUTE
     const float strength = gShadowParams.skyParams.y;
-    if (strength > 0.0f && gShadowParams.skyVis.x > 0.0f && gShadowParams.skyVis.w > 0.5f)
+    if (strength > 0.0f && gShadowParams.skyVis.x > 0.0f && FZ(skyVis, w) > 0.5f)
     {
         const float4 e = LoadTex2D(gSkyVisEye, NO_SAMPLER, int2(0, 0), 0);
         const float  v = lerp(1.0f, e.x, strength);
@@ -2715,7 +2715,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }   // the eye's maps answer: the fallback where no probe answers
 #ifndef PGI_COMPUTE
-    if (gShadowParams.pgiParams0.x > 0.0f) {
+    if (FZ(pgiParams0, x) > 0.0f) {
         float below = 0.0f;
         float4 pg;
         // Ball placement: the splatted volume — probes stand where rays reached, and a point a probe
@@ -2723,7 +2723,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         float pvis = 1.0f;
         float3 plan = f3(0.0f);
         float3 eIrr = f3(0.0f);   // the same lookup as irradiance (pgiHiSpec's normalization; dropped elsewhere)
-        if (gShadowParams.pgiParams2.w > 0.5f) {
+        if (FZ(pgiParams2, w) > 0.5f) {
             pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr, hiRough >= 0.0f);
 #if PGI_TWO_DIR
             sPgiPg = pg; sPgiPv = pvis; sPgiPl = plan;
@@ -2737,8 +2737,8 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             // maps' measurement at the camera, which does see a roof: it then goes through the gate below
             // like any receiver's. Overriding it with the probes' visibility passed the volume's light
             // whole to the arms while the walls beside them were gated dark ("fp is glowing", 10-17).
-            const bool eyeAO = gShadowParams.skyVis.w > 0.5f && gShadowParams.skyVis.x > 0.0f;
-            if (fpAO && !eyeAO && pg.a > 0.0f && gShadowParams.skyParams.y > 0.0f) {
+            const bool eyeAO = FZ(skyVis, w) > 0.5f && gShadowParams.skyVis.x > 0.0f;
+            if (fpAO && !eyeAO && pg.a > 0.0f && FZ(skyParams, y) > 0.0f) {
                 const float pa = lerp(1.0f, pvis * (0.5f + 0.5f * max(normalize(N).z, 0.0f)), gShadowParams.skyParams.y);
                 ao = lerp(ao, pa, saturate(pg.a));
             }
@@ -2751,7 +2751,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
             // accounts for — so the probes' visibility is taken through that plane. KNEE (giDebug.w):
             // the two estimators disagree by ~0.8 on open ground (receivers among clutter, probes
             // above it); only a ratio under the knee darkens — a tunnel's is ~0.1-0.2.
-            const float rv = gShadowParams.giDebug.z;
+            const float rv = FZ(giDebug, z);
             // MODE 2 (receiver only): the probes' own visibility drops out. Dividing by it was unstable
             // where the probes see no sky either (deep in a tunnel, Vp ~ 0): the ratio went back to ~1
             // and their bounce passed whole — the root and the bright spots in play (user 2026-10-15).
@@ -2820,7 +2820,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         }
         // After the gates: the cube takes the energy the gated volume measured, not the probe's. Past the volume
         // too: without it a mirror went matte at the window's edge. ONE call: this inlines whole, per site.
-        if (hiRough >= 0.0f && gShadowParams.pgiParams2.w > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
+        if (hiRough >= 0.0f && FZ(pgiParams2, w) > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
         return E;
     }
 #endif
@@ -2833,7 +2833,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3 worldPosRel, out float3 spec)
 {
     spec = f3(0.0f);
-    const bool vol = gShadowParams.pgiParams0.x > 0.0f && gShadowParams.pgiParams2.w > 0.5f;
+    const bool vol = FZ(pgiParams0, x) > 0.0f && FZ(pgiParams2, w) > 0.5f;
     sPgiR2  = R;
     sPgiBw2 = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     sPgiE2 = f3(0.0f); sPgiI2 = f3(0.0f); sPgiPg = f4(0.0f); sPgiPv = 1.0f; sPgiPl = f3(0.0f);
@@ -2843,12 +2843,12 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
     if (!vol) { spec = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(R, ao, worldPosRel); return E; }
     const uint pgiFl = PGI_FLAGS;
-    const float rv = gShadowParams.giDebug.z;
+    const float rv = FZ(giDebug, z);
     if ((pgiFl & 1u) != 0u || (rv > 2.5f && rv < 3.5f)) { spec = E; return E; }   // the debug tints
     const float a = sPgiPg.a;
     float3 E2 = sPgiE2, I2 = sPgiI2;
-    const bool eyeAO = gShadowParams.skyVis.w > 0.5f && gShadowParams.skyVis.x > 0.0f;
-    if (fpAO && !eyeAO && a > 0.0f && gShadowParams.skyParams.y > 0.0f) {
+    const bool eyeAO = FZ(skyVis, w) > 0.5f && gShadowParams.skyVis.x > 0.0f;
+    if (fpAO && !eyeAO && a > 0.0f && FZ(skyParams, y) > 0.0f) {
         ao = lerp(ao, lerp(1.0f, sPgiPv * (0.5f + 0.5f * max(R.z, 0.0f)), gShadowParams.skyParams.y), saturate(a));
     }
     if (rv > 0.0f) {
@@ -2878,7 +2878,7 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
 #ifndef PGI_COMPUTE
-    if (gShadowParams.pgiParams0.x > 0.0f) {
+    if (FZ(pgiParams0, x) > 0.0f) {
         return skyAmbientAOpW(N, ao, worldPosRel, bw, hiRough) / max(gFrameData.ambCol.rgb, f3(1.0e-4f));
     }
 #endif
@@ -2966,7 +2966,7 @@ float3 skyAmbSpecOpen(float3 R, float rough, float3 worldPosRel, float ao)
     const float4 H   = gShadowParams.pgiSpec;
     const float  cut = max(H.z, 0.05f);
     const float  rw  = saturate(1.0f - rough / cut);
-    if (rw > 0.0f && H.y > 0.0f && gShadowParams.pgiParams0.x > 0.0f && gShadowParams.pgiParams2.w > 0.5f)
+    if (rw > 0.0f && H.y > 0.0f && FZ(pgiParams0, x) > 0.0f && FZ(pgiParams2, w) > 0.5f)
     {
         float valid = 0.0f;
         const float3 Ew = pgiWorldE(R, f3(1.0f), valid);

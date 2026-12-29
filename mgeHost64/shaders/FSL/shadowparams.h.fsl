@@ -1312,3 +1312,5 @@ STRUCT(ShadowMaskParams)
 #define ANY64(m)     (((m).x | (m).y) != 0u)
 // The dyn texel offset of lane s (slotDynOff), as an int2.
 #define SHADOW_DYN_OFF(P, s) int2((((s) & 1u) != 0u) ? SLOT_DYNOFF4(P, s).zw : SLOT_DYNOFF4(P, s).xy)
+
+#include "frozen.h.fsl"   // FZ(): the lanes a FROZEN_SETTINGS build has compiled in

@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 250 "FSL/shaders.list"
+#line 260 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadowview.frag.fsl"
 #line 9 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/sunshadowview.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
@@ -1478,6 +1478,9 @@ STRUCT(ShadowMaskParams)
     float4 ownLean;
 #line 1288
 };
+#line 1316 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
+#line 1317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
@@ -2332,7 +2335,7 @@ float sunShadowVolumetric(float3 p)
 #line 393 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
 float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias, int cheap)
 {
-    if (cheap == 0 && gShadowParams.sunPcf1.z > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
+    if (cheap == 0 &&  gShadowParams.sunPcf1.z  > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
     return sunCascadeOcclusion(c, p, zBias);
 }
 
@@ -2402,7 +2405,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
         occlusion = lerp(occlusion, occNext, t);
     }
 #line 498 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
-    if (cheap != 0 || gShadowParams.sunPcf1.z <= 0.5f)
+    if (cheap != 0 ||  gShadowParams.sunPcf1.z  <= 0.5f)
     {
         float lbr = gShadowParams.sunParams.z;
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));
@@ -2448,4 +2451,4 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     if (abs(tile - round(tile)) < 0.004f * float( 2 )) { rgb = float3(0.9f, 0.5f, 0.1f); }
     return (float4(rgb, 1.0f));
 }
-#line 251 "FSL/shaders.list"
+#line 261 "FSL/shaders.list"

@@ -1478,6 +1478,9 @@ STRUCT(ShadowMaskParams)
     float4 ownLean;
 #line 1288
 };
+#line 1316 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
+#line 1317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
@@ -3346,7 +3349,7 @@ float sunShadowVolumetric(float3 p)
 #line 393 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
 float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias, int cheap)
 {
-    if (cheap == 0 && gShadowParams.sunPcf1.z > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
+    if (cheap == 0 &&  gShadowParams.sunPcf1.z  > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
     return sunCascadeOcclusion(c, p, zBias);
 }
 
@@ -3416,7 +3419,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
         occlusion = lerp(occlusion, occNext, t);
     }
 #line 498 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
-    if (cheap != 0 || gShadowParams.sunPcf1.z <= 0.5f)
+    if (cheap != 0 ||  gShadowParams.sunPcf1.z  <= 0.5f)
     {
         float lbr = gShadowParams.sunParams.z;
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));
@@ -3621,7 +3624,7 @@ float skyAOVisibility(float3 worldAbs)
 #line 242 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyamb.h.fsl"
 float skyAOTerm(float3 N, float3 worldPosRel)
 {
-    return (gShadowParams.skyParams.y > 0.0f) ? skyAOVisibility(worldPosRel + gFrameData.lodEye.xyz)
+    return ( gShadowParams.skyParams.y  > 0.0f) ? skyAOVisibility(worldPosRel + gFrameData.lodEye.xyz)
                                               : 1.0f;
 }
 
@@ -4582,7 +4585,7 @@ float4 pgiFlowWindow(float3 N, float3 worldAbs, float3 bw, out float vis, out fl
         return float4(wc, 1.0f);
     }
     const float pr = pl[9].x;
-    const float fS = max(gShadowParams.pgiFine1.x, 1.0f);
+    const float fS = max( gShadowParams.pgiFine1.x , 1.0f);
     if (fView > 0.5f) {
         const float3 wc = ((pr < 0.05f) ? float3(0.03f, 0.0f, 0.0f) : (pr < 0.25f) ? float3(0.03f, 0.03f, 0.0f) : (pr < 0.999f) ? float3(0.0f, 0.03f, 0.0f) : float3(0.0f, 0.0f, 0.03f))
                           * (30.0f * 0.9f / max(gShadowParams.calParams.y, 1.0e-6f));
@@ -4628,7 +4631,7 @@ float4 pgiVolCascades(float3 N, float3 worldAbs, out float vis, out float3 lan, 
     if (gShadowParams.pgiFine1.z > 0.0f) { return pgiFlowWindow(N, worldAbs, bw, vis, lan, eIrr); }
 
     const float4 C = pgiVolWindow(N, worldAbs, bw, P2.x, gShadowParams.pgiParams3.xyz, 0.0f, vis, lan, eIrr);
-    if (gShadowParams.pgiFine1.x < 0.5f) { return C; }
+    if ( gShadowParams.pgiFine1.x  < 0.5f) { return C; }
     float visF; float3 lanF, eIrrF;
 
     const float3 E2C = sPgiE2, I2C = sPgiI2;
@@ -4789,7 +4792,7 @@ float4 pgiGridLookup(float3 N, float3 worldAbs, float3 bw, out float3 eIrr)
 
 
 
-    const bool sideOn = gShadowParams.ddgiR2.y > 0.5f;
+    const bool sideOn =  gShadowParams.ddgiR2.y  > 0.5f;
     uint sideW = 0u;
     if (sideOn) {
         const int3 sc = int3(floor(g * ((float) 4u  * max(1.0f, floor(gShadowParams.pgiVis1.z + 0.5f)))));
@@ -5078,13 +5081,13 @@ float4 pgiVolIrradianceW(float3 N, float3 worldAbs, out float vis, out float3 la
 
 
 
-    const bool sideOn = gShadowParams.ddgiR2.y > 0.5f && gShadowParams.ddgiR2.z > 0.5f;
+    const bool sideOn =  gShadowParams.ddgiR2.y  > 0.5f && gShadowParams.ddgiR2.z > 0.5f;
     float4 V = f4(0.0f);
     float3 eS = f3(0.0f);
     if (sideOn) {
         V = pgiSideFetch(N, worldAbs, bw, eS, spec);
         if (V.a >= 0.999f && gShadowParams.pgiFine1.z > 0.0f && gShadowParams.pgiFine1.w < 0.5f + 4.0f * floor(gShadowParams.pgiFine1.w * 0.25f)
-            && gShadowParams.giDebug.z <= 0.0f) {
+            &&  gShadowParams.giDebug.z  <= 0.0f) {
             vis = 1.0f; lan = f3(0.0f); eIrr = eS;
             const float VX = gShadowParams.pgiParams2.y, VZ = gShadowParams.pgiParams2.z;
             const float3 r = worldAbs * gShadowParams.pgiParams2.x - gShadowParams.pgiParams3.xyz;
@@ -5123,7 +5126,7 @@ float4 pgiVolIrradiance(float3 N, float3 worldAbs, out float vis, out float3 lan
 
 bool pgiFogFieldOn()
 {
-    return gShadowParams.pgiParams0.x > 0.0f && (( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 4u) != 0u;
+    return  gShadowParams.pgiParams0.x  > 0.0f && (( ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ) & 4u) != 0u;
 }
 float4 pgiFogField(float3 worldAbs)
 {
@@ -5364,7 +5367,7 @@ int pgiNearMarch(float3 d, float3 R, uint which, out(float3) dir, out(float) hit
     dir = R;
     hitK = 1.0f;
     tHit =  1.0e30f ;
-    const float steps = gShadowParams.pgiTrace.x;
+    const float steps =  gShadowParams.pgiTrace.x ;
     if (steps < 1.0f) { return 0; }
     const int n = (int)min(steps, 32.0f);
     const float tFar = max(gShadowParams.pgiTrace.y, 128.0f);
@@ -5763,7 +5766,7 @@ float skyAOTermEye(float3 N, float3 worldPosRel)
 {
 
     const float strength = gShadowParams.skyParams.y;
-    if (strength > 0.0f && gShadowParams.skyVis.x > 0.0f && gShadowParams.skyVis.w > 0.5f)
+    if (strength > 0.0f && gShadowParams.skyVis.x > 0.0f &&  gShadowParams.skyVis.w  > 0.5f)
     {
         const float4 e = LoadTex2D(gSkyVisEye, NO_SAMPLER, int2(0, 0), 0);
         const float v = lerp(1.0f, e.x, strength);
@@ -5795,7 +5798,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
     const bool fpAO = ao < 0.0f;
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
 
-    if (gShadowParams.pgiParams0.x > 0.0f) {
+    if ( gShadowParams.pgiParams0.x  > 0.0f) {
         float below = 0.0f;
         float4 pg;
 
@@ -5803,7 +5806,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         float pvis = 1.0f;
         float3 plan = f3(0.0f);
         float3 eIrr = f3(0.0f);
-        if (gShadowParams.pgiParams2.w > 0.5f) {
+        if ( gShadowParams.pgiParams2.w  > 0.5f) {
             pg = pgiVolIrradianceW(N, worldPosRel + gFrameData.lodEye.xyz, pvis, plan, bw, eIrr, hiRough >= 0.0f);
 
             sPgiPg = pg; sPgiPv = pvis; sPgiPl = plan;
@@ -5817,8 +5820,8 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 
 
 
-            const bool eyeAO = gShadowParams.skyVis.w > 0.5f && gShadowParams.skyVis.x > 0.0f;
-            if (fpAO && !eyeAO && pg.a > 0.0f && gShadowParams.skyParams.y > 0.0f) {
+            const bool eyeAO =  gShadowParams.skyVis.w  > 0.5f && gShadowParams.skyVis.x > 0.0f;
+            if (fpAO && !eyeAO && pg.a > 0.0f &&  gShadowParams.skyParams.y  > 0.0f) {
                 const float pa = lerp(1.0f, pvis * (0.5f + 0.5f * max(normalize(N).z, 0.0f)), gShadowParams.skyParams.y);
                 ao = lerp(ao, pa, saturate(pg.a));
             }
@@ -5831,7 +5834,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 
 
 
-            const float rv = gShadowParams.giDebug.z;
+            const float rv =  gShadowParams.giDebug.z ;
 
 
 
@@ -5900,7 +5903,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         }
 
 
-        if (hiRough >= 0.0f && gShadowParams.pgiParams2.w > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
+        if (hiRough >= 0.0f &&  gShadowParams.pgiParams2.w  > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
         return E;
     }
 
@@ -5913,7 +5916,7 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
 float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3 worldPosRel, out float3 spec)
 {
     spec = f3(0.0f);
-    const bool vol = gShadowParams.pgiParams0.x > 0.0f && gShadowParams.pgiParams2.w > 0.5f;
+    const bool vol =  gShadowParams.pgiParams0.x  > 0.0f &&  gShadowParams.pgiParams2.w  > 0.5f;
     sPgiR2 = R;
     sPgiBw2 = pgiSpecBands(rough, saturate(gShadowParams.pgiSpec.x));
     sPgiE2 = f3(0.0f); sPgiI2 = f3(0.0f); sPgiPg = f4(0.0f); sPgiPv = 1.0f; sPgiPl = f3(0.0f);
@@ -5923,12 +5926,12 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
     if (fpAO) { ao = skyAOTermEye(N, worldPosRel); }
     if (!vol) { spec = gFrameData.ambCol.rgb * skyAmbFactorAOpOld(R, ao, worldPosRel); return E; }
     const uint pgiFl =  ((uint)(gShadowParams.pgiParams1.w + 0.5f)) ;
-    const float rv = gShadowParams.giDebug.z;
+    const float rv =  gShadowParams.giDebug.z ;
     if ((pgiFl & 1u) != 0u || (rv > 2.5f && rv < 3.5f)) { spec = E; return E; }
     const float a = sPgiPg.a;
     float3 E2 = sPgiE2, I2 = sPgiI2;
-    const bool eyeAO = gShadowParams.skyVis.w > 0.5f && gShadowParams.skyVis.x > 0.0f;
-    if (fpAO && !eyeAO && a > 0.0f && gShadowParams.skyParams.y > 0.0f) {
+    const bool eyeAO =  gShadowParams.skyVis.w  > 0.5f && gShadowParams.skyVis.x > 0.0f;
+    if (fpAO && !eyeAO && a > 0.0f &&  gShadowParams.skyParams.y  > 0.0f) {
         ao = lerp(ao, lerp(1.0f, sPgiPv * (0.5f + 0.5f * max(R.z, 0.0f)), gShadowParams.skyParams.y), saturate(a));
     }
     if (rv > 0.0f) {
@@ -5958,7 +5961,7 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
 float3 skyAmbFactorAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float hiRough)
 {
 
-    if (gShadowParams.pgiParams0.x > 0.0f) {
+    if ( gShadowParams.pgiParams0.x  > 0.0f) {
         return skyAmbientAOpW(N, ao, worldPosRel, bw, hiRough) / max(gFrameData.ambCol.rgb, f3(1.0e-4f));
     }
 
@@ -7816,7 +7819,7 @@ float3 atmosHazeOver(float3 dir, float3 L) { return atmosHazeOverAt(dir, L, gSky
 #line 24 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/aerial.h.fsl"
 bool apFogActive()
 {
-    return gShadowParams.apFog0.x > 0.5f && gFrameData.skyZenith.x > 0.0f;
+    return  gShadowParams.apFog0.x  > 0.5f && gFrameData.skyZenith.x > 0.0f;
 }
 
 
@@ -8514,7 +8517,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
             float3 capKd = f3(1.0f);
             if (pbrOn && gShadowParams.pgiCapEye.w > 0.5f &&  ((capDbg) == 65u || (capDbg) == 66u || (capDbg) == 67u ) ) {
                 const float4 pc = pbrParamGrad(In.ParamIndex, In.ClampMode, In.Uv, pbrDUVdx, pbrDUVdy);
-                const float rc = (gShadowParams.pbrStatics.w > 0.0f) ? gShadowParams.pbrStatics.w : pbrRoughness(pc);
+                const float rc = ( gShadowParams.pbrStatics.w  > 0.0f) ?  gShadowParams.pbrStatics.w  : pbrRoughness(pc);
                 const float3 f0c = pbrF0(pc, alb.rgb, gShadowParams.pbrShade2.x);
                 const float3 Vc = normalize(gShadowParams.pgiCapEye.xyz - In.WorldPos);
                 const float3 Nc = (dot(N, Vc) < 0.0f) ? -N : N;
@@ -8575,10 +8578,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         const float2 size0 = max(float2(psz), float2(1.0f, 1.0f));
 
 
-        const bool paraArm = (gShadowParams.parallax.x != 0.0f);
-        const uint paraSteps = (uint)gShadowParams.parallax2.x;
+        const bool paraArm = ( gShadowParams.parallax.x  != 0.0f);
+        const uint paraSteps = (uint) gShadowParams.parallax2.x ;
         paraLive = paraArm && (paraSteps > 0u);
-        paraShOn = paraArm && (gShadowParams.parallax2.y != 0.0f);
+        paraShOn = paraArm && ( gShadowParams.parallax2.y  != 0.0f);
         if (paraArm)
         {
 
@@ -8612,10 +8615,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         pbrParam = pbrParamGrad(In.ParamIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
 
 
-        const uint gradMode = (uint)gShadowParams.pbrParams.x;
+        const uint gradMode = (uint) gShadowParams.pbrParams.x ;
         const float2 dhduv = pbrHeightGradUV(gradMode, In.ParamIndex, In.ClampMode, pbrUv,
                                              pbrDUVdx, pbrDUVdy, size0, gShadowParams.pbrParams.w);
-        N = pbrPerturb((uint)gShadowParams.pbrParams.y, N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
+        N = pbrPerturb((uint) gShadowParams.pbrParams.y , N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
                        dhduv, gShadowParams.pbrParams.z);
         pbrRough = pbrRoughness(pbrParam);
         const float r2 = pbrRough * pbrRough;
@@ -8624,7 +8627,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         pbrNoV = saturate(dot(N, pbrV)) + 1e-5f;
 
 
-        pbrSigma = saturate(gShadowParams.pbrShade.x * pbrRough);
+        pbrSigma = saturate( gShadowParams.pbrShade.x  * pbrRough);
         pbrEonAB = eonAB(pbrSigma);
     }
 
@@ -8636,21 +8639,21 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-    if (gShadowParams.pbrShade.z > 0.0f)
+    if ( gShadowParams.pbrShade.z  > 0.0f)
     {
         const float3 dNx = ddx(pbrNb), dNy = ddy(pbrNb);
         if (pbrOn)
         {
             pbrAlpha2 = pbrSpecAAAlpha2(pbrAlpha2, dNx, dNy,
-                                        gShadowParams.pbrShade.z, gShadowParams.pbrShade2.y);
+                                        gShadowParams.pbrShade.z , gShadowParams.pbrShade2.y);
             pbrRough = sqrt(sqrt(pbrAlpha2));
         }
     }
 
 
-    if (pbrOn && gShadowParams.pbrStatics.w > 0.0f)
+    if (pbrOn &&  gShadowParams.pbrStatics.w  > 0.0f)
     {
-        pbrRough = gShadowParams.pbrStatics.w;
+        pbrRough =  gShadowParams.pbrStatics.w ;
         pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
     }
 
@@ -9012,12 +9015,12 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
     const float3 svViewAmb = a;
 #line 813 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
-    if (pbrSigma > 0.0f && gShadowParams.pbrShade.y > 0.0f)
+    if (pbrSigma > 0.0f &&  gShadowParams.pbrShade.y  > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
         d += pbrDiffMs * eonMsAlbedo(albedo.rgb, eAvg)
                        * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV)
-                          * gShadowParams.pbrShade.y * gFrameData.dbgScales.y);
+                          *  gShadowParams.pbrShade.y  * gFrameData.dbgScales.y);
     }
 
 
@@ -9027,10 +9030,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-    if (pbrOn && gShadowParams.pbrShade2.z > 0.0f)
+    if (pbrOn &&  gShadowParams.pbrShade2.z  > 0.0f)
     {
         const float3 kE = pbrKdEnergy(waterImmersedF0(pbrF0(pbrParam, albedo.rgb, gShadowParams.pbrShade2.x), In.WorldPos),
-                                      pbrNoV, pbrRough, gShadowParams.pbrShade2.z);
+                                      pbrNoV, pbrRough,  gShadowParams.pbrShade2.z );
         d *= kE; a *= kE;
     }
 
@@ -9086,9 +9089,9 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-        if (gShadowParams.pbrShade.w > 0.0f)
+        if ( gShadowParams.pbrShade.w  > 0.0f)
         {
-            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), gShadowParams.pbrShade.w)
+            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough),  gShadowParams.pbrShade.w )
                               - float3(1.0f, 1.0f, 1.0f);
             const float3 msAdd = ((f0 * pbrSpecA + pbrSpecB) * gFrameData.dbgScales.y
                                   + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * comp;

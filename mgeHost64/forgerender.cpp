@@ -25966,13 +25966,37 @@ namespace {
 
     // The lean / full opaque.frag (see OpaqueTwin): the full one while anything it alone carries is asked for. Idempotent;
     // called at the frame's FrameData fill and again where the capture pass begins (g_capFace is latched by then).
+    // FROZEN SETTINGS (frozen.h.fsl): the outdoor programs have these lanes compiled in, so they may only be bound while the lanes
+    // hold those values. Asked where the frame's lanes are written and the first colour draw is not recorded yet.
+    float    g_frozen   = 1.0f;     // knob frozen: 0 = never bind the frozen builds
+    bool     g_frozenOk = false;
+    void frozenEval()
+    {
+        struct Lane { uint32_t at; float v; const char* name; bool on; };
+#define FZ_LANE(v, c) { (uint32_t)(offsetof(ShadowMaskParams, v) / 4u) + (#c[0] == 'w' ? 3u : (uint32_t)(#c[0] - 'x')), FZV_##v##_##c, #v "." #c, false },
+#define FZ_LANE_ON(v, c) { (uint32_t)(offsetof(ShadowMaskParams, v) / 4u) + (#c[0] == 'w' ? 3u : (uint32_t)(#c[0] - 'x')), 0.5f, #v "." #c, true },
+        static const Lane kLanes[] = { FZ_LIST(FZ_LANE) FZ_ON_LIST(FZ_LANE_ON) };
+#undef FZ_LANE
+#undef FZ_LANE_ON
+        const float* mp = g_live.pShadowMaskParamsCbv ? (const float*)fbr(g_live.pShadowMaskParamsCbv) : nullptr;
+        const Lane* off = nullptr;
+        for (const Lane& L : kLanes) { if (mp && (L.on ? mp[L.at] <= L.v : std::fabs(mp[L.at] - L.v) > 1e-4f)) { off = &L; break; } }
+        g_frozenOk = mp && !off && g_frozen > 0.5f;
+        static const Lane* s_off = nullptr; static bool s_said = false;
+        if (off != s_off || !s_said) {
+            if (off) { LOG::logline("-- [frozen] %s = %g, not the compiled %g: the full programs draw", off->name, mp[off->at], off->v); }
+            else     { LOG::logline("-- [frozen] settings match the compiled ones"); }
+            s_off = off; s_said = true;
+        }
+    }
+
     void opaqueVariantSelect(bool outdoors)
     {
         const bool want = g_debugMode != 0u
                        || (g_specVis && g_live.specVisReady && g_live.specVisInSR) || svUnitsView() || svViewMode() != 0u
                        || (g_capFace.active && !g_capFace.pgi);   // probe-oracle jobs read the end-of-shader views
         const uint32_t pick = want ? 1u : (g_opaqueViews && g_live.pReflNearColorPipeline[0] && g_live.pReflNearColorPipeline[1]
-                                         ? (outdoors ? 3u : 2u) : 0u);
+                                         ? (outdoors && g_frozenOk ? 3u : 2u) : 0u);
         if (pick == g_opaqueLive) { return; }
         g_opaqueLive = pick;
         for (uint32_t i = 0; i < g_opaqueTwinN; ++i) {
@@ -30326,7 +30350,7 @@ namespace {
             { "svmExtent",          &g_svmExtent          },
             { "svmDepthHalf",       &g_svmDepthHalf       },
             { "svmMinRadius",       &g_svmMinRadius       },
-            { "svmMoved", &g_svmMoved }, { "svmFill",            &g_svmFill            },
+            { "svmMoved", &g_svmMoved }, { "frozen", &g_frozen }, { "svmFill",            &g_svmFill            },
             { "giSunPartsNear",     &g_giSunPartsNear     },   // the probes' sun map: frames per near / far redraw
             { "giSunBias",           &g_giSunBias           },
             { "giSunPartsFar",      &g_giSunPartsFar      },
@@ -56788,6 +56812,8 @@ void destroyHostWindow(Renderer* R);
             }
         }
 
+        frozenEval();                        // every lane it compares is written by now (frozenCheck at the submit)
+        opaqueVariantSelect(g_dlExterior);
         gpuPhaseBegin(kGpuPhaseReflect);
         // MIRROR clustered forward: build the reflection's froxel light-mask (params written by dlReflectGeoCull,
         // pre-record) before any mirror draw reads it. Same two dispatches as the main grid's, own set + buffers.
@@ -57870,7 +57896,7 @@ void destroyHostWindow(Renderer* R);
                 boundMirror = (int)mir;
             }
             // The colour PSO doesn't care about the prepass at split — walk both at blocks, one pass per nearClass.
-            const bool byCls = g_opaqueLive >= 2u && g_live.pNearOpenPipeline[0][mir][0];
+            const bool byCls = g_opaqueLive >= 2u && g_frozenOk && g_live.pNearOpenPipeline[0][mir][0];
             for (uint32_t pass = 0; pass < (byCls ? kNearCls : 1u); ++pass) {
                 bool bound = pass == 0u;
                 for (uint32_t at = 0; at < 2; ++at) {
@@ -69806,7 +69832,7 @@ void destroyHostWindow(Renderer* R);
         // ...and while SPECVIS runs: its block is compiled into terrain_dbg only (terrain.frag.fsl). The predicate is
         // aoFlags bit 8's (the FrameData fill), so the variant that reads the flag is the one bound whenever it is set.
         const bool dbgVar = g_pTerrainPipelineDbg
-                         && (g_debugMode != 0u || g_terrainCut >= 1.0f || !g_terrainLean || svViewMode() != 0u
+                         && (g_debugMode != 0u || g_terrainCut >= 1.0f || !g_terrainLean || !g_frozenOk || svViewMode() != 0u
                              || (g_specVis && g_live.specVisReady && g_live.specVisInSR));
         // ...otherwise the leanest FEATURE variant whose compiled-out features are all off now.
         const bool noPbr  = !g_pbrTerrain;
@@ -89244,7 +89270,7 @@ namespace ForgeRender {
         // With the depth laid down (reflRecordNearDepth) they take the main view's own PSOs: EQUAL, early Z.
         const bool early = !keep && g_reflNearDepthDone;
         // pOpaquePipeline may be the MAIN VIEW's build (opaqueViews), which cannot draw a mirror: the mirror has its own.
-        const uint32_t outd = (g_dlExterior && g_live.pReflNearColorPipeline[2] && g_live.pReflNearColorPipeline[3]) ? 2u : 0u;
+        const uint32_t outd = (g_dlExterior && g_frozenOk && g_live.pReflNearColorPipeline[2] && g_live.pReflNearColorPipeline[3]) ? 2u : 0u;
         Pipeline* const ccw = g_live.pReflNearColorPipeline[outd];
         Pipeline* const cw  = g_live.pReflNearColorPipeline[outd + 1u];
         const bool own = g_opaqueLive >= 2u;
@@ -89268,7 +89294,7 @@ namespace ForgeRender {
                 boundMirror = (int)mir;
             }
             const uint32_t cwNow = g_reflNearSwapWinding ? 1u - mir : mir;
-            const bool byCls = early && own && g_live.pNearOpenPipeline[1][cwNow][0];
+            const bool byCls = early && own && g_frozenOk && g_live.pNearOpenPipeline[1][cwNow][0];
             for (uint32_t pass = 0; pass < (byCls ? kNearCls : 1u); ++pass) {
                 bool bound = pass == 0u;
                 for (uint32_t at = 0; at < 2; ++at) {

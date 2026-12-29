@@ -161,7 +161,7 @@ float4 PS_MAIN( VSOutput In )
             float3 capKd   = f3(1.0f);
             if (pbrOn && gShadowParams.pgiCapEye.w > 0.5f && PGI_IS_EMIS(capDbg)) {
                 const float4 pc  = pbrParamGrad(In.ParamIndex, In.ClampMode, In.Uv, pbrDUVdx, pbrDUVdy);
-                const float  rc  = (gShadowParams.pbrStatics.w > 0.0f) ? gShadowParams.pbrStatics.w : pbrRoughness(pc);
+                const float  rc  = (FZ(pbrStatics, w) > 0.0f) ? FZ(pbrStatics, w) : pbrRoughness(pc);
                 const float3 f0c = pbrF0(pc, alb.rgb, gShadowParams.pbrShade2.x);
                 const float3 Vc  = normalize(gShadowParams.pgiCapEye.xyz - In.WorldPos);
                 const float3 Nc  = (dot(N, Vc) < 0.0f) ? -N : N;
@@ -222,10 +222,10 @@ float4 PS_MAIN( VSOutput In )
         const float2 size0 = max(float2(psz), float2(1.0f, 1.0f));
         // All three lanes are cbuffer scalars and ParamIndex is FLAT, so this whole block is
         // UNIFORM across the draw.
-        const bool paraArm   = (gShadowParams.parallax.x != 0.0f);
-        const uint paraSteps = (uint)gShadowParams.parallax2.x;
+        const bool paraArm   = (FZ(parallax, x) != 0.0f);
+        const uint paraSteps = (uint)FZ(parallax2, x);
         paraLive = paraArm && (paraSteps > 0u);
-        paraShOn = paraArm && (gShadowParams.parallax2.y != 0.0f);
+        paraShOn = paraArm && (FZ(parallax2, y) != 0.0f);
         if (paraArm)
         {
             // ONE tangent frame for both the view vector and the light vector — and it is the
@@ -259,10 +259,10 @@ float4 PS_MAIN( VSOutput In )
         pbrParam = pbrParamGrad(In.ParamIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
         // The gradient always comes from the `_paramh` height. (Mode 3, the baked `_paramd` map, is
         // RETIRED; the host publishes a 3 as 4.)
-        const uint  gradMode = (uint)gShadowParams.pbrParams.x;
+        const uint  gradMode = (uint)FZ(pbrParams, x);
         const float2 dhduv = pbrHeightGradUV(gradMode, In.ParamIndex, In.ClampMode, pbrUv,
                                              pbrDUVdx, pbrDUVdy, size0, gShadowParams.pbrParams.w);
-        N = pbrPerturb((uint)gShadowParams.pbrParams.y, N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
+        N = pbrPerturb((uint)FZ(pbrParams, y), N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
                        dhduv, gShadowParams.pbrParams.z);
         pbrRough  = pbrRoughness(pbrParam);
         const float r2 = pbrRough * pbrRough;
@@ -271,7 +271,7 @@ float4 PS_MAIN( VSOutput In )
         pbrNoV    = saturate(dot(N, pbrV)) + 1e-5f;  // +eps: an interpolated normal can face away
         // sigma as a RATIO of the authored roughness — `_paramh`.G is the only roughness map there
         // is, and Oren-Nayar's sigma has none of its own (see g_eonSigma).
-        pbrSigma  = saturate(gShadowParams.pbrShade.x * pbrRough);
+        pbrSigma  = saturate(FZ(pbrShade, x) * pbrRough);
         pbrEonAB  = eonAB(pbrSigma);
     }
     // The height-derived normal BEFORE the AO bend below. Specular uses this one: the bend is an
@@ -283,21 +283,21 @@ float4 PS_MAIN( VSOutput In )
     // ⚠ AFTER pbrSigma, deliberately: this widens the SPECULAR lobe to match a footprint, and EON's
     // sigma is a property of the material, not of how far away it is. Widening both would make a
     // distant hillside diffusely rougher as well, which is not a thing that happens.
-    if (gShadowParams.pbrShade.z > 0.0f)
+    if (FZ(pbrShade, z) > 0.0f)
     {
         const float3 dNx = ddx(pbrNb), dNy = ddy(pbrNb);
         if (pbrOn)
         {
             pbrAlpha2 = pbrSpecAAAlpha2(pbrAlpha2, dNx, dNy,
-                                        gShadowParams.pbrShade.z, gShadowParams.pbrShade2.y);
+                                        FZ(pbrShade, z), gShadowParams.pbrShade2.y);
             pbrRough  = sqrt(sqrt(pbrAlpha2));   // pbrEnvBRDF reads roughness, not alpha^2
         }
     }
     // DEV roughness override (knob pbrRoughOverride, pbrStatics.w): every PBR lobe forced, after the
     // AA widening, so reflections can be inspected as mirrors. 0 = off.
-    if (pbrOn && gShadowParams.pbrStatics.w > 0.0f)
+    if (pbrOn && FZ(pbrStatics, w) > 0.0f)
     {
-        pbrRough  = gShadowParams.pbrStatics.w;
+        pbrRough  = FZ(pbrStatics, w);
         pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
     }
 
@@ -810,12 +810,12 @@ float4 PS_MAIN( VSOutput In )
     // has none.
     // dbgScales.y by hand — `d` was scaled by it above and this addend must ride the same dev-panel
     // diffuse slider, which it cannot inherit by being added afterwards.
-    if (pbrSigma > 0.0f && gShadowParams.pbrShade.y > 0.0f)
+    if (pbrSigma > 0.0f && FZ(pbrShade, y) > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
         d += pbrDiffMs * eonMsAlbedo(albedo.rgb, eAvg)
                        * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV)
-                          * gShadowParams.pbrShade.y * gFrameData.dbgScales.y);
+                          * FZ(pbrShade, y) * gFrameData.dbgScales.y);
     }
     // Metallic workflow: a metal's reflectance is all specular (F0 = its albedo, below), so its diffuse
     // and ambient go to zero; the emissive addend is untouched. PBR draws only.
@@ -825,10 +825,10 @@ float4 PS_MAIN( VSOutput In )
     // and the excess is achromatic — which is what buries the albedo. albedo is already in scope
     // here (the AO multi-bounce term above needed it), so f0 can be formed at the same point the
     // metalness kill happens rather than 25 lines later where the specular uses it.
-    if (pbrOn && gShadowParams.pbrShade2.z > 0.0f)
+    if (pbrOn && FZ(pbrShade2, z) > 0.0f)
     {
         const float3 kE = pbrKdEnergy(waterImmersedF0(pbrF0(pbrParam, albedo.rgb, gShadowParams.pbrShade2.x), In.WorldPos),
-                                      pbrNoV, pbrRough, gShadowParams.pbrShade2.z);
+                                      pbrNoV, pbrRough, FZ(pbrShade2, z));
         d *= kE; a *= kE;
     }
     // VERTEX-COLOUR SPLIT (skyamb.h vcolSplitLift): the direct light takes the vertex colour at the mesh's own
@@ -910,9 +910,9 @@ float4 PS_MAIN( VSOutput In )
         // a factor on it — the house rule this file states for the W32 gobo, so at strength 0 the
         // original expression is textually untouched and the A/B is bit-exact by inspection. CSE
         // folds the repeated terms; what is paid is one mad per channel.
-        if (gShadowParams.pbrShade.w > 0.0f)
+        if (FZ(pbrShade, w) > 0.0f)
         {
-            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), gShadowParams.pbrShade.w)
+            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), FZ(pbrShade, w))
                               - float3(1.0f, 1.0f, 1.0f);
             const float3 msAdd = ((f0 * pbrSpecA + pbrSpecB) * gFrameData.dbgScales.y
                                   + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * comp;

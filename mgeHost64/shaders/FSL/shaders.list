@@ -59,6 +59,7 @@
 #end
 
 #frag opaque_main_out.frag
+#define FROZEN_SETTINGS
 #define PGI_OUTDOOR
 #define OPAQUE_VIEW_MAIN
 #include "opaque.frag.fsl"
@@ -71,6 +72,7 @@
 
 // ...the mirror outdoors
 #frag opaque_mirror_out.frag
+#define FROZEN_SETTINGS
 #define PGI_OUTDOOR
 #define OPAQUE_VIEW_MIRROR
 #include "opaque.frag.fsl"
@@ -78,6 +80,7 @@
 
 // ...and for what stands outside the probe volume (opaque.frag.fsl SKY_OPEN).
 #frag opaque_main_open.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -85,6 +88,7 @@
 #end
 
 #frag opaque_mirror_open.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -93,6 +97,7 @@
 
 // ...and, of those, for draws with only air before them (AIR_ONLY, skydome.h.fsl) and draws without a _paramh map (NEAR_PLAIN).
 #frag opaque_main_open_air.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -101,6 +106,7 @@
 #end
 
 #frag opaque_main_open_plain.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -109,6 +115,7 @@
 #end
 
 #frag opaque_main_open_airplain.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MAIN
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -118,6 +125,7 @@
 #end
 
 #frag opaque_mirror_open_air.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -126,6 +134,7 @@
 #end
 
 #frag opaque_mirror_open_plain.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -134,6 +143,7 @@
 #end
 
 #frag opaque_mirror_open_airplain.frag
+#define FROZEN_SETTINGS
 #define OPAQUE_VIEW_MIRROR
 #define SKY_OPEN
 #define PGI_OUTDOOR
@@ -517,6 +527,7 @@
 #end
 
 #frag terrain.frag
+#define FROZEN_SETTINGS
 #include "terrain.frag.fsl"
 #end
 
@@ -543,6 +554,7 @@
 
 // ...and the FAR LAND: what stands outside every probe and near light, without what is dead there (terrain.frag.fsl TERRAIN_FAR).
 #frag terrain_far.frag
+#define FROZEN_SETTINGS
 #define TERRAIN_FAR
 #include "terrain.frag.fsl"
 #end

@@ -2,7 +2,7 @@
 //
 // The air between the eye and a surface, out of atmos_aerial's froxel atlas (gAtmosAerial, layout in
 // atmosaerial.srt.h): what the surface keeps (T, per channel) and what the air adds (L, scene units).
-// `fogModel 1` (gShadowParams.apFog0.x) swaps every fog consumer onto this — applyFog, the water
+// `fogModel 1` (FZ(apFog0, x)) swaps every fog consumer onto this — applyFog, the water
 // surface's air segment, the additive and multiplicative statics layers — so MW's curtain at fogEnd
 // stops existing rather than being melted harder. The sky is the same integral to the top of the
 // atmosphere, so there is no knee, no lift, no sun floor and no extinction knob on this path.
@@ -23,7 +23,7 @@
 // native -> scene scale (skyZenith.x: 0 in interiors, with the sky off, or on an LDR target).
 bool apFogActive()
 {
-    return gShadowParams.apFog0.x > 0.5f && gFrameData.skyZenith.x > 0.0f;
+    return FZ(apFog0, x) > 0.5f && gFrameData.skyZenith.x > 0.0f;
 }
 
 // One slice's texel centre clamped inside its own 32-column block, so the bilinear tap never reaches

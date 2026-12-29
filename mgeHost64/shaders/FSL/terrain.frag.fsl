@@ -438,7 +438,7 @@ float terrainMacroTex(uint slot, float2 uv, float2 duvdx, float2 duvdy, float am
 // the blend band R..R*(1+terrainTex.w). Distance from the eye, so the switch is a ring, not a cell edge.
 float tcWeight(float3 worldPosRel)
 {
-    const float R = gShadowParams.terrainTex.z;
+    const float R = FZ(terrainTex, z);
     if (!(R > 0.0f)) { return 0.0f; }
     return saturate((length(worldPosRel) - R) / max(gShadowParams.terrainTex.w * R, 1.0f));
 }
@@ -542,7 +542,7 @@ float4 PS_MAIN( VSOutput In )
     //   16 fog   32 one albedo tap   64 vertex colour   128 water transmit + caustic projector
     //   256 sun shadow visibility
 #ifdef TERRAIN_DEBUG_VIEWS
-    const uint tCut = (uint)(gShadowParams.pbrTerrain.w + 0.5f);
+    const uint tCut = (uint)(FZ(pbrTerrain, w) + 0.5f);
 #else
     const uint tCut = 0u;   // the shipped variant: every probe branch folds away
 #endif
@@ -740,8 +740,8 @@ float4 PS_MAIN( VSOutput In )
     // The gradient the explicit arm samples with: the hoisted screen derivative, widened by
     // `terrainTexBias` LEVELS (a level is a doubling of the filter, so the scale is exp2(bias)).
     // Both lanes are cbuffer scalars, so `gradArm` is uniform across the draw.
-    const bool  gradArm  = (gShadowParams.terrainTex.x != 0.0f);
-    const float gradK    = exp2(max(gShadowParams.terrainTex.y, 0.0f));
+    const bool  gradArm  = (FZ(terrainTex, x) != 0.0f);
+    const float gradK    = exp2(max(FZ(terrainTex, y), 0.0f));
     const float2 gdx     = duvdx * gradK;
     const float2 gdy     = duvdy * gradK;
 
@@ -766,7 +766,7 @@ float4 PS_MAIN( VSOutput In )
 #if defined(TERRAIN_NO_PBR)
     const bool pbrTerrainOn = false;
 #else
-    const bool pbrTerrainOn = (gShadowParams.pbrTerrain.x != 0.0f) && !capT;
+    const bool pbrTerrainOn = (FZ(pbrTerrain, x) != 0.0f) && !capT;
 #endif
     uint ps00 = 0u, ps10 = 0u, ps01 = 0u, ps11 = 0u;
     if (pbrTerrainOn && !tcFull) {
@@ -787,15 +787,15 @@ float4 PS_MAIN( VSOutput In )
 #ifdef TERRAIN_CACHE_BUILD
         const bool paraArm   = false;   // the cache is view-independent: no offset, no parallax shadow (user 12-11: far drops parallax)
 #else
-        const bool paraArm   = (gShadowParams.parallax.y != 0.0f);
+        const bool paraArm   = (FZ(parallax, y) != 0.0f);
 #endif
 #ifdef TERRAIN_FAR
         const uint paraSteps = 0u;
 #else
-        const uint paraSteps = (uint)gShadowParams.parallax2.x;
+        const uint paraSteps = (uint)FZ(parallax2, x);
 #endif
         paraLive = paraArm && (paraSteps > 0u);
-        paraShOn = paraArm && (gShadowParams.parallax2.y != 0.0f);
+        paraShOn = paraArm && (FZ(parallax2, y) != 0.0f);
         // The SIGN-CORRECT cotangent frame, shared with the mesh path (pbrTangentFrame). On
         // terrain it is very nearly axis-aligned by construction — uv = lattice*0.25 and the
         // lattice is linear in world XY — but it is not assumed to be: the same call serves a
@@ -854,7 +854,7 @@ float4 PS_MAIN( VSOutput In )
         // takes its one-tap fast path and the weights are not read at all. That is 40.2% of the
         // world's quad joins (measured — see `distinctIds`), so it is not an optimisation to tidy
         // away. Four taps on the rest.
-        if ((gShadowParams.parallax3.x != 0.0f) && !oneSquare)
+        if ((FZ(parallax3, x) != 0.0f) && !oneSquare)
         {
             const float4 hl = parallaxLandHeights(uint4(ps00, ps10, ps01, ps11), uvS, duvdx, duvdy);
             // parallax3.x is an ENUM, not a bool: 1 = the DX9 hard max() cut, 2 = the softmax that
@@ -863,7 +863,7 @@ float4 PS_MAIN( VSOutput In )
             const float4 wN = parallaxHeightBlend4(hl, float4(w00, w10, w01, w11),
                                                    gShadowParams.parallax3.y,
                                                    gShadowParams.parallax3.z,
-                                                   gShadowParams.parallax3.x >= 1.5f);
+                                                   FZ(parallax3, x) >= 1.5f);
             w00 = wN.x; w10 = wN.y; w01 = wN.z; w11 = wN.w;
         }
         if (paraShOn)
@@ -886,8 +886,8 @@ float4 PS_MAIN( VSOutput In )
 #ifdef TERRAIN_FAR
                 paraCalc = 1.0f;
 #else
-                paraCalc = (gShadowParams.parallax2.y < 1.5f) ? 0.0f
-                         : (gShadowParams.parallax2.y < 2.5f) ? 1.0f
+                paraCalc = (FZ(parallax2, y) < 1.5f) ? 0.0f
+                         : (FZ(parallax2, y) < 2.5f) ? 1.0f
                          : parallaxSlopeShadowWeight(Lts.xy, duvdx, duvdy, gShadowParams.parallax2.w);
                 if (paraCalc < 1.0f)
                 paraSh = parallaxSoftShadowLand(uint4(ps00, ps10, ps01, ps11),
@@ -1079,7 +1079,7 @@ float4 PS_MAIN( VSOutput In )
 #ifdef TERRAIN_FAR   // it has faded itself out by here (landHeightAOx's absolute level)
     const bool  pbrHAO    = false;
 #else
-    const bool  pbrHAO    = (gShadowParams.pbrTerrainAO.x != 0.0f);
+    const bool  pbrHAO    = (FZ(pbrTerrainAO, x) != 0.0f);
 #endif
     const float pbrHAOStr = gShadowParams.pbrTerrainAO.y;
     const float pbrHAOLvl = gShadowParams.pbrTerrainAO.z;
@@ -1223,7 +1223,7 @@ float4 PS_MAIN( VSOutput In )
             // The surface gradient frame, which needs no mesh tangents — and terrain has none, so
             // this is not a compromise here but the only frame available. pbrFrameMode is honoured
             // so the ground and the meshes standing on it resolve their relief the same way.
-            nShade    = pbrPerturb((uint)gShadowParams.pbrParams.y, normal, pbrDPdx, pbrDPdy,
+            nShade    = pbrPerturb((uint)FZ(pbrParams, y), normal, pbrDPdx, pbrDPdy,
                                    pbrDUVdx, pbrDUVdy, tDh, gShadowParams.pbrTerrain.y);
             pbrRough  = weatherRoughness(pbrRoughness(pbrMat), normal, In.WorldPos);   // wet sheen
             pbrRough  = lerp(pbrRough, 0.03f, wPuddle);                                // still water
@@ -1237,7 +1237,7 @@ float4 PS_MAIN( VSOutput In )
             // material, and a lobe that switched on at full strength across a coverage boundary
             // would draw exactly the seam this file spent a day removing from the texture blend.
             // At cover 0 sigma is 0, which is Lambert to the bit.
-            pbrSigma  = saturate(gShadowParams.pbrShade.x * pbrRough) * pbrCover;
+            pbrSigma  = saturate(FZ(pbrShade, x) * pbrRough) * pbrCover;
             pbrEonAB  = eonAB(pbrSigma);
             pbrKd     = float3(1.0f, 1.0f, 1.0f) - pbrMetalness(pbrMat) * pbrCover;
         }
@@ -1248,20 +1248,20 @@ float4 PS_MAIN( VSOutput In )
     // ⚠ AFTER pbrSigma, deliberately: this widens the SPECULAR lobe to match a footprint, and EON's
     // sigma is a property of the material, not of how far away it is. Widening both would make a
     // distant hillside diffusely rougher as well, which is not a thing that happens.
-    if (gShadowParams.pbrShade.z > 0.0f)
+    if (FZ(pbrShade, z) > 0.0f)
     {
         const float3 dNx = ddx(nShade), dNy = ddy(nShade);
         if (pbrLive)
         {
             pbrAlpha2 = pbrSpecAAAlpha2(pbrAlpha2, dNx, dNy,
-                                        gShadowParams.pbrShade.z, gShadowParams.pbrShade2.y);
+                                        FZ(pbrShade, z), gShadowParams.pbrShade2.y);
             pbrRough  = sqrt(sqrt(pbrAlpha2));   // pbrEnvBRDF reads roughness, not alpha^2
         }
     }
     // DEV roughness override (knob pbrRoughOverride, pbrStatics.w) — as opaque.frag. 0 = off.
-    if (pbrLive && gShadowParams.pbrStatics.w > 0.0f)
+    if (pbrLive && FZ(pbrStatics, w) > 0.0f)
     {
-        pbrRough  = gShadowParams.pbrStatics.w;
+        pbrRough  = FZ(pbrStatics, w);
         pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
     }
 
@@ -1690,11 +1690,11 @@ float4 PS_MAIN( VSOutput In )
     // albedo multiplies) cannot carry it and deliberately does not. That view shows the
     // SINGLE-scatter lit factor; the two differing once this arm is armed is the definition, not a
     // bug.
-    if (pbrSigma > 0.0f && gShadowParams.pbrShade.y > 0.0f)
+    if (pbrSigma > 0.0f && FZ(pbrShade, y) > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
         result += pbrDiffMs * eonMsAlbedo(albedo, eAvg)
-                            * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV) * gShadowParams.pbrShade.y);
+                            * (eonMsScale(pbrEonAB, pbrSigma, pbrNoV) * FZ(pbrShade, y));
     }
 
     float3 dbgSpec = float3(0.0f, 0.0f, 0.0f);   // the oracle's spec view (71): accumulated as it is added, as opaque.frag's
@@ -1711,9 +1711,9 @@ float4 PS_MAIN( VSOutput In )
         // blend spent a day removing. At cover 0 the factor is exactly 1 — Lambert, to the bit.
         // Placed at the point of USE so pbrRough is the spec-AA-widened value the specular below
         // actually integrates. See pbrKdEnergy.
-        const float3 pbrKdE = (gShadowParams.pbrShade2.z > 0.0f)
+        const float3 pbrKdE = (FZ(pbrShade2, z) > 0.0f)
             ? pbrKd * lerp(float3(1.0f, 1.0f, 1.0f),
-                           pbrKdEnergy(f0, pbrNoV, pbrRough, gShadowParams.pbrShade2.z), pbrCover)
+                           pbrKdEnergy(f0, pbrNoV, pbrRough, FZ(pbrShade2, z)), pbrCover)
             : pbrKd;
         result *= pbrKdE;
         litTerm *= pbrKdE;
@@ -1756,9 +1756,9 @@ float4 PS_MAIN( VSOutput In )
         // MULTIPLE-SCATTERING SPECULAR, as the DIFFERENCE from the line above (W32 gobo rule): at
         // strength 0 the original expression is textually untouched. Rides pbrCover with it, so a
         // partially covered blend still crossfades to exactly the legacy image.
-        if (gShadowParams.pbrShade.w > 0.0f)
+        if (FZ(pbrShade, w) > 0.0f)
         {
-            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), gShadowParams.pbrShade.w)
+            const float3 comp = pbrSpecMulti(f0, pbrEnvAB(pbrNoV, pbrRough), FZ(pbrShade, w))
                               - float3(1.0f, 1.0f, 1.0f);
             const float3 msAdd = ((f0 * pbrSpecA + pbrSpecB)
                                   + env * pbrEnvBRDF(f0, pbrNoV, pbrRough)) * (pbrCover * comp);

@@ -1,0 +1,57 @@
+// FROZEN SETTINGS: gShadowParams lanes that sit at one value in play. A build with FROZEN_SETTINGS compiles the value in, so the
+// branches it never takes, and the registers they reserve, are gone. The host includes this file too (forgerender.cpp frozenEval)
+// and binds the build without it whenever a lane differs. A lane read by FZ() must be in FZ_LIST. Plain preprocessor: both compile it.
+#ifndef FROZEN_H_FSL
+#define FROZEN_H_FSL
+
+#define FZV_pgiFine1_x 0.0f
+#define FZV_giDebug_z 2.0f
+#define FZV_pbrParams_x 4.0f
+#define FZV_pbrParams_y 1.0f
+#define FZV_pbrStatics_w 0.0f
+#define FZV_sunPcf1_z 1.0f
+#define FZV_terrainTex_x 1.0f
+#define FZV_terrainTex_y 0.0f
+#define FZV_terrainTex_z 0.0f
+#define FZV_parallax_x 1.0f
+#define FZV_parallax_y 1.0f
+#define FZV_parallax2_x 2.0f
+#define FZV_parallax2_y 3.0f
+#define FZV_parallax3_x 2.0f
+#define FZV_pbrShade_x 1.0f
+#define FZV_pbrShade_y 1.0f
+#define FZV_pbrShade_z 1.0f
+#define FZV_pbrShade_w 1.0f
+#define FZV_pbrShade2_z 1.0f
+#define FZV_pbrTerrain_x 1.0f
+#define FZV_pbrTerrain_w 0.0f
+#define FZV_pbrTerrainAO_x 1.0f
+#define FZV_pgiTrace_x 0.0f
+#define FZV_pgiVis0_x 0.0f
+#define FZV_ddgiR2_y 0.0f
+#define FZV_apFog0_x 1.0f
+#define FZV_skyVis_w 1.0f
+
+// Switches, not values: FZ() of these may only stand in a comparison with 0 or 0.5. The host asks for > 0.5.
+#define FZV_pgiParams0_x 1.0f
+#define FZV_pgiParams2_w 1.0f
+#define FZV_skyParams_x 1.0f
+#define FZV_skyParams_y 1.0f
+#define FZ_ON_LIST(X) X(pgiParams0, x) X(pgiParams2, w) X(skyParams, x) X(skyParams, y)
+
+#define FZ_LIST(X) \
+    X(pgiFine1, x) X(giDebug, z) X(pbrParams, x) X(pbrParams, y) \
+    X(pbrStatics, w) X(sunPcf1, z) X(terrainTex, x) X(terrainTex, y) \
+    X(terrainTex, z) X(parallax, x) X(parallax, y) X(parallax2, x) \
+    X(parallax2, y) X(parallax3, x) X(pbrShade, x) X(pbrShade, y) \
+    X(pbrShade, z) X(pbrShade, w) X(pbrShade2, z) X(pbrTerrain, x) \
+    X(pbrTerrain, w) X(pbrTerrainAO, x) X(pgiTrace, x) X(pgiVis0, x) \
+    X(ddgiR2, y) X(apFog0, x) X(skyVis, w)
+
+#ifdef FROZEN_SETTINGS
+#define FZ(v, c) FZV_##v##_##c
+#else
+#define FZ(v, c) gShadowParams.v.c
+#endif
+
+#endif
