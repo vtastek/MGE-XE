@@ -1,5 +1,5 @@
 import renderdoc as rd, json, os, traceback, struct, time
-D='E:/claude-scratch/frameanim/'
+D='E:/claude-scratch/frameanim2/'
 def run(name,fn):
     log=open(D+name+'.log','w')
     def P(*a): log.write(' '.join(str(x) for x in a)+'\n'); log.flush()

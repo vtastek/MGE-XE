@@ -1,4 +1,4 @@
-import sys; sys.path.insert(0,'E:/claude-scratch/frameanim'); from com import *
+import sys; sys.path.insert(0,'E:/claude-scratch/frameanim2'); from com import *
 def f(c,P):
     J=json.load(open(D+'list.json'))
     av=set(c.EnumerateCounters()); G=rd.GPUCounter
