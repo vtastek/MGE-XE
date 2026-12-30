@@ -19,6 +19,7 @@ p{margin:0 0 14px;max-width:70ch}
 .side p{font-size:15px}
 dl{display:grid;grid-template-columns:1fr auto;gap:0;margin:0;font-size:15px}
 dt,dd{margin:0;padding:6px 0;border-top:1px solid var(--rule)}dd{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.side h4{font:600 16px Inter,system-ui,sans-serif;margin:16px 0 6px}.lg{height:8px;background:var(--rule);margin-bottom:8px}.lg i{display:block;height:100%;background:var(--teal)}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}
 button,select{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border:1px solid var(--rule);background:none;color:var(--ink);border-radius:4px;cursor:pointer}
 button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-color:var(--teal)}
@@ -43,78 +44,106 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 .cmp{border-collapse:collapse;font-size:15px;margin-bottom:14px}.cmp th,.cmp td{padding:8px 24px 8px 0;border-top:1px solid var(--rule);text-align:left}.cmp thead th{border-top:0;color:var(--mute);font-weight:600}.cmp th+th,.cmp td+td{text-align:right;font-variant-numeric:tabular-nums}.cmp td:last-child{font-weight:600}
 </style>
 <main>
-<h1>The water mirror now takes 18% of the frame’s vertices, down from 36%</h1>
-<p>One real frame of the Old Ebonheart docks at noon, replayed draw by draw. Bar widths below show how long each stage takes on the graphics card in a normal run.</p>
+<h1>The water mirror is down to 10% of the frame’s vertices</h1>
+<p>One real frame of the Old Ebonheart docks at noon, replayed draw by draw. Bar widths below show how long each stage takes on the graphics card in a normal run. “Last batch” is what the draws since the previous step cost on their own.</p>
 <div class="stage"><div class="view"><p id="wait">Loading the frame…</p><img id="pic" hidden alt="The picture at this step of the frame"></div>
-<div class="side"><h3 id="nm"></h3><p id="tx"></p><dl id="dl"></dl></div></div>
+<div class="side"><h3 id="nm"></h3><p id="tx"></p><dl id="dl"></dl><h4 id="lt"></h4><div class="lg"><i id="lg"></i></div><dl id="lb"></dl></div></div>
 <div class="time" id="time"></div>
 <div class="bar"><button id="play">Play</button><button id="prev" aria-label="Previous step">‹</button><button id="next" aria-label="Next step">›</button><input id="seek" type="range" min="0" aria-label="Step in the frame"><select id="spd" aria-label="Speed"><option value="420">Slow</option><option value="180" selected>Normal</option><option value="80">Fast</option></select><button id="mp" aria-pressed="true">Picture</button><button id="mh" aria-pressed="false">Overdraw</button></div>
 <div class="key" id="key"></div>
 <h2>Off-screen pictures the frame builds</h2>
 <p>Each one shows its state at the current step. Pick one to jump to where it is finished.</p>
 <div class="tray" id="tray"></div>
+<h2>Stage times</h2>
+<div class="rows" id="tms"></div>
 <h2>Since the last film</h2>
 <div class="scroll"><table class="cmp"><thead><tr><th>In one frame</th><th>Before</th><th>Now</th></tr></thead><tbody>
-<tr><td>Vertices, water mirror</td><td>5.6 M</td><td>2.1 M</td></tr>
-<tr><td>Draws, water mirror</td><td>10,545</td><td>4,413</td></tr>
-<tr><td>Time, water mirror</td><td>2.4 ms</td><td>1.6 ms</td></tr>
-<tr><td>Vertices, whole frame</td><td>15.4 M</td><td>12.0 M</td></tr>
-<tr><td>Pixels shaded, main picture</td><td>8.2 M</td><td>8.2 M</td></tr></tbody></table></div>
-<p>Three changes did this. A near building is no longer drawn into the mirror twice. Distant objects hidden behind the land are left out. The part of the mirror no water can reflect is now blank, so its sky no longer leaks into the ripples at the shore.</p>
+<tr><td>Vertices, water mirror</td><td>2.1 M</td><td>1.05 M</td></tr>
+<tr><td>Draws, water mirror</td><td>4,413</td><td>3,590</td></tr>
+<tr><td>Vertices, whole frame</td><td>12.0 M</td><td>10.5 M</td></tr></tbody></table></div>
+<p>The mirror no longer draws anything where a reflection would start inside the ground or a rock, and near objects that only reach such places are switched off. Part of the whole-frame drop is chance: fewer lamp shadows were due in this frame.</p>
 <h2>Vertices per stage, in millions</h2>
 <div class="rows" id="rows"></div>
 <h2>How to read it</h2>
 <p>Overdraw is how many times a pixel is drawn, with 2×2 pixel groups counted whole. In the mirror it starts at 3, because two sky draws and the water mask cover everything first.</p>
 <p>The near objects and the land have no overdraw view. They draw only the surface the depth stage already found, so each visible pixel is shaded about once; the count beside the picture is exact.</p>
-<p>Left out: the light probes’ own sun map and the compute steps with no picture to show. Colours of off-screen pictures are brightened for viewing. The capture was taken shortly after loading, so lamp shadows and light probes had more to redraw than usual. The bars leave out about 1.7 ms of preparation, such as deciding what is visible.</p>
+<p>Batch times are estimates. Timing each draw alone makes it look slower than it is, so that fixed overhead is taken off and the rest is scaled to the stage’s time in a normal run. Good for comparing batches, not exact to the microsecond.</p>
+<p>Left out: PREP of work with no picture to show, such as deciding what is visible, underwater light patterns, movement data for motion blur, and copying. The light probes’ own sun map is left out too. Colours of off-screen pictures are brightened for viewing. The capture was taken shortly after loading, so lamp shadows and light probes had more to redraw than usual.</p>
 </main>
 <script>/*DATA*/</script>
 <script>
 {
-const G=[["Depth",.77,["prepass"]],["Shadows",1.84,["lamps","sun"]],["Shade, lamps",3.09,["normals","ao"]],["Water mirror",1.60,["msky","mdepth","mcolour","mmips"]],["Probes",.50,["probe"]],["Near objects",3.83,["sky","near"]],["Land, far, grass",2.51,["land"]],["Water",1.08,["water"]],["Glass, smoke",.34,["blend","hands"]],["Edges",.61,["resolve"]],["Focus, bloom",1.52,["dof","blur","bloom"]],["Final",.30,["final","ui"]]];
-const I={prepass:["Depth first","Everything near is drawn once for depth and surface direction only. Later stages then shade just the front surface. The land goes last, under it all.","Depth and surface"],
+const G=/*G*/[];
+const I={dnear:["Depth: near objects","Every near object is drawn once for depth and surface direction only. Later stages then shade just the front surface.","Depth and surface"],
+dppl:["Depth: people, moving things","People and things that move or bend.","Depth and surface"],
+dland:["Depth: land","The ground, after the objects that stand on it.","Depth and surface"],
+dgrass:["Depth: grass","Grass blades, cut out by their texture.","Depth and surface"],
 lamps:["Lamp shadow maps","One big sheet of small depth pictures, six per lamp. Most are kept from earlier frames; this frame redraws only what moved.","Lamp shadows"],
-sun:["Sun shadow map","The town seen from the sun, twice: close by on the left, further out on the right.","Sun shadows"],
-normals:["Surface directions","Not a second drawing. The depth stage stored a direction for four samples in every pixel. This one step copies the first sample of each, so later stages read one value per pixel.","Depth and surface"],
-ao:["Corner darkening","How much open sky each pixel sees and from which side. Lamp shadows for the visible pixels are also worked out in this stage.","Corner shade"],
+sunobj:["Sun shadow, close: buildings","The town seen from the sun. The left half covers what is close to you.","Sun shadows"],
+sunland:["Sun shadow, close: land, people","The ground, people and small near things, added to the left half.","Sun shadows"],
+sunfobj:["Sun shadow, far: buildings","The same buildings again, for a wider area, in the right half.","Sun shadows"],
+sunfland:["Sun shadow, far: land, people","The same land and people again, in the right half.","Sun shadows"],
+sunblur:["Sun shadow blur","Softens both halves so shadow edges are not jagged. A computed step, with no draws.","Blurred sun shadow"],
+normals:["Surface directions","Not a second drawing. It copies one stored direction per pixel out of the four that the depth stage kept.","Depth and surface"],
+ao1:["Corner shade: search","Looks around each pixel for nearby surfaces that block the sky. Half width and height.","Corner shade"],
+ao2:["Corner shade: blur","Removes the noise of the search.","Corner shade"],
+ao3:["Corner shade: full size","Brings it back to full size, following object edges.","Corner shade"],
+ao4:["Corner shade: smoothing","Smooths the open-sky direction, once across and once down.","Corner shade"],
+smask:["Lamp shadows on screen","Which lamps are blocked at each pixel. White means none. Only the small tinted patches have a blocked lamp in this daylight view.","Lamp shadow result"],
+skyvis:["Sky light on screen","How much of the sky lights each pixel, from the stored sky maps.","Sky light"],
 msky:["Mirror: sky","The mirror starts with the sky and clouds.","Water mirror"],
-mdepth:["Mirror: depth","First the parts no water can reflect are blocked off (white) and blanked. Then the town, upside down, for depth. Buildings behind the land are already left out.","Mirror depth"],
-mcolour:["Mirror: colour","Land, distant objects, then the near town, shaded only where water can show them.","Water mirror"],
+mmask:["Mirror: block what water cannot show","Everything black is a place no water can reflect, or where a reflection would start inside the ground or a rock. This step also decides which objects to leave out.","Water mirror"],
+mdnear:["Mirror depth: near objects","Most of these draws are switched off by the step before, so they cost almost nothing.","Mirror depth"],
+mdfar:["Mirror depth: distant objects","Buildings and rocks from the distant set.","Mirror depth"],
+mland:["Mirror colour: land","The shore, upside down.","Water mirror"],
+mfar:["Mirror colour: distant objects","Shaded only where water can show them.","Water mirror"],
+mnear:["Mirror colour: near objects, people","What is left of the near town.","Water mirror"],
 mmips:["Mirror: blurred copies","Smaller copies of the mirror, used where the water is rough.","Water mirror"],
-probe:["Light probes","A few small views from points in the town, used for bounced light. Only a few are redrawn each frame.","Probe views"],
-sky:["Sky","The main picture starts. No sky is visible in this view, so only its base colour is there.","Main picture"],
-near:["Near objects","Every near object, shaded with sun, lamps, bounced light and fog. The most expensive single part.","Main picture"],
-land:["Land, distant objects, grass","The ground fills the gaps. The seabed gets its water colour here, before the water surface exists.","Main picture"],
-water:["Water surface","Blends the mirror over the seabed. The water is nine rings around the camera, nearest first. The last five are almost all behind the town, so nothing more seems to appear.","Main picture"],
+probe:["Light probes","A few small views from points in the town, used for bounced light. Only a few are redrawn each frame, so the picture shows just the used corner of the sheet.","Probe views"],
+sky:["Sky","Drawn into its own picture first. The camera looks down here, so little of it is used.","Sky picture"],
+nfull:["Near objects: full lighting","Objects inside the bounced-light area that also touch the wall grid. They need every kind of light.","Main picture"],
+nair:["Near objects: in open air","Inside the bounced-light area, but clear of the wall grid, so a shorter program does.","Main picture"],
+nfar:["Near objects: beyond bounced light","Objects past the bounced-light area. The shortest program, but by far the most draws.","Main picture"],
+nppl:["People, moving and layered things","Drawn one by one.","Main picture"],
+fdep:["Distant objects: depth","The distant set, depth only, so that hidden ones are not shaded.","Main depth"],
+land:["Land","The ground fills the gaps. The seabed gets its water colour here, before the water surface exists.","Main picture"],
+far:["Distant objects","Shaded where the depth step found them. Few are visible in this view.","Main picture"],
+grass:["Grass","Shaded once per visible pixel.","Main picture"],
+water:["Water surface","Blends the mirror over the seabed. Nine rings around the camera, nearest first, one draw each. Look at the last batch: the outer rings are behind the town.","Main picture"],
 blend:["Glass, smoke, glow","See-through things, back to front.","Main picture"],
 hands:["Hands","Your own hands, drawn over everything.","Main picture"],
 resolve:["Smooth edges","Four samples per pixel become one.","After the scene"],
-dof:["Focus","How blurred each pixel should be by distance.","Focus blur"],
-blur:["Focus and motion blur","The result after both blurs.","After the scene"],
+mblur:["Motion blur","The camera stands still here, so nothing changes, but the step still runs.","After the scene"],
+dof:["Focus: how blurred","How blurred each pixel should be, by distance.","Focus amount"],
+blur:["Focus: blur","Blurs across, then down.","After the scene"],
 bloom:["Bloom","A very soft copy of the bright parts, added on top.","Bloom"],
 final:["Exposure and colour","Brightness and film curve turn it into the picture you see.","Final"],
 ui:["Interface","The game’s own bars and icons on top.","Final"]};
 const P=["#0a0c10","#26345c","#306296","#3492a0","#60b882","#9bc26c","#d6cc56","#ee8c32","#d6342c","#ffebeb"],PL=["0","1","2","3","4","5","6","9","13","20+"];
-const $=i=>document.getElementById(i),nf=(x,d=2)=>x.toFixed(d);let S=[],k=0,heat=false,tm=0;const F=new Map,img=(i,h)=>F.get(i+(h?"h":""))||"";
+const $=i=>document.getElementById(i),nf=(x,d=2)=>x.toFixed(d);let S=[],k=0,MB=1,heat=false,tm=0;const F=new Map,img=(i,h)=>F.get(i+(h?"h":""))||"";
 const stop=()=>{clearTimeout(tm);tm=0;$("play").textContent="Play"};
 function show(i){k=Math.max(0,Math.min(S.length-1,i));const s=S[k],t=I[s.s],h=heat&&s.h!=null;
  const u=img(k,h),ready=!!u;if(ready)$("pic").src=u;$("pic").hidden=!ready;$("wait").hidden=ready;$("seek").value=k;$("nm").textContent=t[0];$("tx").textContent=t[1];
  const px=s.w*s.H,r=[["Size",`${s.w} × ${s.H}`]];
- if(s.dr>2)r.push(["Draws so far",`${s.dr.toLocaleString("en")} of ${s.n.toLocaleString("en")}`]);
+ if(s.n>1)r.push(["Draws so far",`${s.dr.toLocaleString("en")} of ${s.n.toLocaleString("en")}`]);
  if(s.tri>1e4)r.push(["Triangles",nf(s.tri/1e6)+" M"]);if(s.vs>1e4)r.push(["Vertices",nf(s.vs/1e6)+" M"]);
- if(s.ps>1e4&&s.s!="lamps")r.push(["Pixels shaded",nf(s.ps/1e6)+" M"],["Per pixel of the picture",nf(s.ps/px)+"×"]);
- $("dl").innerHTML=r.map(x=>`<dt>${x[0]}</dt><dd>${x[1]}</dd>`).join("");
+ if(s.ps>1e4&&s.s!="lamps"&&s.n>1)r.push(["Pixels shaded",nf(s.ps/1e6)+" M"],["Per pixel of the picture",nf(s.ps/px)+"×"]);
+ const M=x=>x>=.095?nf(x)+" ms":x>=.0095?nf(x*1000,0)+" µs":"under 10 µs",K=x=>x>=1e6?nf(x/1e6)+" M":x>=1e4?nf(x/1e3,0)+" k":x.toLocaleString("en"),b=[["Time",M(s.bm)]];
+ if(s.n>1)b.push(["Draws",s.bd.toLocaleString("en")]);if(s.bv>3)b.push(["Vertices",K(s.bv)]);if(s.n>1||s.bp)b.push(["Pixels shaded",K(s.bp)]);
+ const tb=r=>r.map(x=>`<dt>${x[0]}</dt><dd>${x[1]}</dd>`).join(""),mx=MB;
+ $("dl").innerHTML=tb(r);$("lb").innerHTML=tb(b);$("lt").textContent=s.n>1?"Last batch":"This step";$("lg").style.width=Math.max(1,Math.min(100,s.bm/mx*100))+"%";
  $("key").innerHTML=!heat?"":h?"Times drawn: "+P.map((c,j)=>`<span><b style="background:${c}"></b>${PL[j]}</span>`).join(""):"No overdraw view for this step, showing the picture.";
  [...$("time").children].forEach((b,g)=>{const a=S.map((x,j)=>G[g][2].includes(x.s)?j:-1).filter(j=>j>=0),f=k>=a.at(-1)?1:k<a[0]?0:(k-a[0]+1)/a.length;b.firstChild.style.transform=`scaleX(${f})`;b.classList.toggle("on",f>.4)});
  [...$("tray").children].forEach(b=>{const n=b.dataset.n;let l=-1;for(let j=0;j<=k;j++)if(I[S[j].s][2]==n)l=j;b.classList.toggle("on",t[2]==n);const m=b.querySelector("img");m.hidden=l<0||!img(l);if(l>=0&&img(l)&&m.dataset.i!=l){m.dataset.i=l;m.src=img(l)}})}
 function tick(){if(k>=S.length-1){stop();return}if(!img(k+1)){tm=setTimeout(tick,200);return}show(k+1);const next=()=>{tm=setTimeout(tick,+$("spd").value*(S[k+1]&&S[k+1].s!=S[k].s?3.5:1))};const p=$("pic");tm=1;p.complete||p.hidden?next():p.onload=()=>{p.onload=null;if(tm)next()}}
 const mode=h=>{heat=h;$("mh").setAttribute("aria-pressed",h);$("mp").setAttribute("aria-pressed",!h);show(k)};
-(d=>{S=d;$("seek").max=S.length-1;
- $("time").innerHTML=G.map(g=>`<button style="flex:${g[1]} 1 0" title="${g[0]}, ${nf(g[1])} ms" aria-label="${g[0]}, ${nf(g[1])} ms"><i></i><span>${g[1]>=1.2?g[0]+"<br>"+nf(g[1],1)+" ms":""}</span></button>`).join("");
+(d=>{S=d;MB=Math.max(...S.map(s=>s.bm));$("seek").max=S.length-1;
+ $("time").innerHTML=G.map(g=>`<button style="flex:${g[1]} 1 0" title="${g[0]}, ${nf(g[1])} ms" aria-label="${g[0]}, ${nf(g[1])} ms"><i></i><span>${g[1]>=.75?g[0]+"<br>"+nf(g[1],1)+" ms":""}</span></button>`).join("");
  [...$("time").children].forEach((b,g)=>b.onclick=()=>{stop();show(S.findIndex(x=>G[g][2].includes(x.s)))});
  const N=[...new Set(S.map(s=>I[s.s][2]))];$("tray").innerHTML=N.map(n=>{const s=S.findLast(x=>I[x.s][2]==n);return`<button data-n="${n}"><div><img alt="" hidden></div>${n}<br><small>${s.w} × ${s.H}</small></button>`}).join("");
  [...$("tray").children].forEach(b=>b.onclick=()=>{stop();show(S.findLastIndex(x=>I[x.s][2]==b.dataset.n));scrollTo({top:0,behavior:"smooth"})});
- const V=[["Sun shadows",3.40],["Water mirror",2.11],["Lamp shadows",1.98],["Depth first",1.76],["Near objects",1.46],["Land, far, grass",1.00],["Everything else",.27]];$("rows").innerHTML=V.map(v=>`<span>${v[0]}</span><div style="width:${v[1]/3.40*100}%"></div><em>${nf(v[1],1)} M</em>`).join("");
+ const rows=(id,V,u,q)=>{const m=Math.max(...V.map(v=>v[1]));$(id).innerHTML=V.map(v=>`<span>${v[0]}</span><div style="width:${v[1]/m*100}%"></div><em>${nf(v[1],q)} ${u}</em>`).join("")};
+ rows("rows",/*V*/[],"M",1);rows("tms",/*T*/[],"ms",2);
  for(const[q,b]of DATA.pics)F.set(q,"data:image/webp;base64,"+b);show(0)})(DATA.steps);
 $("play").onclick=()=>{if(tm)return stop();$("play").textContent="Pause";if(k>=S.length-1)show(0);tick()};
 $("prev").onclick=()=>{stop();show(k-1)};$("next").onclick=()=>{stop();show(k+1)};$("seek").oninput=e=>{stop();show(+e.target.value)};

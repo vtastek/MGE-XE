@@ -9,18 +9,17 @@ T=['#%02x%02x%02x'%tuple(x) for x in pal]; out=[]; last={}
 def crop(a,w,h):
     s=min(1280/w,800/h); W=int(round(w*s)); H=int(round(h*s)); x=(1280-W)//2; y=(800-H)//2; return a[y:y+H,x:x+W]
 for m in M:
-    if m['s']=='psun': continue
     a=np.fromfile('film/'+m['f'],np.uint8).reshape(800,1280,3); a=crop(a,m['w'],m['H'])
-    if m['s'] in('near','land','water','blend','hands','resolve','blur','bloom','mcolour','mmips','sky','probe'):
+    if m['how']=='c' and m['s'] not in('final','ui'):
         f=a/255.; a=((1-(1-f)**1.7)*255).astype(np.uint8)
     k=hashlib.md5(a.tobytes()).hexdigest()
-    if last.get(m['s'])==k and not m['h']: out[-1].update(dr=m['dr'],ps=m['ps'],vs=m['vs'],tri=m['tri']); continue
+    if last.get(m['s'])==k and not m['h']: out[-1].update(dr=m['dr'],ps=m['ps'],vs=m['vs'],tri=m['tri'],**{x:out[-1][x]+m[x] for x in('bd','bp','bv','bt','bm')}); continue
     last[m['s']]=k; n=len(out); Image.fromarray(a).save('page/f/%d.webp'%n,quality=74,method=4); h=None;mx=0
     if m['h']:
         b=np.fromfile('film/'+m['h'],np.uint8).reshape(800,1280,3); b=crop(b,m['w'],m['H']).astype(np.uint32)@np.array([65536,256,1],np.uint32)
         i=np.zeros(b.shape,np.uint8)
         for v,x in V.items(): i[b==v]=x
         Image.fromarray(pal[i]).save('page/f/%dh.webp'%n,quality=80,method=4); h=round(float(i.mean()),2)
-    out.append(dict(s=m['s'],h=h,w=m['w'],H=m['H'],a=[a.shape[1],a.shape[0]],ps=m['ps'],vs=m['vs'],tri=m['tri'],dr=m['dr'],n=m['n'])) 
+    out.append(dict(s=m['s'],h=h,w=m['w'],H=m['H'],a=[a.shape[1],a.shape[0]],ps=m['ps'],vs=m['vs'],tri=m['tri'],dr=m['dr'],n=m['n'],bd=m['bd'],bp=m['bp'],bv=m['bv'],bt=m['bt'],bm=round(m['bm'],5))) 
 json.dump(out,open('page/steps.json','w'),separators=(',',':')); print(len(out),T,sum(os.path.getsize(p) for p in glob.glob('page/f/*'))/1e6)
 import collections; print(collections.Counter(x['s'] for x in out))
