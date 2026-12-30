@@ -45,7 +45,7 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 </style>
 <main>
 <h1>The water mirror is down to 10% of the frame’s vertices</h1>
-<p>One real frame of the Old Ebonheart docks at noon, replayed draw by draw. Bar widths below show how long each stage takes on the graphics card in a normal run. “Last batch” is what the draws since the previous step cost on their own.</p>
+<p>One real frame of the Old Ebonheart docks at noon, replayed draw by draw. Bar widths below show how long each stage takes on the graphics card in a normal run. “This batch” is what the draws since the previous step cost on their own.</p>
 <div class="stage"><div class="view"><p id="wait">Loading the frame…</p><img id="pic" hidden alt="The picture at this step of the frame"></div>
 <div class="side"><h3 id="nm"></h3><p id="tx"></p><dl id="dl"></dl><h4 id="lt"></h4><div class="lg"><i id="lg"></i></div><dl id="lb"></dl></div></div>
 <div class="time" id="time"></div>
@@ -56,6 +56,10 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 <div class="tray" id="tray"></div>
 <h2>Stage times</h2>
 <div class="rows" id="tms"></div>
+<h2>Overdraw where depth is already known</h2>
+<p>These stages only shade pixels that match the depth stage, so each pixel should be shaded about once. The extra is along edges, where one pixel holds two triangles. The Overdraw view cannot show them, so these are counts from the graphics card.</p>
+<div class="scroll"><table class="cmp"><thead><tr><th>Stage</th><th>Pixels covered</th><th>Times shaded</th></tr></thead><tbody>
+<tr><td>Near objects</td><td>2.74 M</td><td>1.21×</td></tr><tr><td>Land</td><td>1.23 M</td><td>1.19×</td></tr><tr><td>Water surface</td><td>0.77 M</td><td>1.11×</td></tr><tr><td>Grass</td><td>0.17 M</td><td>1.46×</td></tr><tr><td>Distant objects</td><td>0.03 M</td><td>1.42×</td></tr></tbody></table></div>
 <h2>Since the last film</h2>
 <div class="scroll"><table class="cmp"><thead><tr><th>In one frame</th><th>Before</th><th>Now</th></tr></thead><tbody>
 <tr><td>Vertices, water mirror</td><td>2.1 M</td><td>1.05 M</td></tr>
@@ -109,7 +113,7 @@ fdep:["Distant objects: depth","The distant set, depth only, so that hidden ones
 land:["Land","The ground fills the gaps. The seabed gets its water colour here, before the water surface exists.","Main picture"],
 far:["Distant objects","Shaded where the depth step found them. Few are visible in this view.","Main picture"],
 grass:["Grass","Shaded once per visible pixel.","Main picture"],
-water:["Water surface","Blends the mirror over the seabed. Nine rings around the camera, nearest first, one draw each. Look at the last batch: the outer rings are behind the town.","Main picture"],
+water:["Water surface","Blends the mirror over the seabed. Nine rings around the camera, nearest first, one draw each. Look at “This batch”: the outer rings are behind the town.","Main picture"],
 blend:["Glass, smoke, glow","See-through things, back to front.","Main picture"],
 hands:["Hands","Your own hands, drawn over everything.","Main picture"],
 resolve:["Smooth edges","Four samples per pixel become one.","After the scene"],
@@ -131,7 +135,7 @@ function show(i){k=Math.max(0,Math.min(S.length-1,i));const s=S[k],t=I[s.s],h=he
  const M=x=>x>=.095?nf(x)+" ms":x>=.0095?nf(x*1000,0)+" µs":"under 10 µs",K=x=>x>=1e6?nf(x/1e6)+" M":x>=1e4?nf(x/1e3,0)+" k":x.toLocaleString("en"),b=[["Time",M(s.bm)]];
  if(s.n>1)b.push(["Draws",s.bd.toLocaleString("en")]);if(s.bv>3)b.push(["Vertices",K(s.bv)]);if(s.n>1||s.bp)b.push(["Pixels shaded",K(s.bp)]);
  const tb=r=>r.map(x=>`<dt>${x[0]}</dt><dd>${x[1]}</dd>`).join(""),mx=MB;
- $("dl").innerHTML=tb(r);$("lb").innerHTML=tb(b);$("lt").textContent=s.n>1?"Last batch":"This step";$("lg").style.width=Math.max(1,Math.min(100,s.bm/mx*100))+"%";
+ $("dl").innerHTML=tb(r);$("lb").innerHTML=tb(b);$("lt").textContent=s.n>1?"This batch":"This step";$("lg").style.width=Math.max(1,Math.min(100,s.bm/mx*100))+"%";
  $("key").innerHTML=!heat?"":h?"Times drawn: "+P.map((c,j)=>`<span><b style="background:${c}"></b>${PL[j]}</span>`).join(""):"No overdraw view for this step, showing the picture.";
  [...$("time").children].forEach((b,g)=>{const a=S.map((x,j)=>G[g][2].includes(x.s)?j:-1).filter(j=>j>=0),f=k>=a.at(-1)?1:k<a[0]?0:(k-a[0]+1)/a.length;b.firstChild.style.transform=`scaleX(${f})`;b.classList.toggle("on",f>.4)});
  [...$("tray").children].forEach(b=>{const n=b.dataset.n;let l=-1;for(let j=0;j<=k;j++)if(I[S[j].s][2]==n)l=j;b.classList.toggle("on",t[2]==n);const m=b.querySelector("img");m.hidden=l<0||!img(l);if(l>=0&&img(l)&&m.dataset.i!=l){m.dataset.i=l;m.src=img(l)}})}

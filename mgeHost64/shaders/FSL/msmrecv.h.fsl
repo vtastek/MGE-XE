@@ -390,9 +390,33 @@ float sunShadowVolumetric(float3 p)
 // "is this clump in shade", which one bilinear moment tap answers. Spending the frame's most
 // expensive filter on the surface least able to display it is what made the grass pass 4x its own
 // weight (measured: 4.63 ms -> 1.11 ms with the receiver removed entirely).
+// `cheap` = 2 (12-31): the same softness taken from the sharp depth map, 8 bilinear 2x2 taps on a disc as wide as the moments
+// blur (its Gaussian is cut off at 4 texels). Grass was the only reader of the blurred map, 8.4 M texels a frame for 0.25 M pixels.
+#define SUN_SOFT_TAPS   8
+#define SUN_SOFT_RADIUS 4.5f
+#define SUN_SOFT_CLEAR  64.0f   // units: a blocker nearer than this casts nothing. The moments let light through between blades; this keeps that look
+float sunSoftOcclusion(int c, float3 p, float zBias)
+{
+    float4 posLS  = mul(gShadowParams.sunViewProj[c], float4(p, 1.0f));
+    float2 uvTile = saturate(posLS.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f));
+    float2 uvC    = float2((float(c) + uvTile.x) * (1.0f / float(SUN_CASCADES)), uvTile.y);
+    float2 lo = float2((float(c)       ) * (1.0f / float(SUN_CASCADES)), 0.0f) + SUN_ATLAS_TEXEL;
+    float2 hi = float2((float(c) + 1.0f) * (1.0f / float(SUN_CASCADES)), 1.0f) - SUN_ATLAS_TEXEL;
+    // units -> normalised depth: the slab is 4 x the outer cascade's half extent
+    float  perUnit = 1.0f / max(2.0f * float(SUN_SHADOW_RES) * gShadowParams.sunCascadeTexel[SUN_CASCADES - 1], 1.0f);
+    float  occ = 0.0f;
+    UNROLL for (int i = 0; i < SUN_SOFT_TAPS; ++i)
+    {
+        float2 o = sunDiscTap(i, SUN_SOFT_TAPS, 0.0f) * SUN_SOFT_RADIUS;
+        occ += sunPcfTap(clamp(uvC + o * SUN_ATLAS_TEXEL, lo, hi), posLS.z + zBias + (SUN_SOFT_CLEAR + length(o) * gShadowParams.sunCascadeTexel[c]) * perUnit);
+    }
+    return occ * (1.0f / float(SUN_SOFT_TAPS));
+}
+
 float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias, int cheap)
 {
     if (cheap == 0 && FZ(sunPcf1, z) > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
+    if (cheap == 2) { return sunSoftOcclusion(c, p, zBias); }
     return sunCascadeOcclusion(c, p, zBias);
 }
 

@@ -224,7 +224,7 @@ PSOut PS_MAIN( VSOutput In )
     float  sunVis = 1.0f;
     uint   smode  = (uint)(gShadowParams.grassParams4.z + 0.5f);
     if (smode > 0u) {
-        sunVis = sunShadowVisibilityMode(shadowPos, nFace, (smode == 1u) ? 1 : 0);
+        sunVis = sunShadowVisibilityMode(shadowPos, nFace, (smode == 1u) ? 1 : (smode == 3u) ? 2 : 0);
     }
     // W7b + W23 — a SUBMERGED blade: the sun's transmittance down the water column to it, caustic
     // gain folded in (waterfog.h.fsl). Exactly 1 above the surface. The blade's OWN position, not the

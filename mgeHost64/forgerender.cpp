@@ -5752,6 +5752,7 @@ namespace {
     // own D32 depth instead, with a blocker search driving a variable-radius disc. Costs no extra
     // pass and no extra VRAM: that depth buffer was already being written and discarded.
     // The moments live on for the VOLUMETRIC FOG, whose per-step tap is exactly what they are good at.
+    bool               g_grassSunDepth  = true;   // grass takes its soft sun shadow from the depth map; the moments blur then runs only for the fog
     bool               g_sunPcfNear     = true;   // false = MSM everywhere (the A/B for this whole path)
     // DIMENSIONLESS softening ratio: penumbra_world = spread * (blocker-to-receiver gap). 0.05 means
     // "5% of the gap". Deliberately not a texel or world count — the host reconverts it into texels
@@ -31267,6 +31268,7 @@ namespace {
             { "nearVcache",          &g_nearVcache          },   // near meshes: the vertex-reuse order (A/B)
             { "reflHalfRate",        &g_reflHalfRate        },
             { "sunActorCasters",     &g_sunActorCasters     },
+            { "grassSunDepth",       &g_grassSunDepth       },
             { "weatherSurface",      &g_weatherSurface      },
             { "waterBodies",         &g_waterBodies         },
             { "waterLobe",           &g_waterLobe           },
@@ -78911,7 +78913,8 @@ namespace ForgeRender {
         // both knobs A/B instantly instead of costing a 3 ms window rebuild each time they move.
         mp[kGrassParams4Float + 0] = std::max(0.0f, std::min(g_grassTintValue, 1.0f));
         mp[kGrassParams4Float + 1] = std::max(0.0f, std::min(g_grassTintHue, 1.0f));
-        mp[kGrassParams4Float + 2] = std::max(0.0f, std::min(g_grassShadowRecvMode, 2.0f));
+        const float recv = std::max(0.0f, std::min(g_grassShadowRecvMode, 2.0f));
+        mp[kGrassParams4Float + 2] = (g_grassSunDepth && recv > 0.5f && recv < 1.5f) ? 3.0f : recv;   // 3 = the one-tap mode's softness from the depth map
         mp[kGrassParams4Float + 3] = std::max(0.0f, g_grassShadowDrop);
         // ⚠ UNCONDITIONAL, AND THE ONE-DAY DETOUR THROUGH `g_aoEnable ? 0 : x` IS WORTH RECORDING
         // BECAUSE THE REASONING WAS WRONG. G1f made grass a GTAO occluder, and the inference was
@@ -88908,7 +88911,8 @@ namespace ForgeRender {
         cmdSetViewport(g_live.pCmd, 0.0f, 0.0f, (float)g_live.width, (float)g_live.height, 0.0f, 1.0f);
         cmdSetScissor(g_live.pCmd, 0, 0, g_live.width, g_live.height);
         gpuPhaseBeginG(kGpuPhaseSunBlur);
-        blurSunMoments();
+        // The blurred moments' readers: the volumetric fog, grass without grassSunDepth, the all-moments A/B, the F12 view.
+        if (!g_grassSunDepth || g_volFog || !g_sunPcfNear || g_debugMode == 13) { blurSunMoments(); }
         gpuPhaseEndG(kGpuPhaseSunBlur);
         g_live.sunShadowReady = true;
         static_assert(kSunCascades == 2, "the probes' sun map keeps two cascades");

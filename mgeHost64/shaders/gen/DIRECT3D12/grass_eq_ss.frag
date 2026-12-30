@@ -2380,10 +2380,29 @@ float sunShadowVolumetric(float3 p)
     }
     return 1.0f - occ;
 }
-#line 393 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+#line 398 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+float sunSoftOcclusion(int c, float3 p, float zBias)
+{
+    float4 posLS = mul(gShadowParams.sunViewProj[c], float4(p, 1.0f));
+    float2 uvTile = saturate(posLS.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f));
+    float2 uvC = float2((float(c) + uvTile.x) * (1.0f / float( 2 )), uvTile.y);
+    float2 lo = float2((float(c) ) * (1.0f / float( 2 )), 0.0f) +  float2(1.0f / float( 2048 * 2 ), 1.0f / float( 2048 )) ;
+    float2 hi = float2((float(c) + 1.0f) * (1.0f / float( 2 )), 1.0f) -  float2(1.0f / float( 2048 * 2 ), 1.0f / float( 2048 )) ;
+
+    float perUnit = 1.0f / max(2.0f * float( 2048 ) * gShadowParams.sunCascadeTexel[ 2  - 1], 1.0f);
+    float occ = 0.0f;
+    UNROLL for (int i = 0; i <  8 ; ++i)
+    {
+        float2 o = sunDiscTap(i,  8 , 0.0f) *  4.5f ;
+        occ += sunPcfTap(clamp(uvC + o *  float2(1.0f / float( 2048 * 2 ), 1.0f / float( 2048 )) , lo, hi), posLS.z + zBias + ( 64.0f  + length(o) * gShadowParams.sunCascadeTexel[c]) * perUnit);
+    }
+    return occ * (1.0f / float( 8 ));
+}
+
 float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias, int cheap)
 {
     if (cheap == 0 &&  gShadowParams.sunPcf1.z  > 0.5f) { return sunPcssOcclusion(c, p, worldPosRel, slopeBias); }
+    if (cheap == 2) { return sunSoftOcclusion(c, p, zBias); }
     return sunCascadeOcclusion(c, p, zBias);
 }
 
@@ -2391,7 +2410,7 @@ float sunCascadeShadow(int c, float3 p, float3 worldPosRel, float zBias, float s
 {
     return sunCascadeShadowMode(c, p, worldPosRel, zBias, slopeBias, 0);
 }
-#line 419 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+#line 443 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
 float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
 {
     float strength = gShadowParams.sunParams.x;
@@ -2452,7 +2471,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
                                              worldPosRel, bias, slopeBias, cheap);
         occlusion = lerp(occlusion, occNext, t);
     }
-#line 498 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+#line 522 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
     if (cheap != 0 ||  gShadowParams.sunPcf1.z  <= 0.5f)
     {
         float lbr = gShadowParams.sunParams.z;
@@ -7413,7 +7432,7 @@ PSOut PS_MAIN( VSOutput In, uint SampleIdx : SV_SAMPLEINDEX )
     float sunVis = 1.0f;
     uint smode = (uint)(gShadowParams.grassParams4.z + 0.5f);
     if (smode > 0u) {
-        sunVis = sunShadowVisibilityMode(shadowPos, nFace, (smode == 1u) ? 1 : 0);
+        sunVis = sunShadowVisibilityMode(shadowPos, nFace, (smode == 1u) ? 1 : (smode == 3u) ? 2 : 0);
     }
 
 
