@@ -13,3 +13,13 @@ One real frame replayed draw by draw, as one HTML file that opens from disk (pic
 
 `nc.py` + `nb2.py`: what every draw is (mesh, texture, pipeline), and which show no pixel. `td.py`: per-event GPU time.
 One RenderDoc replay at a time, and never during a timed game run: a forgotten replay made a run read 200 ms a frame (12-30).
+
+## Next film (user, 12-30)
+- More stages: split "shade, lamps" (corner shade, sky shade, shadow mask, froxels, ...) and "land, far, grass" (land / distant objects / grass) into their own.
+- Under "Draws so far" show what the LAST BATCH alone cost: ms (td.py's per-event GPU time, summed over the step's events), draws, vertices, pixels.
+  The timeline's jumps are equal in size, so without it a late water draw looks as dear as the first.
+
+## RenderDoc 1.46 crash (12-31)
+Capture with `reflNearCut=0` in EVERY arm of cap.arms: with the mirror's near cut on, RenderDoc crashes opening the file (its own
+FinaliseExecuteIndirectEvents; D3D12 validation is clean). Opening an unknown capture: under cdb (`cdb -g -G -c "sxd *; q" qrenderdoc --python x.py`),
+so a crash leaves a stack instead of a window on the user's screen. Symbols: https://renderdoc.org/symbols.

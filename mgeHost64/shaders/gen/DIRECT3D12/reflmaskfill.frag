@@ -2133,7 +2133,9 @@ PSOutput PS_MAIN( VSOutput In )
     if (gReflMaskPrefix[ 4096u  + 2u +  ( 128u * 128u ) ] != 0u)
     {
         const uint2 tl = min(uint2(In.Uv * (float) 128u ), uint2( 128u  - 1u,  128u  - 1u));
-        if (gReflMaskPrefix[ 4096u  + 2u + tl.y *  128u  + tl.x] != 0u) { discard; }
+        const uint keep = gReflMaskPrefix[ 4096u  + 2u + tl.y *  128u  + tl.x];
+        if (keep == 1u) { discard; }
+        Out.Color.a = (keep == 2u) ? 1.0f : 0.0f;
         return (Out);
     }
 

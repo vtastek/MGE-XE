@@ -1101,12 +1101,42 @@ STRUCT(CullParams)
         RWBuffer(uint) gSurvivors :  register(u12,space2);
 #line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cullscatter.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/hizocclusion.h.fsl"
-#line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/hizocclusion.h.fsl"
+#line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/hizocclusion.h.fsl"
+bool reflMaskHidden(float3 c0, float effR)
+{
+    const float n = gCullParams.hizParams.x;
+    float2 lo = float2(1e9f, 1e9f), hi = float2(-1e9f, -1e9f);
+    UNROLL
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        float3 c = c0 + effR * float3(((k & 1u) != 0u) ? 1.0f : -1.0f,
+                                      ((k & 2u) != 0u) ? 1.0f : -1.0f,
+                                      ((k & 4u) != 0u) ? 1.0f : -1.0f);
+        c.z = gCullParams.hizEyeDelta.w - c.z;
+        const float4 clip = mul(gCullParams.hizVP, float4(c, 1.0f));
+        if (clip.w <= 1e-4f) { return false; }
+        const float2 uv = float2(0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w);
+        lo = min(lo, uv);
+        hi = max(hi, uv);
+    }
+    const int2 a = int2(clamp(floor(lo * n), 0.0f, n - 1.0f));
+    const int2 b = int2(clamp(floor(hi * n), 0.0f, n - 1.0f));
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x / 16; x <= b.x / 16; ++x)
+        {
+            const uint lb = (uint)clamp(a.x - x * 16, 0, 15), hb = (uint)clamp(b.x - x * 16, 0, 15);
+            if (((uint)LoadTex2D(gCullHiz, NO_SAMPLER, int2(x, y), 0).r & ((2u << hb) - (1u << lb))) != 0u) { return false; }
+        }
+    return true;
+}
+
 bool hizOccluded(float3 cHiz, float effR)
 {
     float4 hp = gCullParams.hizParams;
     if (hp.w < 0.5f)
         return false;
+    if (hp.w > 1.5f)
+        return reflMaskHidden(cHiz, effR);
 
     float d = length(cHiz);
     if (d <= effR)

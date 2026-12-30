@@ -4577,8 +4577,8 @@ namespace {
         Shader*        pReflMaskFillShader = nullptr;      // shadowatlasview.vert + reflmaskfill.frag
         Pipeline*      pReflMaskPipeline = nullptr;
         Pipeline*      pReflMaskScanPipeline = nullptr;
-        Shader*        pReflMaskGrowShader[3] = {};        // reflmaskgrow0..2.comp: the tile map (REFLMASK_TILES)
-        Pipeline*      pReflMaskGrowPipeline[3] = {};
+        Shader*        pReflMaskGrowShader[2] = {};        // reflmaskgrow0..1.comp: the tile map (REFLMASK_TILES)
+        Pipeline*      pReflMaskGrowPipeline[2] = {};
         Pipeline*      pReflMaskFillPipeline = nullptr;    // depth ALWAYS + write, colour mask 0, mirror MSAA
         DescriptorSet* pReflMaskSet = nullptr;             // ReflMaskSrtData Persistent
         Buffer*        pReflMaskCbv = nullptr;             // gRmParams (FrameBuf)
@@ -4586,6 +4586,12 @@ namespace {
         Buffer*        pReflMaskPrefix = nullptr;          // prefix count + pad (RW / SRV in the fill)
         bool           reflMaskPrefixInSR = false;         // resting state of pReflMaskPrefix
         bool           reflMaskReady = false;
+        Texture*       pReflMaskRows = nullptr;            // 8 x REFLMASK_TILES R32F: 16 tiles a texel, a bit each = geometry may draw there
+        Shader*        pReflNearCutShader = nullptr;       // reflmaskgrow2.comp: the near parts that reach no such tile draw nothing
+        Pipeline*      pReflNearCutPipeline = nullptr;
+        Buffer*        pReflNearIn = nullptr;              // 8 words a part: sphere, then its draw
+        Buffer*        pReflNearArgs = nullptr;            // the mirror's args, at the indices they have in pIndirectArgs
+        bool           reflNearArgsIndirect = false;       // resting state of pReflNearArgs
         // The mirror's sky, streaked (skymip.srt.h): pReflectSkyColor at half size, then a vertical Gaussian.
         Texture*       pSkyMips = nullptr;                 // half of pReflectSkyColor
         Texture*       pSkyStreak = nullptr;               // same size, the melt's source (gSkyStreak)
@@ -16565,8 +16571,8 @@ namespace {
                     BlendStateDesc rmfBlend = {};
                     rmfBlend.mIndependentBlend = false;
                     rmfBlend.mRenderTargetMask = BLEND_STATE_TARGET_0;
-                    rmfBlend.mSrcFactors[0] = BC_ONE; rmfBlend.mDstFactors[0] = BC_ZERO; rmfBlend.mBlendModes[0] = BM_ADD;
-                    rmfBlend.mSrcAlphaFactors[0] = BC_ONE; rmfBlend.mDstAlphaFactors[0] = BC_ZERO;
+                    rmfBlend.mSrcFactors[0] = BC_ONE; rmfBlend.mDstFactors[0] = BC_SRC_ALPHA;   // alpha 1 keeps the sky drawn here rmfBlend.mBlendModes[0] = BM_ADD;
+                    rmfBlend.mSrcAlphaFactors[0] = BC_ZERO; rmfBlend.mDstAlphaFactors[0] = BC_SRC_ALPHA;
                     rmfBlend.mBlendAlphaModes[0] = BM_ADD;
                     rmfBlend.mColorWriteMasks[0] = COLOR_MASK_ALL;   // blank: a tap there is told by its alpha (water.frag reflectLobe)
                     DepthStateDesc rmfDepth = {};
@@ -18603,14 +18609,43 @@ namespace {
                         pd.mComputeDesc.pShaderProgram = g_live.pReflMaskScanShader;
                         addPipeline(R, &pd, &g_live.pReflMaskScanPipeline);
                     }
-                    for (int k = 0; k < 3; ++k) {
-                        static const char* nm[3] = { "reflmaskgrow0.comp", "reflmaskgrow1.comp", "reflmaskgrow2.comp" };
+                    for (int k = 0; k < 2; ++k) {
+                        static const char* nm[2] = { "reflmaskgrow0.comp", "reflmaskgrow1.comp" };
                         ShaderLoadDesc g = {}; g.mComp.pFileName = nm[k];
                         addShader(R, &g, &g_live.pReflMaskGrowShader[k]);
                         if (!g_live.pReflMaskGrowShader[k]) { continue; }
                         PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
                         pd.mComputeDesc.pShaderProgram = g_live.pReflMaskGrowShader[k];
                         addPipeline(R, &pd, &g_live.pReflMaskGrowPipeline[k]);
+                    }
+                    {
+                        ShaderLoadDesc g = {}; g.mComp.pFileName = "reflmaskgrow2.comp";
+                        addShader(R, &g, &g_live.pReflNearCutShader);
+                        if (g_live.pReflNearCutShader) {
+                            PipelineDesc pd = {}; pd.mType = PIPELINE_TYPE_COMPUTE;
+                            pd.mComputeDesc.pShaderProgram = g_live.pReflNearCutShader;
+                            addPipeline(R, &pd, &g_live.pReflNearCutPipeline);
+                        }
+                        BufferLoadDesc nb = {};
+                        nb.mDesc.mDescriptors  = DESCRIPTOR_TYPE_BUFFER;
+                        nb.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                        nb.mDesc.mFlags        = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                        nb.mDesc.mElementCount = kMaxDraws * 8u;
+                        nb.mDesc.mStructStride = sizeof(uint32_t);
+                        nb.mDesc.mSize         = (uint64_t)kMaxDraws * 8u * sizeof(uint32_t);
+                        nb.mDesc.pName         = "reflNearIn";
+                        nb.ppBuffer            = &g_live.pReflNearIn;
+                        addFrameBuf(&nb);
+                    }
+                    {
+                        TextureDesc td = {};
+                        td.mWidth = REFLMASK_TILES / 16u; td.mHeight = REFLMASK_TILES; td.mDepth = td.mArraySize = td.mMipLevels = 1;
+                        td.mSampleCount = SAMPLE_COUNT_1; td.mFormat = TinyImageFormat_R32_SFLOAT;
+                        td.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+                        td.mDescriptors = (DescriptorType)(DESCRIPTOR_TYPE_TEXTURE | DESCRIPTOR_TYPE_RW_TEXTURE);
+                        td.pName = "reflMaskRows";
+                        TextureLoadDesc tl = {}; tl.ppTexture = &g_live.pReflMaskRows; tl.pDesc = &td;
+                        addResource(&tl, nullptr);
                     }
                     auto rmBuf = [&](uint64_t n, DescriptorType dt, const char* nm, Buffer** out) {
                         BufferLoadDesc bd = {};
@@ -18626,7 +18661,10 @@ namespace {
                         bd.ppBuffer            = out;
                         addResource(&bd, nullptr);
                     };
-                    rmBuf(REFLMASK_BINS + 3u * REFLMASK_TT, DESCRIPTOR_TYPE_RW_BUFFER, "reflMaskBins", &g_live.pReflMaskBins);
+                    rmBuf(REFLMASK_BINS + 2u * REFLMASK_TT, DESCRIPTOR_TYPE_RW_BUFFER, "reflMaskBins", &g_live.pReflMaskBins);
+                    rmBuf((uint64_t)kMaxDraws * 2u * 5u, (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_INDIRECT_BUFFER),
+                          "reflNearArgs", &g_live.pReflNearArgs);
+                    g_live.reflNearArgsIndirect = false;
                     rmBuf(REFLMASK_BINS + 2u + REFLMASK_TT + 1u, (DescriptorType)(DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_BUFFER),
                           "reflMaskPrefix", &g_live.pReflMaskPrefix);
                     g_live.reflMaskPrefixInSR = false;
@@ -18641,7 +18679,8 @@ namespace {
                     addFrameBuf(&cb);
                     waitForAllResourceLoads();
                     if (g_live.pReflMaskPipeline && g_live.pReflMaskScanPipeline && g_live.pReflMaskBins
-                        && g_live.pReflMaskPrefix && g_live.pReflMaskCbv && g_live.pLinearDepth) {
+                        && g_live.pReflMaskPrefix && g_live.pReflMaskCbv && g_live.pLinearDepth && g_live.pReflMaskRows && g_live.pReflNearIn && g_live.pReflNearArgs
+                        && g_live.pSkyHeightMin && g_live.pSkyHeight && g_live.pSkyHeightLow) {
                         DescriptorSetDesc sd = SRT_SET_DESC(ReflMaskSrtData, Persistent, 1, 0);
                         addDescriptorSet(R, &sd, &g_live.pReflMaskSet);
                     }
@@ -18656,6 +18695,23 @@ namespace {
                         d[3].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmPrefix);
                         d[3].mCount = 1; d[3].ppBuffers = &g_live.pReflMaskPrefix;
                         updateDescriptorSet(R, 0, g_live.pReflMaskSet, 4, d);
+                        d[0] = {}; d[0].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmLand);
+                        d[0].mCount = 1; d[0].ppTextures = &g_live.pSkyHeightMin;
+                        d[1] = {}; d[1].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmHigh);
+                        d[1].mCount = 1; d[1].ppTextures = &g_live.pSkyHeight->pTexture;
+                        d[2] = {}; d[2].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmLow);
+                        d[2].mCount = 1; d[2].ppTextures = &g_live.pSkyHeightLow->pTexture;
+                        d[3] = {}; d[3].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmRows);
+                        d[3].mCount = 1; d[3].ppTextures = &g_live.pReflMaskRows;
+                        updateDescriptorSet(R, 0, g_live.pReflMaskSet, 4, d);
+                        d[0] = {}; d[0].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmRowsIn);
+                        d[0].mCount = 1; d[0].ppTextures = &g_live.pReflMaskRows;
+                        updateDescriptorSet(R, 0, g_live.pReflMaskSet, 1, d);
+                        d[0] = {}; d[0].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmNear);
+                        d[0].mCount = 1; d[0].ppBuffers = &g_live.pReflNearIn;
+                        d[1] = {}; d[1].mIndex = SRT_RES_IDX(ReflMaskSrtData, Persistent, gRmNearArgs);
+                        d[1].mCount = 1; d[1].ppBuffers = &g_live.pReflNearArgs;
+                        updateDescriptorSet(R, 0, g_live.pReflMaskSet, 2, d);
                     }
                     if (g_live.pReflMaskPrefix && g_live.pPersistentSet) {
                         DescriptorData pd = {};
@@ -29445,6 +29501,19 @@ namespace {
     bool     g_glowPoolSkip   = true;     // knob glowPoolSkip: glow pools too weak to change a pixel are not drawn (dlDrawGlowBillboards)
     uint32_t g_lastGlowPoolsSkipped = 0, g_lastGlowPoolsListed = 0;   // ...of which: the light list still carries the lamp
     bool     g_reflMaskTiles  = true;     // knob reflMaskTiles: also by how far down the water sits (reflmask.srt.h REFLMASK_TILES)
+    // THE IMPOSSIBLE PART OF THE MIRROR (user 12-30: "inside of rocks ... city house walls. these are impossible reflections"). A mirror
+    // ray starts where the pixel's own ray meets the water level. Under the land, or inside a rock, that start is not water and whatever
+    // stands beyond is no reflection: no geometry there (reflmaskgrow step 2). reflMaskCull: the distant statics that reach no other tile
+    // are not drawn at all (hizocclusion.h.fsl, hizParams.w = 2).
+    bool     g_reflMaskSolid  = true;
+    bool     g_reflMaskCull   = true;
+    // ...and so are the near parts, by their args. 0 for a RenderDoc capture meant for replay: 1.46 crashes in its own
+    // FinaliseExecuteIndirectEvents on these args (12-31; the D3D12 validation run is clean).
+    bool     g_reflNearCut    = true;
+    bool     g_reflCullLate   = false;    // this frame's mirror cull is recorded after the mask (params already written)
+    float    g_reflMainVP[16] = {};       // the MAIN view's matrix: the mirror's is this one after z -> 2 dRel - z
+    float    g_reflDRel       = 0.0f;
+    float    g_reflMainEye[3] = {};       // the eye in that matrix's space
     float    g_reflMaskUp     = 0.25f;    // knob reflMaskUp: the share of that reach kept ABOVE the water on screen (toward the shore)
     float    g_reflMaskReach  = 1.0f;     // knob reflMaskReach: the lobe's reach, in its std. water.frag takes 2.5, but 1 shows no difference (docks, open sea)
     float    g_reflMaskPad    = 4.0f;     // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
@@ -31339,6 +31408,9 @@ namespace {
             { "drawReflectGeo",     &g_drawReflectGeo     },
             { "drawReflectNear",    &g_drawReflectNear    },
             { "reflNearPrepass",    &g_reflNearPrepass    },
+            { "reflMaskSolid",      &g_reflMaskSolid      },
+            { "reflMaskCull",       &g_reflMaskCull       },
+            { "reflNearCut",        &g_reflNearCut        },
             { "reflStatPrepass",    &g_reflStatPrepass    },
             { "reflNearTwin",       &g_reflNearTwin       },
             { "opaqueViews",        &g_opaqueViews        },
@@ -44578,6 +44650,7 @@ void destroyHostWindow(Renderer* R);
     struct ReflNearInput {
         const uint32_t* groupCount;    // flattened [2 mirror][2 alphaTest][kMaxBatches]
         const uint32_t* groupOff;      // ...same shape: index (mir*2 + at)*kMaxBatches + b
+        Buffer*         args;          // the indirect args those offsets index
         const uint32_t* groupCls;      // [.. index][kNearCls]: the draws of each nearClass, in that order within the group
         const uint32_t* dynamic;       // draw indices of the dynamic-morph (own VB/IB) parts
         uint32_t        dynamicCount;
@@ -44603,7 +44676,7 @@ void destroyHostWindow(Renderer* R);
         bool            noBodies;
     };
     void reflRecordNear(const ReflNearInput& in);                           // IR3 reflected near scene
-    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff);
+    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff, Buffer* argBuf);
     void pgiActSphereWorld(const float* w, const HostMesh& hm, float c[3], float& r);
     bool reflNearTwinArmed();                    // the mirror draws the distant statics this frame, by a known rule
     bool reflNearHasTwin(uint32_t refKey);       // ...and this object is one of them
@@ -44642,6 +44715,8 @@ void destroyHostWindow(Renderer* R);
     void dispatchSunCull();   // SUN shadow A2: second statics cull (sun ortho box, nearCut=0, Hi-Z off)
     bool createOccProbeResources(Renderer* R);  // H0: lazy, the first frame `occProbe` is armed
     void dispatchOccProbe();                    // H0: the two height-field probes (MEASUREMENT only)
+    void reflCullRecord();    // ...its dispatches (there, or after the water mask)
+    void publishReflMaskLand();
     void dispatchReflCull();  // H2a: the WATER MIRROR's statics cull lane (mirror frustum, no near cut)
     void dispatchGrassCull(); // G1a: the grass cull lane (own instance array + subset table)
     void drawGrass();         // G1: the grass colour draw, inside the DL block
@@ -55491,6 +55566,7 @@ void destroyHostWindow(Renderer* R);
                     const float wf = std::max(waterParams[1], kWaterWindRef);
                     const float ab = waterAlphaBase(wf), al = std::sqrt(ab * ab + waterResolvedSlopeVar()) * 1.1f;
                     rp[34] = g_reflMaskReach * 2.0f * std::atan(al * 0.70710678f);
+                    publishReflMaskLand();
                     rp[35] = g_reflMaskTiles ? std::ceil(g_reflMaskPad * (float)REFLMASK_TILES / (float)std::max(1u, (uint32_t)reflectSize())) : 0.0f;
                     g_reflMaskStamp = stamp;
                 }
@@ -56712,7 +56788,7 @@ void destroyHostWindow(Renderer* R);
         // Classify the draw list once: arena parts → tmp records (for arg-buffer fill),
         // dynamic-morph parts → a small inline list. (worldMirrored + the slot lookup are
         // computed here once instead of twice.)
-        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local; uint8_t mirror, at, batch, cls, refl; };
+        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local, item; uint8_t mirror, at, batch, cls, refl; };
         static std::vector<ArenaTmp> s_arena;     // reused across frames (render is single-threaded)
         static std::vector<uint32_t> s_dynamic;   // draw indices i of dynamic-morph parts
         // STENCIL "FAKE HOLE" PORTALS: draw indices of every member of a portal object, kept in
@@ -56768,6 +56844,7 @@ void destroyHostWindow(Renderer* R);
                 t.firstIndex  = arenaIndexSolid(m.ibOff, m.indexCount);
                 t.firstVertex = (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire));
                 t.local       = i % kBatchSize;
+                t.item        = i;
                 t.mirror      = worldMirrored(items[i].world) ? 1 : 0;
                 // Cutout vs pure-opaque: only alpha-tested draws need depthonly.frag in the
                 // prepass; alphaRef == 0 rides the PS-less fast path (see pipeline comment).
@@ -56836,7 +56913,11 @@ void destroyHostWindow(Renderer* R);
         }
         // The mirror's own list, behind the view's: the same groups and order, less the parts whose distant copy it draws (reflNearTwin).
         uint32_t reflCount[2][2][kMaxBatches] = {}, reflOff[2][2][kMaxBatches] = {}, reflCls[2][2][kMaxBatches][kNearCls] = {};
-        const bool reflOwn = twinned > 0u;
+        const bool nearCut = g_reflNearCut && g_reflMaskCull && g_reflMaskTiles && g_reflMaskStamp != 0u && g_live.pReflNearCutPipeline
+                          && g_live.pReflMaskGrowPipeline[0] && g_live.pReflMaskGrowPipeline[1] && !g_capFace.active && !s_arena.empty();
+        bool nearCutRan = false;
+        uint32_t nearCutN = 0u;
+        const bool reflOwn = twinned > 0u || nearCut;
         if (reflOwn) {
             for (const ArenaTmp& t : s_arena) { if (t.refl) { ++reflCount[t.mirror][t.at][t.batch]; ++reflCls[t.mirror][t.at][t.batch][t.cls]; } }
             uint32_t end = running;
@@ -56846,10 +56927,25 @@ void destroyHostWindow(Renderer* R);
             }
             IndirectDrawIndexArguments* ra = (IndirectDrawIndexArguments*)fbwRange(g_live.pIndirectArgs, (uint64_t)running * sizeof(IndirectDrawIndexArguments),
                                                                                   (uint64_t)(end - running) * sizeof(IndirectDrawIndexArguments));
+            uint32_t* nin = (nearCut && end > running && end - running <= kMaxDraws)
+                          ? (uint32_t*)fbwRange(g_live.pReflNearIn, 0, (uint64_t)(end - running) * 8u * sizeof(uint32_t)) : nullptr;
+            nearCutN = nin ? end - running : 0u;
             for (const ArenaTmp& t : s_arena) {
                 if (!t.refl) { continue; }
                 IndirectDrawIndexArguments& a = ra[cursor[t.mirror][t.at][t.batch][t.cls]++];
                 a.mIndexCount = t.indexCount; a.mInstanceCount = 1; a.mStartIndex = t.firstIndex; a.mVertexOffset = t.firstVertex; a.mStartInstance = t.local;
+                if (nin) {
+                    uint32_t* q = nin + (size_t)((uint32_t)(&a - ra) - running) * 8u;
+                    float sp[4];
+                    pgiActSphereWorld((const float*)items[t.item].world, g_meshes[items[t.item].slot], sp, sp[3]);
+                    std::memcpy(q, sp, sizeof(sp));
+                    q[4] = t.indexCount; q[5] = t.firstIndex; q[6] = t.firstVertex; q[7] = t.local;
+                }
+            }
+            if (nin) {
+                float* rp = (float*)fbwRange(g_live.pReflMaskCbv, 41 * sizeof(float), 19 * sizeof(float));
+                rp[41] = 2.0f * g_reflDRel; rp[42] = (float)(end - running); rp[43] = (float)running;
+                std::memcpy(rp + 44, g_reflMainVP, 64);
             }
         }
 
@@ -57162,8 +57258,13 @@ void destroyHostWindow(Renderer* R);
                     bb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; bb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                     cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
                 }
-                if (g_reflMaskTiles && g_live.pReflMaskGrowPipeline[0] && g_live.pReflMaskGrowPipeline[1] && g_live.pReflMaskGrowPipeline[2]) {
-                    for (int k = 0; k < 3; ++k) {
+                if (g_reflMaskTiles && g_live.pReflMaskGrowPipeline[0] && g_live.pReflMaskGrowPipeline[1]) {
+                    auto rows = [&](ResourceState from, ResourceState to) {   // the tile bits the mirror's culls read
+                        TextureBarrier tb = {}; tb.pTexture = g_live.pReflMaskRows; tb.mCurrentState = from; tb.mNewState = to;
+                        cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &tb, 0, nullptr);
+                    };
+                    rows(RESOURCE_STATE_SHADER_RESOURCE, RESOURCE_STATE_UNORDERED_ACCESS);
+                    for (int k = 0; k < 2; ++k) {
                         BufferBarrier bb[2] = {};
                         bb[0].pBuffer = g_live.pReflMaskBins;
                         bb[1].pBuffer = g_live.pReflMaskPrefix;
@@ -57171,7 +57272,20 @@ void destroyHostWindow(Renderer* R);
                         cmdResourceBarrier(g_live.pCmd, 2, bb, 0, nullptr, 0, nullptr);
                         cmdBindPipeline(g_live.pCmd, g_live.pReflMaskGrowPipeline[k]);
                         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
-                        cmdDispatch(g_live.pCmd, REFLMASK_TILES / 8u, REFLMASK_TILES / 8u, 1);
+                        cmdDispatch(g_live.pCmd, REFLMASK_TILES / (k ? 16u : 8u), REFLMASK_TILES / (k ? 4u : 8u), 1);
+                    }
+                    rows(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_SHADER_RESOURCE);
+                    {
+                        if (nearCutN) {
+                            BufferBarrier ab = {}; ab.pBuffer = g_live.pReflNearArgs;
+                            ab.mCurrentState = g_live.reflNearArgsIndirect ? RESOURCE_STATE_INDIRECT_ARGUMENT : RESOURCE_STATE_UNORDERED_ACCESS;
+                            ab.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
+                            cmdResourceBarrier(g_live.pCmd, 1, &ab, 0, nullptr, 0, nullptr);
+                            cmdBindPipeline(g_live.pCmd, g_live.pReflNearCutPipeline);
+                            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pReflMaskSet);
+                            cmdDispatch(g_live.pCmd, (nearCutN + 63u) / 64u, 1, 1);
+                            nearCutRan = true;
+                        }
                     }
                 }
                 else {
@@ -57186,6 +57300,14 @@ void destroyHostWindow(Renderer* R);
                     g_live.reflMaskPrefixInSR = true;
                 }
                 cmdEndDebugMarker(g_live.pCmd);
+            }
+
+            if (rmOn && g_reflCullLate) { reflCullRecord(); }
+            if (nearCutRan) {   // here, not at its dispatch: the statics' cull runs beside it
+                BufferBarrier ab = {}; ab.pBuffer = g_live.pReflNearArgs;
+                ab.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS; ab.mNewState = RESOURCE_STATE_INDIRECT_ARGUMENT;
+                cmdResourceBarrier(g_live.pCmd, 1, &ab, 0, nullptr, 0, nullptr);
+                g_live.reflNearArgsIndirect = true;
             }
 
             // Into the pass: pReflectColor SHADER_RESOURCE -> RENDER_TARGET, and (W4c) pReflectDepth
@@ -57458,7 +57580,7 @@ void destroyHostWindow(Renderer* R);
             gpuPhaseBegin(cap ? kGpuPhasePgiCapGeo : kGpuPhaseReflGeo);
             g_reflNearDepthDone = false;
             if (!cap && !probeFace && frameReady && g_drawReflectNear && g_reflNearPrepass) {
-                g_reflNearDepthDone = reflOwn ? reflRecordNearDepth(&reflCount[0][0][0], &reflOff[0][0][0]) : reflRecordNearDepth(&groupCount[0][0][0], &groupOff[0][0][0]);   // before the distant land: it hides that too
+                g_reflNearDepthDone = reflOwn ? reflRecordNearDepth(&reflCount[0][0][0], &reflOff[0][0][0], nearCutRan ? g_live.pReflNearArgs : g_live.pIndirectArgs) : reflRecordNearDepth(&groupCount[0][0][0], &groupOff[0][0][0], g_live.pIndirectArgs);   // before the distant land: it hides that too
             }
             if ((cap ? g_pgiCapGeoReady : g_reflGeoReady) && !actOnly) { dlReflectRecordGeo(); }
             // Probe-GI near emitters (knob pgiEmitNear): after the DL statics and their layers, so
@@ -57492,7 +57614,8 @@ void destroyHostWindow(Renderer* R);
                 ni.groupCount   = &groupCount[0][0][0];
                 ni.groupCls     = &groupCls[0][0][0][0];
                 ni.groupOff     = &groupOff[0][0][0];
-                if (reflOwn && !cap && !probeFace) { ni.groupCount = &reflCount[0][0][0]; ni.groupCls = &reflCls[0][0][0][0]; ni.groupOff = &reflOff[0][0][0]; }
+                ni.args         = g_live.pIndirectArgs;
+                if (reflOwn && !cap && !probeFace) { if (nearCutRan) { ni.args = g_live.pReflNearArgs; } ni.groupCount = &reflCount[0][0][0]; ni.groupCls = &reflCls[0][0][0][0]; ni.groupOff = &reflOff[0][0][0]; }
                 ni.dynamic      = s_dynamic.empty() ? nullptr : s_dynamic.data();
                 ni.dynamicCount = (uint32_t)s_dynamic.size();
                 // probeOracleSkinned 0 (default): the oracle's faces carry no bodies — no skinned parts and
@@ -75894,7 +76017,7 @@ void destroyHostWindow(Renderer* R);
                     rd[rn].mCount = 1; rd[rn].ppBuffers = &g_live.pReflInstOut; ++rn;
                     rd[rn].mIndex = SRT_RES_IDX(CullSrtData, PerBatch, gCullHiz);
                     rd[rn].mCount = 1;
-                    rd[rn].ppTextures = g_live.pHiz ? &g_live.pHiz : &g_live.pLinearDepth; ++rn;  // inert (hiz off)
+                    rd[rn].ppTextures = g_live.pReflMaskRows ? &g_live.pReflMaskRows : g_live.pHiz ? &g_live.pHiz : &g_live.pLinearDepth; ++rn;  // inert (hiz off)
                     // H2b: the height-field occlusion test's cbuffer + H1's min-pyramid. EVERY lane binds
                     // BOTH — this lane ARMS it (arm.x = 1, refreshed per frame). Binding
                     // nothing would leave these slots reading whatever the heap last held there, which is
@@ -78262,6 +78385,17 @@ namespace ForgeRender {
         cp[24] = g_reflCullEye[0]; cp[25] = g_reflCullEye[1]; cp[26] = g_reflCullEye[2];
         cp[28] = g_reflCullRanges[0]; cp[29] = g_reflCullRanges[1]; cp[30] = g_reflCullRanges[2];
         cp[31]  = 0.0f;   // ranges.w  — near cut suppressed (the mirror has no near-scene path)
+        g_reflCullLate = g_reflMaskCull && *mirrorView(false).skyBatch && g_reflMaskTiles && g_reflMaskStamp != 0u && !g_reflCullVerify && !g_capFace.active
+                      && g_live.pReflMaskRows
+                      && g_live.pReflMaskGrowPipeline[0] && g_live.pReflMaskGrowPipeline[1];
+        if (g_reflCullLate) {   // the water mask's tiles in the pyramid's place (hizocclusion.h.fsl, w = 2)
+            std::memcpy(cp + 36, g_reflMainVP, 64);
+            cp[52] = cp[53] = (float)REFLMASK_TILES;
+            cp[54] = 0.0f; cp[55] = 2.0f;
+            std::memcpy(cp + 56, g_reflMainEye, 3 * sizeof(float));   // eye-relative -> that matrix's space
+            cp[59] = 2.0f * g_reflDRel;
+        }
+        else
         cp[55]  = 0.0f;   // hizParams.w — the camera's pyramid does not describe this view
         cp[127] = 0.0f;   // cellOwn.w  — near/far ownership off, as on the CPU side
 
@@ -78294,6 +78428,10 @@ namespace ForgeRender {
                               g_live.height ? g_mainPxPerRad * (float)reflectSize() / (float)g_live.height : 0.0f);
         }
 
+        if (!g_reflCullLate) { reflCullRecord(); }
+    }
+
+    void reflCullRecord() {
         ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
         auto bufBarrier = [&](Buffer* buf, ResourceState from, ResourceState to) {
             BufferBarrier bb = {}; bb.pBuffer = buf; bb.mCurrentState = from; bb.mNewState = to;
@@ -79828,6 +79966,20 @@ namespace ForgeRender {
         *rep = T.replied;
     }
 
+    // The height maps' window for the mirror's water mask (reflmask.srt.h landMap / landZ), in the mask's frame space.
+    void publishReflMaskLand() {
+        if (!g_live.pReflMaskCbv || !g_live.pFrameCbv || !fbr(g_live.pFrameCbv)) { return; }
+        float* rp = (float*)fbwRange(g_live.pReflMaskCbv, 36 * sizeof(float), 5 * sizeof(float));
+        if (!rp) { return; }
+        const float* f  = (const float*)fbr(g_live.pFrameCbv);
+        const bool   on = g_reflMaskSolid && g_dlExterior && g_skyHeightValid && g_skyHeightMinValid;
+        rp[36] = g_skyHeightOrigin[0] - (f[56] - f[36]);
+        rp[37] = g_skyHeightOrigin[1] - (f[57] - f[37]);
+        rp[38] = 1.0f / kSkyHeightTexel;
+        rp[39] = on ? (float)kSkyHeightRes : 0.0f;
+        rp[40] = f[58] - f[38];   // frame z -> absolute z
+    }
+
     void rebuildSkyHeightMap() {
         if (!g_live.skyHeightReady || !g_dlExterior) { return; }
         if (!g_live.pFrameCbv || !fbr(g_live.pFrameCbv)) { return; }
@@ -80075,6 +80227,7 @@ namespace ForgeRender {
         // mapping. Forcing it from inside the rebuild is what makes that unrepresentable, rather
         // than a rule someone has to remember at the two call sites.
         rebuildSunOccMap(/*force*/true);
+        publishReflMaskLand();
 
         // RE-PUBLISH the mapping, and this is not optional. publishSkyAO ran up with the per-frame
         // camera write — BEFORE this function — so on a rebuild frame it stamped the PREVIOUS
@@ -89366,7 +89519,7 @@ namespace ForgeRender {
     }
 
     // reflNearPrepass: the depth of reflRecordNear's grouped parts, the same draws, so the colour can test EQUAL. False = not drawn.
-    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff) {
+    bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff, Buffer* argBuf) {
         for (auto& row : g_live.pReflNearDepthPipeline) { for (Pipeline* q : row) { if (!q) { return false; } } }
         if (!g_live.pOpaquePipeline || !g_live.pOpaquePipelineMirror) { return false; }
         cmdBeginDebugMarker(g_live.pCmd, 0.5f, 0.8f, 0.9f, "NEAR SCENE depth (reflect)");
@@ -89390,7 +89543,7 @@ namespace ForgeRender {
                     uint32_t strides[2] = { vStride, iStride };
                     cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                     cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
-                    cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
+                    cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, argBuf,
                                        (uint64_t)groupOff[(mir * 2 + at) * kMaxBatches + b] * sizeof(IndirectDrawIndexArguments), nullptr, 0);
                 }
             }
@@ -89529,7 +89682,7 @@ namespace ForgeRender {
                         uint32_t strides[2] = { vStride, iStride };
                         cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
                         cmdBindIndexBuffer(g_live.pCmd, g_live.pArenaIB, INDEX_TYPE_UINT16, 0);
-                        cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, g_live.pIndirectArgs,
+                        cmdExecuteIndirect(g_live.pCmd, INDIRECT_DRAW_INDEX, c, in.args,
                                            (uint64_t)first * sizeof(IndirectDrawIndexArguments), nullptr, 0);
                         nearDrawn += c;
                     }
@@ -89906,6 +90059,9 @@ namespace ForgeRender {
         // Mirror about the water plane: the sky's M with M[14] = 2·dRel (reflect about z = dRel, the
         // camera-relative water level). Same reverse-Z + half-pixel edits the sky/main paths apply.
         g_reflMirrorZAbs = waterMirrorZ(waterLevelAbs);   // H0's mirror march (absolute, not camera-relative)
+        std::memcpy(g_reflMainVP, fcbvR, 64);
+        g_reflDRel = dRel;
+        std::memcpy(g_reflMainEye, fcbvR + 36, 3 * sizeof(float));
         float MG[16] = { 1,0,0,0,  0,1,0,0,  0,0,-1,0,  0,0,2.0f*dRel,1 };
         float mirrorGeoVP[16];
         mul4x4(MG, viewProj, mirrorGeoVP);
@@ -91444,11 +91600,16 @@ namespace ForgeRender {
         if (g_live.pReflectMipSet)          { removeDescriptorSet(R, g_live.pReflectMipSet); }
         if (g_live.pReflMaskSet)            { removeDescriptorSet(R, g_live.pReflMaskSet); }
         if (g_live.pReflMaskPipeline)       { removePipeline(R, g_live.pReflMaskPipeline); }
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < 2; ++k) {
             if (g_live.pReflMaskGrowPipeline[k]) { removePipeline(R, g_live.pReflMaskGrowPipeline[k]); g_live.pReflMaskGrowPipeline[k] = nullptr; }
             if (g_live.pReflMaskGrowShader[k])   { removeShader(R, g_live.pReflMaskGrowShader[k]);     g_live.pReflMaskGrowShader[k] = nullptr; }
         }
         if (g_live.pReflMaskScanPipeline)   { removePipeline(R, g_live.pReflMaskScanPipeline); }
+        if (g_live.pReflNearCutPipeline)    { removePipeline(R, g_live.pReflNearCutPipeline); g_live.pReflNearCutPipeline = nullptr; }
+        if (g_live.pReflNearCutShader)      { removeShader(R, g_live.pReflNearCutShader); g_live.pReflNearCutShader = nullptr; }
+        if (g_live.pReflNearIn)             { removeFrameBuf(g_live.pReflNearIn); g_live.pReflNearIn = nullptr; }
+        if (g_live.pReflNearArgs)           { removeResource(g_live.pReflNearArgs); g_live.pReflNearArgs = nullptr; }
+        if (g_live.pReflMaskRows)            { removeResource(g_live.pReflMaskRows); g_live.pReflMaskRows = nullptr; }
         if (g_live.pReflMaskFillPipeline)   { removePipeline(R, g_live.pReflMaskFillPipeline); }
         if (g_live.pReflMaskShader)         { removeShader(R, g_live.pReflMaskShader); }
         if (g_live.pReflMaskScanShader)     { removeShader(R, g_live.pReflMaskScanShader); }

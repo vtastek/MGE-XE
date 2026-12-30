@@ -21,10 +21,10 @@
 
 // THE TILE MAP (2026-12-29, knob reflMaskTiles; the idea is scene-walk-v2's cullReflectionSurvivors). An azimuth
 // says nothing about HOW FAR DOWN the water sits, so everything mirrored above and below it was drawn. One stamp per
-// REFLMASK_TILES^2 screen tile that shows water; reflmaskgrow (3 steps) widens it by the isotropic pad and then by
+// REFLMASK_TILES^2 screen tile that shows water; reflmaskgrow widens it by the isotropic pad and then by
 // the water lobe's reach along each tile's own vertical plane; the fill masks what is left out. Mirror texels and
-// main-view pixels share screen uv. gRmBins: [BINS + step * T*T) = stamped / grown in x / grown in y;
-// gRmPrefix: [BINS + 2 + tile] = 1 needed, [BINS + 2 + T*T] = 1 the map is on.
+// main-view pixels share screen uv. gRmBins: [BINS + step * T*T) = stamped / padded;
+// gRmPrefix: [BINS + 2 + tile] = 0 blank, 1 needed, 2 sky alone (no geometry: the ray starts inside the ground or a rock), [BINS + 2 + T*T] = 1 the map is on.
 #define REFLMASK_TILES 128u
 #define REFLMASK_TT    (REFLMASK_TILES * REFLMASK_TILES)
 
@@ -43,6 +43,9 @@ STRUCT(ReflMaskParams)
                                           //        mesh's offset beyond it (snap + bias + slack); maskParams.x
                                           //        is the reach INSIDE the radius; z = the lobe's reach
                                           //        (radians of elevation), w = the pad in tiles (0 = tile map off)
+    DATA(float4,   landMap,      None);   // 36..39 the height maps: xy = origin (frame space), z = 1 / texel, w = side in texels (0 = none)
+    DATA(float4,   landZ,        None);   // 40..43 x = frame z -> absolute z; the near cut (step 2): y = 2 x the mirror plane, z = parts, w = their first args index
+    DATA(float4x4, viewProj,     None);   // 44..59 the MAIN world->clip
 };
 
 BEGIN_SRT(ReflMaskSrtData)
@@ -51,5 +54,12 @@ BEGIN_SRT(ReflMaskSrtData)
         DECL_TEXTURE  (Persistent, Tex2D(float),            gRmDepth)    // pLinearDepth: raw device depth
         DECL_RWBUFFER (Persistent, RWBuffer(uint),          gRmBins)     // REFLMASK_BINS stamps
         DECL_RWBUFFER (Persistent, RWBuffer(uint),          gRmPrefix)   // [0]=0, [b+1]=#water bins <= b, [N+1]=pad
+        DECL_TEXTURE  (Persistent, Tex2D(float),            gRmLand)     // pSkyHeightMin level 0: the land alone
+        DECL_TEXTURE  (Persistent, Tex2D(float),            gRmHigh)     // pSkyHeight: the highest surface
+        DECL_TEXTURE  (Persistent, Tex2D(float),            gRmLow)      // pSkyHeightLow: MINUS the lowest static surface
+        DECL_RWTEXTURE(Persistent, RWTex2D(float),          gRmRows)     // 8 x T: 16 tiles a texel, a bit each where the tile is 1
+        DECL_TEXTURE  (Persistent, Tex2D(float),            gRmRowsIn)   // ...and read (step 2)
+        DECL_BUFFER   (Persistent, Buffer(uint),            gRmNear)     // 8 words a near part: sphere (frame space), then its draw
+        DECL_RWBUFFER (Persistent, RWBuffer(uint),          gRmNearArgs) // 5 words a part: the indirect args the mirror draws it with
     END_SRT_SET(Persistent)
 END_SRT(ReflMaskSrtData)

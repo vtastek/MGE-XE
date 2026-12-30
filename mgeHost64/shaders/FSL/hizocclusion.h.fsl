@@ -17,11 +17,43 @@
 // gets HARDER to pass — conservative.
 
 // cHiz = sphere center relative to the PYRAMID's eye (this frame's c_rel + hizEyeDelta).
+// THE MIRROR'S LANE (hizParams.w = 2): gCullHiz is the water mask's tile bits (reflmaskgrow step 1, 16 a texel) and hizEyeDelta.w = 2 x the water's
+// height. True when the instance's box, mirrored, lands on no tile geometry may draw in. Every uncertain case answers false.
+bool reflMaskHidden(float3 c0, float effR)
+{
+    const float n = gCullParams.hizParams.x;
+    float2 lo = float2(1e9f, 1e9f), hi = float2(-1e9f, -1e9f);
+    UNROLL
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        float3 c = c0 + effR * float3(((k & 1u) != 0u) ? 1.0f : -1.0f,
+                                      ((k & 2u) != 0u) ? 1.0f : -1.0f,
+                                      ((k & 4u) != 0u) ? 1.0f : -1.0f);
+        c.z = gCullParams.hizEyeDelta.w - c.z;
+        const float4 clip = mul(gCullParams.hizVP, float4(c, 1.0f));
+        if (clip.w <= 1e-4f) { return false; }
+        const float2 uv = float2(0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w);
+        lo = min(lo, uv);
+        hi = max(hi, uv);
+    }
+    const int2 a = int2(clamp(floor(lo * n), 0.0f, n - 1.0f));
+    const int2 b = int2(clamp(floor(hi * n), 0.0f, n - 1.0f));
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x / 16; x <= b.x / 16; ++x)
+        {
+            const uint lb = (uint)clamp(a.x - x * 16, 0, 15), hb = (uint)clamp(b.x - x * 16, 0, 15);
+            if (((uint)LoadTex2D(gCullHiz, NO_SAMPLER, int2(x, y), 0).r & ((2u << hb) - (1u << lb))) != 0u) { return false; }
+        }
+    return true;
+}
+
 bool hizOccluded(float3 cHiz, float effR)
 {
     float4 hp = gCullParams.hizParams;   // x = mip0 W, y = mip0 H, z = mipCount-1, w = valid
     if (hp.w < 0.5f)
         return false;                    // no/stale pyramid (or F9 off) -> everything passes, loudly hizOccl=0
+    if (hp.w > 1.5f)
+        return reflMaskHidden(cHiz, effR);
 
     float d = length(cHiz);
     if (d <= effR)

@@ -1,34 +1,87 @@
-// REFLECTION WATER MASK, the tile map's three grow steps (reflmask.srt.h, REFLMASK_TILES). RM_STEP:
-//   0, 1  the isotropic pad, one axis each (a square: wider than the disc it stands for);
-//   2     a mirror texel at elevation e is read by water at elevation g when |g - e| <= the lobe's reach
-//         (water.frag reflectLobe: |g + th|; its taps go to 2.5 std, 1 shows no difference), in the vertical plane through the eye. March it.
+// REFLECTION WATER MASK, the tile map's steps (reflmask.srt.h, REFLMASK_TILES). RM_STEP:
+//   0     the isotropic pad (a square: wider than the disc it stands for);
+//   1     a mirror texel at elevation e is read by water at elevation g when |g - e| <= the lobe's reach
+//         (water.frag reflectLobe: |g + th|; its taps go to 2.5 std, 1 shows no difference), in the vertical plane through the eye. March it;
+//   2     the near cut.
 #include "reflmask.srt.h"
 
 uint rmStamp() { return asuint(gRmParams.maskParams.w); }
 
+#if RM_STEP == 2
+// THE NEAR CUT: a near part whose mirrored box reaches no tile geometry may draw in draws nothing (hizocclusion.h.fsl reflMaskHidden's
+// test, for the parts the CPU lists). Instance count 0; the draw stays in its place in the list.
+bool rmHidden(float4 s)
+{
+    if (!(s.w > 0.0f)) { return false; }                   // no bound
+    const float n = (float)REFLMASK_TILES;
+    float2 lo = float2(1e9f, 1e9f), hi = float2(-1e9f, -1e9f);
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        float3 c = s.xyz + s.w * float3(((k & 1u) != 0u) ? 1.0f : -1.0f, ((k & 2u) != 0u) ? 1.0f : -1.0f, ((k & 4u) != 0u) ? 1.0f : -1.0f);
+        c.z = gRmParams.landZ.y - c.z;
+        const float4 clip = mul(gRmParams.viewProj, float4(c, 1.0f));
+        if (clip.w <= 1e-4f) { return false; }
+        const float2 uv = float2(0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w);
+        lo = min(lo, uv);
+        hi = max(hi, uv);
+    }
+    const int2 a = int2(clamp(floor(lo * n), 0.0f, n - 1.0f));
+    const int2 b = int2(clamp(floor(hi * n), 0.0f, n - 1.0f));
+    for (int y = a.y; y <= b.y; ++y)
+        for (int x = a.x / 16; x <= b.x / 16; ++x)
+        {
+            const uint lb = (uint)clamp(a.x - x * 16, 0, 15), hb = (uint)clamp(b.x - x * 16, 0, 15);
+            if (((uint)LoadTex2D(gRmRowsIn, NO_SAMPLER, int2(x, y), 0).r & ((2u << hb) - (1u << lb))) != 0u) { return false; }
+        }
+    return true;
+}
+
 ROOT_SIGNATURE(ComputeRootSignature)
-NUM_THREADS(8, 8, 1)
+NUM_THREADS(64, 1, 1)
 void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
 {
     INIT_MAIN;
+    const uint i = DispatchThreadID.x;
+    if (i >= (uint)gRmParams.landZ.z)
+        RETURN();
+    const uint  q = i * 8u, o = (i + (uint)gRmParams.landZ.w) * 5u;
+    const float4 s = float4(asfloat(gRmNear[q]), asfloat(gRmNear[q + 1u]), asfloat(gRmNear[q + 2u]), asfloat(gRmNear[q + 3u]));
+    gRmNearArgs[o]      = gRmNear[q + 4u];
+    gRmNearArgs[o + 1u] = rmHidden(s) ? 0u : 1u;
+    gRmNearArgs[o + 2u] = gRmNear[q + 5u];
+    gRmNearArgs[o + 3u] = gRmNear[q + 6u];
+    gRmNearArgs[o + 4u] = gRmNear[q + 7u];
+    RETURN();
+}
+#else
+#if RM_STEP == 1
+GroupShared(uint, g_rmRow[4]);
+#define RM_GROUP NUM_THREADS(16, 4, 1)
+#else
+#define RM_GROUP NUM_THREADS(8, 8, 1)
+#endif
+ROOT_SIGNATURE(ComputeRootSignature)
+RM_GROUP
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint3) GroupThreadID )
+{
+    INIT_MAIN;
+#if RM_STEP == 1
+    if (GroupThreadID.x == 0u) { g_rmRow[GroupThreadID.y] = 0u; }
+    GroupMemoryBarrier();
+#endif
     const int2 t = int2(DispatchThreadID.xy);
     const int  n = (int)REFLMASK_TILES;
     const uint at = (uint)(t.y * n + t.x);
     const uint stamp = rmStamp();
-#if RM_STEP < 2
+#if RM_STEP == 0
     const int r = (int)gRmParams.liftParams.w;
     bool hit = false;
-    for (int k = -r; k <= r && !hit; ++k)
+    for (int k = 0; k < (2 * r + 1) * (2 * r + 1) && !hit; ++k)
     {
-#if RM_STEP == 0
-        const int x = t.x + k;
-        hit = x >= 0 && x < n && gRmBins[REFLMASK_BINS + (uint)(t.y * n + x)] == stamp;
-#else
-        const int y = t.y + k;
-        hit = y >= 0 && y < n && gRmBins[REFLMASK_BINS + REFLMASK_TT + (uint)(y * n + t.x)] == stamp;
-#endif
+        const int2 q = t + int2(k % (2 * r + 1) - r, k / (2 * r + 1) - r);
+        hit = q.x >= 0 && q.y >= 0 && q.x < n && q.y < n && gRmBins[REFLMASK_BINS + (uint)(q.y * n + q.x)] == stamp;
     }
-    if (hit) { gRmBins[REFLMASK_BINS + (uint)(RM_STEP + 1) * REFLMASK_TT + at] = stamp; }
+    if (hit) { gRmBins[REFLMASK_BINS + REFLMASK_TT + at] = stamp; }
 #else
     // dir(ndc) = x X + y Y + W (the inverse view-projection's columns; its z column only scales the ray).
     const float3 X = mul(gRmParams.invViewProj, float4(1.0f, 0.0f, 0.0f, 0.0f)).xyz;
@@ -37,7 +90,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     const float2 uv  = (float2(t) + 0.5f) / (float)n;
     const float3 d   = normalize(X * (uv.x * 2.0f - 1.0f) + Y * (1.0f - uv.y * 2.0f) + W);
     const float  h   = length(d.xy);
-    uint need = 0u;
+    uint need = 0u, sky = 0u;                             // sky: read by water ABOVE it on the screen (toward the horizon)
     if (h < 1.0e-3f) { need = 1u; }                       // straight down: every azimuth
     else
     {
@@ -47,7 +100,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const float3 YW = cross(Y, W), WX = cross(W, X), XY = cross(X, Y);
         const float  s  = (dot(cross(X, Y), W) < 0.0f) ? -1.0f : 1.0f;
         const int    N  = 32;                             // steps stay under the pad's width
-        for (int i = -N; i <= N && need == 0u; ++i)
+        for (int i = -N; i <= N && (need == 0u || sky == 0u); ++i)
         {
             // i > 0: water lower on the screen than this tile reads up to it (seaParams.z: that side's share of the reach).
             const float e = e0 + R * ((float)i / (float)N) * (i > 0 ? gRmParams.seaParams.z : 1.0f);
@@ -57,11 +110,33 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             const float2 nd = float2(dot(v, YW), dot(v, WX)) * (s / q);
             const int2   p  = int2(floor(float2(nd.x * 0.5f + 0.5f, 0.5f - nd.y * 0.5f) * (float)n));
             if (p.x < 0 || p.y < 0 || p.x >= n || p.y >= n) { continue; }
-            if (gRmBins[REFLMASK_BINS + 2u * REFLMASK_TT + (uint)(p.y * n + p.x)] == stamp) { need = 1u; }
+            if (gRmBins[REFLMASK_BINS + REFLMASK_TT + (uint)(p.y * n + p.x)] == stamp) { if (i < 0) { sky = 1u; } need = 1u; }
+        }
+    }
+    // The mirror ray of this tile starts where its own ray meets the water level. Inside the ground or a rock that is not water: no
+    // geometry. The sky stays for water further up the screen, whose ripples tilt toward it; toward the shore the tile is blank.
+    if (need != 0u && gRmParams.landMap.w > 0.0f && gRmBins[REFLMASK_BINS + REFLMASK_TT + at] != stamp && d.z < -1.0e-4f)
+    {
+        const float3 w0 = gRmParams.eyeWater.xyz + d * ((gRmParams.eyeWater.w - gRmParams.eyeWater.z) / d.z);
+        const int2   q  = int2(floor((w0.xy - gRmParams.landMap.xy) * gRmParams.landMap.z));
+        const int    s0 = (int)gRmParams.landMap.w;
+        if (q.x >= 0 && q.y >= 0 && q.x < s0 && q.y < s0)
+        {
+            const float wz   = gRmParams.eyeWater.w + gRmParams.landZ.x + 8.0f;
+            const float low  = -LoadTex2D(gRmLow, NO_SAMPLER, q, 0).r;
+            const bool  land = LoadTex2D(gRmLand, NO_SAMPLER, q, 0).r > wz;
+            const bool  rock = LoadTex2D(gRmHigh, NO_SAMPLER, q, 0).r > wz && low < wz - 16.0f;
+            if (land || rock) { need = (sky != 0u) ? 2u : 0u; }
         }
     }
     gRmPrefix[REFLMASK_BINS + 2u + at] = need;
     if (at == 0u) { gRmPrefix[REFLMASK_BINS + 2u + REFLMASK_TT] = 1u; }
+    // ...and the same answer as bits, 16 tiles a texel, for the mirror's culls.
+    uint was = 0u;
+    if (need == 1u) { AtomicOr(g_rmRow[GroupThreadID.y], 1u << GroupThreadID.x, was); }
+    GroupMemoryBarrier();
+    if (GroupThreadID.x == 0u) { Write2D(gRmRows, int2(t.x / 16, t.y), (float)g_rmRow[GroupThreadID.y]); }
 #endif
     RETURN();
 }
+#endif

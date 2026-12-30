@@ -47,7 +47,9 @@ PSOutput PS_MAIN( VSOutput In )
     if (gReflMaskPrefix[REFLMASK_BINS + 2u + REFLMASK_TT] != 0u)
     {
         const uint2 tl = min(uint2(In.Uv * (float)REFLMASK_TILES), uint2(REFLMASK_TILES - 1u, REFLMASK_TILES - 1u));
-        if (gReflMaskPrefix[REFLMASK_BINS + 2u + tl.y * REFLMASK_TILES + tl.x] != 0u) { discard; }
+        const uint keep = gReflMaskPrefix[REFLMASK_BINS + 2u + tl.y * REFLMASK_TILES + tl.x];
+        if (keep == 1u) { discard; }
+        Out.Color.a = (keep == 2u) ? 1.0f : 0.0f;           // the blend multiplies what is drawn here by it
         RETURN(Out);
     }
 

@@ -992,13 +992,23 @@ STRUCT(ReflMaskParams)
 
 
 
-#line 46
+    float4 landMap;
+    float4 landZ;
+    float4x4 viewProj;
+#line 49
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
         Tex2D(float) gRmDepth :  register(t1,space0);
         RWBuffer(uint) gRmBins :  register(u2,space0);
         RWBuffer(uint) gRmPrefix :  register(u3,space0);
+        Tex2D(float) gRmLand :  register(t4,space0);
+        Tex2D(float) gRmHigh :  register(t5,space0);
+        Tex2D(float) gRmLow :  register(t6,space0);
+        RWTex2D(float) gRmRows :  register(u7,space0);
+        Tex2D(float) gRmRowsIn :  register(t8,space0);
+        Buffer(uint) gRmNear :  register(t9,space0);
+        RWBuffer(uint) gRmNearArgs :  register(u10,space0);
 #line 4 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskscan.comp.fsl"
 
 #define srt_g_rmScan g_rmScan

@@ -974,7 +974,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 11 "FSL/shaders.list"
 #line 1362 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
-#line 5 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+#line 6 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmask.srt.h"
 STRUCT(ReflMaskParams)
@@ -992,41 +992,98 @@ STRUCT(ReflMaskParams)
 
 
 
-#line 46
+    float4 landMap;
+    float4 landZ;
+    float4x4 viewProj;
+#line 49
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
         Tex2D(float) gRmDepth :  register(t1,space0);
         RWBuffer(uint) gRmBins :  register(u2,space0);
         RWBuffer(uint) gRmPrefix :  register(u3,space0);
-#line 6 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+        Tex2D(float) gRmLand :  register(t4,space0);
+        Tex2D(float) gRmHigh :  register(t5,space0);
+        Tex2D(float) gRmLow :  register(t6,space0);
+        RWTex2D(float) gRmRows :  register(u7,space0);
+        Tex2D(float) gRmRowsIn :  register(t8,space0);
+        Buffer(uint) gRmNear :  register(t9,space0);
+        RWBuffer(uint) gRmNearArgs :  register(u10,space0);
+#line 7 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
 
 uint rmStamp() { return asuint(gRmParams.maskParams.w); }
-
+#line 58 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+#define srt_g_rmRow g_rmRow
+#line 58
+groupshared uint g_rmRow[4];
+#line 63 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
 [RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
-NUM_THREADS(8, 8, 1)
-void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
+NUM_THREADS(16, 4, 1)
+void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID : SV_GROUPTHREADID )
 {
     INIT_MAIN;
+
+    if (GroupThreadID.x == 0u) { g_rmRow[GroupThreadID.y] = 0u; }
+    GroupMemoryBarrier();
+
     const int2 t = int2(DispatchThreadID.xy);
     const int n = (int) 128u ;
     const uint at = (uint)(t.y * n + t.x);
     const uint stamp = rmStamp();
-
-    const int r = (int)gRmParams.liftParams.w;
-    bool hit = false;
-    for (int k = -r; k <= r && !hit; ++k)
+#line 87 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+    const float3 X = mul(gRmParams.invViewProj, float4(1.0f, 0.0f, 0.0f, 0.0f)).xyz;
+    const float3 Y = mul(gRmParams.invViewProj, float4(0.0f, 1.0f, 0.0f, 0.0f)).xyz;
+    const float3 W = mul(gRmParams.invViewProj, float4(0.0f, 0.0f, 0.0f, 1.0f)).xyz;
+    const float2 uv = (float2(t) + 0.5f) / (float)n;
+    const float3 d = normalize(X * (uv.x * 2.0f - 1.0f) + Y * (1.0f - uv.y * 2.0f) + W);
+    const float h = length(d.xy);
+    uint need = 0u, sky = 0u;
+    if (h < 1.0e-3f) { need = 1u; }
+    else
     {
+        const float2 hz = d.xy / h;
+        const float e0 = atan2(-d.z, h);
+        const float R = gRmParams.liftParams.z;
+        const float3 YW = cross(Y, W), WX = cross(W, X), XY = cross(X, Y);
+        const float s = (dot(cross(X, Y), W) < 0.0f) ? -1.0f : 1.0f;
+        const int N = 32;
+        for (int i = -N; i <= N && (need == 0u || sky == 0u); ++i)
+        {
 
-
-
-
-        const int y = t.y + k;
-        hit = y >= 0 && y < n && gRmBins[ 4096u  +  ( 128u * 128u )  + (uint)(y * n + t.x)] == stamp;
-
+            const float e = e0 + R * ((float)i / (float)N) * (i > 0 ? gRmParams.seaParams.z : 1.0f);
+            const float3 v = float3(hz * cos(e), -sin(e));
+            const float q = dot(v, XY) * s;
+            if (q <= 1.0e-6f) { continue; }
+            const float2 nd = float2(dot(v, YW), dot(v, WX)) * (s / q);
+            const int2 p = int2(floor(float2(nd.x * 0.5f + 0.5f, 0.5f - nd.y * 0.5f) * (float)n));
+            if (p.x < 0 || p.y < 0 || p.x >= n || p.y >= n) { continue; }
+            if (gRmBins[ 4096u  +  ( 128u * 128u )  + (uint)(p.y * n + p.x)] == stamp) { if (i < 0) { sky = 1u; } need = 1u; }
+        }
     }
-    if (hit) { gRmBins[ 4096u  + (uint)( 1  + 1) *  ( 128u * 128u )  + at] = stamp; }
-#line 66 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+
+
+    if (need != 0u && gRmParams.landMap.w > 0.0f && gRmBins[ 4096u  +  ( 128u * 128u )  + at] != stamp && d.z < -1.0e-4f)
+    {
+        const float3 w0 = gRmParams.eyeWater.xyz + d * ((gRmParams.eyeWater.w - gRmParams.eyeWater.z) / d.z);
+        const int2 q = int2(floor((w0.xy - gRmParams.landMap.xy) * gRmParams.landMap.z));
+        const int s0 = (int)gRmParams.landMap.w;
+        if (q.x >= 0 && q.y >= 0 && q.x < s0 && q.y < s0)
+        {
+            const float wz = gRmParams.eyeWater.w + gRmParams.landZ.x + 8.0f;
+            const float low = -LoadTex2D(gRmLow, NO_SAMPLER, q, 0).r;
+            const bool land = LoadTex2D(gRmLand, NO_SAMPLER, q, 0).r > wz;
+            const bool rock = LoadTex2D(gRmHigh, NO_SAMPLER, q, 0).r > wz && low < wz - 16.0f;
+            if (land || rock) { need = (sky != 0u) ? 2u : 0u; }
+        }
+    }
+    gRmPrefix[ 4096u  + 2u + at] = need;
+    if (at == 0u) { gRmPrefix[ 4096u  + 2u +  ( 128u * 128u ) ] = 1u; }
+
+    uint was = 0u;
+    if (need == 1u) { AtomicOr(g_rmRow[GroupThreadID.y], 1u << GroupThreadID.x, was); }
+    GroupMemoryBarrier();
+    if (GroupThreadID.x == 0u) { Write2D(gRmRows, int2(t.x / 16, t.y), (float)g_rmRow[GroupThreadID.y]); }
+
     return;
 }
 #line 1363 "FSL/shaders.list"
