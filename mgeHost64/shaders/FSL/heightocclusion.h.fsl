@@ -27,9 +27,9 @@
 // underground and reports everything blocked. The physical path is camera -> water surface ->
 // object, and only the segment past the surface is in the air where an above-water occluder stands.
 //
-// ⚠ AND IT STOPS SHORT: `effR + texel + margin`. The instance is ITSELF in the field, so the last
-// texels of the march hold its own roof, and without stopping short every object reports itself
-// occluded by itself.
+// THE FIELD IS THE LAND ALONE since 12-30 (landheight.comp fills level 0 of gSkyHeightMin). With the
+// statics in it a bridge or an arch was solid down to the ground, and what shows under it went missing
+// from the water. Land has no underside. The march stops at the instance's bound: `effR + margin`.
 //
 // ── WHY EVERY UNCERTAIN CASE RETURNS NOT-OCCLUDED ────────────────────────────────────────────
 //
@@ -52,13 +52,6 @@ bool heightOccluded(float3 c_rel, float effR)
     float res   = max(mp.w, 1.0f);
     int   level = (int)gHeightOccParams.arm2.x;   // pyramid level the taps read
     float margin = gHeightOccParams.arm2.y;
-    // The tap footprint in WORLD units at the level actually being read. Level N texels are
-    // 2^N times wider than level 0, and the end margin below is measured in that width — a margin
-    // that used the level-0 texel would let the last tap land in a block partly filled by the
-    // instance's own roof. (The min reduction mostly protects against that on its own: a block that
-    // is half roof and half open ground reduces to the ground and does not block. Mostly is not a
-    // guarantee, and widening the margin errs toward NOT occluding, which is the safe direction.)
-    float texelL = texel * exp2((float)level);
 
     // Back to ABSOLUTE world, which is the space the height field is indexed in. c_rel is relative
     // to the mirror's eye, so the eye itself is the only thing that has to be added back.
@@ -101,12 +94,9 @@ bool heightOccluded(float3 c_rel, float effR)
 
     float2 dxy = tgt.xy - S.xy;
     float  L   = length(dxy);
-    // ⚠ 2*effR, NOT effR — the cone test made this margin load-bearing in a new way. The last tap's
-    // footprint now reaches coneR (~effR at the far end) BEYOND the sample point toward the target,
-    // so a march stopping only effR short would put the object's OWN roof inside its own final tap
-    // and every large static would report itself occluded by itself. Clearing the object's radius
-    // twice — once for the tap's reach, once for the object — is what keeps that impossible.
-    float  end = 2.0f * effR + texelL + margin;
+    // Stop where the sphere begins: every ray to it is still in front of that point. The field is the LAND ALONE (landheight.comp), so
+    // the object's own roof cannot hide it, and a tap reaching past the sphere's front only lowers the minimum.
+    float  end = effR + margin;
     if (L <= end)
         return false;                     // too close for the field to separate the object from its
                                           // own footprint

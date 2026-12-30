@@ -88,8 +88,12 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // max(), not assign: Stage B's statics raster has already written this texel, and a building
     // stands ABOVE the ground it sits on. Where no static covered the texel the incoming value is
     // the cleared sentinel, so the max is the terrain height and this reads as a plain write.
+#ifdef LAND_ONLY
+    Write2D(gSkyHeightOut, px, h);
+#else
     float cur = LoadRWTex2D(gSkyHeightOut, px);
     Write2D(gSkyHeightOut, px, max(cur, h));
+#endif
 
     RETURN();
 }

@@ -3578,6 +3578,8 @@ namespace {
         RenderTarget*  pSkyHeightLow = nullptr;      // kSkyHeightRes² R16_FLOAT (SRV + RTV)
         Shader*        pSkyHeightShader = nullptr;
         Pipeline*      pSkyHeightPipeline = nullptr;
+        Shader*        pLandHeightShader = nullptr;       // the same fill, land alone, into pSkyHeightMin level 0
+        Pipeline*      pLandHeightPipeline = nullptr;
         Buffer*        pSkyHeightParamsCbv = nullptr; // gSkyHeightParams (origin + LAND grid extent)
         DescriptorSet* pSkyHeightSet = nullptr;       // SkyHeightSrtData PerBatch: CBV + 2 SRV + UAV
         bool           skyHeightReady = false;
@@ -3625,9 +3627,7 @@ namespace {
         // plus one SRV over the chain — the pHiz arrangement, which is what the reduce needs.
         // Rests SHADER_RESOURCE; only the rebuild brackets it to UAV and back.
         Texture*       pSkyHeightMin = nullptr;       // kSkyHeightRes² R16_FLOAT, full mip chain
-        Shader*        pSkyHeightMinShaderFirst = nullptr;
         Shader*        pSkyHeightMinShader = nullptr;
-        Pipeline*      pSkyHeightMinPipelineFirst = nullptr;
         Pipeline*      pSkyHeightMinPipeline = nullptr;
         DescriptorSet* pSkyHeightMinSet = nullptr;    // SkyHeightMinSrtData PerBatch, maxSets = mips
         // SKY AO's SMOOTHED copy of pSkyHeight (skyheightblur.srt.h). Every PerFrame gSkyHeight bind
@@ -20101,7 +20101,15 @@ namespace {
                     shpd.mComputeDesc.pShaderProgram = g_live.pSkyHeightShader;
                     addPipeline(R, &shpd, &g_live.pSkyHeightPipeline);
                 }
-                DescriptorSetDesc shset = SRT_SET_DESC(SkyHeightSrtData, PerBatch, 1, 0);
+                shsd.mComp.pFileName = "landheight.comp";
+                addShader(R, &shsd, &g_live.pLandHeightShader);
+                if (g_live.pLandHeightShader) {
+                    PipelineDesc lpd = {};
+                    lpd.mType = PIPELINE_TYPE_COMPUTE;
+                    lpd.mComputeDesc.pShaderProgram = g_live.pLandHeightShader;
+                    addPipeline(R, &lpd, &g_live.pLandHeightPipeline);
+                }
+                DescriptorSetDesc shset = SRT_SET_DESC(SkyHeightSrtData, PerBatch, 2, 0);   // 1 = into pSkyHeightMin
                 addDescriptorSet(R, &shset, &g_live.pSkyHeightSet);
                 if (!g_live.pSkyHeightPipeline || !g_live.pSkyHeightSet) {
                     std::printf("[forge][skyao] skyheight compute pipeline/set FAILED — sky AO disabled\n");
@@ -20187,25 +20195,16 @@ namespace {
                             g_live.skyBlurReady ? "READY" : "DISABLED (create failed) — sky AO reads the raw map");
             }
             if (g_live.pSkyHeight && g_live.pSkyHeightMin && g_live.skyHeightMinMips) {
-                ShaderLoadDesc smf = {};
-                smf.mComp.pFileName = "skyheightminfirst.comp";
-                addShader(R, &smf, &g_live.pSkyHeightMinShaderFirst);
                 ShaderLoadDesc smr = {};
                 smr.mComp.pFileName = "skyheightmin.comp";
                 addShader(R, &smr, &g_live.pSkyHeightMinShader);
-                if (g_live.pSkyHeightMinShaderFirst) {
-                    PipelineDesc pd = {};
-                    pd.mType = PIPELINE_TYPE_COMPUTE;
-                    pd.mComputeDesc.pShaderProgram = g_live.pSkyHeightMinShaderFirst;
-                    addPipeline(R, &pd, &g_live.pSkyHeightMinPipelineFirst);
-                }
                 if (g_live.pSkyHeightMinShader) {
                     PipelineDesc pd = {};
                     pd.mType = PIPELINE_TYPE_COMPUTE;
                     pd.mComputeDesc.pShaderProgram = g_live.pSkyHeightMinShader;
                     addPipeline(R, &pd, &g_live.pSkyHeightMinPipeline);
                 }
-                if (g_live.pSkyHeightMinPipelineFirst && g_live.pSkyHeightMinPipeline) {
+                if (g_live.pSkyHeightMinPipeline) {
                     DescriptorSetDesc smset = SRT_SET_DESC(SkyHeightMinSrtData, PerBatch,
                                                            g_live.skyHeightMinMips, 0);
                     addDescriptorSet(R, &smset, &g_live.pSkyHeightMinSet);
@@ -24226,9 +24225,9 @@ namespace {
     bool     g_reflCullVerify = false;
     // ── H2b: the HEIGHT-FIELD OCCLUSION MARCH in the mirror's cull lane ─────────────────────────
     // The payload. H0 bracketed the mirror at [85.9%, 87.0%] occluded instances; this is the test
-    // that acts on it. ⚠ DEFAULT OFF, and it needs `reflGpuCull` on to do anything at all — the
+    // that acts on it. ON since 12-30, when its field became the LAND ALONE (landheight.comp). It needs `reflGpuCull` on to do anything at all — the
     // march lives in the GPU lane, which is the only place with a per-instance test to hang it on.
-    bool     g_reflHeightOcc = false;
+    bool     g_reflHeightOcc = true;
     // Tap count. H0b swept it in the PROBE and put the knee at 12 (24 taps reject 86.6%, 12 reject
     // 84.0%, 8 reject 77.2%, 4 reject 54.1%) — but that was a cost/benefit argument about the
     // probe's own dispatch, and MEASURED IN THE CULL LANE the marginal cost of the second twelve
@@ -68877,6 +68876,10 @@ void destroyHostWindow(Renderer* R);
             sd[3].mIndex = SRT_RES_IDX(SkyHeightSrtData, PerBatch, gSkyHeightOut);
             sd[3].mCount = 1; sd[3].ppTextures = &g_live.pSkyHeight->pTexture;
             updateDescriptorSet(R, 0, g_live.pSkyHeightSet, 4, sd);
+            if (g_live.pSkyHeightMin) {
+                sd[3].ppTextures = &g_live.pSkyHeightMin;
+                updateDescriptorSet(R, 1, g_live.pSkyHeightSet, 4, sd);
+            }
             g_live.skyHeightReady = (g_live.pSkyHeightPipeline != nullptr);
             LOG::logline(">> [skyao] height-map source bound (%u^2 @ %.0f u/texel, %.0f u window), ready=%d",
                          kSkyHeightRes, kSkyHeightTexel, kSkyHeightExtent, (int)g_live.skyHeightReady);
@@ -79993,7 +79996,7 @@ namespace ForgeRender {
         // pSkyHeight is back in SHADER_RESOURCE by the barrier above, which is what the first
         // variant reads it through. The pyramid brackets SR -> UAV ... UAV -> SR around its own
         // chain, the cmd invariant every other pyramid in this file keeps.
-        if (g_live.skyHeightMinReady && g_live.pSkyHeightMin) {
+        if (g_live.skyHeightMinReady && g_live.pSkyHeightMin && g_live.pLandHeightPipeline) {
             cmdBeginDebugMarker(g_live.pCmd, 0.45f, 0.55f, 0.9f, "SKY-HEIGHT MIN PYRAMID (H1)");
             {
                 TextureBarrier tb = {};
@@ -80002,11 +80005,10 @@ namespace ForgeRender {
                 tb.mNewState = RESOURCE_STATE_UNORDERED_ACCESS;
                 cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &tb, 0, nullptr);
             }
-            // Level 0 = the MAX field copied verbatim. Not an inconsistency: min over a 1x1
-            // footprint IS the sample, so this is the correct level-0 semantics of "min over a
-            // footprint of max-texels" — the same identity H0's probe used as its self-check.
-            cmdBindPipeline(g_live.pCmd, g_live.pSkyHeightMinPipelineFirst);
-            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pSkyHeightMinSet);
+            // Level 0 = the LAND ALONE (12-30). With the buildings in it a bridge or an arch is solid down to the ground, and the
+            // mirror cull (reflHeightOcc) deleted what shows under it; land has no underside, so a minimum over it is a true occluder.
+            cmdBindPipeline(g_live.pCmd, g_live.pLandHeightPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 1, g_live.pSkyHeightSet);
             cmdDispatch(g_live.pCmd, (kSkyHeightRes + 7u) / 8u, (kSkyHeightRes + 7u) / 8u, 1);
             cmdBindPipeline(g_live.pCmd, g_live.pSkyHeightMinPipeline);
             uint32_t mw = kSkyHeightRes, mh = kSkyHeightRes;
@@ -91425,10 +91427,10 @@ namespace ForgeRender {
         if (g_live.pHiz)             { removeResource(g_live.pHiz); }
         // H1 min-pyramid over the sky-height field — same shape as the Hi-Z above, same teardown.
         if (g_live.pSkyHeightMinSet)          { removeDescriptorSet(R, g_live.pSkyHeightMinSet);       g_live.pSkyHeightMinSet = nullptr; }
+        if (g_live.pLandHeightPipeline) { removePipeline(R, g_live.pLandHeightPipeline); g_live.pLandHeightPipeline = nullptr; }
         if (g_live.pSkyHeightMinPipeline)     { removePipeline(R, g_live.pSkyHeightMinPipeline);       g_live.pSkyHeightMinPipeline = nullptr; }
-        if (g_live.pSkyHeightMinPipelineFirst){ removePipeline(R, g_live.pSkyHeightMinPipelineFirst);  g_live.pSkyHeightMinPipelineFirst = nullptr; }
+        if (g_live.pLandHeightShader) { removeShader(R, g_live.pLandHeightShader); g_live.pLandHeightShader = nullptr; }
         if (g_live.pSkyHeightMinShader)       { removeShader(R, g_live.pSkyHeightMinShader);           g_live.pSkyHeightMinShader = nullptr; }
-        if (g_live.pSkyHeightMinShaderFirst)  { removeShader(R, g_live.pSkyHeightMinShaderFirst);      g_live.pSkyHeightMinShaderFirst = nullptr; }
         if (g_live.pSkyHeightMin)             { removeResource(g_live.pSkyHeightMin);                  g_live.pSkyHeightMin = nullptr; }
         g_live.skyHeightMinReady = false;
         g_skyHeightMinValid = false;   // the map itself is gone too; nothing may claim the pyramid is live

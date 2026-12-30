@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1455 "FSL/shaders.list"
+#line 1456 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cullscatter_list.comp.fsl"
 #line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cullscatter_list.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/cull.srt.h"
@@ -1116,13 +1116,6 @@ bool heightOccluded(float3 c_rel, float effR)
 
 
 
-
-
-
-    float texelL = texel * exp2((float)level);
-
-
-
     float3 eyeAbs = float3(gCullParams.eye.x, gCullParams.eye.y, gCullParams.eye.z);
     float waterZ = hp.y;
 
@@ -1131,7 +1124,7 @@ bool heightOccluded(float3 c_rel, float effR)
     float3 eyeM = float3(eyeAbs.x, eyeAbs.y, 2.0f * waterZ - eyeAbs.z);
     if (eyeM.z >= waterZ)
         return false;
-#line 91 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/heightocclusion.h.fsl"
+#line 84 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/heightocclusion.h.fsl"
     float3 tgt = float3(eyeAbs.x + c_rel.x, eyeAbs.y + c_rel.y, eyeAbs.z + c_rel.z + effR);
 
     float denom = tgt.z - eyeM.z;
@@ -1147,10 +1140,7 @@ bool heightOccluded(float3 c_rel, float effR)
     float L = length(dxy);
 
 
-
-
-
-    float end = 2.0f * effR + texelL + margin;
+    float end = effR + margin;
     if (L <= end)
         return false;
 
@@ -1163,7 +1153,7 @@ bool heightOccluded(float3 c_rel, float effR)
     int steps = (int)max(hp.z, 1.0f);
     float bias = hp.w;
     float maxLevel = max(mp.w > 1.0f ? floor(log2(mp.w)) : 1.0f, 1.0f);
-#line 158 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/heightocclusion.h.fsl"
+#line 148 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/heightocclusion.h.fsl"
     LOOP
     for (int k = 1; k <= steps; ++k)
     {
@@ -1334,4 +1324,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     }
     return;
 }
-#line 1456 "FSL/shaders.list"
+#line 1457 "FSL/shaders.list"

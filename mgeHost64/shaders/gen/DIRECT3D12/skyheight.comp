@@ -1078,8 +1078,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+
+
+
     float cur = LoadRWTex2D(gSkyHeightOut, px);
     Write2D(gSkyHeightOut, px, max(cur, h));
+
 
     return;
 }

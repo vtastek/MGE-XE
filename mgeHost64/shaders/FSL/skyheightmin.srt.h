@@ -17,11 +17,8 @@
 //      per mip (mUAVMipSlice selects the level) and one SRV over the whole chain — the pHiz
 //      arrangement, which is what the reduce needs.
 //
-// ⚠ LEVEL 0 IS THE MAX FIELD, COPIED VERBATIM, and that is the correct semantics rather than an
-// inconsistency. "min over a footprint of max-texels" is what a conservative test wants at every
-// level; at level 0 the footprint is one texel and the min of one sample IS the sample. It is also
-// the built-in self-check the H0 probe already used from the other side (occProbeMinR=0 collapses
-// the two arms).
+// LEVEL 0 IS THE LAND ALONE (12-30, landheight.comp), not pSkyHeight: with the statics in it a bridge was solid down to the
+// ground, and the water mirror lost what shows under it.
 //
 // ⚠ THE -30000 SENTINEL NEEDS NO SPECIAL CASE, AND THAT IS LOAD-BEARING. SKY_HEIGHT_NONE ("no
 // occluder here") is hugely negative, so it WINS a min: a footprint with a gap in it cannot claim
@@ -37,7 +34,7 @@
 
 BEGIN_SRT(SkyHeightMinSrtData)
     BEGIN_SRT_SET(PerBatch)
-        DECL_TEXTURE  (PerBatch, Tex2D(float),  gSkyMinSrc)     // pSkyHeight SRV (first pass only)
+        DECL_TEXTURE  (PerBatch, Tex2D(float),  gSkyMinSrc)     // pSkyHeight SRV (unused since level 0 is the land)
         DECL_RWTEXTURE(PerBatch, RTex2D(float), gSkyMinSrcMip)  // pyramid mip i-1 (reduce only)
         DECL_RWTEXTURE(PerBatch, WTex2D(float), gSkyMinDstMip)  // pyramid mip i (both passes)
     END_SRT_SET(PerBatch)

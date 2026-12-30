@@ -972,28 +972,115 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1283 "FSL/shaders.list"
-#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.comp.fsl"
-#line 28 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.comp.fsl"
-#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.srt.h"
-#line 38 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.srt.h"
-        Tex2D(float) gSkyMinSrc :  register(t0,space2);
-        RTex2D(float) gSkyMinSrcMip :  register(u1,space2);
-        WTex2D(float) gSkyMinDstMip :  register(u2,space2);
-#line 29 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.comp.fsl"
-#line 34 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.comp.fsl"
-[RootSignature( "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
+#line 1154 "FSL/shaders.list"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.comp.fsl"
+#line 13 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.comp.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.srt.h"
+#line 34 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.srt.h"
+STRUCT(SkyHeightParams)
+{
+
+
+
+
+    float4 mapOrigin;
+
+
+
+    float4 gridInfo;
+#line 45
+};
+
+
+
+
+
+
+        CBUFFER(SkyHeightParams) gSkyHeightParams :  register(b0,space2);
+        Buffer(uint) gSkyTerrainHeights :  register(t1,space2);
+        Buffer(uint) gSkyTerrainCellGrid :  register(t2,space2);
+        RWTex2D(float) gSkyHeightOut :  register(u3,space2);
+#line 14 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.comp.fsl"
+
+
+
+
+
+
+
+
+
+
+float skyLoadHeight(uint slot, int x, int y)
+{
+    uint v = (uint)(y *  65  + x);
+    uint word = gSkyTerrainHeights[slot *  2113u  + (v >> 1u)];
+    uint h16 = ((v & 1u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+    int h = (int)h16;
+    if (h > 32767) { h -= 65536; }
+    return (float)h *  8.0f ;
+}
+
 NUM_THREADS(8, 8, 1)
 void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 {
     INIT_MAIN;
-    int2 p = int2(DispatchThreadID.xy);
+
+    int2 px = int2(DispatchThreadID.xy);
+    int res = (int)gSkyHeightParams.mapOrigin.w;
+
+
+    if (px.x >= res || px.y >= res)
+    {
+        return;
+    }
 
 
 
-    float h = LoadTex2D(gSkyMinSrc, NO_SAMPLER, p, 0).r;
-#line 66 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheightmin.comp.fsl"
-    Write2D(gSkyMinDstMip, p, h);
+    float texel = gSkyHeightParams.mapOrigin.z;
+    float wx = gSkyHeightParams.mapOrigin.x + ((float)px.x + 0.5f) * texel;
+    float wy = gSkyHeightParams.mapOrigin.y + ((float)px.y + 0.5f) * texel;
+
+    float h =  (-30000.0f) ;
+
+
+
+    int cellX = (int)floor(wx /  8192.0f );
+    int cellY = (int)floor(wy /  8192.0f );
+    int lx = cellX - (int)gSkyHeightParams.gridInfo.x;
+    int ly = cellY - (int)gSkyHeightParams.gridInfo.y;
+    int spanX = (int)gSkyHeightParams.gridInfo.z;
+    int spanY = (int)gSkyHeightParams.gridInfo.w;
+
+    if (lx >= 0 && ly >= 0 && lx < spanX && ly < spanY)
+    {
+        uint slotP1 = gSkyTerrainCellGrid[(uint)(ly * spanX + lx)];
+        if (slotP1 != 0u)
+        {
+            uint slot = slotP1 - 1u;
+
+
+            float fx = (wx - (float)cellX *  8192.0f ) * (1.0f /  128.0f );
+            float fy = (wy - (float)cellY *  8192.0f ) * (1.0f /  128.0f );
+            int ix = clamp((int)floor(fx), 0,  64  - 1);
+            int iy = clamp((int)floor(fy), 0,  64  - 1);
+            float tx = saturate(fx - (float)ix);
+            float ty = saturate(fy - (float)iy);
+
+            float h00 = skyLoadHeight(slot, ix, iy);
+            float h10 = skyLoadHeight(slot, ix + 1, iy);
+            float h01 = skyLoadHeight(slot, ix, iy + 1);
+            float h11 = skyLoadHeight(slot, ix + 1, iy + 1);
+            h = lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), ty);
+        }
+    }
+
+
+
+
+
+    Write2D(gSkyHeightOut, px, h);
+#line 98 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyheight.comp.fsl"
     return;
 }
-#line 1284 "FSL/shaders.list"
+#line 1155 "FSL/shaders.list"

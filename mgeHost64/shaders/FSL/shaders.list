@@ -1148,6 +1148,12 @@
 #include "skyheight.comp.fsl"
 #end
 
+// The land alone, into level 0 of the min pyramid the water mirror culls its statics against (heightocclusion.h.fsl).
+#comp landheight.comp
+#define LAND_ONLY 1
+#include "skyheight.comp.fsl"
+#end
+
 // ...and the STATICS layer of the same map: statics.vert under a top-down ortho, writing absolute
 // world Z with BM_MAX blending (so the highest occluder wins with no depth attachment at all).
 #frag skyheight_statics.frag
@@ -1278,11 +1284,6 @@
 // down the street. Level 0 is the max field copied verbatim (min over 1x1 IS the sample); levels >=1
 // are the minima H0's floor arm gathered by brute force. Built inline at the tail of
 // rebuildSkyHeightMap, i.e. on snap crossings only — per-frame cost is zero.
-#comp skyheightminfirst.comp
-#define SKYMIN_FIRST 1
-#include "skyheightmin.comp.fsl"
-#end
-
 #comp skyheightmin.comp
 #include "skyheightmin.comp.fsl"
 #end
