@@ -383,7 +383,7 @@ float4 sampleReflectSmear(float2 uv, float lod, float2 stepUV, uint taps)
 #define kLobeSide  7
 #define kLobeLodMax 7.0f   // the mirror's levels: kReflectMipCount - 1
 float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, float dist, float alpha,
-                   float uvPerRad, float reflSize)
+                   float uvPerRad, float reflSize, bool blank)
 {
     const float g     = asin(saturate(-EyeVec.z));
     const float cosI  = saturate(-EyeVec.z);
@@ -422,9 +422,12 @@ float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, floa
         const float wide  = max(cell, std2 * h * cosI);                      // across the plane the lobe is cosI narrower
         const float lod   = clamp(log2(max(wide / texel, 1.0f)), 0.0f, kLobeLodMax);
         const float edge  = front ? saturate(min(uv.y, 1.0f - uv.y) * reflSize / exp2(lod)) : 0.0f;
-        const float4 seen = edge * SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
-        nearC += (w * (1.0f - h)) * seen;  nearW += w * (1.0f - h);
-        farC  += (w * h) * seen;           farW  += w * h;
+        const float4 raw  = SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
+        const float4 seen = edge * raw;
+        // Outside the water mask the mirror is blank (alpha 0) and shows nothing: that part of the tap has no say.
+        const float ws    = blank ? w * (edge * raw.a + 1.0f - edge) : w;
+        nearC += (w * (1.0f - h)) * seen;  nearW += ws * (1.0f - h);
+        farC  += (w * h) * seen;           farW  += ws * h;
         cover += share * (1.0f - h);
     }
     if (farW <= 1.0e-9f)  { return nearC / max(nearW, 1.0e-9f); }
@@ -2442,7 +2445,7 @@ float4 PS_MAIN( VSOutput In )
     float4 reflSample = f4(0.0f);
     if (oneLobe) {
         reflSample = reflectLobe(invVP, EyeVec, reflBase, reflUV - reflBase, dist, alpha,
-                                 length(smearPx * invScreen), reflSize);
+                                 length(smearPx * invScreen), reflSize, (waterFlags & 8388608u) != 0u);
         reflSkyMix = 0.0f;   // the lobe already reaches what it stands for
     } else {
         reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);

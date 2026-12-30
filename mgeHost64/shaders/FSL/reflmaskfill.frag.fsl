@@ -25,6 +25,7 @@ STRUCT(VSOutput)
 
 STRUCT(PSOutput)
 {
+    DATA(float4, Color, SV_Target0);   // 0: the sky drawn here is wiped, so no water tap blends it in
     DATA(float, Depth, SV_Depth);
 };
 
@@ -38,6 +39,7 @@ PSOutput PS_MAIN( VSOutput In )
 {
     INIT_MAIN;
     PSOutput Out;
+    Out.Color = f4(0.0f);
     Out.Depth = 1.0f;
 
     // The tile map (reflmask.srt.h) answers alone when it is on: masked where no water reads this texel. The azimuth test below

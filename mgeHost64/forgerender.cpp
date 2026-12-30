@@ -16568,7 +16568,7 @@ namespace {
                     rmfBlend.mSrcFactors[0] = BC_ONE; rmfBlend.mDstFactors[0] = BC_ZERO; rmfBlend.mBlendModes[0] = BM_ADD;
                     rmfBlend.mSrcAlphaFactors[0] = BC_ONE; rmfBlend.mDstAlphaFactors[0] = BC_ZERO;
                     rmfBlend.mBlendAlphaModes[0] = BM_ADD;
-                    rmfBlend.mColorWriteMasks[0] = (ColorMask)0;
+                    rmfBlend.mColorWriteMasks[0] = COLOR_MASK_ALL;   // blank: a tap there is told by its alpha (water.frag reflectLobe)
                     DepthStateDesc rmfDepth = {};
                     rmfDepth.mDepthTest = true; rmfDepth.mDepthWrite = true; rmfDepth.mDepthFunc = CMP_ALWAYS;
                     DepthStateDesc* savRmDepth = sag.pDepthState;
@@ -24139,6 +24139,7 @@ namespace {
     // The water mirror lays down the near scene's depth first and shades only what is seen, with the main view's early-Z shader build.
     // Without it every hidden near pixel (and every texel the water mask had struck out) paid the whole opaque.frag. 0 = the old way.
     bool g_reflNearPrepass = true;
+    bool g_reflStatPrepass = true;   // the mirror's distant statics: depth first (staticsLateZ), or colour alone after the land
     // THE MIRROR DREW EVERYTHING NEAR TWICE: the mirror's distant statics have no near cut (they date from before the near scene was
     // reflected at all), so each near static went in as its near parts AND as its distant copy, through two passes each. With this on, a
     // near part whose object has a distant copy in the mirror this frame is left out of it, unless it is within reflNearKeep of the camera.
@@ -29013,6 +29014,7 @@ namespace {
     // this param block, and every past divergence between them has been a silent one).
     // worlds[6] lane 2: does the refraction's offset follow the water's depth, and is the ground's height map this world's.
     float waterBendWord();
+    uint32_t g_reflMaskStamp  = 0u;       // this frame's bin stamp when the mask is armed (0 = not armed)
     inline float waterFlagsWord() {
         // bits 0-1 = debug view. Roughness (3) wins over the two RT views so a single stray
         // checkbox can't leave two of them fighting over the same two bits.
@@ -29070,7 +29072,9 @@ namespace {
         if (g_waterReflNanView)     { f |= 2097152u; }
         // bit 22: ONE LOBE — the whole reflection lobe in one tap set (reflectLobe).
         if (g_waterLobe)            { f |= 4194304u; }
-        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 8388607.
+        // bit 23: the mirror is BLANK (colour and alpha 0) outside the water mask and whole inside it, so the lobe leaves blank taps out.
+        if (g_reflMaskStamp != 0u && g_skyPhys.active) { f |= 8388608u; }
+        // Round-trips exactly through the float: integers are exact to 2^24, this word maxes at 16777215.
         return (float)f;
     }
     // Is any of the water debug VIEWS on? Those are the bits water.frag (the shipped variant) compiles
@@ -29442,13 +29446,12 @@ namespace {
     uint32_t g_lastGlowPoolsSkipped = 0, g_lastGlowPoolsListed = 0;   // ...of which: the light list still carries the lamp
     bool     g_reflMaskTiles  = true;     // knob reflMaskTiles: also by how far down the water sits (reflmask.srt.h REFLMASK_TILES)
     float    g_reflMaskReach  = 1.0f;     // knob reflMaskReach: the lobe's reach, in its std. water.frag takes 2.5, but 1 shows no difference (docks, open sea)
-    float    g_reflMaskPad    = 16.0f;    // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
+    float    g_reflMaskPad    = 4.0f;     // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
     float    g_reflMaskZ      = 96.0f;    // knob reflMaskZ: near the eye (the displaced rings), scene below water level +
                                           // this counts as water. The swell peaks at A*sum(swSwellAmp) ~ 2*swSwellAmp(30)
                                           // x body amp (<= 1) x swVertGain (1); 96 leaves the sim's crests slack.
                                           // Measured on land: 96 and 16 cull the same, 256 kept most of the mirror.
     float    g_reflMaskSteep  = 0.7071f;  // knob reflMaskSteep: sin(depression) past which the opposite azimuth is marked too
-    uint32_t g_reflMaskStamp  = 0u;       // this frame's bin stamp when the mask is armed (0 = not armed)
     float    g_seaMeltSky     = 1.0f;     // knob seaMeltSky: the far-fog melt's sea reflects the drawn sky (clouds),
                                           // with the sea's slope x this (lobe spread + streak); 0 = the clear-sky model
     float    g_seaMeltFade    = 0.0f;     // that sky's weight, ramped over ~0.5 s with the mirror running / skipped
@@ -31334,6 +31337,7 @@ namespace {
             { "drawReflectGeo",     &g_drawReflectGeo     },
             { "drawReflectNear",    &g_drawReflectNear    },
             { "reflNearPrepass",    &g_reflNearPrepass    },
+            { "reflStatPrepass",    &g_reflStatPrepass    },
             { "reflNearTwin",       &g_reflNearTwin       },
             { "opaqueViews",        &g_opaqueViews        },
             { "opaqueSplit",        &g_opaqueSplit        },
@@ -89086,7 +89090,7 @@ namespace ForgeRender {
             // both faces), no facing override, no debug view. BEFORE the mirror's terrain (GEQUAL + write): ground behind
             // a static fails early; ground in front still writes and the statics' EQUAL draw fails there; a tie still goes
             // to the statics, drawn last. The same image, as in the main view.
-            const bool lateZM = staticsDrawM && g_staticsLateZ && !V.cap && !g_capFace.active && g_pStaticsDepthColorPipelineCW && g_pStaticsPipelineNoPbrEQCW
+            const bool lateZM = staticsDrawM && g_staticsLateZ && g_reflStatPrepass && !V.cap && !g_capFace.active && g_pStaticsDepthColorPipelineCW && g_pStaticsPipelineNoPbrEQCW
                              && g_staticsFacing == 0u && !g_dlStaticsFrontCW && g_debugMode == 0u
                              && dlPickStaticsPipeline(/*mirror*/true) == g_pStaticsPipelineCWNoPbr;
             if (lateZM) {

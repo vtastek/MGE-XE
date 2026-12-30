@@ -2110,8 +2110,9 @@ STRUCT(VSOutput)
 
 STRUCT(PSOutput)
 {
+    DATA(float4, Color, SV_Target0);
     DATA(float, Depth, SV_Depth);
-#line 29
+#line 30
 };
 
 uint rmCount(int a, int b)
@@ -2124,6 +2125,7 @@ PSOutput PS_MAIN( VSOutput In )
 {
     //INIT_MAIN;
     PSOutput Out;
+    Out.Color = f4(0.0f);
     Out.Depth = 1.0f;
 
 
