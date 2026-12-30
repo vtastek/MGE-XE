@@ -986,12 +986,13 @@ STRUCT(ReflMaskParams)
 
     float4 seaParams;
 
+
     float4 liftParams;
 
 
 
 
-#line 45
+#line 46
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
@@ -1025,7 +1026,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
     }
     if (hit) { gRmBins[ 4096u  + (uint)( 1  + 1) *  ( 128u * 128u )  + at] = stamp; }
-#line 65 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
+#line 66 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/reflmaskgrow.comp.fsl"
     return;
 }
 #line 1363 "FSL/shaders.list"

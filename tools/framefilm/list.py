@@ -1,5 +1,5 @@
 import renderdoc as rd, json, os, traceback
-D='E:/claude-scratch/frameanim2/'
+D='E:/claude-scratch/frameanim3/'
 log=open(D+'list.log','w')
 try:
     rd.InitialiseReplay(rd.GlobalEnvironment(),[]) if False else None

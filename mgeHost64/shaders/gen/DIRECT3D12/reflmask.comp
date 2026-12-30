@@ -986,12 +986,13 @@ STRUCT(ReflMaskParams)
 
     float4 seaParams;
 
+
     float4 liftParams;
 
 
 
 
-#line 45
+#line 46
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);

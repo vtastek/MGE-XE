@@ -43,7 +43,7 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 .cmp{border-collapse:collapse;font-size:15px;margin-bottom:14px}.cmp th,.cmp td{padding:8px 24px 8px 0;border-top:1px solid var(--rule);text-align:left}.cmp thead th{border-top:0;color:var(--mute);font-weight:600}.cmp th+th,.cmp td+td{text-align:right;font-variant-numeric:tabular-nums}.cmp td:last-child{font-weight:600}
 </style>
 <main>
-<h1>The water mirror draws less, but still takes 36% of the frame’s vertices</h1>
+<h1>The water mirror now takes 18% of the frame’s vertices, down from 36%</h1>
 <p>One real frame of the Old Ebonheart docks at noon, replayed draw by draw. Bar widths below show how long each stage takes on the graphics card in a normal run.</p>
 <div class="stage"><div class="view"><p id="wait">Loading the frame…</p><img id="pic" hidden alt="The picture at this step of the frame"></div>
 <div class="side"><h3 id="nm"></h3><p id="tx"></p><dl id="dl"></dl></div></div>
@@ -55,11 +55,12 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 <div class="tray" id="tray"></div>
 <h2>Since the last film</h2>
 <div class="scroll"><table class="cmp"><thead><tr><th>In one frame</th><th>Before</th><th>Now</th></tr></thead><tbody>
-<tr><td>Vertices, water mirror</td><td>7.6 M</td><td>5.6 M</td></tr>
-<tr><td>Vertices, near objects and depth first</td><td>5.2 M</td><td>3.2 M</td></tr>
-<tr><td>Pixels shaded, mirror colour</td><td>1.07 M</td><td>0.48 M</td></tr>
-<tr><td>Pixels shaded, main picture</td><td>24.8 M</td><td>8.0 M</td></tr></tbody></table></div>
-<p>Three changes did this. The mirror is only drawn where water can show it. Near objects reuse shared vertices. Glow squares of lamps that are already lit another way are no longer drawn.</p>
+<tr><td>Vertices, water mirror</td><td>5.6 M</td><td>2.1 M</td></tr>
+<tr><td>Draws, water mirror</td><td>10,545</td><td>4,413</td></tr>
+<tr><td>Time, water mirror</td><td>2.4 ms</td><td>1.6 ms</td></tr>
+<tr><td>Vertices, whole frame</td><td>15.4 M</td><td>12.0 M</td></tr>
+<tr><td>Pixels shaded, main picture</td><td>8.2 M</td><td>8.2 M</td></tr></tbody></table></div>
+<p>Three changes did this. A near building is no longer drawn into the mirror twice. Distant objects hidden behind the land are left out. The part of the mirror no water can reflect is now blank, so its sky no longer leaks into the ripples at the shore.</p>
 <h2>Vertices per stage, in millions</h2>
 <div class="rows" id="rows"></div>
 <h2>How to read it</h2>
@@ -70,14 +71,14 @@ button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-co
 <script>/*DATA*/</script>
 <script>
 {
-const G=[["Depth",.78,["prepass"]],["Shadows",1.83,["lamps","sun"]],["Shade, lamps",3.11,["normals","ao"]],["Water mirror",2.42,["msky","mdepth","mcolour","mmips"]],["Probes",.56,["probe"]],["Near objects",3.72,["sky","near"]],["Land, far, grass",2.53,["land"]],["Water",1.05,["water"]],["Glass, smoke",.35,["blend","hands"]],["Edges",.62,["resolve"]],["Focus, bloom",1.49,["dof","blur","bloom"]],["Final",.30,["final","ui"]]];
+const G=[["Depth",.77,["prepass"]],["Shadows",1.84,["lamps","sun"]],["Shade, lamps",3.09,["normals","ao"]],["Water mirror",1.60,["msky","mdepth","mcolour","mmips"]],["Probes",.50,["probe"]],["Near objects",3.83,["sky","near"]],["Land, far, grass",2.51,["land"]],["Water",1.08,["water"]],["Glass, smoke",.34,["blend","hands"]],["Edges",.61,["resolve"]],["Focus, bloom",1.52,["dof","blur","bloom"]],["Final",.30,["final","ui"]]];
 const I={prepass:["Depth first","Everything near is drawn once for depth and surface direction only. Later stages then shade just the front surface. The land goes last, under it all.","Depth and surface"],
 lamps:["Lamp shadow maps","One big sheet of small depth pictures, six per lamp. Most are kept from earlier frames; this frame redraws only what moved.","Lamp shadows"],
 sun:["Sun shadow map","The town seen from the sun, twice: close by on the left, further out on the right.","Sun shadows"],
 normals:["Surface directions","Not a second drawing. The depth stage stored a direction for four samples in every pixel. This one step copies the first sample of each, so later stages read one value per pixel.","Depth and surface"],
 ao:["Corner darkening","How much open sky each pixel sees and from which side. Lamp shadows for the visible pixels are also worked out in this stage.","Corner shade"],
 msky:["Mirror: sky","The mirror starts with the sky and clouds.","Water mirror"],
-mdepth:["Mirror: depth","First the parts no water can reflect are blocked off (white). Then the town, upside down, for depth. Pixels in the white part are skipped, but the objects’ vertices are still worked out.","Mirror depth"],
+mdepth:["Mirror: depth","First the parts no water can reflect are blocked off (white) and blanked. Then the town, upside down, for depth. Buildings behind the land are already left out.","Mirror depth"],
 mcolour:["Mirror: colour","Land, distant objects, then the near town, shaded only where water can show them.","Water mirror"],
 mmips:["Mirror: blurred copies","Smaller copies of the mirror, used where the water is rough.","Water mirror"],
 probe:["Light probes","A few small views from points in the town, used for bounced light. Only a few are redrawn each frame.","Probe views"],
@@ -113,7 +114,7 @@ const mode=h=>{heat=h;$("mh").setAttribute("aria-pressed",h);$("mp").setAttribut
  [...$("time").children].forEach((b,g)=>b.onclick=()=>{stop();show(S.findIndex(x=>G[g][2].includes(x.s)))});
  const N=[...new Set(S.map(s=>I[s.s][2]))];$("tray").innerHTML=N.map(n=>{const s=S.findLast(x=>I[x.s][2]==n);return`<button data-n="${n}"><div><img alt="" hidden></div>${n}<br><small>${s.w} × ${s.H}</small></button>`}).join("");
  [...$("tray").children].forEach(b=>b.onclick=()=>{stop();show(S.findLastIndex(x=>I[x.s][2]==b.dataset.n));scrollTo({top:0,behavior:"smooth"})});
- const V=[["Water mirror",5.57],["Sun shadows",3.40],["Depth first",1.76],["Near objects",1.46],["Lamp shadows",1.26],["Land, far, grass",1.00],["Light probes",.69],["Everything else",.25]];$("rows").innerHTML=V.map(v=>`<span>${v[0]}</span><div style="width:${v[1]/5.57*100}%"></div><em>${nf(v[1],1)} M</em>`).join("");
+ const V=[["Sun shadows",3.40],["Water mirror",2.11],["Lamp shadows",1.98],["Depth first",1.76],["Near objects",1.46],["Land, far, grass",1.00],["Everything else",.27]];$("rows").innerHTML=V.map(v=>`<span>${v[0]}</span><div style="width:${v[1]/3.40*100}%"></div><em>${nf(v[1],1)} M</em>`).join("");
  for(const[q,b]of DATA.pics)F.set(q,"data:image/webp;base64,"+b);show(0)})(DATA.steps);
 $("play").onclick=()=>{if(tm)return stop();$("play").textContent="Pause";if(k>=S.length-1)show(0);tick()};
 $("prev").onclick=()=>{stop();show(k-1)};$("next").onclick=()=>{stop();show(k+1)};$("seek").oninput=e=>{stop();show(+e.target.value)};

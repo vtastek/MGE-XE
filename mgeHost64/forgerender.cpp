@@ -29445,6 +29445,7 @@ namespace {
     bool     g_glowPoolSkip   = true;     // knob glowPoolSkip: glow pools too weak to change a pixel are not drawn (dlDrawGlowBillboards)
     uint32_t g_lastGlowPoolsSkipped = 0, g_lastGlowPoolsListed = 0;   // ...of which: the light list still carries the lamp
     bool     g_reflMaskTiles  = true;     // knob reflMaskTiles: also by how far down the water sits (reflmask.srt.h REFLMASK_TILES)
+    float    g_reflMaskUp     = 0.25f;    // knob reflMaskUp: the share of that reach kept ABOVE the water on screen (toward the shore)
     float    g_reflMaskReach  = 1.0f;     // knob reflMaskReach: the lobe's reach, in its std. water.frag takes 2.5, but 1 shows no difference (docks, open sea)
     float    g_reflMaskPad    = 4.0f;     // knob reflMaskPad: isotropic reach of a water read, MIRROR texels
     float    g_reflMaskZ      = 96.0f;    // knob reflMaskZ: near the eye (the displaced rings), scene below water level +
@@ -30246,6 +30247,7 @@ namespace {
             { "reflAreaProbe",      &g_reflAreaProbe      },   // column transmittance under which default land is hidden
             { "reflMaskPad",        &g_reflMaskPad        },
             { "reflMaskReach",      &g_reflMaskReach      },
+            { "reflMaskUp",         &g_reflMaskUp         },
             { "reflNearKeep",       &g_reflNearKeep       },
             { "reflBandProbe",      &g_reflBandProbe      },
             { "reflMaskZ",          &g_reflMaskZ          },
@@ -80662,7 +80664,7 @@ namespace ForgeRender {
                     const float* fz = (const float*)fbr(g_live.pFrameCbv);
                     rb[28] = (mp[kApFogFloat + 0] > 0.5f) ? mp[kApFogFloat + 3] : 0.0f;
                     rb[29] = fz ? std::fabs(fz[69]) : 0.0f;   // skyZenith.y, the fade's ray origin offset
-                    rb[30] = 0.0f;
+                    rb[30] = g_reflMaskUp;
                     rb[31] = 0.0f;
                 }
             }

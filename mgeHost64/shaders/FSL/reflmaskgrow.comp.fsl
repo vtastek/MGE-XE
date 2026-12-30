@@ -49,7 +49,8 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         const int    N  = 32;                             // steps stay under the pad's width
         for (int i = -N; i <= N && need == 0u; ++i)
         {
-            const float e = e0 + R * ((float)i / (float)N);
+            // i > 0: water lower on the screen than this tile reads up to it (seaParams.z: that side's share of the reach).
+            const float e = e0 + R * ((float)i / (float)N) * (i > 0 ? gRmParams.seaParams.z : 1.0f);
             const float3 v = float3(hz * cos(e), -sin(e));
             const float  q = dot(v, XY) * s;
             if (q <= 1.0e-6f) { continue; }               // behind the camera

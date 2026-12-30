@@ -986,12 +986,13 @@ STRUCT(ReflMaskParams)
 
     float4 seaParams;
 
+
     float4 liftParams;
 
 
 
 
-#line 45
+#line 46
 };
 
         CBUFFER(ReflMaskParams) gRmParams :  register(b0,space0);
@@ -1030,7 +1031,8 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         const int N = 32;
         for (int i = -N; i <= N && need == 0u; ++i)
         {
-            const float e = e0 + R * ((float)i / (float)N);
+
+            const float e = e0 + R * ((float)i / (float)N) * (i > 0 ? gRmParams.seaParams.z : 1.0f);
             const float3 v = float3(hz * cos(e), -sin(e));
             const float q = dot(v, XY) * s;
             if (q <= 1.0e-6f) { continue; }

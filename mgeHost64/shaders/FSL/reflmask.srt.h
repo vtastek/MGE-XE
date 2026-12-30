@@ -36,7 +36,8 @@ STRUCT(ReflMaskParams)
     DATA(float4,   maskParams,   None);   // 24..27 x = height margin (u), y = steep sin (opposite bin),
                                           //        z = pad (mirror texels), w = stamp (asuint)
     DATA(float4,   seaParams,    None);   // 28..31 x = the sea dome's radius R (0 = no aerial melt this frame),
-                                          //        y = |skyZenith.y| (the fade's ray origin offset, u)
+                                          //        y = |skyZenith.y| (the fade's ray origin offset, u),
+                                          //        z = the lobe reach's share toward the shore
     DATA(float4,   liftParams,   None);   // 32..35 the mesh's vertical reach above the level: x = Chebyshev xy
                                           //        radius of the displaced rings (swell + sim), y = the flat
                                           //        mesh's offset beyond it (snap + bias + slack); maskParams.x
