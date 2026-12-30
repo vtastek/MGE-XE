@@ -217,6 +217,14 @@ namespace IPC {
     // per-frame draw list is an array of these in a chunked byte vec, with the camera
     // view*proj carried inline in the RenderFrame RPC params. 148 bytes — client and
     // host MUST ship together on any size change (AT3 precedent).
+    // The placement origin's exact float bits, folded: distant land was baked from the floats MW placed the node with.
+    inline std::uint32_t refOriginKey(float x, float y, float z) {
+        std::uint32_t h = 2166136261u;
+        const float v[3] = { x, y, z };
+        for (int i = 0; i < 3; ++i) { std::uint32_t b; std::memcpy(&b, &v[i], 4); h = (h ^ b) * 0x9E3779B1u; h ^= h >> 15; }
+        return h ? h : 1u;
+    }
+
     struct DrawItemWire {
         std::uint32_t slot;
         float         world[16];
@@ -266,12 +274,15 @@ namespace IPC {
         // (and when the pbrEnable knob is off), so the failure mode is the OLD image, never a white
         // param map read as metal = 1.
         std::uint32_t paramTexIndex;
+        // Which placed object the part belongs to: refOriginKey of its reference root (0 = none, or not a plain static). The host
+        // finds the object's distant copy by it, so the water mirror can draw one of the two and not both (reflNearTwin).
+        std::uint32_t refKey;
     };
     // ⚠ This comment block said "112 bytes" for three field-additions after it stopped being true
     // (emissiveGain and the lanes before it took it to 140; paramTexIndex made 144). A size stated in
     // prose is a claim nothing checks, so the number now lives where the compiler reads it.
     // (derivTexIndex, the baked `_paramd` slot, took it to 148 until that arm was RETIRED 2026-09-18.)
-    static_assert(sizeof(DrawItemWire) == 144, "DrawItemWire changed size: client and host must ship together");
+    static_assert(sizeof(DrawItemWire) == 148, "DrawItemWire changed size: client and host must ship together");
 
     // MW's texture address mode, shipped raw (the shader's TEX_* defines use the same 4 values in
     // the same order, so nothing translates it anywhere along the way).

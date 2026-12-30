@@ -3762,6 +3762,11 @@ namespace MGE::GeometryCache {
                     bool flora = false;
                     e.isClutter = (kind == LiveKind::None) && !g_walkingSky && !g_walkingLandscape && referenceIsClutter(geom, &flora);
                     e.isFlora = (kind == LiveKind::None) && !g_walkingSky && !g_walkingLandscape && flora;
+                    if (kind == LiveKind::None && !g_walkingSky && !g_walkingLandscape) {
+                        const NI::AVObject* p = geom;
+                        for (int up = 0; p && up < 32 && !p->getTes3Reference(false); ++up) { p = p->parentNode; }
+                        if (p && p->getTes3Reference(false)) { e.refKey = IPC::refOriginKey(p->localTranslate.x, p->localTranslate.y, p->localTranslate.z); }
+                    }
                 }
                 e.animated = (kind == LiveKind::Mover)
                           || (kind == LiveKind::Ambiguous && hasTransformAnim(geom));

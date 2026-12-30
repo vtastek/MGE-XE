@@ -102,6 +102,8 @@ namespace MGE::GeometryCache {
         bool     isClutter = false;
         // A plant STAT ("flora" in its ID; referenceIsClutter). Ships as kDrawFlora / kMMDrawFlagFlora.
         bool     isFlora = false;
+        // The reference root's placement, as IPC::refOriginKey (0 = no reference, or it can move). Ships as DrawItemWire.refKey.
+        uint32_t refKey = 0;
         // SK1 sky takeover: true for entries walked from skyRoot (atmosphere dome, stars,
         // sun, moons, clouds). Sky is alpha-blended and drawn by the Forge host's dedicated
         // sky pass (depth off, behind the opaque world) — it's EXCLUDED from every opaque

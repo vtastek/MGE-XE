@@ -14302,7 +14302,7 @@ namespace {
             ad.mDesc.mDescriptors = DESCRIPTOR_TYPE_INDIRECT_BUFFER;
             ad.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
             ad.mDesc.mFlags = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
-            ad.mDesc.mSize = (uint64_t)kMaxDraws * sizeof(IndirectDrawIndexArguments);
+            ad.mDesc.mSize = (uint64_t)kMaxDraws * 2u * sizeof(IndirectDrawIndexArguments);   // the view's list, then the mirror's (reflNearTwin)
             ad.mDesc.pName = "indirectArgs";
             ad.pData = nullptr;
             ad.ppBuffer = &g_live.pIndirectArgs;
@@ -24140,6 +24140,13 @@ namespace {
     // The water mirror lays down the near scene's depth first and shades only what is seen, with the main view's early-Z shader build.
     // Without it every hidden near pixel (and every texel the water mask had struck out) paid the whole opaque.frag. 0 = the old way.
     bool g_reflNearPrepass = true;
+    // THE MIRROR DREW EVERYTHING NEAR TWICE: the mirror's distant statics have no near cut (they date from before the near scene was
+    // reflected at all), so each near static went in as its near parts AND as its distant copy, through two passes each. With this on, a
+    // near part whose object has a distant copy in the mirror this frame is left out of it, unless it is within reflNearKeep of the camera.
+    bool  g_reflNearTwin = true;
+    float g_reflNearKeep = 1024.0f;
+    uint32_t g_reflNearTwinned = 0;   // parts left out, last frame
+    uint32_t g_reflTwins = 0;         // objects round the camera with a distant copy
     bool g_reflNearDepthDone = false;   // this mirror pass laid it down
     bool g_drawReflectNear = true;  // IR3: reflect the NEAR scene (opaque + skinned) — the only content
                                     // an interior has, and near-shore detail outdoors
@@ -30237,6 +30244,7 @@ namespace {
             { "reflAreaProbe",      &g_reflAreaProbe      },   // column transmittance under which default land is hidden
             { "reflMaskPad",        &g_reflMaskPad        },
             { "reflMaskReach",      &g_reflMaskReach      },
+            { "reflNearKeep",       &g_reflNearKeep       },
             { "reflBandProbe",      &g_reflBandProbe      },
             { "reflMaskZ",          &g_reflMaskZ          },
             { "reflMaskSteep",      &g_reflMaskSteep      },
@@ -31327,6 +31335,7 @@ namespace {
             { "drawReflectGeo",     &g_drawReflectGeo     },
             { "drawReflectNear",    &g_drawReflectNear    },
             { "reflNearPrepass",    &g_reflNearPrepass    },
+            { "reflNearTwin",       &g_reflNearTwin       },
             { "opaqueViews",        &g_opaqueViews        },
             { "opaqueSplit",        &g_opaqueSplit        },
             { "reflNearGrid",       &g_reflNearGrid       },
@@ -44590,6 +44599,9 @@ void destroyHostWindow(Renderer* R);
     };
     void reflRecordNear(const ReflNearInput& in);                           // IR3 reflected near scene
     bool reflRecordNearDepth(const uint32_t* groupCount, const uint32_t* groupOff);
+    void pgiActSphereWorld(const float* w, const HostMesh& hm, float c[3], float& r);
+    bool reflNearTwinArmed();                    // the mirror draws the distant statics this frame, by a known rule
+    bool reflNearHasTwin(uint32_t refKey);       // ...and this object is one of them
     // Which build of the near shader a draw takes: 0 = whole, 1 = open (outside the probe volume), +1 = only air before it,
     // +2 = no _paramh map. The arena groups are ordered by it (NearIndirect::groupCls).
     constexpr uint32_t kNearCls = 5u;
@@ -56695,7 +56707,7 @@ void destroyHostWindow(Renderer* R);
         // Classify the draw list once: arena parts → tmp records (for arg-buffer fill),
         // dynamic-morph parts → a small inline list. (worldMirrored + the slot lookup are
         // computed here once instead of twice.)
-        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local; uint8_t mirror, at, batch, cls; };
+        struct ArenaTmp { uint32_t indexCount, firstIndex, firstVertex, local; uint8_t mirror, at, batch, cls, refl; };
         static std::vector<ArenaTmp> s_arena;     // reused across frames (render is single-threaded)
         static std::vector<uint32_t> s_dynamic;   // draw indices i of dynamic-morph parts
         // STENCIL "FAKE HOLE" PORTALS: draw indices of every member of a portal object, kept in
@@ -56721,6 +56733,9 @@ void destroyHostWindow(Renderer* R);
         if (s_arena.capacity() < count) s_arena.reserve(count);
         uint64_t nearIndexSum = 0;                // heartbeat: submitted index weight (per pass)
         const bool openOn = nearOpenArmed(waterEnabled != 0 && waterParams, waterParams ? waterTrueLevel(waterParams[0]) : 0.0f);
+        const bool twinOn = reflNearTwinArmed();
+        uint32_t twinned = 0, lastKey = 0;
+        bool     lastTwin = false;
         uint32_t nearATDraws = 0;                 // heartbeat: cutout draws (alpha-tested prepass)
         for (uint32_t i = 0; i < count; ++i) {
             const uint32_t slot = items[i].slot;
@@ -56755,6 +56770,15 @@ void destroyHostWindow(Renderer* R);
                 t.batch       = (uint8_t)(i / kBatchSize);
                 nearATDraws  += t.at;
                 t.cls         = openOn ? (uint8_t)nearClass((const float*)items[i].world, m, items[i].paramTexIndex) : 0;
+                t.refl        = 1u;
+                if (twinOn && items[i].refKey) {
+                    if (items[i].refKey != lastKey) { lastKey = items[i].refKey; lastTwin = reflNearHasTwin(lastKey); }
+                    if (lastTwin) {
+                        float c[3], r;
+                        pgiActSphereWorld((const float*)items[i].world, m, c, r);
+                        if (std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) - r > g_reflNearKeep) { t.refl = 0u; ++twinned; }
+                    }
+                }
                 s_arena.push_back(t);
             } else {
                 s_dynamic.push_back(i);   // own VB/IB → inline draw below
@@ -56762,6 +56786,7 @@ void destroyHostWindow(Renderer* R);
         }
         const uint32_t drawn = (uint32_t)(s_arena.size() + s_dynamic.size() + s_portal.size());
         g_lastNearTris    = (uint32_t)(nearIndexSum / 3u);
+        g_reflNearTwinned = twinned;
         g_lastNearATDraws = nearATDraws;
 
         // Count then prefix-sum the (mirror, at, batch) groups (mirror outer, then alpha-test →
@@ -56803,6 +56828,24 @@ void destroyHostWindow(Renderer* R);
             a.mStartIndex    = t.firstIndex;
             a.mVertexOffset  = t.firstVertex;   // BaseVertexLocation (shifts 0-based indices)
             a.mStartInstance = t.local;
+        }
+        // The mirror's own list, behind the view's: the same groups and order, less the parts whose distant copy it draws (reflNearTwin).
+        uint32_t reflCount[2][2][kMaxBatches] = {}, reflOff[2][2][kMaxBatches] = {}, reflCls[2][2][kMaxBatches][kNearCls] = {};
+        const bool reflOwn = twinned > 0u;
+        if (reflOwn) {
+            for (const ArenaTmp& t : s_arena) { if (t.refl) { ++reflCount[t.mirror][t.at][t.batch]; ++reflCls[t.mirror][t.at][t.batch][t.cls]; } }
+            uint32_t end = running;
+            for (uint32_t k = 0; k < 4u * kMaxBatches; ++k) {
+                (&reflOff[0][0][0])[k] = end;
+                for (uint32_t c = 0; c < kNearCls; ++c) { (&cursor[0][0][0][0])[k * kNearCls + c] = end; end += (&reflCls[0][0][0][0])[k * kNearCls + c]; }
+            }
+            IndirectDrawIndexArguments* ra = (IndirectDrawIndexArguments*)fbwRange(g_live.pIndirectArgs, (uint64_t)running * sizeof(IndirectDrawIndexArguments),
+                                                                                  (uint64_t)(end - running) * sizeof(IndirectDrawIndexArguments));
+            for (const ArenaTmp& t : s_arena) {
+                if (!t.refl) { continue; }
+                IndirectDrawIndexArguments& a = ra[cursor[t.mirror][t.at][t.batch][t.cls]++];
+                a.mIndexCount = t.indexCount; a.mInstanceCount = 1; a.mStartIndex = t.firstIndex; a.mVertexOffset = t.firstVertex; a.mStartInstance = t.local;
+            }
         }
 
         // ===================== Z-PREPASS (depth-only, opaque set) =====================
@@ -57410,7 +57453,7 @@ void destroyHostWindow(Renderer* R);
             gpuPhaseBegin(cap ? kGpuPhasePgiCapGeo : kGpuPhaseReflGeo);
             g_reflNearDepthDone = false;
             if (!cap && !probeFace && frameReady && g_drawReflectNear && g_reflNearPrepass) {
-                g_reflNearDepthDone = reflRecordNearDepth(&groupCount[0][0][0], &groupOff[0][0][0]);   // before the distant land: it hides that too
+                g_reflNearDepthDone = reflOwn ? reflRecordNearDepth(&reflCount[0][0][0], &reflOff[0][0][0]) : reflRecordNearDepth(&groupCount[0][0][0], &groupOff[0][0][0]);   // before the distant land: it hides that too
             }
             if ((cap ? g_pgiCapGeoReady : g_reflGeoReady) && !actOnly) { dlReflectRecordGeo(); }
             // Probe-GI near emitters (knob pgiEmitNear): after the DL statics and their layers, so
@@ -57444,6 +57487,7 @@ void destroyHostWindow(Renderer* R);
                 ni.groupCount   = &groupCount[0][0][0];
                 ni.groupCls     = &groupCls[0][0][0][0];
                 ni.groupOff     = &groupOff[0][0][0];
+                if (reflOwn && !cap && !probeFace) { ni.groupCount = &reflCount[0][0][0]; ni.groupCls = &reflCls[0][0][0][0]; ni.groupOff = &reflOff[0][0][0]; }
                 ni.dynamic      = s_dynamic.empty() ? nullptr : s_dynamic.data();
                 ni.dynamicCount = (uint32_t)s_dynamic.size();
                 // probeOracleSkinned 0 (default): the oracle's faces carry no bodies — no skinned parts and
@@ -73994,11 +74038,11 @@ void destroyHostWindow(Renderer* R);
         // well above 0 — that band, from MW's ~reach out to the cell edge, is DL's alone).
         // gate=0 means no cell set arrived and the fixed near-cut distance is in charge.
         LOG::logline(">> [forge-hb][dl] cellown gate=%d centre=(%d,%d) mask=0x%03X reach=%.0f"
-                     " suppressed=%u clipped=%u residentDrawn=%u | refs=%zu window=%u matched=%u"
+                     " suppressed=%u clipped=%u residentDrawn=%u | refs=%zu window=%u matched=%u mirrorTwins=%u/%u"
                      " orphans=%u adopted=%u",
                      (int)dlCellOwnActive(), g_nearCellX, g_nearCellY, g_nearCellMask,
                      g_nearCellReach, g_dlOwnSuppressed, g_dlOwnClipped, g_dlOwnResidentDrawn,
-                     g_nearRefs.size(), g_nearOwnWindow, g_nearOwnMatched, g_nearOwnOrphans,
+                     g_nearRefs.size(), g_nearOwnWindow, g_nearOwnMatched, g_reflNearTwinned, g_reflTwins, g_nearOwnOrphans,
                      g_nearOwnAdopted);
         // REFLECTION FIDELITY (part 2). ⚠ THIS LINE EXISTS TO PROVE AN ARM TOOK. `waterNoReflect`
         // is the cautionary tale: it reads like the reflection's off switch, it is spelled exactly
@@ -77520,6 +77564,20 @@ void destroyHostWindow(Renderer* R);
         return (float)(1u + q(dyaw) * 4096u + q(dpitch));
     }
 
+    std::unordered_map<uint32_t, uint32_t> g_reflTwin;   // refOriginKey -> its distant instance, in the 5x5 cells round MW's centre
+    bool reflNearTwinArmed() {
+        return g_reflNearTwin && g_dlExterior && g_dlLiveInit && g_staticsLiveOk && g_drawDLStatics && g_reflGeoReady && g_reflCullValid
+            && dlCellOwnActive() && !g_reflTwin.empty();
+    }
+    bool reflNearHasTwin(uint32_t refKey) {
+        auto it = g_reflTwin.find(refKey);
+        if (it == g_reflTwin.end() || it->second >= g_cullInst.size()) { return false; }
+        const GpuCullInstance& gi = g_cullInst[it->second];
+        if (gi.rangeEndIdx > 2u || !dlVisEnabled(gi.visIndex)) { return false; }
+        const float dx = gi.posX - g_dlEye[0], dy = gi.posY - g_dlEye[1];
+        return dx * dx + dy * dy < g_reflCullRanges[gi.rangeEndIdx];   // the mirror cull's own tier test
+    }
+
     void dlNearOwnRefresh(Renderer* R) {
         if (!g_nearRefsValid || g_cullInst.empty() || g_liveGrid.empty()) { return; }
         const uint32_t key[4] = { g_nearRefsVersion, (uint32_t)g_nearCellX, (uint32_t)g_nearCellY,
@@ -77549,6 +77607,7 @@ void destroyHostWindow(Renderer* R);
 
         std::unordered_map<uint32_t, uint32_t> next;
         g_nearOwnOrphans = g_nearOwnAdopted = g_nearOwnMatched = g_nearOwnWindow = 0;
+        g_reflTwin.clear();
         if (dlCellOwnActive()) {
             for (int dy = -2; dy <= 2; ++dy) {
                 for (int dx = -2; dx <= 2; ++dx) {
@@ -77560,6 +77619,7 @@ void destroyHostWindow(Renderer* R);
                         const GpuCullInstance& gi = g_cullInst[ii];
                         if (gi.rangeEndIdx == 0xFFFFFFFFu) { continue; }
                         ++g_nearOwnWindow;
+                        if (gi.numSubsets) { g_reflTwin.emplace(IPC::refOriginKey(gi.world[12], gi.world[13], gi.world[14]), ii); }
                         const float ox = gi.world[12], oy = gi.world[13];
                         const int32_t gx = (int32_t)std::floor(ox / 8192.0f);
                         const int32_t gy = (int32_t)std::floor(oy / 8192.0f);
@@ -77579,6 +77639,7 @@ void destroyHostWindow(Renderer* R);
             }
         }
 
+        g_reflTwins = (uint32_t)g_reflTwin.size();
         // Diff against what the buffer holds now: clear stale overrides, write new/changed ones.
         std::vector<uint32_t> dirty;
         for (const auto& kv : g_nearOwnOverrides) {
@@ -84109,7 +84170,7 @@ namespace ForgeRender {
     // and — when this view has no water on screen — aim the mirror at the next missing probe face.
     // H2-A (pgiNearAct): a draw's bound as a camera-relative sphere — localCenter / localRadius through its
     // world, the caster gathers' expression — and whether it comes within R of the camera.
-    inline void pgiActSphereWorld(const float* w, const HostMesh& hm, float c[3], float& r) {
+    void pgiActSphereWorld(const float* w, const HostMesh& hm, float c[3], float& r) {
         c[0] = hm.localCenter[0]*w[0] + hm.localCenter[1]*w[4] + hm.localCenter[2]*w[8]  + w[12];
         c[1] = hm.localCenter[0]*w[1] + hm.localCenter[1]*w[5] + hm.localCenter[2]*w[9]  + w[13];
         c[2] = hm.localCenter[0]*w[2] + hm.localCenter[1]*w[6] + hm.localCenter[2]*w[10] + w[14];

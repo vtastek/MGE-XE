@@ -6294,6 +6294,7 @@ namespace {
                              | portalFlags
                              | (g_emitOffView ? IPC::kDrawOffView : 0u)    // FP2 off-view tail
                              | (g_emitViewOnly ? IPC::kDrawViewOnly : 0u);
+            item.refKey = e.animated ? 0u : e.refKey;
             memcpy(item.world, e.worldTransformD3D, 16 * sizeof(float));
             // CAMERA-RELATIVE rendering: subtract the camera world position from the world
             // translation so vertices reach the shader near the origin. At MW's exterior
@@ -15702,6 +15703,7 @@ namespace RenderProcess {
         for (int c = 0; c < 3; ++c) { i.matDiffuse[c] = i.matAmbient[c] = 1.0f; i.emissiveGain[c] = 1.0f; }
         i.vColSource = coloured ? 2u : 0u;
         i.casterFlags = IPC::kDrawCasterLive | IPC::kDrawCasterAnimated;
+        i.refKey = 0u;
         f.ship.push_back(std::move(p));
     }
     // New was pressed before the view behind the menu was all there: it comes now, faster, under the menu's last picture, and the voyage
