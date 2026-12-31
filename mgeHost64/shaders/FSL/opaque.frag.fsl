@@ -125,6 +125,7 @@ float4 PS_MAIN( VSOutput In )
     const float3 pbrDPdy  = ddy(In.WorldPos);
     const float2 pbrDUVdx = ddx(In.Uv);
     const float2 pbrDUVdy = ddy(In.Uv);
+    const uint   paramSlot = In.ParamIndex & PARAM_DRAW_SLOT_MASK;   // (paramslot.h.fsl)
 #ifdef NEAR_PLAIN            // the host checked: no _paramh map on the draw (nearClass)
     const bool   pbrOn    = false;
 #else
@@ -160,7 +161,7 @@ float4 PS_MAIN( VSOutput In )
             float3 capSpec = f3(0.0f);
             float3 capKd   = f3(1.0f);
             if (pbrOn && gShadowParams.pgiCapEye.w > 0.5f && PGI_IS_EMIS(capDbg)) {
-                const float4 pc  = pbrParamGrad(In.ParamIndex, In.ClampMode, In.Uv, pbrDUVdx, pbrDUVdy);
+                const float4 pc  = pbrParamGrad(paramSlot, In.ClampMode, In.Uv, pbrDUVdx, pbrDUVdy);
                 const float  rc  = (FZ(pbrStatics, w) > 0.0f) ? FZ(pbrStatics, w) : pbrRoughness(pc);
                 const float3 f0c = pbrF0(pc, alb.rgb, gShadowParams.pbrShade2.x);
                 const float3 Vc  = normalize(gShadowParams.pgiCapEye.xyz - In.WorldPos);
@@ -218,11 +219,12 @@ float4 PS_MAIN( VSOutput In )
     bool   paraShOn  = false;
     if (pbrOn)
     {
-        const int2   psz   = GetDimensions(gTextures[In.ParamIndex], NO_SAMPLER);
+        const int2   psz   = GetDimensions(gTextures[paramSlot], NO_SAMPLER);
         const float2 size0 = max(float2(psz), float2(1.0f, 1.0f));
         // All three lanes are cbuffer scalars and ParamIndex is FLAT, so this whole block is
         // UNIFORM across the draw.
-        const bool paraArm   = (FZ(parallax, x) != 0.0f);
+        // ...a `_paramh_np` map ("no parallax") keeps its material and normal and skips the offset and the self-shadow.
+        const bool paraArm   = (FZ(parallax, x) != 0.0f) && ((In.ParamIndex & PARAM_DRAW_NO_PARALLAX) == 0u);
         const uint paraSteps = (uint)FZ(parallax2, x);
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && (FZ(parallax2, y) != 0.0f);
@@ -239,7 +241,7 @@ float4 PS_MAIN( VSOutput In )
             {
                 const float3 Vts = parallaxViewTS(vDir, T, B,
                                                   parallaxFacingNormal(pbrNg, pbrDPdx, pbrDPdy, vDir));
-                pbrUv = parallaxOffsetUVTex(In.ParamIndex, In.ClampMode, In.Uv, Vts,
+                pbrUv = parallaxOffsetUVTex(paramSlot, In.ClampMode, In.Uv, Vts,
                                             pbrDUVdx, pbrDUVdy,
                                             gShadowParams.parallax.z, gShadowParams.parallax.w,
                                             paraSteps);
@@ -250,17 +252,17 @@ float4 PS_MAIN( VSOutput In )
                 // base one — see parallaxSoftShadowTex for why that is a deviation from the DX9
                 // source and why it is the right one.
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, pbrNg);
-                pbrParaSh = parallaxSoftShadowTex(In.ParamIndex, In.ClampMode, pbrUv, Lts.xy,
+                pbrParaSh = parallaxSoftShadowTex(paramSlot, In.ClampMode, pbrUv, Lts.xy,
                                                   pbrDUVdx, pbrDUVdy,
                                                   gShadowParams.parallax2.z,
                                                   gShadowParams.parallax2.w);
             }
         }
-        pbrParam = pbrParamGrad(In.ParamIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
+        pbrParam = pbrParamGrad(paramSlot, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
         // The gradient always comes from the `_paramh` height. (Mode 3, the baked `_paramd` map, is
         // RETIRED; the host publishes a 3 as 4.)
         const uint  gradMode = (uint)FZ(pbrParams, x);
-        const float2 dhduv = pbrHeightGradUV(gradMode, In.ParamIndex, In.ClampMode, pbrUv,
+        const float2 dhduv = pbrHeightGradUV(gradMode, paramSlot, In.ClampMode, pbrUv,
                                              pbrDUVdx, pbrDUVdy, size0, gShadowParams.pbrParams.w);
         N = pbrPerturb((uint)FZ(pbrParams, y), N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
                        dhduv, gShadowParams.pbrParams.z);
@@ -728,7 +730,7 @@ float4 PS_MAIN( VSOutput In )
         albedo = sampleBase(In.TexIndex, In.ClampMode, In.Uv, useLowAF(In.AlphaRef, false));
     }
     mipFeedback(In.TexIndex, In.Uv);   // tasks/forge-mip-streaming.md (one frame in eight)
-    if (In.ParamIndex != 0u)   { mipFeedback(In.ParamIndex, In.Uv); }
+    if (In.ParamIndex != 0u)   { mipFeedback(paramSlot, In.Uv); }
     if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
 
     // Terrain DECAL_1 splat — replicates cacheTerrainLitColor (XE Mod Landscape Lit.fx):

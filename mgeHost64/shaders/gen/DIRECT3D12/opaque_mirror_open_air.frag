@@ -2693,7 +2693,10 @@ float3 eonMsAlbedo(float3 rho, float eAvg)
 float eonEavg(float2 ab, float sigma) { return ab.x * (1.0f + sigma *  0.072488212f ); }
 #line 50 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
-#line 42 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/paramslot.h.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 43 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxLimitUV(float3 Vts, float depth, float bias)
 {
     return (Vts.xy / max(Vts.z + bias, 1e-3f)) * depth;
@@ -2710,19 +2713,19 @@ float2 parallaxApplyUV(float2 uvBase, float h, float2 dUV)
 {
     return uvBase + (h * 2.0f - 1.0f) * dUV;
 }
-#line 71 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 72 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxViewTS(float3 V, float3 T, float3 B, float3 N)
 {
     return float3(dot(V, T), dot(V, B), dot(V, N));
 }
-#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 87 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxFacingNormal(float3 N, float3 dPdx, float3 dPdy, float3 V)
 {
     float3 nf = cross(dPdx, dPdy);
     nf = (dot(nf, V) < 0.0f) ? -nf : nf;
     return (dot(N, nf) < 0.0f) ? -N : N;
 }
-#line 110 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 111 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
                            float2 dx, float2 dy, float depth, float bias, uint steps)
 {
@@ -2743,9 +2746,9 @@ float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
 float parallaxLandHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer = slot & 0xFFFFu;
+    const uint layer = slot &  0x7FFFu ;
     return  gTerrainParamArrays[bucket].SampleGrad(gSamplerAnisotropic, float3(uv, float(layer)), dx, dy) .
-#line 132 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 133 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 a;
 }
 
@@ -2770,7 +2773,7 @@ float2 parallaxOffsetUVLand(uint slot, float2 uv, float3 Vts,
     }
     return uvP;
 }
-#line 172 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float parallaxSoftShadowTex(uint slot, uint clampMode, float2 uv, float2 Lts,
                             float2 dx, float2 dy, float soften, float scale)
 {
@@ -2842,7 +2845,7 @@ float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
 }
-#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -8033,13 +8036,14 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float3 pbrDPdy = ddy(In.WorldPos);
     const float2 pbrDUVdx = ddx(In.Uv);
     const float2 pbrDUVdy = ddy(In.Uv);
+    const uint paramSlot = In.ParamIndex &  0x07FFFFFFu ;
 
 
 
     const bool pbrOn = (In.ParamIndex != 0u);
 
     const float3 pbrNg = N;
-#line 186 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 187 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 pbrParam = float4(0.0f, 0.0f, 0.0f, 0.0f);
     float pbrRough = 1.0f, pbrAlpha2 = 1.0f, pbrNoV = 1.0f;
     float3 pbrV = float3(0.0f, 0.0f, 1.0f);
@@ -8075,11 +8079,12 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     bool paraShOn = false;
     if (pbrOn)
     {
-        const int2 psz = GetDimensions(gTextures[In.ParamIndex], NO_SAMPLER);
+        const int2 psz = GetDimensions(gTextures[paramSlot], NO_SAMPLER);
         const float2 size0 = max(float2(psz), float2(1.0f, 1.0f));
 
 
-        const bool paraArm = ( 1.0f  != 0.0f);
+
+        const bool paraArm = ( 1.0f  != 0.0f) && ((In.ParamIndex &  0x08000000u ) == 0u);
         const uint paraSteps = (uint) 2.0f ;
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && ( 3.0f  != 0.0f);
@@ -8096,7 +8101,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
             {
                 const float3 Vts = parallaxViewTS(vDir, T, B,
                                                   parallaxFacingNormal(pbrNg, pbrDPdx, pbrDPdy, vDir));
-                pbrUv = parallaxOffsetUVTex(In.ParamIndex, In.ClampMode, In.Uv, Vts,
+                pbrUv = parallaxOffsetUVTex(paramSlot, In.ClampMode, In.Uv, Vts,
                                             pbrDUVdx, pbrDUVdy,
                                             gShadowParams.parallax.z, gShadowParams.parallax.w,
                                             paraSteps);
@@ -8107,17 +8112,17 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, pbrNg);
-                pbrParaSh = parallaxSoftShadowTex(In.ParamIndex, In.ClampMode, pbrUv, Lts.xy,
+                pbrParaSh = parallaxSoftShadowTex(paramSlot, In.ClampMode, pbrUv, Lts.xy,
                                                   pbrDUVdx, pbrDUVdy,
                                                   gShadowParams.parallax2.z,
                                                   gShadowParams.parallax2.w);
             }
         }
-        pbrParam = pbrParamGrad(In.ParamIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
+        pbrParam = pbrParamGrad(paramSlot, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy);
 
 
         const uint gradMode = (uint) 4.0f ;
-        const float2 dhduv = pbrHeightGradUV(gradMode, In.ParamIndex, In.ClampMode, pbrUv,
+        const float2 dhduv = pbrHeightGradUV(gradMode, paramSlot, In.ClampMode, pbrUv,
                                              pbrDUVdx, pbrDUVdy, size0, gShadowParams.pbrParams.w);
         N = pbrPerturb((uint) 1.0f , N, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy,
                        dhduv, gShadowParams.pbrParams.z);
@@ -8189,7 +8194,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         float3 vEye = In.WorldPos - float3(0.0f, 0.0f, gFrameData.skyZenith.y);
         if (dot(vEye, vEye) < gShadowParams.waterCut.y * gShadowParams.waterCut.y) { discard; }
     }
-#line 363 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 365 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     uint dbgMode = (uint)(gFrameData.debugParams.x + 0.5f);
     bool aoUsed = ((aoFlags & 3u) != 0u) || dbgMode == 3u || dbgMode == 4u;
     bool isFP =  false ;
@@ -8203,7 +8208,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
     float4 aoSample = aoValid ? LoadTex2D(gAO, NO_SAMPLER, srcPx, 0)
                               : float4(0.0f, 0.0f, 0.0f, 1.0f);
-#line 401 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 403 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 Nbent = N;
     bool bentOn = false;
     if ((aoFlags & 2u) != 0u && aoValid) {
@@ -8263,7 +8268,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
-#line 472 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 474 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu) {
         const float4x4 oM = gBatch.worlds[In.DrawIdx];
         sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
@@ -8475,10 +8480,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     d *= gFrameData.dbgScales.y;
     const float3 svViewDirect = d;
-#line 697 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 emis = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive)
                 * gShadowParams.calParams.x;
-#line 723 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 725 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 albedo;
     if (paraLive) {
         albedo = sampleBaseGrad(In.TexIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy,
@@ -8487,9 +8492,9 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         albedo = sampleBase(In.TexIndex, In.ClampMode, In.Uv, useLowAF(In.AlphaRef, false));
     }
     mipFeedback(In.TexIndex, In.Uv);
-    if (In.ParamIndex != 0u) { mipFeedback(In.ParamIndex, In.Uv); }
+    if (In.ParamIndex != 0u) { mipFeedback(paramSlot, In.Uv); }
     if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
-#line 745 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 747 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.OverlayIndex != 0u) {
         float3 ov;
         if (paraLive) {
@@ -8504,7 +8509,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     albedo.rgb = physAlbedo(albedo.rgb);
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);
-#line 771 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 773 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -8512,10 +8517,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     const bool svNear = (aoFlags & ( 256u  |  4096u )) == ( 256u  |  4096u ) && aoValid;
-#line 796 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 798 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
     const float3 svViewAmb = a;
-#line 813 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 815 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (pbrSigma > 0.0f &&  1.0f  > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
@@ -8542,7 +8547,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
     float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
-#line 853 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 855 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (a2cCoverageMask(albedo.a, In.AlphaRef) == 0u) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
@@ -8573,7 +8578,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         const float3 R = reflect(-pbrV, pbrNb);
         float3 env = envPair * pbrTAmb * gFrameData.dbgScales.x;
-#line 897 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 899 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
         float envOcc = 1.0f;
         if ((aoFlags & 64u) != 0u && aoValid && !svNear)
         {
@@ -8600,7 +8605,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
             dbgSpec += msAdd;
         }
     }
-#line 946 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 948 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     c *= 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= gFrameData.dbgScales.w;
     c = tonemapInPass(c);
@@ -8608,7 +8613,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     c = applyFog(c, In.WorldPos, In.Position.xy);
-#line 1049 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 1051 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     return (float4(c, 1.0f));
 }
 #line 134 "FSL/shaders.list"

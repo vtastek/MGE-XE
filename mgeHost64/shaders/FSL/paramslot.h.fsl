@@ -1,0 +1,15 @@
+// mgeHost64 — how a `_paramh` slot says "no parallax" (FSL ONLY).
+//
+// A material map filed as `<texture>_paramh_np.dds` keeps its material and its height-derived normal,
+// but takes neither the parallax offset nor the bump self-shadow (the DX9 renderer's SKIP_PARALLAX).
+// The host marks it in the slot itself, so no pass needs another lane or lookup.
+// Host twins: kParamNoParallax / kParamDrawNoParallax (forgerender.cpp).
+#pragma once
+
+// Bucketed slots (gTerrainParamTex, gStaticsParamSlot): (bucket << 16) | flag | layer. An array holds at
+// most 2048 layers, so bit 15 of the low half is free. EVERY layer read of a param slot takes this mask.
+#define PARAM_NO_PARALLAX       0x8000u
+#define PARAM_LAYER_MASK        0x7FFFu
+// The near meshes' bindless slot (instance lane [15]): bit 27. (Bits 28-31 are taken, see opaque.vert.)
+#define PARAM_DRAW_NO_PARALLAX  0x08000000u
+#define PARAM_DRAW_SLOT_MASK    0x07FFFFFFu

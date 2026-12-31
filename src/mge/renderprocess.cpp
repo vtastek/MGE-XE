@@ -3853,6 +3853,13 @@ namespace {
     inline bool slotIsCold(std::uint32_t s) {
         return s != 0 && s < g_slotLastUsed.size() && g_frame - g_slotLastUsed[s] >= IPC::kTexColdFrames;
     }
+    // The upload bits of a texture by what it is: 0 = colour, else data, and "no parallax" for a `_paramh_np`.
+    inline std::uint32_t dataBits(bool data, const std::string& name) {
+        if (!data) { return 0u; }
+        static const std::string np = "_paramh_np.dds";
+        const bool noParallax = name.size() >= np.size() && name.compare(name.size() - np.size(), np.size(), np) == 0;
+        return IPC::kTexUploadData | (noParallax ? IPC::kTexUploadNoParallax : 0u);
+    }
     inline std::uint32_t coldBit(std::uint32_t s) { return slotIsCold(s) ? IPC::kTexUploadCold : 0u; }
 
     // Stage one [TexUploadWire][dds] entry for the next flush. Callers hold g_texResidencyMx.
@@ -3870,7 +3877,7 @@ namespace {
             ++g_texPendingCount;
             // The stream lane may not take this slot until the flush carrying this record has
             // shipped (see g_slotStagedBatch). The NEXT flush to start carries it.
-            const std::uint32_t s = hdr.slot & ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold);
+            const std::uint32_t s = hdr.slot & ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold | IPC::kTexUploadNoParallax);
             if (!IPC::isFlipSlot(hdr.slot) && s < g_slotStagedBatch.size()) {
                 g_slotStagedBatch[s] = g_texSwapSerial + 1;
             }
@@ -4030,7 +4037,7 @@ namespace {
             const IPC::TexUploadWire rel{ slot | IPC::kTexUploadRelease | cold, 0u, 0u };
             staged = stageTexUpload(rel, nullptr, 0u);
         } else {
-            IPC::TexUploadWire hdr{ slot | (dataTexture ? IPC::kTexUploadData : 0u) | cold, size, 0u };
+            IPC::TexUploadWire hdr{ slot | dataBits(dataTexture, name) | cold, size, 0u };
             staged = stageTexUpload(hdr, data, size);
         }
         std::free(data);
@@ -4553,7 +4560,7 @@ namespace {
                 if (slot) { g_texFreeSlots.push_back(slot); }
                 slot = job.slot;
             }
-            const IPC::TexUploadWire hdr{ slot | (job.data ? IPC::kTexUploadData : 0u) | cold, size, 0u };
+            const IPC::TexUploadWire hdr{ slot | dataBits(job.data, job.name) | cold, size, 0u };
             if (stageTexUpload(hdr, data, size)) {
                 if (slot != job.slot) {
                     // The name moves now; draws built from here on use the new slot. The old one is
@@ -4796,7 +4803,7 @@ namespace {
                 if (slot == 0) {
                     // No fresh slot to spare: replace the placeholder in place on the SYNC path, as
                     // before — never out of band (see g_texStreamFlight).
-                    const IPC::TexUploadWire hdr{ job.slot | (job.data ? IPC::kTexUploadData : 0u)
+                    const IPC::TexUploadWire hdr{ job.slot | dataBits(job.data, job.name)
                                                   | coldBit(job.slot), size, 0u };
                     if (stageTexUpload(hdr, data, size)) {
                         g_slotBytes[job.slot] = size;
@@ -4810,7 +4817,7 @@ namespace {
                     }
                     continue;   // the read's bytes go with its handle
                 }
-                const IPC::TexUploadWire hdr{ slot | (job.data ? IPC::kTexUploadData : 0u)
+                const IPC::TexUploadWire hdr{ slot | dataBits(job.data, job.name)
                                               | IPC::kTexUploadCold, size,
                                               job.remip != TexStreamJob::kNone ? job.slot : 0u };   // (keeps the alpha class of the slot it replaces)
                 if (job.maxSide == 0) { noteFullDims(job.name, data, size); }

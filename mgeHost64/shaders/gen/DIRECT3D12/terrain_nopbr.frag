@@ -2562,7 +2562,10 @@ float3 eonMsAlbedo(float3 rho, float eAvg)
 float eonEavg(float2 ab, float sigma) { return ab.x * (1.0f + sigma *  0.072488212f ); }
 #line 34 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
-#line 42 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/paramslot.h.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 43 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxLimitUV(float3 Vts, float depth, float bias)
 {
     return (Vts.xy / max(Vts.z + bias, 1e-3f)) * depth;
@@ -2579,19 +2582,19 @@ float2 parallaxApplyUV(float2 uvBase, float h, float2 dUV)
 {
     return uvBase + (h * 2.0f - 1.0f) * dUV;
 }
-#line 71 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 72 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxViewTS(float3 V, float3 T, float3 B, float3 N)
 {
     return float3(dot(V, T), dot(V, B), dot(V, N));
 }
-#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 87 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxFacingNormal(float3 N, float3 dPdx, float3 dPdy, float3 V)
 {
     float3 nf = cross(dPdx, dPdy);
     nf = (dot(nf, V) < 0.0f) ? -nf : nf;
     return (dot(N, nf) < 0.0f) ? -N : N;
 }
-#line 110 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 111 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
                            float2 dx, float2 dy, float depth, float bias, uint steps)
 {
@@ -2612,9 +2615,9 @@ float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
 float parallaxLandHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer = slot & 0xFFFFu;
+    const uint layer = slot &  0x7FFFu ;
     return  gTerrainParamArrays[bucket].SampleGrad(gSamplerAnisotropic, float3(uv, float(layer)), dx, dy) .
-#line 132 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 133 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 a;
 }
 
@@ -2639,7 +2642,7 @@ float2 parallaxOffsetUVLand(uint slot, float2 uv, float3 Vts,
     }
     return uvP;
 }
-#line 172 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float parallaxSoftShadowTex(uint slot, uint clampMode, float2 uv, float2 Lts,
                             float2 dx, float2 dy, float soften, float scale)
 {
@@ -2711,7 +2714,7 @@ float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
 }
-#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -8092,7 +8095,7 @@ rgb;
 float4 sampleLandParam(uint slot, float2 uv, float2 gdx, float2 gdy, bool useGrad)
 {
     uint bucket = slot >> 16u;
-    uint layer = slot & 0xFFFFu;
+    uint layer = slot &  0x7FFFu ;
     if (useGrad) {
         return  gTerrainParamArrays[bucket].SampleGrad(gSamplerAnisotropic, float3(uv, float(layer)), gdx, gdy) ;
 #line 178 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
@@ -8115,7 +8118,7 @@ float2 landParamDims(uint bucket)
 float landHeightLvl(uint slot, float2 uv, float lvl)
 {
     uint bucket = slot >> 16u;
-    uint layer = slot & 0xFFFFu;
+    uint layer = slot &  0x7FFFu ;
     return  gTerrainParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, float(layer)), lvl) .
 #line 228 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 a;
@@ -8388,6 +8391,9 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     bool paraShOn = false;
     float2 paraL = float2(0.0f, 0.0f);
     float paraCalc = 0.0f;
+
+
+    float paraK = 1.0f;
     if (pbrTerrainOn && !tcFull)
     {
 
@@ -8402,6 +8408,11 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && ( gShadowParams.parallax2.y  != 0.0f);
+        const uint4 paraS = uint4((ps00 &  0x8000u ) != 0u ? 0u : ps00, (ps10 &  0x8000u ) != 0u ? 0u : ps10,
+                                  (ps01 &  0x8000u ) != 0u ? 0u : ps01, (ps11 &  0x8000u ) != 0u ? 0u : ps11);
+        const bool paraNp = paraArm && (((ps00 | ps10 | ps01 | ps11) &  0x8000u ) != 0u);
+        if (paraNp) { paraK = saturate(1.0f - ((paraS.x != ps00 ? w00 : 0.0f) + (paraS.y != ps10 ? w10 : 0.0f)
+                                             + (paraS.z != ps01 ? w01 : 0.0f) + (paraS.w != ps11 ? w11 : 0.0f))); }
 
 
 
@@ -8425,10 +8436,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
                 uint pslot = 0u;
                 float pwin = -1.0f;
-                if (ps00 != 0u && w00 > pwin) { pslot = ps00; pwin = w00; }
-                if (ps10 != 0u && w10 > pwin) { pslot = ps10; pwin = w10; }
-                if (ps01 != 0u && w01 > pwin) { pslot = ps01; pwin = w01; }
-                if (ps11 != 0u && w11 > pwin) { pslot = ps11; pwin = w11; }
+                if (paraS.x != 0u && w00 > pwin) { pslot = paraS.x; pwin = w00; }
+                if (paraS.y != 0u && w10 > pwin) { pslot = paraS.y; pwin = w10; }
+                if (paraS.z != 0u && w01 > pwin) { pslot = paraS.z; pwin = w01; }
+                if (paraS.w != 0u && w11 > pwin) { pslot = paraS.w; pwin = w11; }
 
 
 
@@ -8438,12 +8449,12 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
                     const float3 vDir = normalize(gFrameData.eyePos.xyz - In.WorldPos);
                     const float3 Vts = parallaxViewTS(vDir, T, B, normal);
                     uvS = parallaxOffsetUVLand(pslot, uv, Vts, duvdx, duvdy,
-                                               gShadowParams.parallax.z, gShadowParams.parallax.w,
+                                               gShadowParams.parallax.z * paraK, gShadowParams.parallax.w,
                                                paraSteps);
                 }
             }
         }
-#line 857 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 865 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
         if (( gShadowParams.parallax3.x  != 0.0f) && !oneSquare)
         {
             const float4 hl = parallaxLandHeights(uint4(ps00, ps10, ps01, ps11), uvS, duvdx, duvdy);
@@ -8455,6 +8466,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
                                                    gShadowParams.parallax3.z,
                                                    gShadowParams.parallax3.x  >= 1.5f);
             w00 = wN.x; w10 = wN.y; w01 = wN.z; w11 = wN.w;
+            if (paraNp) { paraK = saturate(1.0f - ((paraS.x != ps00 ? w00 : 0.0f) + (paraS.y != ps10 ? w10 : 0.0f)
+                                                 + (paraS.z != ps01 ? w01 : 0.0f) + (paraS.w != ps11 ? w11 : 0.0f))); }
         }
         if (paraShOn)
         {
@@ -8464,10 +8477,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
             float mw = 0.0f;
-            if (ps00 != 0u) { mw += w00; }
-            if (ps10 != 0u) { mw += w10; }
-            if (ps01 != 0u) { mw += w01; }
-            if (ps11 != 0u) { mw += w11; }
+            if (paraS.x != 0u) { mw += w00; }
+            if (paraS.y != 0u) { mw += w10; }
+            if (paraS.z != 0u) { mw += w01; }
+            if (paraS.w != 0u) { mw += w11; }
             if (mw > 0.0f)
             {
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, normal);
@@ -8480,7 +8493,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
                          : ( gShadowParams.parallax2.y  < 2.5f) ? 1.0f
                          : parallaxSlopeShadowWeight(Lts.xy, duvdx, duvdy, gShadowParams.parallax2.w);
                 if (paraCalc < 1.0f)
-                paraSh = parallaxSoftShadowLand(uint4(ps00, ps10, ps01, ps11),
+                paraSh = parallaxSoftShadowLand(paraS,
                                                 float4(w00, w10, w01, w11), 1.0f / mw,
                                                 oneSquare, uvS, Lts.xy, duvdx, duvdy,
                                                 gShadowParams.parallax2.z,
@@ -8510,20 +8523,20 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
         const float lvl = max(0.0f, log2(max(max(length(gdx * dims), length(gdy * dims)), 1e-8f)));
         if (oneSquare || (tCut & 32u) != 0u) {
             albedo =  gTerrainArrays[id00 >> 16u].SampleLevel(gSamplerBilinearWrap, float3(uvS, float(id00 & 0xFFFFu)), lvl) .
-#line 923 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 933 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 rgb;
         } else {
             albedo =  gTerrainArrays[id00 >> 16u].SampleLevel(gSamplerBilinearWrap, float3(uvS, float(id00 & 0xFFFFu)), lvl) .
-#line 926 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 936 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 rgb * w00;
             albedo +=  gTerrainArrays[id10 >> 16u].SampleLevel(gSamplerBilinearWrap, float3(uvS, float(id10 & 0xFFFFu)), lvl) .
-#line 928 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 938 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 rgb * w10;
             albedo +=  gTerrainArrays[id01 >> 16u].SampleLevel(gSamplerBilinearWrap, float3(uvS, float(id01 & 0xFFFFu)), lvl) .
-#line 930 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 940 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 rgb * w01;
             albedo +=  gTerrainArrays[id11 >> 16u].SampleLevel(gSamplerBilinearWrap, float3(uvS, float(id11 & 0xFFFFu)), lvl) .
-#line 932 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 942 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
 rgb * w11;
         }
     } else if (oneSquare || (tCut & 32u) != 0u) {
@@ -8536,7 +8549,7 @@ rgb * w11;
     }
 
     if (!tcFull) albedo = physAlbedo(albedo);
-#line 960 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 970 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     if ((tCut & 64u) == 0u && !tcFull)
     {
         const uint cslot = In.Cell.x;
@@ -8546,7 +8559,7 @@ rgb * w11;
         float3 c11 = loadVertexColor(cslot, x1, y1);
         albedo *= lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);
     }
-#line 989 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 999 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     if ((tCut & 4u) == 0u && !tcFull)
 
     {
@@ -8583,7 +8596,7 @@ rgb * w11;
 
         albedo *= max(0.0f, 1.0f + macro);
     }
-#line 1058 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1068 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     const float2 pbrDUVdx = duvdx;
     const float2 pbrDUVdy = duvdy;
 
@@ -8612,7 +8625,7 @@ rgb * w11;
 
     const float pbrHAOStr = gShadowParams.pbrTerrainAO.y;
     const float pbrHAOLvl = gShadowParams.pbrTerrainAO.z;
-#line 1100 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1110 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     const float pbrGradR = gShadowParams.pbrParams.w;
 
     bool pbrLive = false;
@@ -8625,7 +8638,7 @@ rgb * w11;
         pbrLive = ((ps00 | ps10 | ps01 | ps11) != 0u);
         if (pbrLive)
         {
-#line 1129 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1139 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
             float4 mat = float4(0.0f, 0.0f, 0.0f, 0.0f);
             float matW = 0.0f;
             float2 dh = float2(0.0f, 0.0f);
@@ -8667,7 +8680,7 @@ rgb * w11;
             tDh = dh;
         }
     }
-#line 1197 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1207 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     weatherApply(albedo, normal, In.WorldPos, 1.0f);
 
 
@@ -8689,7 +8702,7 @@ rgb * w11;
             paraSh = lerp(paraSh, parallaxSlopeShadow(tDh * (parallaxSlopeGain(paraL, pbrDUVdx, pbrDUVdy, gShadowParams.parallax2.w) / max(pbrCover, 1e-3f)), paraL,
                                                       gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraCalc);
         }
-        sunVis *= paraSh;
+        sunVis *= (paraK < 1.0f) ? lerp(1.0f, paraSh, paraK) : paraSh;
     }
     if (pbrLive)
     {
@@ -8738,7 +8751,7 @@ rgb * w11;
         pbrRough =  gShadowParams.pbrStatics.w ;
         pbrAlpha2 = pbrRough * pbrRough * pbrRough * pbrRough;
     }
-#line 1301 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1311 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     bool inReflect = (gFrameData.gReflWaterClip.z != 0.0f);
     uint aoFlags = (uint)(gFrameData.debugParams.w + 0.5f);
 
@@ -8765,13 +8778,13 @@ rgb * w11;
 
 
     const float skyAOpx = skyAOTermPxOrArms(normal, In.WorldPos, In.Position.xy);
-#line 1340 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1350 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     float3 amb = gFrameData.lodSunAmb.rgb
 
 
 
                * (((tCut & 1u) != 0u) ? 1.0f : skyAmbFactorAOp(normal, skyAOpx, In.WorldPos));
-#line 1358 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1368 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -8850,7 +8863,7 @@ rgb * w11;
                   * (sunDiff
                         * tSunW
                      + amb * tAmbW);
-#line 1453 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1463 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     float3 litTerm = sunDiff * tSunW + amb * tAmbW;
     if (pbrLive)
     {
@@ -8859,7 +8872,7 @@ rgb * w11;
         pbrSpecA += clampSceneTerm(w * st.x);
         pbrSpecB += clampSceneTerm(w * st.y);
     }
-#line 1483 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 1493 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     float3 pointDiffuse = float3(0.0f, 0.0f, 0.0f);
 
 
@@ -9149,7 +9162,7 @@ rgb * w11;
 
     result = tonemapInPass(result);
     if ((tCut & 16u) == 0u) { result = applyFog(result, In.WorldPos, In.Position.xy); }
-#line 2020 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
+#line 2030 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.frag.fsl"
     return (float4(result, 1.0f));
 
 }

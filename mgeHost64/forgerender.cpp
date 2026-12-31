@@ -11403,10 +11403,23 @@ namespace {
         return std::min(std::max(g_terrainDispFade, g_terrainDispRadius + 1.0f), kTerrainDispFadeMax);
     }
 
-    // The ONE gate every writer of the static instance lane [15] goes through.
+    // "No parallax" (a `_paramh_np`), as the shaders read it (paramslot.h.fsl): in a bucketed param slot, and in a draw's lane [15].
+    constexpr uint32_t kParamNoParallax     = 0x8000u;
+    constexpr uint32_t kParamDrawNoParallax = 0x08000000u;
+    static_assert((uint32_t)MAX_TEXTURES <= kParamDrawNoParallax, "a bindless slot must stay below the no-parallax bit");
+    // g_texIsData's value for an upload: 0 = colour, 1 = _paramh, 2 = _paramh_np.
+    inline uint8_t texDataKind(uint32_t wireSlot) {
+        return (wireSlot & IPC::kTexUploadData) == 0u ? 0u : (wireSlot & IPC::kTexUploadNoParallax) != 0u ? 2u : 1u;
+    }
+
+    // The ONE gate on a draw's param map: its bindless slot, or 0. A writer of the instance lane [15] takes pbrParamLaneFor.
     inline uint32_t pbrParamSlotFor(uint32_t paramTexIndex) {
         return (g_pbrEnable && paramTexIndex != 0u && paramTexIndex < (uint32_t)MAX_TEXTURES &&
                 g_texIsData[paramTexIndex] != 0u) ? paramTexIndex : 0u;
+    }
+    inline uint32_t pbrParamLaneFor(uint32_t paramTexIndex) {
+        const uint32_t s = pbrParamSlotFor(paramTexIndex);
+        return (s != 0u && g_texIsData[s] == 2u) ? (s | kParamDrawNoParallax) : s;
     }
 
     // Same classification for flip-book slices, which have no gTextures slot to key on. One vector
@@ -55834,7 +55847,7 @@ void destroyHostWindow(Renderer* R);
             finst[local * kStaticInstU32 + 12] = items[i].emissiveGain[0];
             finst[local * kStaticInstU32 + 13] = items[i].emissiveGain[1];
             finst[local * kStaticInstU32 + 14] = items[i].emissiveGain[2];
-            inst[local * kStaticInstU32 + 15] = pbrParamSlotFor(items[i].paramTexIndex);   // PBR _paramh slot, host-gated (0 = shade as before)
+            inst[local * kStaticInstU32 + 15] = pbrParamLaneFor(items[i].paramTexIndex);   // PBR _paramh slot, host-gated (0 = shade as before)
             // Phase 7 far hero copy: opaque.vert's FAR clip in ParamIndex bits 31/30 (a bindless slot is < kMaxTextures,
             // so the PBR slot never reaches them; opaque.vert masks them off before the frag sees ParamIndex).
             static_assert(kMaxTextures <= (1u << 30), "ParamIndex bits 30/31 carry the far hero clip");
@@ -61624,7 +61637,7 @@ void destroyHostWindow(Renderer* R);
                     finst[idx * kStaticInstU32 + 12] = it.emissiveGain[0];   // ratio lane — see opaque.vert
                     finst[idx * kStaticInstU32 + 13] = it.emissiveGain[1];
                     finst[idx * kStaticInstU32 + 14] = it.emissiveGain[2];
-                    inst[idx * kStaticInstU32 + 15] = pbrParamSlotFor(it.paramTexIndex);   // PBR _paramh slot, host-gated (0 = shade as before)
+                    inst[idx * kStaticInstU32 + 15] = pbrParamLaneFor(it.paramTexIndex);   // PBR _paramh slot, host-gated (0 = shade as before)
                     inst[idx * kStaticInstU32 + 11]  = 0;   // no terrain decal on arms
 
                     const uint32_t firstVertex = m.inArena ? (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire)) : 0u;
@@ -66091,7 +66104,7 @@ void destroyHostWindow(Renderer* R);
         const uint8_t* p   = (const uint8_t*)blob;
         const uint8_t* end = p + byteCount;
         unsigned built = 0;
-        struct Rebind { uint32_t slot; bool dataTex; bool cold; };
+        struct Rebind { uint32_t slot; uint8_t dataKind; bool cold; };
         std::vector<Rebind> rebind;   // bound after the flush
 
         for (unsigned i = 0; i < count; ++i) {
@@ -66101,9 +66114,10 @@ void destroyHostWindow(Renderer* R);
             // kTexUploadData rides bit 31 of the slot. Strip it FIRST, before anything reads the
             // slot as a number: a flagged slot is 0x80000000+ and the range check below would drop it.
             const bool dataTex = (hdr.slot & IPC::kTexUploadData) != 0u;
+            const uint8_t dataKind = texDataKind(hdr.slot);
             const bool release = (hdr.slot & IPC::kTexUploadRelease) != 0u;
             const bool cold    = (hdr.slot & IPC::kTexUploadCold) != 0u;
-            hdr.slot &= ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold);
+            hdr.slot &= ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold | IPC::kTexUploadNoParallax);
             const uint8_t* dds    = p + sizeof(hdr);
             const uint8_t* ddsEnd = dds + hdr.byteLen;
             if (ddsEnd > end) { break; }
@@ -66254,7 +66268,7 @@ void destroyHostWindow(Renderer* R);
                 g_texResidentBytes += landed;
             }
 
-            rebind.push_back({ hdr.slot, dataTex, cold });
+            rebind.push_back({ hdr.slot, dataKind, cold });
             ++built;
         }
         // One upload-engine flush for the whole batch (else textures stay black). Replaces the
@@ -66270,7 +66284,7 @@ void destroyHostWindow(Renderer* R);
         uint32_t warmBinds = 0;
         for (const auto& rb : rebind) {
             bindTextureSlot(R, rb.slot, rb.cold);   // cold: no in-flight frame names it, no wait
-            g_texIsData[rb.slot] = rb.dataTex ? 1u : 0u;   // landed: now, and only now, it counts
+            g_texIsData[rb.slot] = rb.dataKind;   // landed: now, and only now, it counts
             if (!rb.cold) { ++warmBinds; }
         }
         const double tBindMs = hostNowMs() - tBind0;
@@ -66303,7 +66317,7 @@ void destroyHostWindow(Renderer* R);
     //
     // The client only sends FRESH slots it has reserved (no draw names them, no sync traffic for them
     // is unshipped), so installing them out of band is safe and every bind is cold.
-    struct StreamIn  { uint32_t slot; bool dataTex; bool cold; const uint8_t* dds; uint32_t len; uint8_t kind; bool hasKind; };
+    struct StreamIn  { uint32_t slot; bool dataTex; uint8_t dataKind; bool cold; const uint8_t* dds; uint32_t len; uint8_t kind; bool hasKind; };
     struct StreamOut { Texture* tex; uint32_t landed; uint8_t kind; bool ok; };
     struct TexStreamWorker {
         std::thread       th;
@@ -66619,9 +66633,10 @@ void destroyHostWindow(Renderer* R);
             if (dds + hdr.byteLen > end) { p = end; continue; }
             p = dds + hdr.byteLen;
             e.dataTex = (hdr.slot & IPC::kTexUploadData) != 0u;
+            e.dataKind = texDataKind(hdr.slot);
             e.cold    = (hdr.slot & IPC::kTexUploadCold) != 0u;
             const bool release = (hdr.slot & IPC::kTexUploadRelease) != 0u;
-            const uint32_t slot = hdr.slot & ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold);
+            const uint32_t slot = hdr.slot & ~(IPC::kTexUploadData | IPC::kTexUploadRelease | IPC::kTexUploadCold | IPC::kTexUploadNoParallax);
             if (release || slot == 0 || slot >= kMaxTextures || IPC::isFlipSlot(slot) || hdr.byteLen == 0) {
                 LOG::logline("!! [texstream] entry %u: slot 0x%08x is not a streamable slot — refused", i, hdr.slot);
                 continue;
@@ -66665,7 +66680,7 @@ void destroyHostWindow(Renderer* R);
             g_texResidentBytes += o.landed;
             g_texAlphaKind[e.slot] = o.kind;
             bindTextureSlot(R, e.slot, e.cold);
-            g_texIsData[e.slot] = e.dataTex ? 1u : 0u;
+            g_texIsData[e.slot] = e.dataKind;
             o.tex = nullptr;
             ++built;
         }
@@ -68902,13 +68917,20 @@ void destroyHostWindow(Renderer* R);
         // `_paramh`, so `missing` here counts the ground that stays exactly as it was. It is
         // reported as COVERAGE and its names are deliberately not listed the way the base map's
         // are — a warning per unmapped land texture would bury the base map's real ones.
-        const TerrainTexSet param = buildTerrainTexSet(
+        std::vector<uint8_t> npFile(texCount, 0u);   // which land textures answered with their _np file
+        TerrainTexSet param = buildTerrainTexSet(
             R, "paramh", /*isData*/true,
             SRT_RES_IDX(SrtData, PerFrame, gTerrainParamArrays), g_terrainParamBuckets,
-            [](uint32_t id, uint32_t* sz, uint32_t want) {
+            [&npFile](uint32_t id, uint32_t* sz, uint32_t want) {
                 const uint8_t* b = Terrain::readLandCompanionFile(id, "_paramh.dds", sz, want);
-                return b ? b : Terrain::readLandCompanionFile(id, "_paramh_np.dds", sz, want);
+                if (b) { return b; }
+                b = Terrain::readLandCompanionFile(id, "_paramh_np.dds", sz, want);
+                if (b && id < npFile.size()) { npFile[id] = 1u; }
+                return b;
             });
+        for (uint32_t id = 0; id < texCount; ++id) {
+            if (npFile[id] && param.slots[id] != 0u) { param.slots[id] |= kParamNoParallax; }
+        }
         outParamSlots = param.slots;
         g_terrNearP = param.nearBucket;
 
@@ -69077,7 +69099,7 @@ void destroyHostWindow(Renderer* R);
             }
             if (l == L) { break; }
             const auto t0 = hostSteadyNow();
-            bool hasA = false, hasP = false;
+            bool hasA = false, hasP = false, npP = false;
             if (bA) {
                 uint32_t sz = 0;
                 const uint8_t* b = Terrain::readLandTextureFile(id, &sz);
@@ -69086,13 +69108,13 @@ void destroyHostWindow(Renderer* R);
             if (bP) {
                 uint32_t sz = 0;
                 const uint8_t* b = Terrain::readLandCompanionFile(id, "_paramh.dds", &sz, 0);
-                if (!b) { b = Terrain::readLandCompanionFile(id, "_paramh_np.dds", &sz, 0); }
+                if (!b) { b = Terrain::readLandCompanionFile(id, "_paramh_np.dds", &sz, 0); npP = b != nullptr; }
                 hasP = terrNearUploadMap(b, sz, *bP, l);
             }
             t.loadMs += std::chrono::duration<double, std::milli>(hostSteadyNow() - t0).count();
             if (!hasA && !hasP) { t.ineligible.insert(id); continue; }   // try the next id this frame
             t.layerId[l] = (int32_t)id; t.layerLive[l] = 0; t.layerUpAt[l] = t.frame;
-            t.layerHasA[l] = hasA ? 1 : 0; t.layerHasP[l] = hasP ? 1 : 0;
+            t.layerHasA[l] = hasA ? 1 : 0; t.layerHasP[l] = hasP ? (npP ? 2 : 1) : 0;
             t.idLayer[id] = l;
             ++t.uploads;
             submit = true;
@@ -69116,7 +69138,7 @@ void destroyHostWindow(Renderer* R);
                         auto it = t.idLayer.find(g_terrIdPack[o + i]);
                         if (it != t.idLayer.end() && t.layerLive[it->second]) {
                             if (t.layerHasA[it->second]) { a = (g_terrNearA << 16) | it->second; }
-                            if (t.layerHasP[it->second]) { p = (g_terrNearP << 16) | it->second; }
+                            if (t.layerHasP[it->second]) { p = (g_terrNearP << 16) | it->second | (t.layerHasP[it->second] == 2 ? kParamNoParallax : 0u); }
                         }
                     }
                     rowA[i] = a; rowP[i] = p;
@@ -73156,7 +73178,9 @@ void destroyHostWindow(Renderer* R);
                     if (ait == plan.end() || ait->second.bucket == 0u) { continue; }
                     const uint32_t idx = base[ait->second.bucket] + ait->second.layer;
                     if (idx < map.size()) {
-                        map[idx] = (kv.second.bucket << 16) | (kv.second.layer & 0xFFFF);
+                        const std::string& pf = kv.second.file;   // (names keep the art's own case)
+                        const bool np = pf.size() >= 14 && _stricmp(pf.c_str() + pf.size() - 14, "_paramh_np.dds") == 0;
+                        map[idx] = (kv.second.bucket << 16) | (kv.second.layer & 0x7FFF) | (np ? kParamNoParallax : 0u);
                         ++g_staticsParamCovered;
                     }
                 }
@@ -89931,7 +89955,7 @@ namespace ForgeRender {
                 fe[8]  = it.matEmissive[0]; fe[9]  = it.matEmissive[1]; fe[10] = it.matEmissive[2];
                 e[11]  = 0;   // no terrain decal
                 fe[12] = it.emissiveGain[0]; fe[13] = it.emissiveGain[1]; fe[14] = it.emissiveGain[2];
-                e[15]  = pbrParamSlotFor(it.paramTexIndex);
+                e[15]  = pbrParamLaneFor(it.paramTexIndex);
                 const uint32_t firstVertex = m.inArena ? (uint32_t)(m.vbOff / sizeof(IPC::GeomVertexWire)) : 0u;
                 const uint32_t firstIndex  = m.inArena ? (uint32_t)(m.ibOff / sizeof(uint16_t)) : 0u;
                 Buffer*  vbs[2]     = { meshVb, g_live.pPgiEmitInstanceBuf };

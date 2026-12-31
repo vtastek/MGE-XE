@@ -333,6 +333,9 @@ namespace IPC {
     // slot no in-flight frame reads needs no wait. Without the bit the host waits the frames in flight
     // first (descWriteGuard) — the safe default for a slot something may still be sampling.
     constexpr std::uint32_t kTexUploadCold = 0x20000000u;
+    // TexUploadWire::slot bit 28, only beside kTexUploadData: the map is a `_paramh_np` ("no parallax"): material and
+    // height-derived normal as ever, no parallax offset and no bump self-shadow.
+    constexpr std::uint32_t kTexUploadNoParallax = 0x10000000u;
     // Client frames (g_frame) after which a slot's last reference can no longer be in flight: a park
     // build stamps frame f, fires at f+1, and the host holds at most two frames — so f+4 is clear.
     // Twice that, for margin; it only delays when a streamed texture's old slot returns to the pool.
@@ -342,7 +345,7 @@ namespace IPC {
     constexpr std::uint32_t kMaxStreamBatch = 32;
 
     struct TexUploadWire {
-        std::uint32_t slot;       // bindless slot (or encoded flip slot); bit 31 = kTexUploadData, bit 30 = kTexUploadRelease, bit 29 = kTexUploadCold
+        std::uint32_t slot;       // bindless slot (or encoded flip slot); bit 31 = kTexUploadData, bit 30 = kTexUploadRelease, bit 29 = kTexUploadCold, bit 28 = kTexUploadNoParallax
         std::uint32_t byteLen;    // length of the DDS blob that follows inline
         // FLIP-BOOK ARRAY SLICES ONLY (slot & kFlipSlotFlag): total slice count of the
         // Texture2DArray this slice belongs to. Every slice of a bucket carries the SAME value, so

@@ -15,6 +15,7 @@
 // `Parallax()` uses `tex2Dgrad` and is commented *"AF/Mipmap fix"*. Callers hoist ddx/ddy of the
 // BASE uv once, at top level in uniform flow, and pass them in. Nothing here calls ddx/ddy.
 #pragma once
+#include "paramslot.h.fsl"
 
 // The-Forge declares no `SampleGradTex2DArray` at all (its d3d.h has the Texture2D overload only),
 // so the bucketed land arrays take a LOCAL macro — the same treatment, for the same reason, that
@@ -127,7 +128,7 @@ float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
 float parallaxLandHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer  = slot & 0xFFFFu;
+    const uint layer  = slot & PARAM_LAYER_MASK;
     return SampleGradPxArray(gTerrainParamArrays[bucket], gSamplerAnisotropic,
                              float3(uv, float(layer)), dx, dy).a;
 }

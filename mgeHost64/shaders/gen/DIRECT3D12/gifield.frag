@@ -2109,7 +2109,10 @@ STRUCT(LightData)
         CBUFFER(SkyViewData) gSkyView :  register(b1,space2);
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/gifield.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
-#line 32 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/paramslot.h.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 33 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 uint terrainCellAt(int lx, int ly, uint spanX, uint spanY)
 {
     if (lx < 0 || ly < 0 || lx >= (int)spanX || ly >= (int)spanY) { return 0u; }
@@ -2132,16 +2135,16 @@ uint landSquareIndexVS(int lx, int ly, uint spanX, uint spanY, int tx, int ty)
     if (cell == 0u) { return  0xFFFFFFFFu ; }
     return (cell - 1u) *  256u  + (uint)(ty * 16 + tx);
 }
-#line 81 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 82 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainDispZ(uint slot, float2 uv, float lvl, float scale, float gamma, float pivot)
 {
     const uint bucket = slot >> 16u;
-    const uint layer = slot & 0xFFFFu;
+    const uint layer = slot &  0x7FFFu ;
     uint bw = 0u, bh = 0u, bn = 0u;
     gTerrainParamArrays[bucket].GetDimensions(bw, bh, bn);
     const float capLvl = max(log2(float(max(bw, 1u))) - 10.0f, 0.0f);
     const float h =  gTerrainParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, float(layer)), max(lvl + capLvl, 0.0f)) .
-#line 89 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 90 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 a;
     const float depth01 = saturate(1.0f - h);
     const float mag = min(1.0f, pow(depth01, 1.0f / max(gamma, 1e-4f)) / max(pivot, 1e-4f));
@@ -2175,7 +2178,7 @@ float terrainDispFade(float dist)
     const float r1 = max(gShadowParams.terrainDisp2.y, r0 + 1.0f);
     return 1.0f - smoothstep(r0, r1, dist);
 }
-#line 133 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 134 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainCarveAt(int lx, int ly, uint spanX, uint spanY, float gxf, float gyf,
                      float lvl, float sc, float gm, float pv)
 {
@@ -2211,7 +2214,7 @@ float terrainCarveAt(int lx, int ly, uint spanX, uint spanY, float gxf, float gy
     }
     return dz;
 }
-#line 180 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
+#line 181 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terraindisp.h.fsl"
 float terrainCarveWorld(float2 worldXY, float lvl, float sc, float gm, float pv)
 {
     const uint spanX = (uint)gShadowParams.terrainDisp3.z;

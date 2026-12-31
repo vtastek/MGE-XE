@@ -171,7 +171,7 @@ float3 sampleLand(uint slot, float2 uv, float2 gdx, float2 gdy, bool useGrad)
 float4 sampleLandParam(uint slot, float2 uv, float2 gdx, float2 gdy, bool useGrad)
 {
     uint bucket = slot >> 16u;
-    uint layer  = slot & 0xFFFFu;
+    uint layer  = slot & PARAM_LAYER_MASK;
     if (useGrad) {
         return SampleGradLandArray(gTerrainParamArrays[bucket], gSamplerAnisotropic,
                                    float3(uv, float(layer)), gdx, gdy);
@@ -223,7 +223,7 @@ float2 landParamDims(uint bucket)
 float landHeightLvl(uint slot, float2 uv, float lvl)
 {
     uint bucket = slot >> 16u;
-    uint layer  = slot & 0xFFFFu;
+    uint layer  = slot & PARAM_LAYER_MASK;
     return SampleLvlLandArray(gTerrainParamArrays[bucket], gSamplerBilinearWrap,
                               float3(uv, float(layer)), lvl).a;
 }
@@ -782,6 +782,9 @@ float4 PS_MAIN( VSOutput In )
     bool   paraShOn = false;
     float2 paraL    = float2(0.0f, 0.0f);   // the sun in the tangent frame, for the calculated shadow
     float  paraCalc = 0.0f;                 // its share of paraSh (parallaxSlopeShadowWeight)
+    // `_paramh_np` corners ("no parallax", paramslot.h.fsl): the offset and the self-shadow run on the OTHER corners and
+    // fade by what those cover, so neither steps where such a texture meets another. No such corner = exactly 1.
+    float  paraK    = 1.0f;
     if (pbrTerrainOn && !tcFull)
     {
 #ifdef TERRAIN_CACHE_BUILD
@@ -796,6 +799,11 @@ float4 PS_MAIN( VSOutput In )
 #endif
         paraLive = paraArm && (paraSteps > 0u);
         paraShOn = paraArm && (FZ(parallax2, y) != 0.0f);
+        const uint4 paraS = uint4((ps00 & PARAM_NO_PARALLAX) != 0u ? 0u : ps00, (ps10 & PARAM_NO_PARALLAX) != 0u ? 0u : ps10,
+                                  (ps01 & PARAM_NO_PARALLAX) != 0u ? 0u : ps01, (ps11 & PARAM_NO_PARALLAX) != 0u ? 0u : ps11);
+        const bool  paraNp = paraArm && (((ps00 | ps10 | ps01 | ps11) & PARAM_NO_PARALLAX) != 0u);
+        if (paraNp) { paraK = saturate(1.0f - ((paraS.x != ps00 ? w00 : 0.0f) + (paraS.y != ps10 ? w10 : 0.0f)
+                                             + (paraS.z != ps01 ? w01 : 0.0f) + (paraS.w != ps11 ? w11 : 0.0f))); }
         // The SIGN-CORRECT cotangent frame, shared with the mesh path (pbrTangentFrame). On
         // terrain it is very nearly axis-aligned by construction — uv = lattice*0.25 and the
         // lattice is linear in world XY — but it is not assumed to be: the same call serves a
@@ -819,10 +827,10 @@ float4 PS_MAIN( VSOutput In )
                 // where its bilinear weight is exactly 0 (sf.x or sf.y pinned at a square's interior).
                 uint  pslot = 0u;
                 float pwin  = -1.0f;
-                if (ps00 != 0u && w00 > pwin) { pslot = ps00; pwin = w00; }
-                if (ps10 != 0u && w10 > pwin) { pslot = ps10; pwin = w10; }
-                if (ps01 != 0u && w01 > pwin) { pslot = ps01; pwin = w01; }
-                if (ps11 != 0u && w11 > pwin) { pslot = ps11; pwin = w11; }
+                if (paraS.x != 0u && w00 > pwin) { pslot = paraS.x; pwin = w00; }
+                if (paraS.y != 0u && w10 > pwin) { pslot = paraS.y; pwin = w10; }
+                if (paraS.z != 0u && w01 > pwin) { pslot = paraS.z; pwin = w01; }
+                if (paraS.w != 0u && w11 > pwin) { pslot = paraS.w; pwin = w11; }
                 // Ground whose land textures ship no companion map keeps `uvS == uv` exactly, and
                 // pays no taps for it. The test is per-PIXEL (neighbouring squares genuinely differ
                 // in coverage), which is legal here because everything inside takes EXPLICIT
@@ -832,7 +840,7 @@ float4 PS_MAIN( VSOutput In )
                     const float3 vDir = normalize(gFrameData.eyePos.xyz - In.WorldPos);
                     const float3 Vts  = parallaxViewTS(vDir, T, B, normal);
                     uvS = parallaxOffsetUVLand(pslot, uv, Vts, duvdx, duvdy,
-                                               gShadowParams.parallax.z, gShadowParams.parallax.w,
+                                               gShadowParams.parallax.z * paraK, gShadowParams.parallax.w,
                                                paraSteps);
                 }
             }
@@ -865,6 +873,8 @@ float4 PS_MAIN( VSOutput In )
                                                    gShadowParams.parallax3.z,
                                                    FZ(parallax3, x) >= 1.5f);
             w00 = wN.x; w10 = wN.y; w01 = wN.z; w11 = wN.w;
+            if (paraNp) { paraK = saturate(1.0f - ((paraS.x != ps00 ? w00 : 0.0f) + (paraS.y != ps10 ? w10 : 0.0f)
+                                                 + (paraS.z != ps01 ? w01 : 0.0f) + (paraS.w != ps11 ? w11 : 0.0f))); }
         }
         if (paraShOn)
         {
@@ -874,10 +884,10 @@ float4 PS_MAIN( VSOutput In )
             // actually carries a map, exactly as the material blend below is — and off the FINAL
             // weights, height blend included.
             float mw = 0.0f;
-            if (ps00 != 0u) { mw += w00; }
-            if (ps10 != 0u) { mw += w10; }
-            if (ps01 != 0u) { mw += w01; }
-            if (ps11 != 0u) { mw += w11; }
+            if (paraS.x != 0u) { mw += w00; }
+            if (paraS.y != 0u) { mw += w10; }
+            if (paraS.z != 0u) { mw += w01; }
+            if (paraS.w != 0u) { mw += w11; }
             if (mw > 0.0f)
             {
                 const float3 Lts = parallaxViewTS(-gFrameData.sunDir.xyz, T, B, normal);
@@ -890,7 +900,7 @@ float4 PS_MAIN( VSOutput In )
                          : (FZ(parallax2, y) < 2.5f) ? 1.0f
                          : parallaxSlopeShadowWeight(Lts.xy, duvdx, duvdy, gShadowParams.parallax2.w);
                 if (paraCalc < 1.0f)
-                paraSh = parallaxSoftShadowLand(uint4(ps00, ps10, ps01, ps11),
+                paraSh = parallaxSoftShadowLand(paraS,
                                                 float4(w00, w10, w01, w11), 1.0f / mw,
                                                 oneSquare, uvS, Lts.xy, duvdx, duvdy,
                                                 gShadowParams.parallax2.z,
@@ -1215,7 +1225,7 @@ float4 PS_MAIN( VSOutput In )
             paraSh = lerp(paraSh, parallaxSlopeShadow(tDh * (parallaxSlopeGain(paraL, pbrDUVdx, pbrDUVdy, gShadowParams.parallax2.w) / max(pbrCover, 1e-3f)), paraL,
                                                       gShadowParams.parallax2.z, gShadowParams.parallax2.w), paraCalc);
         }
-        sunVis *= paraSh;
+        sunVis *= (paraK < 1.0f) ? lerp(1.0f, paraSh, paraK) : paraSh;
     }
     if (pbrLive)
     {

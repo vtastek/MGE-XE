@@ -116,7 +116,7 @@ uint staticsParamSlot(uint bucket, uint layer)
 float4 sampleStaticsParam(uint slot, float2 uv)
 {
     uint bucket = slot >> 16u;
-    uint layer  = slot & 0xFFFFu;
+    uint layer  = slot & PARAM_LAYER_MASK;
     return SampleTex2DArray(gStaticsParamArrays[bucket], gSamplerAnisotropic,
                             float3(uv, (float)layer));
 }
@@ -145,7 +145,7 @@ float2 staticsParamDims(uint bucket)
 float staticsHeightLvl(uint slot, float2 uv, float lvl)
 {
     uint bucket = slot >> 16u;
-    uint layer  = slot & 0xFFFFu;
+    uint layer  = slot & PARAM_LAYER_MASK;
     return SampleLvlStaticsArray(gStaticsParamArrays[bucket], gSamplerBilinearWrap,
                                  float3(uv, (float)layer), lvl).a;
 }
@@ -188,7 +188,7 @@ float2 staticsGradCdblur(uint slot, float2 uv, float2 duvdx, float2 duvdy, float
 float staticsParallaxHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer  = slot & 0xFFFFu;
+    const uint layer  = slot & PARAM_LAYER_MASK;
     return SampleGradPxArray(gStaticsParamArrays[bucket], gSamplerAnisotropic, float3(uv, float(layer)), dx, dy).a;
 }
 float2 staticsParallaxOffset(uint slot, float2 uv, float3 Vts, float2 dx, float2 dy, float depth, float bias, uint steps)
@@ -362,7 +362,7 @@ PSOut PS_MAIN( VSOutput In )
             // is sub-texel on a LOD texture. The self-shadow multiplies sunVis below, as opaque.frag does.
             float2 pUv = In.Uv;
 #ifndef STATICS_FAR_RELIEF
-            const float paraW = (gShadowParams.parallax.x != 0.0f) ? staticsParallaxWeight(In.WorldPos) : 0.0f;
+            const float paraW = (gShadowParams.parallax.x != 0.0f && (pslot & PARAM_NO_PARALLAX) == 0u) ? staticsParallaxWeight(In.WorldPos) : 0.0f;
             if (paraW > 0.0f)
             {
                 float3 T, B;
@@ -388,7 +388,7 @@ PSOut PS_MAIN( VSOutput In )
             const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
 #ifdef STATICS_FAR_RELIEF
-            if (gShadowParams.parallax.x != 0.0f && gShadowParams.parallax2.y != 0.0f)
+            if (gShadowParams.parallax.x != 0.0f && gShadowParams.parallax2.y != 0.0f && (pslot & PARAM_NO_PARALLAX) == 0u)
             {
                 float3 T, B;
                 pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);

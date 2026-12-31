@@ -2562,7 +2562,10 @@ float3 eonMsAlbedo(float3 rho, float eAvg)
 float eonEavg(float2 ab, float sigma) { return ab.x * (1.0f + sigma *  0.072488212f ); }
 #line 40 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
-#line 42 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 18 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/paramslot.h.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 43 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxLimitUV(float3 Vts, float depth, float bias)
 {
     return (Vts.xy / max(Vts.z + bias, 1e-3f)) * depth;
@@ -2579,19 +2582,19 @@ float2 parallaxApplyUV(float2 uvBase, float h, float2 dUV)
 {
     return uvBase + (h * 2.0f - 1.0f) * dUV;
 }
-#line 71 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 72 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxViewTS(float3 V, float3 T, float3 B, float3 N)
 {
     return float3(dot(V, T), dot(V, B), dot(V, N));
 }
-#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 87 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float3 parallaxFacingNormal(float3 N, float3 dPdx, float3 dPdy, float3 V)
 {
     float3 nf = cross(dPdx, dPdy);
     nf = (dot(nf, V) < 0.0f) ? -nf : nf;
     return (dot(N, nf) < 0.0f) ? -N : N;
 }
-#line 110 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 111 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
                            float2 dx, float2 dy, float depth, float bias, uint steps)
 {
@@ -2612,9 +2615,9 @@ float2 parallaxOffsetUVTex(uint slot, uint clampMode, float2 uv, float3 Vts,
 float parallaxLandHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer = slot & 0xFFFFu;
+    const uint layer = slot &  0x7FFFu ;
     return  gTerrainParamArrays[bucket].SampleGrad(gSamplerAnisotropic, float3(uv, float(layer)), dx, dy) .
-#line 132 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 133 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 a;
 }
 
@@ -2639,7 +2642,7 @@ float2 parallaxOffsetUVLand(uint slot, float2 uv, float3 Vts,
     }
     return uvP;
 }
-#line 172 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 173 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float parallaxSoftShadowTex(uint slot, uint clampMode, float2 uv, float2 Lts,
                             float2 dx, float2 dy, float soften, float scale)
 {
@@ -2711,7 +2714,7 @@ float parallaxSlopeGain(float2 Lts, float2 dx, float2 dy, float scale)
     const float march = max(0.55f * scale * length(Lts), 1e-6f);
     return 1.0f + 0.25f * saturate(0.5f * log2(max(max(length(dx), length(dy)) / (0.7f * march), 1.0f)));
 }
-#line 289 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
+#line 290 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/parallax.h.fsl"
 float4 parallaxHeightBlend4(float4 h, float4 w, float strength, float contrast, bool soft)
 {
     const float c0 = max(contrast, 1e-4f);
@@ -7971,7 +7974,7 @@ uint staticsParamSlot(uint bucket, uint layer)
 float4 sampleStaticsParam(uint slot, float2 uv)
 {
     uint bucket = slot >> 16u;
-    uint layer = slot & 0xFFFFu;
+    uint layer = slot &  0x7FFFu ;
     return SampleTex2DArray(gStaticsParamArrays[bucket], gSamplerAnisotropic,
                             float3(uv, (float)layer));
 }
@@ -7988,7 +7991,7 @@ float2 staticsParamDims(uint bucket)
 float staticsHeightLvl(uint slot, float2 uv, float lvl)
 {
     uint bucket = slot >> 16u;
-    uint layer = slot & 0xFFFFu;
+    uint layer = slot &  0x7FFFu ;
     return  gStaticsParamArrays[bucket].SampleLevel(gSamplerBilinearWrap, float3(uv, (float)layer), lvl) .
 #line 150 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/statics.frag.fsl"
 a;
@@ -8022,7 +8025,7 @@ float2 staticsGradCdblur(uint slot, float2 uv, float2 duvdx, float2 duvdy, float
 float staticsParallaxHeight(uint slot, float2 uv, float2 dx, float2 dy)
 {
     const uint bucket = slot >> 16u;
-    const uint layer = slot & 0xFFFFu;
+    const uint layer = slot &  0x7FFFu ;
     return  gStaticsParamArrays[bucket].SampleGrad(gSamplerAnisotropic, float3(uv, float(layer)), dx, dy) .a;
 }
 float2 staticsParallaxOffset(uint slot, float2 uv, float3 Vts, float2 dx, float2 dy, float depth, float bias, uint steps)
@@ -8144,7 +8147,7 @@ PSOut PS_MAIN( VSOutput In )
             const float2 dh = staticsGradCdblur(pslot, pUv, pbrDUVdx, pbrDUVdy,
                                                 gShadowParams.pbrParams.w);
 
-            if (gShadowParams.parallax.x != 0.0f && gShadowParams.parallax2.y != 0.0f)
+            if (gShadowParams.parallax.x != 0.0f && gShadowParams.parallax2.y != 0.0f && (pslot &  0x8000u ) == 0u)
             {
                 float3 T, B;
                 pbrTangentFrame(nGeom, pbrDPdx, pbrDPdy, pbrDUVdx, pbrDUVdy, T, B);

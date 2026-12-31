@@ -15,6 +15,7 @@
 // ⚠ REQUIRES opaque.srt.h TO BE INCLUDED FIRST. It reads gTerrainCellGrid, gTerrainParamTex,
 // gTerrainParamArrays, gSamplerBilinearWrap and gShadowParams.
 
+#include "paramslot.h.fsl"
 #define TERRAIN_VERTS       65
 #define TERRAIN_QUADS       64
 #define TERRAIN_SPACING     128.0f   // world units between LAND vertices
@@ -81,7 +82,7 @@ uint landSquareIndexVS(int lx, int ly, uint spanX, uint spanY, int tx, int ty)
 float terrainDispZ(uint slot, float2 uv, float lvl, float scale, float gamma, float pivot)
 {
     const uint bucket = slot >> 16u;
-    const uint layer  = slot & 0xFFFFu;
+    const uint layer  = slot & PARAM_LAYER_MASK;
     uint bw = 0u, bh = 0u, bn = 0u;
     gTerrainParamArrays[bucket].GetDimensions(bw, bh, bn);
     const float capLvl = max(log2(float(max(bw, 1u))) - 10.0f, 0.0f);   // 10 = log2(kTerrainTexCap)
