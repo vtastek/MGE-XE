@@ -5719,6 +5719,8 @@ namespace {
     // over view distance — a linear split spends almost all the resolution far away where it is least
     // visible. At 2048/8192 with kSunCascades=2 that is 2 world units per texel near, 8 far.
     float              g_sunShadowNearRange = 2048.0f;
+    float              g_sunCloseRange = 768.0f;     // half-extent of the closest map (with g_sunFarSliced)
+    bool               g_sunFarSliced  = true;       // far shadows from the map drawn a slice at a time; the every-frame maps are the close ones
     bool               g_drawSunShadow   = true;   // Phase A: render the sun caster pass (F12 13 to view)
     // Phase B receiver knobs — published each frame into gShadowParams.sunParams (see
     // shadowparams.h.fsl / msmrecv.h.fsl). Strength 0 is the whole feature's A/B: every receiver
@@ -10124,6 +10126,14 @@ namespace {
         return near0 * std::pow(far0 / near0, t);
     }
 
+    // The cascades redrawn every frame. With the far shadows taken from the sliced map (sunFarSliced) they are the two close ones.
+    bool sunFarSliced() { return g_sunFarSliced && g_live.pGiSunDepth && g_sunPcfNear && !g_volFog; }
+    float sunFreshExtent(uint32_t c) {
+        if (!sunFarSliced()) { return sunCascadeExtent(c); }
+        const float ext = sunCascadeExtent(0);
+        return c == 0u ? std::clamp(g_sunCloseRange, 64.0f, ext) : ext;
+    }
+
     void buildSunOrthoVP(const float* xa, const float* ya, const float* za,
                          float range, float depthHalf, float snapX, float snapY, float* out16) {
         const float invR  = 1.0f / range;
@@ -14521,7 +14531,7 @@ namespace {
             // (pAOBlur), not raw pAO; pAOBlur's per-frame UAV<->SHADER_RESOURCE ping-pong (renderScene)
             // leaves it SHADER_RESOURCE before the colour pass samples it. (Raw pAO still feeds the
             // blur as an SRV, and the DebugTextures/readback paths still inspect pAO directly.)
-            DescriptorData p[30] = {};   // +gShadowMask2; was 9; +gLocalDir; +the cone's two; +gSkyVisScreen, +gSunMoments, +gAlphaStages, +gSkyHeight, +gSunOcc,
+            DescriptorData p[34] = {};   // +gSunFarDepth; +gShadowMask2; was 9; +gLocalDir; +the cone's two; +gSkyVisScreen, +gSunMoments, +gAlphaStages, +gSkyHeight, +gSunOcc,
                                          // +gAtmosSkyView, +gAtmosParams (and headroom)
             p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
             p[0].ppBuffers = &g_live.pFrameCbv;
@@ -14598,6 +14608,12 @@ namespace {
                 p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunDepth);
                 p[np].mCount = 1;
                 p[np].ppTextures = &g_live.pSunMomentsDepth->pTexture;
+                ++np;
+            }
+            if (g_live.pGiSunDepth) {
+                p[np].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunFarDepth);
+                p[np].mCount = 1;
+                p[np].ppTextures = &g_live.pGiSunDepth->pTexture;
                 ++np;
             }
             // FP direct-atlas shadow reception: the per-slot params. Read only by opaque.frag's
@@ -18098,7 +18114,7 @@ namespace {
             }
             {
                 Texture* vol = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
-                DescriptorData p[32] = {};   // +gShadowMask2; was 13; +gLocalDir; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +the point atlases (and headroom)
+                DescriptorData p[36] = {};   // +gSunFarDepth; +gShadowMask2; was 13; +gLocalDir; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +the point atlases (and headroom)
                 p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
                 p[0].ppBuffers = &g_live.pReflectFrameCbvGeo;
                 p[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gAO);
@@ -18152,6 +18168,11 @@ namespace {
                 if (g_live.pSunMomentsDepth) {
                     p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunDepth);
                     p[rn].mCount = 1; p[rn].ppTextures = &g_live.pSunMomentsDepth->pTexture;
+                    ++rn;
+                }
+                if (g_live.pGiSunDepth) {
+                    p[rn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunFarDepth);
+                    p[rn].mCount = 1; p[rn].ppTextures = &g_live.pGiSunDepth->pTexture;
                     ++rn;
                 }
                 // IR3: the mirror now also redraws the NEAR scene with opaque.frag, which REFERENCES
@@ -21944,7 +21965,7 @@ namespace {
                 Texture* vol  = g_live.pWaterNormalVol ? g_live.pWaterNormalVol : g_live.pDefaultWhite;
                 Texture* refr = g_live.pRefractColor   ? g_live.pRefractColor   : g_live.pDefaultWhite;
                 Texture* lin  = g_live.pLinearDepth    ? g_live.pLinearDepth    : g_live.pDefaultWhite;
-                DescriptorData p[31] = {};   // +gShadowMask2; was 15; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +SPECVIS's two (and headroom)
+                DescriptorData p[35] = {};   // +gSunFarDepth; +gShadowMask2; was 15; +the cone's two; +gSkyHeight, +gSunOcc, +the atmosphere pair, +SPECVIS's two (and headroom)
                 p[0].mIndex = SRT_RES_IDX(SrtData, PerFrame, gFrameData);
                 p[0].ppBuffers = &g_live.pFPFrameCbv;
                 p[1].mIndex = SRT_RES_IDX(SrtData, PerFrame, gAO);
@@ -22007,6 +22028,11 @@ namespace {
                 if (g_live.pSunMomentsDepth) {
                     p[fpn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunDepth);
                     p[fpn].mCount = 1; p[fpn].ppTextures = &g_live.pSunMomentsDepth->pTexture;
+                    ++fpn;
+                }
+                if (g_live.pGiSunDepth) {
+                    p[fpn].mIndex = SRT_RES_IDX(SrtData, PerFrame, gSunFarDepth);
+                    p[fpn].mCount = 1; p[fpn].ppTextures = &g_live.pGiSunDepth->pTexture;
                     ++fpn;
                 }
                 // SH2: REAL. The arms run opaque.frag, so they take the same sky occlusion the world
@@ -30418,6 +30444,7 @@ namespace {
             { "specVisRoughHi",     &g_specVisRoughHi     },
             { "specVisEdge",        &g_specVisEdge        },
             { "sunShadowStrength",  &g_sunShadowStrength  },
+            { "sunCloseRange",      &g_sunCloseRange      },
             { "sunShadowBias",      &g_sunShadowBias      },   // MSM depth bias (world u)
             { "sunShadowNormalOff", &g_sunShadowNormalOff },   // normal offset (texels)
             { "sunPcfBias",         &g_sunPcfBias         },   // near-cascade PCF constant bias (world u)
@@ -31384,6 +31411,7 @@ namespace {
             { "simHold",            &g_simHold            },
             { "nearVcache",          &g_nearVcache          },   // near meshes: the vertex-reuse order (A/B)
             { "reflHalfRate",        &g_reflHalfRate        },
+            { "sunFarSliced",        &g_sunFarSliced        },
             { "sunActorCasters",     &g_sunActorCasters     },
             { "grassSunDepth",       &g_grassSunDepth       },
             { "weatherSurface",      &g_weatherSurface      },
@@ -54508,7 +54536,7 @@ void destroyHostWindow(Renderer* R);
                     // so a sun-only mover never lands in a point-light tile.
                     if (!inReach && g_sunActorCasters && g_drawSunShadow && g_live.pRigidSunPipeline) {
                         const float sx = cx - g_eyeAbsShadow[0], sy = cy - g_eyeAbsShadow[1], sz = cz - g_eyeAbsShadow[2];
-                        const float sr = 1.42f * sunCascadeExtent(kSunCascades - 1) + wr;
+                        const float sr = 1.42f * sunFreshExtent(kSunCascades - 1) + wr;
                         inReach = (sx*sx + sy*sy + sz*sz <= sr*sr);
                     }
                     if (!inReach) { continue; }
@@ -78659,7 +78687,7 @@ namespace ForgeRender {
         sunLightBasis(&mfd[16], xa, ya, za);
         // The cull box is the OUTERMOST cascade's (the inner ones are concentric subsets of it) and
         // uses the shared depth slab, so one cull feeds every cascade.
-        const float range = g_sunShadowRange, depthHalf = 2.0f * g_sunShadowRange;
+        const float range = sunFreshExtent(kSunCascades - 1), depthHalf = 2.0f * g_sunShadowRange;
         // Gribb-Hartmann planes, camera-relative (tested as pl·(pos−eye) ≥ −effR). Box faces:
         // inside == extent − dot(c,axis) ≥ 0 and dot(c,axis) + extent ≥ 0.
         sp[0]=-xa[0];  sp[1]=-xa[1];  sp[2]=-xa[2];  sp[3]=range;
@@ -82170,6 +82198,7 @@ namespace ForgeRender {
             for (uint32_t c = 0; c < 4; ++c) {
                 mp[kSunTexelFloat + c] = (cascadeTexels && c < kSunCascades) ? cascadeTexels[c] : 0.0f;
             }
+            mp[kSunTexelFloat + 3] = 2.0f * std::max(g_sunShadowRange, 64.0f) / (float)kSunShadowRes;   // [2] = giSunFrame's
         }
         mp[kSunParamsFloat + 0] = active ? std::max(0.0f, std::min(g_sunShadowStrength, 1.0f)) : 0.0f;
         // World → normalised sun-depth: the shared slab spans 4*g_sunShadowRange world units.
@@ -82246,7 +82275,7 @@ namespace ForgeRender {
             cmdBindPipeline(g_live.pCmd, g_live.pSunBlurPipeline);
             const uint32_t groups2 = (kSunShadowRes + 15u) / 16u;
             for (uint32_t c = 0; c < kSunCascades; ++c) {
-                const float tileTexel = (2.0f * sunCascadeExtent(c)) / (float)kSunShadowRes;
+                const float tileTexel = (2.0f * sunFreshExtent(c)) / (float)kSunShadowRes;
                 const float sigma = (g_sunShadowSoftness <= 0.0f) ? 0.0f
                     : std::min(std::max(g_sunShadowSoftness / std::max(tileTexel, 1e-3f), kSunBlurSigmaMin),
                                (float)kSunBlurRadius);
@@ -82277,7 +82306,7 @@ namespace ForgeRender {
         cmdBindPipeline(g_live.pCmd, g_live.pSunBlurPipeline);
 
         for (uint32_t c = 0; c < kSunCascades; ++c) {
-            const float tileTexel = (2.0f * sunCascadeExtent(c)) / (float)kSunShadowRes;
+            const float tileTexel = (2.0f * sunFreshExtent(c)) / (float)kSunShadowRes;
             const float sigma = std::min(std::max(g_sunShadowSoftness / std::max(tileTexel, 1e-3f),
                                                   kSunBlurSigmaMin), (float)kSunBlurRadius);
             const float ox = (float)(c * kSunShadowRes);
@@ -89066,6 +89095,7 @@ namespace ForgeRender {
                 for (int k = 0; k < 3; ++k) { vp[12 + k] += d * C.vp[4 * i + k]; }
             }
             if (!mp) { continue; }
+            if (c == 1u) { mp[kSunTexelFloat + 2] = (S.casc[1].ok && sunFarSliced()) ? 1.0f : 0.0f; }
             std::memcpy(mp + kGiSunFloat + 16 * c, vp, 16 * sizeof(float));
             float* o = mp + kGiSunFloat + 32 + 4 * c;
             o[0] = (float)C.slice; o[1] = C.texel;
@@ -89093,8 +89123,8 @@ namespace ForgeRender {
         // projects). All cascades share ONE depth slab so a caster high up-sun stays inside the near
         // box and one normalised depth bias stays valid for all of them.
         const float* mfd = (const float*)fbr(g_live.pFrameCbv);
-        float sunVP[16 * kSunCascades];
-        float cascadeTexel[kSunCascades];
+        float sunVP[16 * kSunCascades], giVP[16 * kSunCascades];
+        float cascadeTexel[kSunCascades], giTexel[kSunCascades];
         const float depthHalf = 2.0f * g_sunShadowRange;
         float xa[3], ya[3], za[3];
         sunLightBasis(&mfd[16], xa, ya, za);
@@ -89103,7 +89133,7 @@ namespace ForgeRender {
         // accumulator's comment for why the absolute position must not.
         updateSunSnapAccumulator(g_dlEye, xa, ya);
         for (uint32_t c = 0; c < kSunCascades; ++c) {
-            const float ext = sunCascadeExtent(c);
+            const float ext = sunFreshExtent(c);
             cascadeTexel[c] = (2.0f * ext) / (float)kSunShadowRes;
             // Each cascade snaps to its OWN texel grid — they differ in size, so one shared offset
             // would leave the finer cascades drifting.
@@ -89111,6 +89141,9 @@ namespace ForgeRender {
                             sunSnapOffset(g_sunSnapAccX, cascadeTexel[c]),
                             sunSnapOffset(g_sunSnapAccY, cascadeTexel[c]),
                             sunVP + 16 * c);
+            giTexel[c] = 2.0f * sunCascadeExtent(c) / (float)kSunShadowRes;
+            buildSunOrthoVP(xa, ya, za, sunCascadeExtent(c), depthHalf, sunSnapOffset(g_sunSnapAccX, giTexel[c]),
+                            sunSnapOffset(g_sunSnapAccY, giTexel[c]), giVP + 16 * c);
             std::memcpy(fbw(g_live.pSunFrameCbv[c]), mfd, kFrameDataBytes);
             std::memcpy(fbw(g_live.pSunFrameCbv[c]), sunVP + 16 * c, 16 * sizeof(float));
         }
@@ -89326,7 +89359,7 @@ namespace ForgeRender {
         g_live.sunShadowReady = true;
         static_assert(kSunCascades == 2, "the probes' sun map keeps two cascades");
         gpuPhaseBeginG(kGpuPhaseSunGi);
-        giSunFrame(true, sunVP, cascadeTexel, xa, ya, za);
+        giSunFrame(true, giVP, giTexel, xa, ya, za);
         gpuPhaseEndG(kGpuPhaseSunGi);
 
         static uint32_t s_sunLog = 0;
@@ -89335,7 +89368,7 @@ namespace ForgeRender {
                          " ext=%.0f..%.0f texel=%.2f..%.2f sunDir=(%.3f,%.3f,%.3f) viewPlanes=%u%s gi: whole=%u cycle=%u %.3f..%.3f ms",
                  argCount, sunDraw ? "A2-suncull" : (gpuDraw ? "A1-cameracull" : "cpu-ring"),
                  g_terrainSun.cells, g_pSunShadowTerrainPipeline ? "" : " (NO terrain PSO)",
-                 kSunCascades, sunCascadeExtent(0), sunCascadeExtent(kSunCascades - 1),
+                 kSunCascades, sunFreshExtent(0), sunFreshExtent(kSunCascades - 1),
                  cascadeTexel[0], cascadeTexel[kSunCascades - 1], mfd[16], mfd[17], mfd[18],
                  g_sunViewPlanes, g_waterOutOfView ? "" : " (water)", g_giSun.whole, g_giSun.seq, g_giSun.msMin, g_giSun.msMax);
             g_giSun.msMin = 1.0e9f; g_giSun.msMax = 0.0f;

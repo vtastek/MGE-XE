@@ -320,6 +320,8 @@ BEGIN_SRT_NO_AB(SrtData)
         // Declared Tex2D(float) exactly like gShadowAtlas (also a D32 render target sampled as an
         // SRV). Rests in SHADER_RESOURCE like gSunMoments; only DEPTH_WRITE inside the caster pass.
         DECL_TEXTURE(PerFrame, Tex2D(float), gSunDepth)
+        // The sun map drawn a slice at a time (host giSunFrame; pgi.srt.h gPgiSunDepth): the far shadows of the picture too.
+        DECL_TEXTURE(PerFrame, Tex2DArray(float), gSunFarDepth)
         // Clustered forward lighting: the froxel light-mask (128 bits/froxel = 4 uint), written by
         // froxelassign.comp (UAV) and read here as an SRV. Appended AFTER gShadowAtlas so every
         // existing PerFrame offset stays stable. Bound once into pPerFrameSet (like gShadowMask); only

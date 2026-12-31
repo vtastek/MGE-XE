@@ -92,6 +92,8 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   sunParams,   None);
     // Cascade c's shadow-map texel size in WORLD units (x = c0 .. w = c3; lanes past SUN_CASCADES
     // are 0). Feeds the normal-offset scaling above.
+    // z = 1: the picture's shadows past the cascades come from the sliced map (msmrecv.h.fsl sunBeyondOcclusion).
+    // w = the far map's texel (the depth slab is 2 x SUN_SHADOW_RES x this).
     DATA(float4,   sunCascadeTexel, None);
     // --- NEAR-cascade PCSS + PCF (the hard-surface receiver) -----------------------------------
     // Cascade 0 does NOT use the moments above. MSM's penumbra is bounded by the moments blur's tap

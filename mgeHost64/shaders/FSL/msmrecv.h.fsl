@@ -403,7 +403,7 @@ float sunSoftOcclusion(int c, float3 p, float zBias)
     float2 lo = float2((float(c)       ) * (1.0f / float(SUN_CASCADES)), 0.0f) + SUN_ATLAS_TEXEL;
     float2 hi = float2((float(c) + 1.0f) * (1.0f / float(SUN_CASCADES)), 1.0f) - SUN_ATLAS_TEXEL;
     // units -> normalised depth: the slab is 4 x the outer cascade's half extent
-    float  perUnit = 1.0f / max(2.0f * float(SUN_SHADOW_RES) * gShadowParams.sunCascadeTexel[SUN_CASCADES - 1], 1.0f);
+    float  perUnit = 1.0f / max(2.0f * float(SUN_SHADOW_RES) * gShadowParams.sunCascadeTexel.w, 1.0f);
     float  occ = 0.0f;
     UNROLL for (int i = 0; i < SUN_SOFT_TAPS; ++i)
     {
@@ -423,6 +423,43 @@ float sunCascadeShadowMode(int c, float3 p, float3 worldPosRel, float zBias, flo
 float sunCascadeShadow(int c, float3 p, float3 worldPosRel, float zBias, float slopeBias)
 {
     return sunCascadeShadowMode(c, p, worldPosRel, zBias, slopeBias, 0);
+}
+
+// WHAT LIES PAST THE CASCADES: the sliced map (one MW cell round the eye, statics and land alone, up to a second old: its
+// matrix carries this frame's positions back to the eye it was drawn from), then the height map. The same
+// penumbra as sunPcssOcclusion's, from gathers: 6 of them see 24 blockers.
+// sunCascadeTexel.z = 0: no sliced map, the height map alone.
+#define SUN_FAR_TAPS 12
+// The closest map's normal offset, texels. sunParams.w (7.28) lost what hangs on a wall: ivy a hand's width off it cast nothing.
+#define SUN_CLOSE_OFFSET 3.0f
+float sunBeyondOcclusion(float3 worldPosRel, float3 N, float slopeBias)
+{
+    float mapOcc = sunOccMapOcclusion(worldPosRel + gFrameData.lodEye.xyz);
+    if (gShadowParams.sunCascadeTexel.z <= 0.0f) { return mapOcc; }
+    float4 info = gShadowParams.giSunInfo[1];
+    float4 q    = mul(gShadowParams.giSunVP[1], float4(worldPosRel + N * (gShadowParams.sunParams.w * info.y), 1.0f));
+    float  mm   = max(abs(q.x), abs(q.y));
+    if (mm >= 1.0f - MSM_CASCADE_INSET || q.z <= 0.0f || q.z >= 1.0f) { return mapOcc; }
+    float  ref = q.z + gShadowParams.sunPcf1.x + info.z + slopeBias;   // reverse-Z: toward the sun
+    float2 uv  = q.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+    float  occ = 0.0f, bSum = 0.0f, bCnt = 0.0f;
+    UNROLL for (int b = 0; b < 6; ++b)
+    {
+        float4 g = GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(uv + sunDiscTap(b, 6, 0.0f) * (gShadowParams.sunPcf0.x / info.w), info.x));
+        float4 h = step(ref, g);
+        bSum += dot(g, h);
+        bCnt += dot(h, f4(1.0f));
+    }
+    float  rad = clamp(gShadowParams.sunPcf0.y * max(bSum / max(bCnt, 1.0f) - q.z, 0.0f) / info.y, gShadowParams.sunPcf0.z, gShadowParams.sunPcf0.w);
+    UNROLL for (int i = 0; i < SUN_FAR_TAPS; ++i)
+    {
+        float2 sp = uv + sunDiscTap(i, SUN_FAR_TAPS, 0.0f) * (rad / info.w);
+        float4 g  = step(ref, GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(sp, info.x)));
+        float2 f  = frac(sp * info.w - 0.5f);
+        occ += lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
+    }
+    occ *= 1.0f / float(SUN_FAR_TAPS);
+    return lerp(occ, mapOcc, saturate((mm - (1.0f - MSM_CASCADE_INSET - MSM_CASCADE_FADE)) / MSM_CASCADE_FADE));
 }
 
 // THE receiver entry point. worldPosRel = the fragment's CAMERA-RELATIVE world position (what every
@@ -445,12 +482,6 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
     float strength = gShadowParams.sunParams.x;
     if (strength <= 0.0f) { return 1.0f; }
 
-    // The long-range map's answer for this fragment. Resolved up front because BOTH exits below want
-    // it: past the last cascade it is the only answer there is, and inside the outermost cascade's
-    // hand-off band it is what that band now fades INTO (it used to fade into fully lit, which is
-    // where a mountain shadow stopped dead at 8192 units).
-    float mapOcc = sunOccMapOcclusion(worldPosRel + gFrameData.lodEye.xyz);
-
     // Cascade select on the UN-offset position: the normal offset is sub-texel-ish and depends on
     // the cascade we are about to pick, so resolving it first would be circular. Picking on the raw
     // position and offsetting afterwards costs one extra projection for the chosen cascade only.
@@ -467,10 +498,6 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
             if (mm < 1.0f - MSM_CASCADE_INSET && q.z > 0.0f && q.z < 1.0f) { sel = i; m = mm; }
         }
     }
-    // Past every cascade the map is the whole answer, and this is the first time anything out here
-    // has been shadowed at all.
-    if (sel < 0) { return 1.0f - mapOcc * strength; }
-
     float  bias  = gShadowParams.sunParams.y;
     float  noff  = gShadowParams.sunParams.w;            // in TEXELS of the sampled cascade
     float4 texel = gShadowParams.sunCascadeTexel;        // world units per texel, per cascade
@@ -483,7 +510,15 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
     float  NdotL     = saturate(dot(N, -gFrameData.sunDir.xyz));
     float  slopeBias = gShadowParams.sunPcf1.y * min(sqrt(1.0f - NdotL * NdotL) / max(NdotL, 0.1f), 10.0f);
 
-    float occlusion = sunCascadeShadowMode(sel, worldPosRel + N * (noff * texel[sel]), worldPosRel,
+    float band  = 1.0f - MSM_CASCADE_INSET - MSM_CASCADE_FADE;
+    float t     = (sel >= 0 && m > band) ? saturate((m - band) / MSM_CASCADE_FADE) : 0.0f;
+    bool  toMap = (sel + 1 >= SUN_CASCADES);
+    // Past every cascade, and in the outermost one's hand-off band, the answer is what lies beyond them.
+    float beyond = 0.0f;
+    if (sel < 0 || (t > 0.0f && toMap)) { beyond = sunBeyondOcclusion(worldPosRel, N, slopeBias); }
+    if (sel < 0) { return 1.0f - beyond * strength; }
+
+    float occlusion = sunCascadeShadowMode(sel, worldPosRel + N * (((sel == 0 && texel.z > 0.0f) ? SUN_CLOSE_OFFSET : noff) * texel[sel]), worldPosRel,
                                            bias, slopeBias, cheap);
 
     // Hand-off band. Inside it, cross-fade into the next (coarser) cascade — or, for the OUTERMOST
@@ -491,9 +526,6 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
     // to fade to fully lit, so every shadow in the world ended at a ring 8192 units from the camera
     // that travelled with the player; fading into the map makes the ring a change of representation
     // instead of a change of answer.
-    float band  = 1.0f - MSM_CASCADE_INSET - MSM_CASCADE_FADE;
-    float t     = (m > band) ? saturate((m - band) / MSM_CASCADE_FADE) : 0.0f;
-    bool  toMap = (sel + 1 >= SUN_CASCADES);
     if (t > 0.0f && !toMap)
     {
         float occNext = sunCascadeShadowMode(sel + 1, worldPosRel + N * (noff * texel[sel + 1]),
@@ -525,7 +557,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));
     }
 
-    if (t > 0.0f && toMap) { occlusion = lerp(occlusion, mapOcc, t); }
+    if (t > 0.0f && toMap) { occlusion = lerp(occlusion, beyond, t); }
 
     return 1.0f - occlusion * strength;
 }
