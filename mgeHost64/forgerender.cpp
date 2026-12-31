@@ -28235,6 +28235,7 @@ namespace {
     // FRACTION: n slices are rebuilt whatever the ladder's length, so W26's fifth slice moved the
     // round-robin PERIOD (2 -> 2.5 frames at the default) and not the cost. 2 = ~1.25 texels of lag
     // on the fastest wave component; 5 = every slice every frame, at 2.5x the atomics.
+    float g_causticSleep = 1.0f;     // knob: 1 = no ripple / wake caustic layer while its field sleeps (exactly flat)
     float g_causticSlicesPerFrame = 2.0f;
     // Gain over the sun's own angular size (0.53 deg, /n in water), which softens every beam by
     // depth*0.00347 world units. This is why real deep caustics are soft, and it is already in the
@@ -30234,7 +30235,7 @@ namespace {
             { "sunOccStrength",     &g_sunOccStrength     },
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
-            { "mvDiag",             &g_mvDiag             }, { "cutoutPromote",      &g_cutoutPromote      }, { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
+            { "mvDiag",             &g_mvDiag             }, { "cutoutPromote",      &g_cutoutPromote      }, { "causticSleep",       &g_causticSleep       }, { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
             { "shadowWhy",          &g_shadowWhy          },
             { "dynRankView",        &g_dynRankView        },   // dyn blocks: lights on a mover in view first (0 = by demand, A/B)   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
@@ -56441,9 +56442,10 @@ void destroyHostWindow(Renderer* R);
             // interior" the comment above this gate already names; the static layer simply never
             // got the check ripArmed and wakeArmed were given.
             const bool statArmed = causticGate && ripWaterNow && waterBaseSlopeGain() > 0.0f;
-            const bool ripArmed  = causticGate && ripWaterNow && g_live.rippleFine.ready
+            // A sleeping field is exactly zero (one zeroing pass before it parks): flat water bends nothing.
+            const bool ripArmed  = causticGate && ripWaterNow && g_live.rippleFine.ready && !(g_causticSleep > 0.5f && g_live.rippleFine.sleeping)
                                  && g_ripSimOn && g_causticRippleStr > 0.0f;
-            const bool wakeArmed = causticGate && ripWaterNow && g_live.rippleWake.ready
+            const bool wakeArmed = causticGate && ripWaterNow && g_live.rippleWake.ready && !(g_causticSleep > 0.5f && g_live.rippleWake.sleeping)
                                  && g_wakeOn && g_causticWakeStr > 0.0f;
             // "Is there caustic work to record this frame", which is a DIFFERENT question from the
             // gate now that any single layer can be off on its own. All three off and the block
@@ -56766,7 +56768,7 @@ void destroyHostWindow(Renderer* R);
                   cmdResourceBarrier(g_live.pCmd, 0, nullptr, 1, &mb, 0, nullptr);
                   cmdBindDescriptorSet(g_live.pCmd, i, g_live.pCausticMipSet);
                   const uint32_t n = std::max(1u, (kCausticRes >> (i + 1)) / 8u);
-                  cmdDispatch(g_live.pCmd, n, n, kCausticTotalSlices);
+                  cmdDispatch(g_live.pCmd, n, n, dynAny ? kCausticTotalSlices : kCausticSlices);
               }
 
               // The map is written as a UAV and read as an SRV by the colour frags, so it has to
