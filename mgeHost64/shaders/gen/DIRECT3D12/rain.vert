@@ -1454,6 +1454,7 @@ STRUCT(ShadowMaskParams)
 
 
 
+
     float4 rainBox;
     float4 rainEye;
     float4 rainFall[4];
@@ -1486,11 +1487,11 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 laneCell[ 136  / 2];
-#line 1304
+#line 1305
 };
-#line 1332 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
-#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
 #line 1333 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
+#line 1334 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
@@ -7328,7 +7329,7 @@ float3 rainHash(uint i)
 
 float rainScatter(float c)
 {
-    const float g = 0.6f;
+    const float g = 0.75f;
     const float d = 1.0f + g * g - 2.0f * g * c;
     return 0.25f * (1.0f - g * g) / (d * sqrt(d));
 }
@@ -7342,28 +7343,36 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
     Out.Uv = float2(0.0f, 0.0f);
     Out.Light = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-    const uint nearN = (uint)gShadowParams.rainBox.y;
-    const bool wide = InstanceID >= nearN;
-    const float L = gShadowParams.rainBox.x * (wide ? 4.0f : 1.0f);
+    const uint4 cnt = uint4((uint)gShadowParams.rainBox.y, (2u * (uint)gShadowParams.rainBox.y + (uint)gShadowParams.rainBox.z) / 3u,
+                               ((uint)gShadowParams.rainBox.y + 2u * (uint)gShadowParams.rainBox.z) / 3u, (uint)gShadowParams.rainBox.z);
+    uint own = InstanceID, lvl = 0u;
+    while (lvl < 3u && own >= cnt[lvl]) { own -= cnt[lvl]; ++lvl; }
+    const float L = gShadowParams.rainBox.x * ((lvl == 0u) ? 1.0f : (lvl == 1u) ? 1.6f : (lvl == 2u) ? 2.5f : 4.0f);
     const float3 h = rainHash(InstanceID);
-    const float4 fall = gShadowParams.rainFall[InstanceID & 3u];
+    const uint kind = InstanceID & 3u;
+    const float4 fall = float4(gShadowParams.rainFall[kind].xyz, (kind == 0u) ? 0.82f : (kind == 1u) ? 0.94f : (kind == 2u) ? 1.06f : 1.2f);
+    const float flash = gShadowParams.rainFall[0].w;
+    const float expo = gShadowParams.rainFall[1].w;
     const float3 ahead = gShadowParams.rainAhead.xyz * L;
     const float3 q = frac(h + (fall.xyz - gShadowParams.rainEye.xyz - ahead) / L) - 0.5f;
     const float3 P = q * L + ahead;
 
     const float dist = length(P);
     const float3 edge = 0.5f - abs(q);
-    float a = smoothstep(0.0f, 0.12f, min(edge.x, min(edge.y, edge.z))) * smoothstep(12.0f, 50.0f, dist);
-    const float idx = wide ? (float)(InstanceID - nearN) / max(gShadowParams.rainBox.z, 1.0f) : (float)InstanceID / max((float)nearN, 1.0f);
+    float a = smoothstep(0.0f, 0.12f, min(edge.x, min(edge.y, edge.z))) * smoothstep(15.0f, 110.0f, dist) ;
+    const float idx = (float)own / max((float)cnt[lvl], 1.0f);
     a *= saturate((gShadowParams.rainBox.w - idx) * 40.0f);
     const float3 V = P / max(dist, 1.0f);
     const float4 clip = mul(gFrameData.viewProj, float4(P, 1.0f));
     if (a <= 0.0f || clip.w < 4.0f || abs(clip.x) > clip.w * 1.2f || abs(clip.y) > clip.w * 1.3f) { RETURN(Out); }
 
 
-    const float3 vel = gShadowParams.rainVel.xyz * fall.w;
+
+    const float3 vel = gShadowParams.rainVel.xyz * float3(1.0f, 1.0f, fall.w);
     const float3 across = (vel - gShadowParams.rainCam.xyz) * gShadowParams.rainVel.w;
-    const float len = max(length(across), 0.5f);
+
+    const float len = max(length(across), 0.5f) * (1.0f - 0.45f * saturate(flash * 2.0f));
+    const float3 way = across / max(length(across), 1.0e-3f);
     const float3 low = P + across * 0.5f;
     if (low.z < gShadowParams.rainMapShift.w) { RETURN(Out); }
 
@@ -7384,13 +7393,18 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
     const float size = gShadowParams.rainLook.x * (0.6f + 0.8f * h.z);
     const float width = max(size, 1.3f * pixel);
 
-    a *= gShadowParams.rainLook.y * (size / width) * min(length(vel) * gShadowParams.rainVel.w / len, 2.0f);
+
+
+    const float stands = clamp(dist / (0.4f * gShadowParams.rainBox.x), 1.0f, gShadowParams.rainAhead.w);
+    a *= gShadowParams.rainLook.y * (size / width) * stands * min(length(vel) * gShadowParams.rainVel.w / len, 3.0f);
     if (a < 0.0015f) { RETURN(Out); }
 
 
 
-    float3 lit = skyAmbientAOpW(normalize(V + float3(0.0f, 0.0f, 1.2f)), 1.0f, P, f3(1.0f), -1.0f);
-    lit += gFrameData.sunCol.rgb * sunShadowVisibility(P, float3(0.0f, 0.0f, 1.0f)) * rainScatter(dot(gFrameData.sunDir.xyz, -V));
+
+
+    const float3 lens = skyAmbientAOpW(normalize(V + float3(0.0f, 0.0f, 0.6f)), 1.0f, P, f3(1.0f), -1.0f);
+    float3 lit = gFrameData.sunCol.rgb * sunShadowVisibility(P, float3(0.0f, 0.0f, 1.0f)) * rainScatter(dot(gFrameData.sunDir.xyz, -V));
     {
         const uint nLights = (uint)gLights.lightParams.x;
         const float reachK = gLights.lightParams.y;
@@ -7424,7 +7438,10 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
                 if (d2 >= reach * reach) { continue; }
                 const float d = sqrt(max(d2, 1.0f));
                 float att = 1.0f / max(fo.z * d2 + fo.y * d + fo.x, 1e-4f);
-                att *= 1.0f - smoothstep( 0.75f  * reach, reach, d);
+
+
+                const float near_ = saturate(1.0f - d / reach);
+                att = min(att, 0.5f) * near_ * near_;
                 const uint slotP1 = (uint)fo.w;
                 if (slotP1 != 0u) { att *= fpShadowVisibility(P, to / d, slotP1 - 1u); }
                 else { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, to); }
@@ -7432,17 +7449,29 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
             }
         }
     }
-    lit *= gShadowParams.rainLook.z;
+
+    const float own1 = frac(h.x * 61.7f + h.y * 17.3f);
+    lit = (lens + lit * (gShadowParams.rainLook.w * (0.2f + 2.4f * own1 * own1 * own1))) * gShadowParams.rainLook.z;
 
     const float2 c = float2((VertexID & 1u) != 0u ? 1.0f : -1.0f, (VertexID & 2u) != 0u ? 1.0f : 0.0f);
-    float3 side = cross(across / len, V);
+    float3 side = cross(way, V);
     const float sl = length(side);
     side = (sl > 1.0e-3f) ? side / sl : normalize(cross(V, float3(0.0f, 0.0f, 1.0f)));
     const float half_ = 0.5f * len + 0.5f * width;
-    const float3 corner = P + across / len * half_ * (c.y * 2.0f - 1.0f) + side * c.x * width;
+    const float3 corner = P + way * half_ * (c.y * 2.0f - 1.0f) + side * c.x * width;
     Out.Position = mul(gFrameData.viewProj, float4(corner, 1.0f));
     Out.Uv = c;
-    lit = applyFog(tonemapInPass(lit), P, (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) / gFrameData.debugParams.yz);
+
+    if (flash > 0.0f)
+    {
+        const float to = saturate(dot(gFrameData.sunDir.xyz, -V));
+        lit += float3(0.80f, 0.90f, 1.10f) * (flash * gShadowParams.rainFall[2].w / expo * (0.35f + 1.3f * own1 * own1) * (0.6f + 1.4f * to * to));
+    }
+    lit = tonemapInPass(lit);
+
+
+    if (max(lit.r, max(lit.g, lit.b)) * a * expo < 0.0006f) { Out.Position = float4(0.0f, 0.0f, -1.0f, 1.0f); RETURN(Out); }
+    lit = applyFog(lit, P, (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) / gFrameData.debugParams.yz);
     Out.Light = float4(lit, min(a, 1.0f));
     return (Out);
 }

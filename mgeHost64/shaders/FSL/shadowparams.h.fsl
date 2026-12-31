@@ -1267,7 +1267,8 @@ STRUCT(ShadowMaskParams)
     // drops in the near / wide box, w = how much of them falls (0..1). rainEye: xyz = the eye, modulo the wide box, w = the shelter
     // map's size in texels (0 = no map). rainFall[c]: speed class c: xyz = how far it has moved, modulo the wide box, w = its speed
     // factor. rainVel: xyz = the drops' speed (units/s), w = exposure (s). rainCam: xyz = the camera's speed, w = the map's depth
-    // slack. rainAhead: xyz = the box's middle ahead of the eye, in box sides. rainLook: x = drop width, y = opacity, z = light.
+    // slack. rainAhead: xyz = the box's middle ahead of the eye, in box sides. rainLook: x = drop width, y = opacity, z = light, w = gain of the lights behind.
+    // rainFall[0..2].w = the lightning now, the exposure, the lightning's gain in the drops.
     // rainMapShift: xyz = the eye now minus the eye the map was drawn from, w = the water's height from the eye. Appended last.
     DATA(float4,   rainBox,          None);
     DATA(float4,   rainEye,          None);

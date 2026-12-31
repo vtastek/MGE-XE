@@ -2477,6 +2477,8 @@ namespace {
         bool held() const { return t < 1.4f; }
     } g_playBolt;
     float        g_boltNow = 0.0f;            // the naked one burns this strongly in this frame
+    float        g_boltAny = 0.0f;            // ...and any flash, for the raindrops
+    float        g_boltTest = 0.0f;           // test: ten seconds into heavy rain a flash of this strength (1 = naked) stands still
     float        g_vista[16] = {};           // main menu vista (bridge.h vista); [1] != 0 = this frame is one
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
@@ -5811,14 +5813,19 @@ namespace {
     // THE HOST'S RAIN (tasks/forge-rain.md): rain.vert.fsl draws it, passRain / renderRainMap feed it.
     bool               g_rain            = true;
     bool               g_rainShelter     = true;
-    float              g_rainNear        = 24000.0f;
-    float              g_rainFar         = 30000.0f;
+    float              g_rainNear        = 18000.0f;
+    float              g_rainFar         = 18000.0f;
+    float              g_rainFarGain     = 3.5f;    // the most a far drop makes up for those not drawn beside it (rain.vert)
     float              g_rainBox         = 500.0f;
-    float              g_rainExposure    = 0.035f;
-    float              g_rainWidth       = 0.14f;
-    float              g_rainOpacity     = 0.30f;
+    float              g_rainExposure    = 0.022f;
+    float              g_rainWidth       = 0.09f;
+    float              g_rainFlashGain   = 10.0f;   // lightning in the drops, over the held exposure
+    float              g_rainOpacity     = 0.05f;   // how much of what is behind a drop it covers
+    float              g_rainBacklit     = 7.0f;    // sun and lamps through the drops, against what the opacity alone would show
     float              g_rainLight       = 1.0f;
     float              g_rainTilt        = 1.0f;
+    float              g_rainCamBend     = 0.0f;    // share of the eye's own speed in a streak's direction. 1 = a camera's exposure: the whole
+                                                    // rain leans one way as you walk (user, 12-31: "it is not true 3D"). 0 = drops keep their way
     float              g_rainForce       = -1.0f;
     float              g_rainAsked[2]    = {};       // the weather's: how much (0..1), how fast (units/s)
     // Density as a DISTANCE: the ground-level range over which optical depth reaches 1 (density =
@@ -30653,14 +30660,19 @@ namespace {
             { "boltPlay",           &g_boltPlay           },
             { "boltNaked",          &g_boltNaked          },
             { "boltGlare",          &g_boltGlare          },
+            { "boltTest",           &g_boltTest           },
+            { "rainFlashGain",      &g_rainFlashGain      },
             { "rainNear",            &g_rainNear },
             { "rainFar",             &g_rainFar },
+            { "rainFarGain",         &g_rainFarGain },
             { "rainBox",             &g_rainBox },
             { "rainExposure",        &g_rainExposure },
             { "rainWidth",           &g_rainWidth },
             { "rainOpacity",         &g_rainOpacity },
+            { "rainBacklit",         &g_rainBacklit },
             { "rainLight",           &g_rainLight },
             { "rainTilt",            &g_rainTilt },
+            { "rainCamBend",         &g_rainCamBend },
             { "rainForce",           &g_rainForce },
             { "svmExtent",          &g_svmExtent          },
             { "svmDepthHalf",       &g_svmDepthHalf       },
@@ -35607,11 +35619,15 @@ namespace {
           t.sliderF("Lightning: how bright the bolt itself is", &g_boltGlare, 1.0f, 400.0f, 1.0f, "%.0f");
           t.sliderF("Rain: drops near (heaviest)", &g_rainNear, 0.0f, 60000.0f, 500.0f, "%.0f");
           t.sliderF("Rain: drops further off (heaviest)", &g_rainFar, 0.0f, 60000.0f, 500.0f, "%.0f");
+          t.sliderF("Rain: far drops stronger (at most, times)", &g_rainFarGain, 1.0f, 8.0f, 0.1f, "%.1f");
           t.sliderF("Rain: near box side (units, the other is 4 times it)", &g_rainBox, 200.0f, 1200.0f, 10.0f, "%.0f");
           t.sliderF("Rain: streak length (seconds of falling)", &g_rainExposure, 0.002f, 0.08f, 0.001f, "%.3f");
           t.sliderF("Rain: drop width (units)", &g_rainWidth, 0.05f, 2.0f, 0.01f, "%.2f");
           t.sliderF("Rain: opacity", &g_rainOpacity, 0.0f, 1.0f, 0.01f, "%.2f");
+          t.sliderF("Rain: glow against a light", &g_rainBacklit, 0.0f, 10.0f, 0.1f, "%.1f");
+          t.sliderF("Rain: lightning in the drops", &g_rainFlashGain, 0.0f, 40.0f, 0.5f, "%.1f");
           t.sliderF("Rain: brightness (1 = as lit)", &g_rainLight, 0.0f, 4.0f, 0.05f, "%.2f");
+          t.sliderF("Rain: lean with your own movement", &g_rainCamBend, 0.0f, 1.0f, 0.05f, "%.2f");
           t.sliderF("Rain: slant with the wind", &g_rainTilt, 0.0f, 3.0f, 0.05f, "%.2f");
           t.sliderF("Rain: amount (-1 = the weather's)", &g_rainForce, -1.0f, 1.0f, 0.05f, "%.2f");
           t.checkbox("Vol fog: enable (height fog + sun shafts)", &g_volFog);
@@ -51911,9 +51927,17 @@ void destroyHostWindow(Renderer* R);
             } else {
                 const float fwd[3] = { fd[3], fd[7], fd[11] };
                 bolt = std::max(g_boltPlay, 0.0f) * g_playBolt.step(g_dlExterior ? g_rainFlash : 0.0f, g_simDt, g_eyeAbsShadow, fwd);
+                if (g_boltTest > 0.0f && g_rainAsked[0] > 0.5f) {
+                    static float s_t = 0.0f;
+                    if ((s_t += g_simDt) > 10.0f) {
+                        if (!g_playBolt.held()) { g_playBolt.was = 0.0f; g_playBolt.step(g_boltTest, 0.0f, g_eyeAbsShadow, fwd); }
+                        g_playBolt.t = 0.32f; bolt = std::max(g_boltPlay, 0.0f) * g_playBolt.strong;
+                    }
+                }
                 if (g_playBolt.aimed()) { g_playBolt.toward(g_eyeAbsShadow, boltTo); }
                 boltE = (float)g_exposure * preExpP();
             }
+            g_boltAny = bolt;
             const bool boltKey = bolt > 0.0f && (g_vista[1] != 0.0f || g_playBolt.aimed());
             g_boltNow = g_vista[1] == 0.0f && g_playBolt.aimed() ? bolt : 0.0f;
             if (boltKey || (g_vista[1] == 0.0f && g_playBolt.aimed())) { for (int c = 0; c < 3; ++c) { fd[16 + c] = -boltTo[c]; } g_litSinEl = -fd[18]; }
@@ -80223,6 +80247,7 @@ namespace ForgeRender {
     constexpr uint32_t kRainMapInst = 33;       // pSvmFrameCbv / pSvmCullCbv / the 1+k set instances
     constexpr uint32_t kRainMapRes  = 1024;
     constexpr float    kRainMapDepth = 8192.0f;
+    constexpr double   kRainWrap    = 40.0;     // near box sides: a whole number of each of the four boxes (1, 1.6, 2.5, 4; rain.vert)
     const float        kRainClass[4] = { 0.82f, 0.94f, 1.06f, 1.2f };
     struct RainState {
         float  amount = 0.0f;
@@ -80245,8 +80270,96 @@ namespace ForgeRender {
     }
     bool rainFalls() { return rainReady() && g_rainS.amount > 0.002f; }
 
+    // What rain and lightning are drawn with. Made in the first frames after the start (rainStep), under the loading picture: made when
+    // the first drop fell, it held that frame for 27 ms (user, 12-31: "there is a hitch anytime rain starts").
+    bool rainMapEnsure() {
+        Renderer* R = g_live.pRenderer;
+        if (!g_live.pRainMap) {
+            RenderTargetDesc d = {};
+            d.mWidth = d.mHeight = kRainMapRes; d.mDepth = d.mArraySize = d.mMipLevels = 1;
+            d.mSampleCount = SAMPLE_COUNT_1;
+            d.mFormat = TinyImageFormat_D16_UNORM;
+            d.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
+            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
+            d.pName = "rainMap";                   // clear value 0 = nothing in the way (reverse-Z)
+            addRenderTarget(R, &d, &g_live.pRainMap);
+            if (!g_live.pRainMap) { g_rainS.failed = true; LOG::logline("!! [rain] shelter map creation failed: Morrowind keeps drawing its rain"); return false; }
+        }
+        return true;
+    }
+    bool rainPipelineEnsure() {
+        if (!g_live.pRainPipeline) {
+            Renderer* R = g_live.pRenderer;
+            if (!g_live.pRainShader) {
+                ShaderLoadDesc sd = {};
+                sd.mVert.pFileName = "rain.vert";
+                sd.mFrag.pFileName = "rain.frag";
+                addShader(R, &sd, &g_live.pRainShader);
+            }
+            if (g_live.pRainShader) {
+                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
+                BlendStateDesc bs = {};   // over, as the sorted see-through draws
+                bs.mSrcFactors[0] = BC_SRC_ALPHA;   bs.mDstFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
+                bs.mSrcAlphaFactors[0] = BC_ONE;    bs.mDstAlphaFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
+                bs.mBlendModes[0] = BM_ADD;         bs.mBlendAlphaModes[0] = BM_ADD;
+                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_STRIP;
+                g.mRenderTargetCount = 1;
+                g.pColorFormats = &g_live.sceneColorFormat;
+                g.mSampleCount = (SampleCount)g_live.sampleCount;
+                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
+                g.pShaderProgram = g_live.pRainShader;
+                addPipeline(R, &pd, &g_live.pRainPipeline);
+            }
+            if (!g_live.pRainPipeline) { g_rainS.failed = true; LOG::logline("!! [rain] pipeline FAILED: Morrowind keeps drawing its rain"); return false; }
+            LOG::logline(">> [rain] ready");
+        }
+        return true;
+    }
+    bool boltPipelineEnsure() {
+        static bool s_failed = false;
+        if (s_failed) { return false; }
+        if (!g_live.pBoltPipeline) {
+            Renderer* R = g_live.pRenderer;
+            if (!g_live.pBoltShader) {
+                ShaderLoadDesc sd = {};
+                sd.mVert.pFileName = "bolt.vert";
+                sd.mFrag.pFileName = "bolt.frag";
+                addShader(R, &sd, &g_live.pBoltShader);
+            }
+            if (g_live.pBoltShader) {
+                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
+                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
+                BlendStateDesc bs = {};
+                bs.mSrcFactors[0] = BC_ONE;       bs.mDstFactors[0] = BC_ONE;
+                bs.mSrcAlphaFactors[0] = BC_ZERO; bs.mDstAlphaFactors[0] = BC_ONE;
+                bs.mBlendModes[0] = BM_ADD;       bs.mBlendAlphaModes[0] = BM_ADD;
+                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
+                PipelineDesc pd = {};
+                pd.mType = PIPELINE_TYPE_GRAPHICS;
+                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
+                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
+                g.mRenderTargetCount = 1;
+                g.pColorFormats = &g_live.sceneColorFormat;
+                g.mSampleCount = (SampleCount)g_live.sampleCount;
+                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
+                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
+                g.pShaderProgram = g_live.pBoltShader;
+                addPipeline(R, &pd, &g_live.pBoltPipeline);
+            }
+        }
+        if (!g_live.pBoltPipeline) { s_failed = true; LOG::logline("!! [bolt] pipeline FAILED: lightning stays unseen"); return false; }
+        return true;
+    }
+
     void rainStep() {
         RainState& S = g_rainS;
+        if (g_rain && !S.failed && g_live.pRT) { rainMapEnsure(); rainPipelineEnsure(); boltPipelineEnsure(); }
         const float dt = std::clamp(g_simDt, 0.0f, 0.1f);
         const float want = g_rainForce >= 0.0f ? g_rainForce : std::clamp(g_rainAsked[0], 0.0f, 1.0f);
         S.amount = (!S.seen || !g_dlExterior) ? want : S.amount + (want - S.amount) * (1.0f - std::exp(-dt / 1.0f));
@@ -80261,9 +80374,10 @@ namespace ForgeRender {
         const float side = std::hypot(S.vel[0], S.vel[1]);
         if (side > fall) { S.vel[0] *= fall / side; S.vel[1] *= fall / side; }
         S.vel[2] = -fall;
-        const double wrap = 4.0 * (double)std::max(g_rainBox, 100.0f);
+        const double wrap = kRainWrap * (double)std::max(g_rainBox, 100.0f);
         for (int c = 0; c < 4; ++c) {
-            for (int i = 0; i < 3; ++i) { S.fall[c][i] = std::fmod(S.fall[c][i] + (double)S.vel[i] * kRainClass[c] * dt, wrap); }
+            // One wind for all, each class its own fall: the light drops slant more than the heavy ones, so the rain is not one set of parallels.
+            for (int i = 0; i < 3; ++i) { S.fall[c][i] = std::fmod(S.fall[c][i] + (double)S.vel[i] * (i < 2 ? 1.0f : kRainClass[c]) * dt, wrap); }
         }
         float jump = 0.0f;
         for (int i = 0; i < 3; ++i) { jump = std::max(jump, std::fabs(g_dlEye[i] - S.eye[i])); }
@@ -80284,17 +80398,7 @@ namespace ForgeRender {
             || !g_live.pCullParamsCbv || !fbr(g_live.pCullParamsCbv) || !g_live.pFrameCbv || !fbr(g_live.pFrameCbv)
             || !fcbv || !g_live.pSvmCullCbv[kRainMapInst]) { S.mapOk = false; return; }
         Renderer* R = g_live.pRenderer;
-        if (!g_live.pRainMap) {
-            RenderTargetDesc d = {};
-            d.mWidth = d.mHeight = kRainMapRes; d.mDepth = d.mArraySize = d.mMipLevels = 1;
-            d.mSampleCount = SAMPLE_COUNT_1;
-            d.mFormat = TinyImageFormat_D16_UNORM;
-            d.mStartState = RESOURCE_STATE_SHADER_RESOURCE;
-            d.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;
-            d.pName = "rainMap";                   // clear value 0 = nothing in the way (reverse-Z)
-            addRenderTarget(R, &d, &g_live.pRainMap);
-            if (!g_live.pRainMap) { S.failed = true; LOG::logline("!! [rain] shelter map creation failed: Morrowind keeps drawing its rain"); return; }
-        }
+        if (!rainMapEnsure()) { return; }
         if (g_live.rainMapBound != g_live.pPerFrameSet) {
             DescriptorData dd = {};
             dd.mIndex = SRT_RES_IDX(SrtData, PerFrame, gRainMap);
@@ -80360,38 +80464,8 @@ namespace ForgeRender {
 
     // A big thunder's naked lightning, while it burns (bolt.vert.fsl).
     void passBolt(RenderTarget* colorTarget) {
-        static bool s_failed = false;
-        if (g_boltNow <= 0.0f || s_failed) { return; }
-        if (!g_live.pBoltPipeline) {
-            Renderer* R = g_live.pRenderer;
-            if (!g_live.pBoltShader) {
-                ShaderLoadDesc sd = {};
-                sd.mVert.pFileName = "bolt.vert";
-                sd.mFrag.pFileName = "bolt.frag";
-                addShader(R, &sd, &g_live.pBoltShader);
-            }
-            if (g_live.pBoltShader) {
-                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
-                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
-                BlendStateDesc bs = {};
-                bs.mSrcFactors[0] = BC_ONE;       bs.mDstFactors[0] = BC_ONE;
-                bs.mSrcAlphaFactors[0] = BC_ZERO; bs.mDstAlphaFactors[0] = BC_ONE;
-                bs.mBlendModes[0] = BM_ADD;       bs.mBlendAlphaModes[0] = BM_ADD;
-                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
-                PipelineDesc pd = {};
-                pd.mType = PIPELINE_TYPE_GRAPHICS;
-                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
-                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_LIST;
-                g.mRenderTargetCount = 1;
-                g.pColorFormats = &g_live.sceneColorFormat;
-                g.mSampleCount = (SampleCount)g_live.sampleCount;
-                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
-                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
-                g.pShaderProgram = g_live.pBoltShader;
-                addPipeline(R, &pd, &g_live.pBoltPipeline);
-            }
-            if (!g_live.pBoltPipeline) { s_failed = true; LOG::logline("!! [bolt] pipeline FAILED: lightning stays unseen"); return; }
-        }
+        if (g_boltNow <= 0.0f) { return; }
+        if (!boltPipelineEnsure()) { return; }
         float* p = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kBoltFloat * sizeof(float), 12 * sizeof(float));
         if (!p) { return; }
         float* r = p + kBoltFloat;
@@ -80421,54 +80495,25 @@ namespace ForgeRender {
     void passRain(RenderTarget* colorTarget, PhBegin&& gpuPhaseBegin, PhEnd&& gpuPhaseEnd) {
         RainState& S = g_rainS;
         if (!rainFalls() || !g_live.pFrameCbv || !fbr(g_live.pFrameCbv)) { return; }
-        if (!g_live.pRainPipeline) {
-            Renderer* R = g_live.pRenderer;
-            if (!g_live.pRainShader) {
-                ShaderLoadDesc sd = {};
-                sd.mVert.pFileName = "rain.vert";
-                sd.mFrag.pFileName = "rain.frag";
-                addShader(R, &sd, &g_live.pRainShader);
-            }
-            if (g_live.pRainShader) {
-                DepthStateDesc ds = {}; ds.mDepthTest = true; ds.mDepthWrite = false; ds.mDepthFunc = CMP_GEQUAL;
-                RasterizerStateDesc rs = {}; rs.mCullMode = CULL_MODE_NONE; rs.mFrontFace = FRONT_FACE_CCW;
-                BlendStateDesc bs = {};   // over, as the sorted see-through draws
-                bs.mSrcFactors[0] = BC_SRC_ALPHA;   bs.mDstFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
-                bs.mSrcAlphaFactors[0] = BC_ONE;    bs.mDstAlphaFactors[0] = BC_ONE_MINUS_SRC_ALPHA;
-                bs.mBlendModes[0] = BM_ADD;         bs.mBlendAlphaModes[0] = BM_ADD;
-                bs.mColorWriteMasks[0] = COLOR_MASK_ALL; bs.mRenderTargetMask = BLEND_STATE_TARGET_0;
-                PipelineDesc pd = {};
-                pd.mType = PIPELINE_TYPE_GRAPHICS;
-                GraphicsPipelineDesc& g = pd.mGraphicsDesc;
-                g.mPrimitiveTopo = PRIMITIVE_TOPO_TRI_STRIP;
-                g.mRenderTargetCount = 1;
-                g.pColorFormats = &g_live.sceneColorFormat;
-                g.mSampleCount = (SampleCount)g_live.sampleCount;
-                g.mDepthStencilFormat = TinyImageFormat_D32_SFLOAT;
-                g.pDepthState = &ds; g.pRasterizerState = &rs; g.pBlendState = &bs;
-                g.pShaderProgram = g_live.pRainShader;
-                addPipeline(R, &pd, &g_live.pRainPipeline);
-            }
-            if (!g_live.pRainPipeline) { S.failed = true; LOG::logline("!! [rain] pipeline FAILED: Morrowind keeps drawing its rain"); return; }
-            LOG::logline(">> [rain] ready");
-        }
+        if (!rainPipelineEnsure()) { return; }
         const float* fd = (const float*)fbr(g_live.pFrameCbv);
         const float box = std::max(g_rainBox, 100.0f);
         const uint32_t nNear = (uint32_t)std::max(g_rainNear, 0.0f), nFar = (uint32_t)std::max(g_rainFar, 0.0f);
+        const uint32_t nMid1 = (2u * nNear + nFar) / 3u, nMid2 = (nNear + 2u * nFar) / 3u;   // the two boxes between (rain.vert says the same)
         if (nNear + nFar == 0u) { return; }
         float* p = (float*)fbwRange(g_live.pShadowMaskParamsCbv, kRainFloat * sizeof(float), kRainFloats * sizeof(float));
         if (!p) { return; }
         float* r = p + kRainFloat;
         auto put4 = [&r](float x, float y, float z, float w) { r[0] = x; r[1] = y; r[2] = z; r[3] = w; r += 4; };
-        auto wrapped = [&](double v) { const double w = 4.0 * box; v = std::fmod(v, w); return (float)(v < 0.0 ? v + w : v); };
+        auto wrapped = [&](double v) { const double w = kRainWrap * box; v = std::fmod(v, w); return (float)(v < 0.0 ? v + w : v); };
         put4(box, (float)nNear, (float)nFar, S.amount);
         put4(wrapped(g_dlEye[0]), wrapped(g_dlEye[1]), wrapped(g_dlEye[2]), S.mapOk && g_live.rainMapBound == g_live.pPerFrameSet ? (float)kRainMapRes : 0.0f);
-        for (int c = 0; c < 4; ++c) { put4(wrapped(S.fall[c][0]), wrapped(S.fall[c][1]), wrapped(S.fall[c][2]), kRainClass[c]); }
+        for (int c = 0; c < 4; ++c) { put4(wrapped(S.fall[c][0]), wrapped(S.fall[c][1]), wrapped(S.fall[c][2]), c == 0 ? g_boltAny : c == 1 ? std::max((float)g_exposure * preExpP(), 1.0e-6f) : c == 2 ? std::max(g_rainFlashGain, 0.0f) : 0.0f); }
         put4(S.vel[0], S.vel[1], S.vel[2], std::max(g_rainExposure, 0.001f));
-        put4(S.cam[0], S.cam[1], S.cam[2], 10.0f / (2.0f * kRainMapDepth));
+        put4(S.cam[0] * g_rainCamBend, S.cam[1] * g_rainCamBend, S.cam[2] * g_rainCamBend, 10.0f / (2.0f * kRainMapDepth));
         // The box's middle a third of a side ahead: what is behind the eye is not seen. viewProj's w column = the way the camera looks.
-        put4(fd[3] * 0.33f, fd[7] * 0.33f, fd[11] * 0.33f, 0.0f);
-        put4(std::max(g_rainWidth, 0.01f), std::max(g_rainOpacity, 0.0f), std::max(g_rainLight, 0.0f), 0.0f);
+        put4(fd[3] * 0.33f, fd[7] * 0.33f, fd[11] * 0.33f, std::max(g_rainFarGain, 1.0f));
+        put4(std::max(g_rainWidth, 0.01f), std::max(g_rainOpacity, 0.0f), std::max(g_rainLight, 0.0f), std::max(g_rainBacklit, 0.0f));
         put4(g_dlEye[0] - S.mapEye[0], g_dlEye[1] - S.mapEye[1], g_dlEye[2] - S.mapEye[2], g_volFogWaterOn ? g_volFogWaterZ - g_dlEye[2] : -1.0e9f);
         std::memcpy(r, S.mapVP, sizeof S.mapVP);
 
@@ -80486,7 +80531,7 @@ namespace ForgeRender {
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
-        cmdDrawInstanced(g_live.pCmd, 4, 0, nNear + nFar, 0);
+        cmdDrawInstanced(g_live.pCmd, 4, 0, nNear + nMid1 + nMid2 + nFar, 0);
         cmdBindRenderTargets(g_live.pCmd, nullptr);
         cmdEndDebugMarker(g_live.pCmd);
         gpuPhaseEnd(kGpuPhaseRain);
