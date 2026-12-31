@@ -29,6 +29,7 @@
 #include "NIPoint4.h"
 #include "NIProperty.h"
 #include "NIRTTIDefines.h"
+#include "NISkinInstance.h"
 #include "NITimeController.h"
 
 // se::memory::genJumpUnprotected — the prologue patch. MWSE-provided, which is
@@ -430,6 +431,39 @@ bool handleTopLevelEntry(NI::AVObject* self, NI::Camera* camera) {
     return false;
 }
 
+// A SKINNED leaf's own world bound can be wrong: MW leaves the cloth of furn_imp_flag_01 (bones driven by keyframe
+// controllers on a still object) with its bind-pose sphere at the cell's origin, (0 0 -20) r 54 for a flag hanging at
+// (112 912 308). So the engine drops the flag whenever the cell's origin is out of view, and with the leaf out of the
+// feed ours came and went with the shadow casters' radius (Ebon Tower Great Hall, 12-31). The bones know where the
+// cloth is: true if any bone's sphere touches the view, widened by the lead band when that is on.
+// Asked only for a skinned leaf its own bound has just thrown out. The parents' bounds hold the bones, so they pass.
+bool skinnedInView(NI::AVObject* self, NI::Camera* camera) {
+    auto* skin = reinterpret_cast<NI::Geometry*>(self)->skinInstance.get();
+    if (!skin || !skin->skinData || !skin->bones) return false;
+    const auto* data = skin->skinData.get();
+    for (unsigned b = 0; b < data->numBones; ++b) {
+        const NI::AVObject* bone = skin->bones[b];
+        if (!bone) continue;
+        const auto& bd = data->boneData[b];
+        const auto& t = bone->worldTransform;
+        const NI::Point3 c = t.rotation * bd.bounds.center * t.scale + t.translation;
+        const float r = bd.bounds.radius * t.scale;
+        if (!(r > 0.0f)) continue;
+        float slack = 0.0f;
+        if (g_leadSin > 0.0f) {
+            const float dx = c.x - g_leadEye[0], dy = c.y - g_leadEye[1], dz = c.z - g_leadEye[2];
+            slack = std::sqrt(dx * dx + dy * dy + dz * dz) * g_leadSin;
+        }
+        bool in = true;
+        for (int i = 0; in && i < kCullingPlanes; ++i) {
+            const auto* p = cullingPlane(camera, i);
+            in = p->x * c.x + p->y * c.y + p->z * c.z - p->w > -r - (g_sidePlane[i] ? slack : 0.0f);
+        }
+        if (in) return true;
+    }
+    return false;
+}
+
 void fireVisibleGeomFeed() {
     g_stats.fed = static_cast<uint32_t>(g_pending.size());
     if (!g_visibleGeomCb) return;
@@ -496,6 +530,9 @@ void __fastcall cullShowBody(NI::AVObject* self, void* /*edx*/, NI::Camera* came
                     inBand = true;   // outside the real plane, inside the widened one
                     continue;
                 }
+            }
+            if (g_deferring && self->isInstanceOfType(NI::RTTIStaticPtr::NiTriBasedGeom) && skinnedInView(self, camera)) {
+                break;   // its bones are in view, its own bound is not to be trusted
             }
             if (g_deferring) ++g_stats.frustumCulled;
             return;
