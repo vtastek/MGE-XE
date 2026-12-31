@@ -4825,6 +4825,7 @@ namespace {
     struct FrameBuf {
         Buffer*     gpu = nullptr;
         uint8_t*    shadow = nullptr;
+        uint8_t*    sent = nullptr;       // what gpu holds (g_frameBufDelta): null = always send whole ranges
         uint64_t    size = 0;
         uint64_t    dirtyLo = UINT64_MAX, dirtyHi = 0;   // [lo, hi) not yet copied to gpu
         char        name[40] = {};
@@ -4840,6 +4841,9 @@ namespace {
     // at that flush. It needs no scene to be deterministic: the CPU's own bytes are the reference,
     // and a write site that bypassed fbw/fbwRange (or marked too little) shows as a mismatch.
     bool g_frameBufVerify = false;
+    // Send only the blocks of a dirty range that differ from what the GPU copy already holds. Most sites mark the whole
+    // buffer: 2.7 MB a frame went over the bus, about a tenth of it new. Needs the GPU never to write a FrameBuf.
+    bool g_frameBufDelta = true;
 
     inline FrameBuf* frameBufOf(const Buffer* b) {
         if (!b || g_frameBufs.empty()) { return nullptr; }
@@ -4902,6 +4906,10 @@ namespace {
         Buffer* b = *d->ppBuffer;
         if (!b) { _aligned_free(f.shadow); return false; }
         f.gpu = b;
+        if ((d->mDesc.mDescriptors & (DESCRIPTOR_TYPE_RW_BUFFER | DESCRIPTOR_TYPE_RW_BUFFER_RAW)) == 0) {
+            f.sent = (uint8_t*)_aligned_malloc((size_t)f.size, 64);   // null = whole ranges, as for a buffer the GPU may write
+            if (f.sent) { std::memcpy(f.sent, f.shadow, (size_t)f.size); }
+        }
         g_frameBufs[b] = f;   // clean: gpu == shadow already
         return true;
     }
@@ -31521,6 +31529,7 @@ namespace {
             // P2's oracle (tasks/forge-pipeline-depth.md): read every FrameBuf back after its
             // upload and compare it with the CPU shadow. A dev cost, off by default.
             { "frameBufVerify",      &g_frameBufVerify      },
+            { "frameBufDelta",       &g_frameBufDelta       },
             // M1 4d. ⚠ jitterForce IS A MEASUREMENT, NOT A SETTING: it bypasses the producer gate
             // in jitterAmp() so M1 step 1's isolation test — jitter alone, no upscaler, the image
             // must shimmer sub-pixel while the atmos/gate rows do not move — stays runnable in a
@@ -36347,6 +36356,32 @@ namespace {
         }
         if (count == 0 && !verify) { return nullptr; }
 
+        // The runs to copy: whole dirty ranges, or the changed blocks in them (runs closer than kGap become one copy).
+        struct Run { FrameBuf* f; uint64_t lo, hi; };
+        static std::vector<Run> runs;
+        runs.clear();
+        for (auto& kv : g_frameBufs) {
+            FrameBuf& f = kv.second;
+            if (f.dirtyHi <= f.dirtyLo) { continue; }
+            const uint64_t lo = f.dirtyLo, hi = f.dirtyHi;
+            f.dirtyLo = UINT64_MAX;
+            f.dirtyHi = 0;
+            if (!g_frameBufDelta || !f.sent) { runs.push_back({ &f, lo, hi }); continue; }
+            constexpr uint64_t kBlock = 256, kGap = 1024;
+            const size_t first = runs.size();
+            for (uint64_t q = lo; q < hi; ) {
+                const uint64_t e = std::min(hi, (q / kBlock + 1) * kBlock);
+                if (std::memcmp(f.sent + q, f.shadow + q, (size_t)(e - q)) != 0) {
+                    if (runs.size() > first && q - runs.back().hi <= kGap) { runs.back().hi = e; }
+                    else { runs.push_back({ &f, q, e }); }
+                }
+                q = e;
+            }
+        }
+        need = 0;
+        for (const Run& r : runs) { need += (r.hi - r.lo + 15u) & ~15ull; }
+        if (runs.empty() && !verify) { return nullptr; }
+
         FbSlot& fs = g_fbSlot[g_live.recSlot];
         if (!fs.pool) {
             CmdPoolDesc pd = {};
@@ -36367,6 +36402,7 @@ namespace {
             if (!fbGrow(&fs.ring, &fs.cap, fs.used + need, RESOURCE_MEMORY_USAGE_CPU_TO_GPU, "frameBufRing")) {
                 LOG::logline("!! [framebuf] upload ring alloc FAILED (%llu bytes) — frame data NOT delivered",
                              (unsigned long long)(fs.used + need));
+                for (const Run& r : runs) { r.f->dirtyLo = std::min(r.f->dirtyLo, r.lo); r.f->dirtyHi = std::max(r.f->dirtyHi, r.hi); }   // again next time
                 return nullptr;
             }
             fs.used = 0;
@@ -36383,29 +36419,25 @@ namespace {
         }
         std::vector<BufferBarrier> bb;
         bb.reserve(count);
-        for (auto& kv : g_frameBufs) {
-            const FrameBuf& f = kv.second;
-            if (f.dirtyHi > f.dirtyLo) {
-                BufferBarrier b = {};
-                b.pBuffer = f.gpu;
-                b.mCurrentState = f.state;
-                b.mNewState = RESOURCE_STATE_COPY_DEST;
-                bb.push_back(b);
-            }
+        for (size_t i = 0; i < runs.size(); ++i) {   // a buffer's runs are neighbours
+            if (i > 0 && runs[i].f == runs[i - 1].f) { continue; }
+            BufferBarrier b = {};
+            b.pBuffer = runs[i].f->gpu;
+            b.mCurrentState = runs[i].f->state;
+            b.mNewState = RESOURCE_STATE_COPY_DEST;
+            bb.push_back(b);
         }
         if (!bb.empty()) { cmdResourceBarrier(c, (uint32_t)bb.size(), bb.data(), 0, nullptr, 0, nullptr); }
         uint8_t* ringCpu = fs.ring ? (uint8_t*)fs.ring->pCpuMappedAddress : nullptr;
-        for (auto& kv : g_frameBufs) {
-            FrameBuf& f = kv.second;
-            if (f.dirtyHi <= f.dirtyLo) { continue; }
-            const uint64_t n = f.dirtyHi - f.dirtyLo;
-            std::memcpy(ringCpu + fs.used, f.shadow + f.dirtyLo, (size_t)n);
-            cl->CopyBufferRegion(f.gpu->mDx.pResource, f.dirtyLo, fs.ring->mDx.pResource, fs.used, n);
+        for (const Run& r : runs) {
+            FrameBuf& f = *r.f;
+            const uint64_t n = r.hi - r.lo;
+            std::memcpy(ringCpu + fs.used, f.shadow + r.lo, (size_t)n);
+            if (f.sent) { std::memcpy(f.sent + r.lo, f.shadow + r.lo, (size_t)n); }
+            cl->CopyBufferRegion(f.gpu->mDx.pResource, r.lo, fs.ring->mDx.pResource, fs.used, n);
             fs.used += (n + 15u) & ~15ull;
             g_fbBytesFrame += n;
             ++g_fbCopiesFrame;
-            f.dirtyLo = UINT64_MAX;
-            f.dirtyHi = 0;
         }
         for (BufferBarrier& b : bb) {
             b.mNewState = b.mCurrentState;   // back to the buffer's own resting state
@@ -36499,6 +36531,7 @@ namespace {
         if (it != g_frameBufs.end()) {
             for (FbSlot& fs : g_fbSlot) { fs.vArmed = false; }   // its entry in vList would dangle
             _aligned_free(it->second.shadow);
+            _aligned_free(it->second.sent);
             g_frameBufs.erase(it);
         }
         removeResource(b);
@@ -36515,6 +36548,7 @@ namespace {
         }
         for (auto& kv : g_frameBufs) {
             _aligned_free(kv.second.shadow);
+            _aligned_free(kv.second.sent);
             removeResource(kv.second.gpu);
         }
         g_frameBufs.clear();
