@@ -85,7 +85,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupID(uint3) Gro
                 continue;   // sky: no surface, no bend to borrow
             }
             const float r = zc / zq - 1.0f;
-            const float w = exp(-0.5f * float(k * k) * (1.0f / 9.0f)) * exp(-r * r * invRel2);
+            const float w = exp(-0.5f * float(k * k) * gBsParams.opts.x) * exp(-r * r * invRel2);
             acc += sq.rgb * w;
             wsum += w;
         }

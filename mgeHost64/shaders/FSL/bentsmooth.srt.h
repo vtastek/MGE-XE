@@ -16,7 +16,7 @@
 STRUCT(BentSmoothParams)
 {
     DATA(float4, dims, None);   // xy = render rect ; z = tap stride, px ; w = relative depth sigma
-    DATA(float4, opts, None);   // reserved
+    DATA(float4, opts, None);   // x = 1 / (Gaussian sigma in taps)^2
 };
 
 BEGIN_SRT(BentSmoothSrtData)

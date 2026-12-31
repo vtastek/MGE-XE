@@ -20096,7 +20096,7 @@ namespace {
                         addPipeline(R, &bp, &g_live.pBentSmoothPipeline[i]);
                     }
                 }
-                DescriptorSetDesc bsd = SRT_SET_DESC(BentSmoothSrtData, Persistent, 1, 0);
+                DescriptorSetDesc bsd = SRT_SET_DESC(BentSmoothSrtData, Persistent, 2, 0);
                 addDescriptorSet(R, &bsd, &g_live.pBentSmoothSet);
                 g_live.bentSmoothReady = g_live.pBentSmoothPipeline[0] && g_live.pBentSmoothPipeline[1]
                                       && g_live.pBentSmoothSet;
@@ -21131,6 +21131,11 @@ namespace {
                 d[3].mCount = 1;
                 d[3].ppTextures = &g_live.pLinearDepth;
                 updateDescriptorSet(R, 0, g_live.pBentSmoothSet, 4, d);
+                if (g_live.pAOBlurHalf && g_live.pLinearDepthHalf) {   // set 1: the half-size chain (same pBentTmp, its corner)
+                    d[1].ppTextures = &g_live.pAOBlurHalf;
+                    d[3].ppTextures = &g_live.pLinearDepthHalf;
+                    updateDescriptorSet(R, 1, g_live.pBentSmoothSet, 4, d);
+                }
             }
             // SPECVIS. The march: cbuffer + pLinearDepth -> pSpecVisHalf + the STBN mask + LAST frame's
             // colour (pSpecVisColor, the pre-arms snapshot), plus the diffuse pair (pLocalVisHalf, pLocalDirHalf).
@@ -26030,6 +26035,9 @@ namespace {
     // 13 taps per axis, and the relative depth difference that still blends (contacts yes, silhouettes no).
     bool  g_bentSmooth       = true;
     float g_bentSmoothStride = 3.0f;
+    // knob: 1 = with the half-size AO chain, smooth the bend at half size BEFORE the enlarge step (a quarter of the texels;
+    // the signal has no more detail than that). 0 = after it, at full size.
+    float g_bentSmoothHalf   = 1.0f;
     float g_bentSmoothDepth  = 0.05f;
     // BEND THE DIRECT LIGHT TOO (user 2026-11-16: "I liked the little light bounce, it unified objects
     // intersections a lot"): the bent normal also drives the sun and point-light Lambert on SOLID
@@ -30712,6 +30720,7 @@ namespace {
             { "bentEdgeRatio",        &g_bentEdgeRatio        },
             { "bentSmoothStride",     &g_bentSmoothStride     },
             { "bentSmoothDepth",      &g_bentSmoothDepth      },
+            { "bentSmoothHalf",       &g_bentSmoothHalf       },
             { "terrainDispGamma",    &g_terrainDispGamma    },
             { "terrainDispPivot",    &g_terrainDispPivot    },
             { "terrainDispRadius",   &g_terrainDispRadius   },
@@ -47057,10 +47066,43 @@ void destroyHostWindow(Renderer* R);
                     cmdEndDebugMarker(g_live.pCmd);
                     gpuPhaseEnd(kGpuPhaseAOBlur);
                 }
+                const bool bentOn   = aoDispatchRuns && g_bentSmooth && g_bentNormalEnable && g_live.bentSmoothReady;
+                const bool bentHalf = bentOn && aoHalf && g_bentSmoothHalf > 0.5f;
+                auto bentSmoothRun = [&](uint32_t setIx, uint32_t bw, uint32_t bh) {
+                    if (!bentOn) { return; }
+                    float* bp = (float*)fbw(g_live.pBentSmoothCbv);
+                    bp[0] = (float)bw; bp[1] = (float)bh;
+                    const float stride = std::clamp(std::floor(g_bentSmoothStride + 0.5f), 1.0f, 8.0f);   // full-size px
+                    bp[2] = setIx ? std::max(1.0f, std::ceil(stride * 0.5f)) : stride;
+                    bp[3] = std::clamp(g_bentSmoothDepth, 0.005f, 1.0f);
+                    // The Gaussian's width stays 3 taps of the FULL-size stride, whatever the tap spacing here.
+                    const float sig = 3.0f * stride * (setIx ? 0.5f : 1.0f) / bp[2];
+                    bp[4] = 1.0f / (sig * sig);
+                    bp[5] = bp[6] = bp[7] = 0.0f;
+                    D3D12_RESOURCE_BARRIER ub = {};
+                    ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                    ub.UAV.pResource = nullptr;
+                    cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.6f, 0.9f, "BENT SMOOTH (pAOBlur.rgb)");
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    // One group = 64 texels along the filter axis (bentsmooth.comp: the line's taps are
+                    // staged in groupshared), so H is (w/64, h) and V is (w, h/64).
+                    const uint32_t bsLineX = (bw + 63u) / 64u;
+                    const uint32_t bsLineY = (bh + 63u) / 64u;
+                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[0]);
+                    cmdBindDescriptorSet(g_live.pCmd, setIx, g_live.pBentSmoothSet);
+                    cmdDispatch(g_live.pCmd, bsLineX, bh, 1);
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[1]);
+                    cmdBindDescriptorSet(g_live.pCmd, setIx, g_live.pBentSmoothSet);
+                    cmdDispatch(g_live.pCmd, bw, bsLineY, 1);
+                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
+                    cmdEndDebugMarker(g_live.pCmd);
+                };
                 // (4) Half-res only: pAOBlurHalf UAV -> SRV, then the depth+normal-adaptive
                 // Lanczos-2 upscale writes the FULL pAOBlur — so everything downstream, colour
                 // frags included, sees exactly the resource it always did.
                 if (aoHalf) {
+                    if (bentHalf) { bentSmoothRun(1u, (g_live.width + 1u) / 2u, (g_live.height + 1u) / 2u); }
                     if (aoAsync) {
                         nativeBarriers({ { g_live.pAOBlurHalf, kUAV, kNPS } });
                     } else {
@@ -47085,31 +47127,7 @@ void destroyHostWindow(Renderer* R);
                 // BENT SMOOTHING: pAOBlur.rgb low-passed in place (H -> pBentTmp, V -> pAOBlur), while
                 // pAOBlur is still UAV on either path. Global UAV barriers order blur/upscale -> H -> V;
                 // the hand-off below then publishes the result exactly as before.
-                if (aoDispatchRuns && g_bentSmooth && g_bentNormalEnable && g_live.bentSmoothReady) {
-                    float* bp = (float*)fbw(g_live.pBentSmoothCbv);
-                    bp[0] = (float)g_live.width; bp[1] = (float)g_live.height;
-                    bp[2] = std::clamp(g_bentSmoothStride, 1.0f, 8.0f);
-                    bp[3] = std::clamp(g_bentSmoothDepth, 0.005f, 1.0f);
-                    bp[4] = bp[5] = bp[6] = bp[7] = 0.0f;
-                    D3D12_RESOURCE_BARRIER ub = {};
-                    ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-                    ub.UAV.pResource = nullptr;
-                    cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.6f, 0.9f, "BENT SMOOTH (pAOBlur.rgb)");
-                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
-                    // One group = 64 texels along the filter axis (bentsmooth.comp: the line's taps are
-                    // staged in groupshared), so H is (w/64, h) and V is (w, h/64).
-                    const uint32_t bsLineX = (g_live.width  + 63u) / 64u;
-                    const uint32_t bsLineY = (g_live.height + 63u) / 64u;
-                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[0]);
-                    cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
-                    cmdDispatch(g_live.pCmd, bsLineX, g_live.height, 1);
-                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
-                    cmdBindPipeline(g_live.pCmd, g_live.pBentSmoothPipeline[1]);
-                    cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pBentSmoothSet);
-                    cmdDispatch(g_live.pCmd, g_live.width, bsLineY, 1);
-                    g_live.pCmd->mDx.pCmdList->ResourceBarrier(1, &ub);
-                    cmdEndDebugMarker(g_live.pCmd);
-                }
+                if (!bentHalf) { bentSmoothRun(0u, g_live.width, g_live.height); }
                 // pAOBlur UAV -> SRV for the colour pass.
                 if (aoAsync) {
                     nativeBarriers({ { g_live.pAOBlur, kUAV, kNPS } });
