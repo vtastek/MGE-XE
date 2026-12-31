@@ -821,6 +821,11 @@ namespace IPC {
         // BLACK rather than merely un-boosted. Every writer must set it; the two paths with no
         // fixture to derive a gain from (captured DIPs, FP particle quads) set 1.0 explicitly.
         float         emissiveGain[3];
+        // What the same shape would carry as an opaque DrawItemWire: the host draws a blended shape whose texture is a clean
+        // cutout on the opaque path instead (cutoutPromote). 0 = nothing known (captured draws, overlays).
+        std::uint32_t paramTexIndex = 0;
+        std::uint32_t casterFlags   = 0;
+        std::uint32_t refKey        = 0;
     };
     constexpr std::uint32_t kAlphaCullTwoSided = 1u;   // bit0
     constexpr std::uint32_t kAlphaCullMirrored = 2u;   // bit1

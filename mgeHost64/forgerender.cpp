@@ -10450,7 +10450,8 @@ namespace {
     // "no holes at all" on one that has none (pc_colouredglass, 0% transparent). Only the first can
     // be thresholded back into a cutout; see classifyDdsAlpha.
     enum : uint8_t { kTexAlphaOpaque = 0, kTexAlphaMask = 1, kTexAlphaTranslucent = 2,
-                     kTexAlphaSoft = 3 };
+                     kTexAlphaSoft = 3,
+                     kTexAlphaHardBit = 0x80 };   // OR-ed in: next to no half-transparent texel, mostly solid (texAlphaHard)
     uint8_t g_texAlphaKind[MAX_TEXTURES] = {};
     // PBR (tasks/forge-pbr-materials.md): 1 = the texture in this slot arrived as DATA
     // (IPC::kTexUploadData — a _paramh) AND its upload landed. It is the only evidence the shader is
@@ -11391,9 +11392,13 @@ namespace {
             const uint32_t b = IPC::flipSlotBucket(texIndex), l = IPC::flipSlotLayer(texIndex);
             if (b >= MAX_FLIP_BUCKETS) { return kTexAlphaTranslucent; }
             const auto& v = g_flipAlphaKind[b];
-            return l < v.size() ? v[l] : (uint8_t)kTexAlphaTranslucent;
+            return l < v.size() ? (uint8_t)(v[l] & 0x7Fu) : (uint8_t)kTexAlphaTranslucent;
         }
-        return texIndex < MAX_TEXTURES ? g_texAlphaKind[texIndex] : (uint8_t)kTexAlphaOpaque;
+        return texIndex < MAX_TEXTURES ? (uint8_t)(g_texAlphaKind[texIndex] & 0x7Fu) : (uint8_t)kTexAlphaOpaque;
+    }
+    // A classified texture that is solid or a clean cutout: blended or cut at 0.5, it is the same picture.
+    inline bool texAlphaHard(uint32_t texIndex) {
+        return !IPC::isFlipSlot(texIndex) && texIndex < MAX_TEXTURES && (g_texAlphaKind[texIndex] & kTexAlphaHardBit) != 0u;
     }
 
     // Static per-instance VB stride (uint32 slots). Tier 2b grew it past the old uint2:
@@ -22162,6 +22167,7 @@ namespace {
         float    localCenter[3];
         float    localRadius;
         float    localHalf[3] = { 0.0f, 0.0f, 0.0f };   // the model-space AABB's half extents (centre = localCenter): pgi's room fit
+        uint8_t  vcolAMin = 255;        // lowest vertex alpha (static wire): below 255 the shape fades by vertex (cutoutPromote)
         // P1.5 shadows: last-seen ABSOLUTE world transform (+ packed tex/alphaRef + winding),
         // refreshed every frame the slot appears in items[]. Lets the face pass keep casting
         // geometry the CAMERA frustum culled (items[] is the client's visible set — without
@@ -23107,6 +23113,7 @@ namespace {
         float    localCenter[3];
         float    localRadius;
         float    localHalf[3] = { 0.0f, 0.0f, 0.0f };
+        uint8_t  vcolAMin = 255;
         uint32_t refs;     // holder SLOTS only (the tripwire scans exactly these)
         bool     pinned;   // phase 2: the client keeps it past its last holder (kGeomFlagPinned)
     };
@@ -29368,6 +29375,7 @@ namespace {
     //                caster -> 0, wholly in front of every caster in a face without movers -> 1, no filter taps either way.
     //   maskDynFaces 1 = read the dyn tile only in the cube faces the dyn pass drew movers into (the rest is cleared).
     float g_maskBound        = 0.0f;
+    float g_cutoutPromote    = 1.0f;    // knob: 1 = blended shapes with a clean cutout texture draw as opaque cutouts (cutoutPromote)
     float g_laneCells        = 1.0f;    // knob laneCells: 0 = every pixel block tests every lamp (laneCellsRecord)
     float g_maskDynFaces     = 0.0f;
     float g_maskNoDyn        = 0.0f;
@@ -30205,7 +30213,7 @@ namespace {
             { "sunOccStrength",     &g_sunOccStrength     },
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
-            { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
+            { "cutoutPromote",      &g_cutoutPromote      }, { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
             { "shadowWhy",          &g_shadowWhy          },
             { "dynRankView",        &g_dynRankView        },   // dyn blocks: lights on a mover in view first (0 = by demand, A/B)   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
@@ -50931,6 +50939,63 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
+    // BLENDED IN THE NIF, SOLID ON SCREEN (12-31). Some models mark whole roofs and walls as blended although their texture is
+    // a clean cutout. On the blended list such a shape draws last: no depth for the AO, the sky light and the lamp shadows
+    // (they describe the attic behind it), and no _paramh. Cut at half coverage it is the same picture, so it moves to the
+    // opaque list, before the first reader of either. It stays blended when anything in it really fades: a soft texture, a
+    // material alpha, a vertex alpha, additive light, an emissive body.
+    static void cutoutPromote(const IPC::DrawItemWire*& items, uint32_t& count,
+                              const void*& alphaBlob, unsigned& alphaCount, unsigned& alphaBytes) {
+        if (g_cutoutPromote < 0.5f || !alphaBlob || !alphaCount) { return; }
+        static std::vector<IPC::DrawItemWire>  s_opq;
+        static std::vector<IPC::AlphaDrawWire> s_alpha;
+        const uint32_t nA = std::min<uint32_t>(alphaCount, alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire));
+        const IPC::AlphaDrawWire* al = (const IPC::AlphaDrawWire*)alphaBlob;
+        s_opq.clear();
+        s_alpha.clear();
+        uint32_t nTwoSided = 0;
+        for (uint32_t i = 0; i < nA; ++i) {
+            const IPC::AlphaDrawWire& it = al[i];
+            const bool plain = it.slot != IPC::kAlphaSlotCaptured && it.slot < g_meshHigh && g_meshes[it.slot].valid
+                && !g_meshes[it.slot].skinned && !g_meshes[it.slot].multimap && it.stageCount == 0u
+                && !(it.cullFlags & ~(IPC::kAlphaCullMirrored | IPC::kAlphaCullTwoSided));
+            const float emMax = std::max(it.matEmissive[0], std::max(it.matEmissive[1], it.matEmissive[2]));
+            bool solid = plain && it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_INVSRCALPHA
+                && it.matAlpha >= 0.999f && it.vColSource != 1u && emMax < 0.05f && texAlphaHard(it.texIndex)
+                && (it.vColSource == 0u || g_meshes[it.slot].vcolAMin >= 250u);
+            if (solid && (it.cullFlags & IPC::kAlphaCullTwoSided)) { solid = false; ++nTwoSided; }   // the opaque path culls back faces
+            if (!solid || count + s_opq.size() >= g_live.maxDraws) { s_alpha.push_back(it); continue; }
+            IPC::DrawItemWire d = {};
+            d.slot = it.slot;
+            std::memcpy(d.world, it.world, sizeof(d.world));
+            d.texIndex = it.texIndex;
+            d.alphaRef = (texAlphaKindOf(it.texIndex) == kTexAlphaOpaque) ? 0.0f : 0.5f;
+            std::memcpy(d.matDiffuse, it.matDiffuse, sizeof(d.matDiffuse));
+            std::memcpy(d.matAmbient, it.matAmbient, sizeof(d.matAmbient));
+            std::memcpy(d.matEmissive, it.matEmissive, sizeof(d.matEmissive));
+            std::memcpy(d.emissiveGain, it.emissiveGain, sizeof(d.emissiveGain));
+            d.vColSource = it.vColSource;
+            d.casterFlags = it.casterFlags;
+            d.clampMode = it.clampMode;
+            d.paramTexIndex = it.paramTexIndex;
+            d.refKey = it.refKey;
+            s_opq.push_back(d);
+        }
+        static uint32_t s_last = ~0u, s_logs = 0;
+        const uint32_t nP = (uint32_t)s_opq.size();
+        if (nP != s_last && s_logs < 24u) {
+            s_last = nP; ++s_logs;
+            LOG::logline(">> [forge][cutout] %u of %u blended shapes drawn as solid cutouts (%u two-sided left blended)", nP, nA, nTwoSided);
+        }
+        if (nP == 0) { return; }
+        s_opq.insert(s_opq.begin(), items, items + count);   // behind the near items: their indexes do not move
+        items = s_opq.data();
+        count += nP;
+        alphaBlob  = s_alpha.data();
+        alphaCount = (unsigned)s_alpha.size();
+        alphaBytes = alphaCount * (unsigned)sizeof(IPC::AlphaDrawWire);
+    }
+
     bool renderScene(const float* viewProj, const float* lighting, const void* drawBlob,
                      unsigned drawCount, unsigned drawBytes,
                      const void* skinnedBlob, unsigned skinnedCount, unsigned skinnedBytes,
@@ -51323,6 +51388,7 @@ void destroyHostWindow(Renderer* R);
             // with this frame's eye latched and before the first consumer of either list.
             heroFarPrepare(R, viewProj, rzViewProj, items, count, multiMapBlob, multiMapCount, multiMapBytes,
                            alphaBlob, alphaCount, alphaBytes);
+            cutoutPromote(items, count, alphaBlob, alphaCount, alphaBytes);
             terrainNearUpdate(g_live.pRenderer, g_eyeAbsShadow);   // full-res land textures near the player
             // lighting[36..37] = the client's SMOOTHED wind VECTOR ((0,0) in interiors — it gates on
             // IsExterior there). G1 moved this lane from the magnitude to the vector: the flame
@@ -65402,9 +65468,11 @@ void destroyHostWindow(Renderer* R);
         default:
             return kTexAlphaOpaque;
         }
-        if (nTexels == 0 || (nTrans + nMid) == 0) { return kTexAlphaOpaque; }
+        const uint64_t nSolid = nTexels - nTrans - nMid;
+        const uint8_t hard = (nTexels != 0 && nMid * 24 <= nSolid && nSolid * 4 >= nTexels) ? (uint8_t)kTexAlphaHardBit : (uint8_t)0;
+        if (nTexels == 0 || (nTrans + nMid) == 0) { return (uint8_t)(kTexAlphaOpaque | hard); }
         const bool hasHoles = nTrans > nTexels / 64;   // meaningful FULLY-transparent coverage
-        if (hasHoles && nMid < nTexels / 4) { return kTexAlphaMask; }
+        if (hasHoles && nMid < nTexels / 4) { return (uint8_t)(kTexAlphaMask | hard); }
         // ⚠ The two ways to reach "broad mid-band" are NOT the same surface, and the caster gate
         // has to tell them apart. tx_rope_woven_01 (the hammock) is 47% transparent + 31% mid: a
         // real cutout whose edges are just soft, so a threshold carves the weave that is already
@@ -72504,7 +72572,7 @@ void destroyHostWindow(Renderer* R);
                 std::vector<uint8_t> dds;
                 if (readStaticsTex(g_fixSubsetTex[fs], dds)) {
                     DdsInfo info = parseDds(dds.data(), (uint32_t)dds.size());
-                    if (info.ok) { kind = classifyAlpha(dds.data(), (uint32_t)dds.size(), info, "statics"); }
+                    if (info.ok) { kind = classifyAlpha(dds.data(), (uint32_t)dds.size(), info, "statics") & 0x7Fu; }
                 }
                 kc = kindCache.emplace(g_fixSubsetTex[fs], kind).first;
             }
@@ -90539,6 +90607,7 @@ namespace ForgeRender {
                 m.localCenter[2] = b.localCenter[2];
                 m.localRadius    = b.localRadius;
                 for (int k = 0; k < 3; ++k) { m.localHalf[k] = b.localHalf[k]; }
+                m.vcolAMin       = b.vcolAMin;
                 m.vertexCount    = b.vertexCount;
                 m.indexCount     = b.indexCount;
                 m.valid          = true;
@@ -90649,6 +90718,12 @@ namespace ForgeRender {
                     if (d2 > r2) { r2 = d2; }
                 }
                 m.localRadius = std::sqrt(r2);
+                m.vcolAMin = 255;
+                if (!isSkinned && !isMultiMap) {
+                    for (uint32_t v = 0; v < hdr.vertexCount; ++v) {
+                        m.vcolAMin = std::min(m.vcolAMin, vp[(size_t)v * vStride + offsetof(IPC::GeomVertexWire, color) + 3]);
+                    }
+                }
                 // A shape-CHANGING upload invalidates the last-seen world record (recycled slots
                 // must not cast at the OLD object's transform); it refreshes the next frame the
                 // part is drawn, and refreshCasterRecord's move detection scatter-dirties both the
@@ -90888,7 +90963,7 @@ namespace ForgeRender {
                         b.localCenter[1] = m.localCenter[1];
                         b.localCenter[2] = m.localCenter[2];
                         b.localRadius = m.localRadius;
-                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; }
+                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; } b.vcolAMin = m.vcolAMin;
                         b.refs = 1;
                         b.pinned = (hdr.flags & IPC::kGeomFlagPinned) != 0;
                         g_arenaBlocks.emplace(hdr.block, b);
@@ -90962,7 +91037,7 @@ namespace ForgeRender {
                         b.localCenter[1] = m.localCenter[1];
                         b.localCenter[2] = m.localCenter[2];
                         b.localRadius = m.localRadius;
-                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; }
+                        for (int k = 0; k < 3; ++k) { b.localHalf[k] = m.localHalf[k]; } b.vcolAMin = m.vcolAMin;
                         b.refs = 1;
                         b.pinned = (hdr.flags & IPC::kGeomFlagPinned) != 0;
                         g_arenaBlocks.emplace(hdr.block, b);

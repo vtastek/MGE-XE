@@ -6565,6 +6565,12 @@ namespace {
             // entry carrying dark/detail/glow to Route C (MultiMapDrawWire) instead, which has its
             // own full stage loop. The AT3 extra stages are for captured DIPs only; zero them so
             // the host's per-draw stage table never reads stale bytes for a cached item.
+            // For the host's cutoutPromote: the opaque record's fields this wire has no other lane for.
+            item.paramTexIndex = resolveParamSlot(e.textureName, item.texIndex, si);
+            item.casterFlags = (e.isLive ? IPC::kDrawCasterLive : 0u) | (e.animated ? IPC::kDrawCasterAnimated : 0u)
+                             | (e.isActorPart ? IPC::kDrawActorPart : 0u) | (e.isClutter ? IPC::kDrawClutter : 0u)
+                             | (e.isFlora ? IPC::kDrawFlora : 0u);
+            item.refKey = e.animated ? 0u : e.refKey;
             item.stageCount = 0;
             item.stages[0] = item.stages[1] = item.stages[2] = 0;
             const std::size_t at = dst.size();
@@ -7532,9 +7538,10 @@ namespace {
                                      c.cap->srcBlend, c.cap->destBlend, c.cap->matAlpha, c.cap->vColSource);
                     } else {
                         const auto& e = *c.e;
-                        LOG::logline(">> [alpha-cap] #%zu depth=%.0f tex=%s vc=%u tri=%u blend=%u/%u matA=%.2f",
+                        LOG::logline(">> [alpha-cap] #%zu depth=%.0f tex=%s vc=%u tri=%u blend=%u/%u matA=%.2f vcs=%u test=%d ref=%.2f at %.0f %.0f %.0f",
                                      i, c.depth, e.textureName ? e.textureName : "(null)",
-                                     e.vertexCount, e.triangleCount, e.srcBlend, e.destBlend, e.matDiffuse[3]);
+                                     e.vertexCount, e.triangleCount, e.srcBlend, e.destBlend, e.matDiffuse[3], (unsigned)e.vColSource, (int)e.alphaTest, e.alphaRef,
+                                     e.worldTransformD3D[12], e.worldTransformD3D[13], e.worldTransformD3D[14]);
                     }
                 }
             }
