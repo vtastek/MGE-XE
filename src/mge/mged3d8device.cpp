@@ -34,6 +34,7 @@
 #include "swgamma.h"
 #include "support/timing.h"
 #include "support/log.h"
+#include "support/xespaths.h"
 
 bool g_tracyActive = false;
 
@@ -1722,6 +1723,28 @@ ULONG _stdcall MGEProxyDevice::Release() {
 
 // --------------------------------------------------------
 
+// The first start under a new host program: the card's driver builds every shader, once, for a minute or more. The file says which
+// program that was done for (its size and time).
+static std::string hostProgram() {
+    WIN32_FILE_ATTRIBUTE_DATA d = {};
+    char t[64] = {};
+    if (GetFileAttributesExA(XES_DIR XES_HOST ".exe", GetFileExInfoStandard, &d)) {
+        std::snprintf(t, sizeof(t), "%lu %lu %lu", d.nFileSizeLow, d.ftLastWriteTime.dwHighDateTime, d.ftLastWriteTime.dwLowDateTime);
+    }
+    return t;
+}
+static bool shadersBuilt(bool write) {
+    const char* const file = XES_DIR "shadersbuilt.txt";
+    const std::string now = hostProgram();
+    if (write) {
+        if (FILE* f = std::fopen(file, "w")) { std::fputs(now.c_str(), f); std::fclose(f); }
+        return true;
+    }
+    char was[64] = {};
+    if (FILE* f = std::fopen(file, "r")) { if (!std::fgets(was, sizeof(was), f)) { was[0] = 0; } std::fclose(f); }
+    return now == was;
+}
+
 // initOnLoad
 // Initializes distant land
 // Called after new game or load game is selected from the main menu
@@ -1745,6 +1768,10 @@ void initOnLoad() {
     }
 
     std::snprintf(buffer, sizeof(buffer), "%.*s MGE XES...", firstWordLength, loadingMessage);
+    const bool built = shadersBuilt(false);
+    if (!built) {
+        std::snprintf(buffer, sizeof(buffer), "MGE XES: first start, this takes a minute or two...");
+    }
     const double tBar0 = LOG::sinceLaunchMs();
     LOG::logline(">> [startup] \"%s\" bar up at %.1f ms since launch", buffer, tBar0);
     mwBridge->showLoadingBar(buffer, 95.0);
@@ -1758,6 +1785,24 @@ void initOnLoad() {
     } else {
         Configuration.MGEFlags &= ~USE_DISTANT_LAND;
         StatusOverlay::setStatus("MGE XES serious error condition. Exit Morrowind and check mgexes.log for details.", StatusOverlay::PriorityError);
+    }
+
+    if (RenderProcess::started()) {
+        if (!built) { shadersBuilt(true); }
+    } else {
+        // There is no second renderer: Morrowind draws as it came. Say so once, in words a player can use.
+        LOG::logline("!! [startup] the renderer did not start: Morrowind draws by itself");
+        LOG::flush();
+        static bool s_said = false;
+        if (!s_said && GetEnvironmentVariableA("MGE_AUTODISMISS", nullptr, 0) == 0) {
+            s_said = true;
+            MessageBoxA(GetForegroundWindow(),
+                "MGE XES could not start its renderer. Morrowind goes on as it came, without distant land and the other improvements.\n\n"
+                "It needs Windows 10 or 11, a DirectX 12 graphics card (GTX 1660, RTX 2060, RX 5600 or better) and a current driver. "
+                "For an older card please use MGE XE instead.\n\n"
+                "mgexes\\mgexesHost64.log in the game's folder says more.",
+                "MGE XES", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        }
     }
 
     // Clean up loading bar menu, otherwise it persists in the background

@@ -638,6 +638,11 @@ bool DistantLand::initDistantStaticsClient(bool hostKept) {
     if (GetFileAttributes(XES_DL "\\statics") == INVALID_FILE_ATTRIBUTES) {
         LOG::logline("!! Distant statics have not been generated");
         LOG::flush();
+        // A new player who has not made distant land yet still gets the renderer: the world is drawn as far as Morrowind loads it.
+        if (Configuration.UseRenderProcess) {
+            StatusOverlay::setStatus("MGE XES: no distant land yet. Close the game and make it with MGEXESgui.exe.", StatusOverlay::PriorityWarning);
+            return true;
+        }
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
     }
 

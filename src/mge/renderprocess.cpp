@@ -9204,6 +9204,7 @@ namespace RenderProcess {
     void requestMapTile(std::uint32_t serial, int cellX, int cellY) { if (g_client) { g_client->requestMapTile(serial, cellX, cellY); } }
     const std::uint8_t* mapTileDone(std::uint32_t serial) { return g_client ? g_client->mapTileDone(serial) : nullptr; }
 
+    bool started() { return g_client && g_initOk; }
     bool pictureHeld() { return g_loadHoldT0 || (g_client && g_initOk && g_enabled && g_client->giHold()); }
 
     static void setLoadBoost(bool on) {
