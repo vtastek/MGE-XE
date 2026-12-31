@@ -146,6 +146,7 @@ namespace api {
 
     void MGEAPIv1::guiSetScale(float scale) {
         Configuration.UIScale = scale;
+        Configuration.AutoUIScale = false;
         MWBridge::get()->setUIScale(scale);
     }
 
@@ -194,6 +195,7 @@ namespace api {
 
     void MGEAPIv1::cameraSetFoV(float fov) {
         Configuration.ScreenFOV = fov;
+        Configuration.AutoFOV = false;
     }
 
     void MGEAPIv1::cameraThirdPersonGetOffset(float* out_values) {

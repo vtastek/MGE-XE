@@ -103,6 +103,7 @@ struct ConfigurationStruct {
     // (mwinitpatch.cpp). 0 = not set yet: seeded once from the registry (or the desktop) at startup.
     int ScreenWidth, ScreenHeight;
     bool SaveScreenSize();
+    void MatchScreen();
     // Render Mode (RENDER_MODE_*): Takeover = the Forge host draws world + UI and Morrowind's own process presents it
     // through D3D11 (G-Sync, d3d11present.h); Composite = the dev A/B mode, host frame composited over MW's DX9 frame
     // through DXVK + Vulkan interop, F11 flips Forge/vanilla.
@@ -124,6 +125,7 @@ struct ConfigurationStruct {
         float x, y, z;
     } Offset3rdPerson;
     float UIScale;
+    bool AutoFOV, AutoUIScale;      // follow the window's size (MatchScreen)
     float Gamma;      // MW's Video-menu gamma, kept HERE instead of the registry (mwinitpatch.cpp)
     int WindowAlignX, WindowAlignY;
     bool UseSharedMemory;

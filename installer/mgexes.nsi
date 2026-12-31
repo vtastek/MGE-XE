@@ -238,6 +238,9 @@ Section "MGE XES" SecCore
   File "${PKGDIR}\MGEXESgui.exe"
   File "${PKGDIR}\MGE XES Readme.txt"
 
+  ; The settings file, if there is none yet, with the player's own choices from an MGE XE in this folder.
+  ExecWait '"$INSTDIR\MGEXESgui.exe" --first-run'
+
   ; MWSE reads the version from a file called MGEXEgui.exe. One that is there stays; if there is none, ours is put there.
   ${If} ${FileExists} "$INSTDIR\MGEXEgui.exe"
     StrCpy $R0 "$INSTDIR\MGEXEgui.exe"

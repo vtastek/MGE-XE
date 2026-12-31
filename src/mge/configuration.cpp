@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 #include <algorithm>
+#include <cmath>
 #include "support/winheader.h"
 #include "support/log.h"
 
@@ -27,6 +28,23 @@ bool ConfigurationStruct::SaveScreenSize() {
     std::snprintf(h, sizeof(h), "%d", ScreenHeight);
     return WritePrivateProfileString(siniGlobGraph, "Screen Width", w, mgeini) != 0
         && WritePrivateProfileString(siniGlobGraph, "Screen Height", h, mgeini) != 0;
+}
+
+// "Match FOV To Aspect Ratio" and "Match UI Scaling To Resolution": both follow the window's size at every start, so
+// a player who never opens the settings program gets a picture that fits their screen.
+void ConfigurationStruct::MatchScreen() {
+    if (ScreenWidth <= 0 || ScreenHeight <= 0) { return; }
+    if (AutoFOV) {
+        const double aspect = double(ScreenWidth) / ScreenHeight;   // Morrowind: 75 degrees at 4:3
+        const double half = std::atan(aspect / (4.0 / 3.0) * std::tan(75.0 * 3.14159265358979 / 360.0));
+        ScreenFOV = (float)std::min(150.0, half * 360.0 / 3.14159265358979);
+    }
+    if (AutoUIScale) {
+        const double s = std::round(ScreenHeight / 768.0 * 100.0) / 100.0;        // Morrowind's menus: 768 lines
+        UIScale = (float)std::min(5.0, std::max(0.5, s));
+    }
+    LOG::logline(">> [settings] FOV %.1f%s, UI scale %.2f%s", ScreenFOV, AutoFOV ? " (from the window's shape)" : "",
+                 UIScale, AutoUIScale ? " (from its height)" : "");
 }
 
 double getSettingValue(char* sval, const iniSetting& set) {
@@ -99,26 +117,11 @@ void utf8cpyToA_s(char* _Dst, size_t _SizeInBytes, const char* _Src) {
 bool ConfigurationStruct::LoadSettings() {
     char buffer[4096];
 
-    // The first start beside an MGE XE: its settings are copied once. Its own file is never written.
-    if (GetFileAttributesA(mgeini) == INVALID_FILE_ATTRIBUTES && CopyFileA("mge3\\MGE.ini", mgeini, TRUE)) {
-        LOG::logline(">> [settings] taken over from mge3\\MGE.ini (a copy: %s)", mgeini);
+    // No file, or a file with only some of the keys, is fine: a missing key has its default from inidata.h.
+    if (GetFileAttributesA(mgeini) == INVALID_FILE_ATTRIBUTES) {
+        LOG::logline(">> [settings] no %s yet: every setting at its default", mgeini);
     }
-
     MGEFlags = 0;
-    GetPrivateProfileSectionNames(buffer, countof(buffer), mgeini);
-
-    char* pointer = buffer;
-    bool initialized = false;
-    while (*pointer != '\0') {
-        if (_stricmp(pointer, siniRendState)) {
-            initialized = true;
-            break;
-        }
-        pointer += strlen(pointer) + 1;
-    }
-    if (!initialized) {
-        return false;
-    }
 
     for (int i = 0; i != countof(iniSettings); ++i) {
         const iniSetting& set = iniSettings[i];
@@ -170,6 +173,7 @@ bool ConfigurationStruct::LoadSettings() {
             }
         }
     }
+    MatchScreen();
     return true;
 }
 

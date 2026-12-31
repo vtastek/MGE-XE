@@ -881,7 +881,7 @@ namespace MGEgui.INI {
                 iniContent.Add(tmp);
                 iniContent.Add(new INILine(""));
             } else {
-                int index = keys.IndexOf(iKey, firstIndex, lastIndex - firstIndex);
+                int index = keys.IndexOf(iKey, firstIndex, lastIndex - firstIndex + 1);
                 if (index >= firstIndex && index <= lastIndex) {
                     if (!saveDef && isDef && comments[index] == "") {
                         iniContent.RemoveAt(index);

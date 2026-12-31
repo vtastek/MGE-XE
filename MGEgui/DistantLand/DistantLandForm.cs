@@ -10,8 +10,15 @@ namespace MGEgui.DistantLand {
 
     public partial class DistantLandForm : Form {
 
-        public DistantLandForm(bool exists) {
+        private readonly bool automatic;
+        public bool closeWhenDone;      // for a run without anyone at the screen (--make-distant-land)
+
+        public DistantLandForm(bool exists, bool automatic) {
+            this.automatic = automatic;
             InitializeComponent();
+            // The host reads the land itself (T4 below): these two pages have nothing to do any more.
+            tabControl.TabPages.Remove(tabTex);
+            tabControl.TabPages.Remove(tabMesh);
             Statics.Localizations.Apply(this);
             Statics.Localizations.ApplyDialogs(this, new string[] { "saveStaticListDialog" });
 
@@ -189,6 +196,7 @@ namespace MGEgui.DistantLand {
         private const string iniDLWizardSets = "DLWizard Settings";
         private const string iniDLWizardPlugDirs = "DLWizard Plugin Dirs";
         private const string iniDLWizardPlugs = "DLWizard Plugins";
+        private const string iniDLWizardExtraPlugs = "DLWizard Extra Plugins";   // ticked here, not switched on in the game
         private const string iniDLWizardStatOvr = "DLWizard Static Overrides";
 
         // INI key definitions
@@ -209,11 +217,10 @@ namespace MGEgui.DistantLand {
         private static INIFile.INIVariableDef iniUseStatOvr = new INIFile.INIVariableDef("UseStatOvr", iniDLWizardSets, "Use static overrides", INIFile.INIBoolType.Text, "True");
         private static INIFile.INIVariableDef iniFixMips = new INIFile.INIVariableDef("FixMips", iniDLWizardSets, "Change my texture files: complete their mipmaps", INIFile.INIBoolType.OnOff, "Off");
         // Procedural grass: keep grass MESHES in the library but leave their PLACEMENTS out of
-        // usage.data, because mgeBake64 --grass has already reduced them to a per-cell density
-        // field (Data Files\distantland_xes\statics\grass.bin). Off by default until the Forge host
-        // reads that file -- with it on and the host not yet wired, a bake has no grass at all.
+        // usage.data, because mgeBake64 --grass (bakeGrass below) reduces them to a per-cell density
+        // field (Data Files\distantland_xes\statics\grass.bin), which is what the host draws.
         // See tasks/dl-gen-ownership.md.
-        private static INIFile.INIVariableDef iniProcGrass = new INIFile.INIVariableDef("ProcGrass", iniDLWizardSets, "Procedural grass", INIFile.INIBoolType.OnOff, "Off");
+        private static INIFile.INIVariableDef iniProcGrass = new INIFile.INIVariableDef("ProcGrass", iniDLWizardSets, "Procedural grass", INIFile.INIBoolType.OnOff, "On");
 
         // set of keys to read at form creation
         private static INIFile.INIVariableDef[] iniDLWizardVars = {
@@ -376,6 +383,8 @@ namespace MGEgui.DistantLand {
                 tempList.Add(s);
             }
             iniFile.setSectList(iniDLWizardPlugs, tempList.ToArray());
+            var active = ActivePlugins();
+            iniFile.setSectList(iniDLWizardExtraPlugs, tempList.FindAll(s => !active.Contains(s.ToLower(Statics.Culture))).ToArray());
             iniFile.save();
         }
 
@@ -449,6 +458,9 @@ namespace MGEgui.DistantLand {
             backgroundWorker.DoWork -= workerInitBSAs;
             backgroundWorker.RunWorkerCompleted -= workerFInitBSAs;
             bPlugsRun.Enabled = true;
+            if (automatic) {
+                RunAutomatic();
+            }
         }
 
         private void workerLoadPlugins(object sender, System.ComponentModel.DoWorkEventArgs e) {
@@ -577,7 +589,7 @@ namespace MGEgui.DistantLand {
                     lStatOverrideList.Visible = true;
                 }
                 ChangingPage = true;
-                tabControl.SelectedIndex = 3;
+                tabControl.SelectedTab = tabStat;
                 statusWarnings.Text = strings["NoWarnings"];
                 statusWarnings.Enabled = false;
                 bStatExportStatics.Enabled = true;
@@ -1103,13 +1115,9 @@ namespace MGEgui.DistantLand {
                 // Size each distant-statics texture to the object's projected screen size at the
                 // near->distant LOD switch (bbox-driven), one mip above for safety.
                 // See tasks/forge-dl-lod-textures.md.
-                float switchDist = (float)Statics.mf.udDLDistNear.Value * 8192.0f;
-                float hFov = (float)Statics.mf.udFOV.Value * (float)System.Math.PI / 180.0f;
-                int renderWidth = 1920;
-                try {
-                    string[] resParts = Statics.mf.tbResolution.Text.Split('x');
-                    renderWidth = int.Parse(resParts[0].Trim());
-                } catch { }
+                float switchDist = 4.8f * 8192.0f;      // where the host leaves a static's own textures at the latest
+                float hFov = Statics.pictureFov * (float)System.Math.PI / 180.0f;
+                int renderWidth = Statics.pictureWidth;
                 float pixelsPerWorld = renderWidth / (2.0f * switchDist * (float)System.Math.Tan(hFov * 0.5));
 
                 var stc = new StaticTexCreator(pixelsPerWorld, 64, args.FixMips);
@@ -1222,8 +1230,37 @@ namespace MGEgui.DistantLand {
                 stc.Dispose();
             }
 
+            if (args.ProcGrass) {
+                BakeGrass(args, staticsWarnings);
+            }
+
             if (staticsWarnings.Count > 0) {
                 e.Result = staticsWarnings;
+            }
+        }
+
+        // The grass field: mgeBake64 reads the ticked plugins from our ini (saved when the plugins were chosen).
+        private void BakeGrass(CreateStaticsArgs args, List<string> warnings) {
+            string cmd = "--grass --mw . --no-ini-ovr";
+            if (args.UseOverrideList) {
+                foreach (string f in args.OverrideFiles) {
+                    cmd += " --ovr \"" + f + "\"";
+                }
+            }
+            try {
+                var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Statics.dir, "mgeBake64.exe"), cmd) {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+                };
+                using (var p = System.Diagnostics.Process.Start(info)) {
+                    string said = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit();
+                    File.AppendAllText(Statics.fn_dlLog, said + "\r\n");
+                    if (p.ExitCode != 0) {
+                        warnings.Add("The grass could not be made (mgeBake64 returned " + p.ExitCode + "):\r\n" + said);
+                    }
+                }
+            } catch (Exception ex) {
+                warnings.Add("The grass could not be made: " + ex.Message);
             }
         }
 
@@ -1266,8 +1303,6 @@ namespace MGEgui.DistantLand {
                 backgroundWorker.DoWork -= workerCreateStatics;
                 backgroundWorker.RunWorkerCompleted -= workerFCreateStatics;
                 SaveStatSettings();
-                // Enable distant statics since the user generated them
-                Statics.mf.cbDLDistantStatics.Checked = true;
             }
             if (!DEBUG && SetupFlags["AutoRun"] && allWarnings.Count > 0) {
                 warnings.Clear();
@@ -1369,6 +1404,9 @@ namespace MGEgui.DistantLand {
             }
             bFinish.Enabled = true;
             bStatReport.Enabled = true;
+            if (closeWhenDone) {
+                bFinish_Click(null, null);
+            }
         }
 
         private struct ExportStaticsArgs {
@@ -1749,11 +1787,17 @@ namespace MGEgui.DistantLand {
         /* Plugins tab handlers */
 
         private void bPlugsFromINI_Click(object sender, EventArgs e) {
+            bPlugsClear_Click(sender, e);
+            SelectPlugins(ActivePlugins().ToArray());
+        }
+
+        // The mods that are switched on in Morrowind, in small letters.
+        private static List<string> ActivePlugins() {
             // morrowind.ini uses system codepage
             var sr = new StreamReader(Statics.fn_mwini, System.Text.Encoding.Default);
 
             bool InModList = false;
-            var ActivePlugins = new List<string>();
+            var active = new List<string>();
             while (!sr.EndOfStream) {
                 string s = sr.ReadLine().Trim().ToLower(Statics.Culture);
                 if (s.Length == 0) {
@@ -1776,14 +1820,27 @@ namespace MGEgui.DistantLand {
                         index = s.IndexOf('=');
                         if (index != -1) {
                             s = s.Remove(0, index + 1).Trim();
-                            ActivePlugins.Add(s);
+                            active.Add(s);
                         }
                     }
                 }
             }
             sr.Close();
-            bPlugsClear_Click(sender, e);
-            SelectPlugins(ActivePlugins.ToArray());
+            return active;
+        }
+
+        // Everything at once, with the mods that are switched on and those the player ticked here besides (grass mods
+        // are not switched on in the game).
+        private void RunAutomatic() {
+            var plugins = ActivePlugins();
+            plugins.AddRange(new INIFile(Statics.fn_inifile, iniPlugsTab, true).getSectList(iniDLWizardExtraPlugs));
+            bPlugsClear_Click(null, null);
+            SelectPlugins(plugins.ToArray());
+            preselectedPlugins = new string[0];
+            foreach (string step in new[] { "ChkLandTex", "ChkLandMesh", "ChkLandAuto", "ChkStatics", "AutoRun", "RunSetup" }) {
+                SetupFlags[step] = true;
+            }
+            bPlugsRun_Click(null, null);
         }
 
         private void bPlugsRun_Click(object sender, EventArgs e) {
@@ -1818,20 +1875,7 @@ namespace MGEgui.DistantLand {
                 }
             }
 
-            // Continue
-            if (configure) {
-                startSetup();
-            } else {
-                SetupFlags["ChkLandAuto"] = pluginListChanged || cmbMeshWorldDetail.SelectedIndex == -1;
-                SetupFlags["EnaLandAuto"] = cmbMeshWorldDetail.SelectedIndex != -1;
-                SetupFlags["EnaLandTex"] = Exists;
-                SetupFlags["EnaLandMesh"] = Exists;
-                SetupFlags["EnaStatics"] = Exists;
-
-                var runSetupForm = new RunSetupForm(SetupFlags);
-                runSetupForm.FormClosed += new FormClosedEventHandler(runSetupForm_FormClosed);
-                runSetupForm.ShowDialog();
-            }
+            startSetup();
         }
 
         private void clbPlugsModList_ItemCheck(object sender, System.Windows.Forms.ItemCheckEventArgs e) {
@@ -1867,18 +1911,6 @@ namespace MGEgui.DistantLand {
         }
 
         private bool DEBUG = false;
-
-        private void runSetupForm_FormClosed(object sender, EventArgs e) {
-            if (SetupFlags["AutoRun"]) {
-                pluginListChanged = SetupFlags["ChkLandAuto"];
-            }
-            DEBUG = SetupFlags["Debug"];
-            if (SetupFlags["RunSetup"]) {
-                startSetup();
-            }
-        }
-
-        /* Plugins tab methods */
 
         private void pluginsSort(object sender, EventArgs e) {
             if (pluginList == null) {
@@ -1916,9 +1948,8 @@ namespace MGEgui.DistantLand {
             ChangingPage = true;
             if (SetupFlags["AutoRun"]) {
                 setFinishDesc(0);
-                tabControl.SelectedIndex = 4;
+                tabControl.SelectedTab = tabFinish;
             } else {
-                tabControl.SelectedIndex = 1;
             }
             if (DEBUG) {
                 allWarnings.Add("Loading plugin land data");
@@ -1964,7 +1995,6 @@ namespace MGEgui.DistantLand {
                 }
             } else {
                 ChangingPage = true;
-                tabControl.SelectedIndex = 2;
                 bMeshRun.Enabled = true;
                 bMeshSkip.Enabled = true;
             }
@@ -2012,7 +2042,7 @@ namespace MGEgui.DistantLand {
                     lStatOverrideList.Visible = true;
                 }
                 ChangingPage = true;
-                tabControl.SelectedIndex = 3;
+                tabControl.SelectedTab = tabStat;
                 statusWarnings.Text = strings["NoWarnings"];
                 statusWarnings.Enabled = false;
                 bStatExportStatics.Enabled = true;
@@ -2735,7 +2765,7 @@ namespace MGEgui.DistantLand {
                     return;
                 }
                 ChangingPage = true;
-                tabControl.SelectedIndex = 4;
+                tabControl.SelectedTab = tabFinish;
             }
             statusText.Text = strings["StaticsSkip"];
             statusWarnings.Text = strings["NoWarnings"];
@@ -2762,8 +2792,6 @@ namespace MGEgui.DistantLand {
             ushort temp = (ushort)udStatMinSize.Value;
             var csa = new CreateStaticsArgs();
             csa.MinSize = temp;
-            // Save the value of the minimum static size to the main screen
-            Statics.mf.tbDLNearSize.Text = udStatMinSize.Text;
             csa.MipSkip = cmbStatSkipMipLevels.SelectedIndex;
             csa.Activators = cbStatActivators.Checked;
             csa.Misc = cbStatIncludeMisc.Checked;
@@ -2777,7 +2805,7 @@ namespace MGEgui.DistantLand {
             }
             if (!SetupFlags["AutoRun"]) {
                 ChangingPage = true;
-                tabControl.SelectedIndex = 4;
+                tabControl.SelectedTab = tabFinish;
             }
             if (DEBUG) {
                 allWarnings.Add("Parsing plugins for possible statics");
@@ -3333,12 +3361,7 @@ namespace MGEgui.DistantLand {
 
         private void bFinish_Click(object sender, EventArgs e) {
             File.WriteAllBytes(Statics.fn_dlver, new byte[] { Statics.DistantLandVersion });
-            // If the user generated everything they need for distant land, go ahead and enable it
-            if (File.Exists(Statics.fn_dlver)) {
-                Statics.mf.cbDLDistantLand.Checked = true;
-            }
             ChangingPage = true;
-            Statics.mf.tabControl.SelectedIndex = 7;
             Close();
         }
 
@@ -3357,18 +3380,6 @@ namespace MGEgui.DistantLand {
             const string spc = "   ";
             const string mark = "» ";
             var text = new StringBuilder();
-
-            if (SetupFlags["ChkLandTex"]) {
-                text.AppendLine((stage == 1 ? mark : spc) + (stage > 1 ? strings["SummaryStage1Complete"] : strings["SummaryStage1Working"]));
-            } else {
-                text.AppendLine((stage == 1 ? mark : spc) + strings["SummaryStage1Skip"]);
-            }
-
-            if (SetupFlags["ChkLandMesh"]) {
-                text.AppendLine((stage == 2 ? mark : spc) + (stage > 2 ? strings["SummaryStage2Complete"] : strings["SummaryStage2Working"]));
-            } else {
-                text.AppendLine((stage == 2 ? mark : spc) + strings["SummaryStage2Skip"]);
-            }
 
             if (SetupFlags["ChkStatics"]) {
                 text.AppendLine((stage == 3 ? mark : spc) + (stage > 3 ? strings["SummaryStage3Complete"] : strings["SummaryStage3Working"]));

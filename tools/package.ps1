@@ -20,12 +20,13 @@ Copy-Item '3rdparty\The-Forge\Common_3\OS\Windows\pc_gpu.data' "$own\gpu.data" -
 New-Item -ItemType Directory -Force "$own\DIRECT3D12", "$own\fonts" | Out-Null
 Copy-Item mgeHost64\shaders\bin\DIRECT3D12\* "$own\DIRECT3D12" -Force
 Copy-Item mgeHost64\fonts\* "$own\fonts" -Force
+Copy-Item mgeHost64\shaders\loadscreen.hlsl "$own\loadscreens" -Force
 Copy-Item license.txt "$own\license.txt" -Force
 
 $need = 'd3d8.dll', 'dinput8.dll', 'MGEXESgui.exe', 'MGE XES Readme.txt', 'mgexes\mgexes.dll', 'mgexes\mgexesHost64.exe', 'mgexes\mgeBake64.exe',
         'mgexes\MGEfuncs.dll', 'mgexes\SlimDX.dll', 'mgexes\d3d9_dxvk.dll', 'mgexes\compat\MGEXEgui.exe', 'mgexes\compat\MWSE-Update.exe',
         'mgexes\compat\Newtonsoft.Json.dll', 'mgexes\English.lng', 'mgexes\DIRECT3D12\opaque.frag', 'mgexes\DIRECT3D12\bolt.vert',
-        'mgexes\fonts\ComicRelief.ttf', 'mgexes\shaders\core', 'mgexes\loadscreens\pen.txt', 'Data Files\MWSE\mods\mgexes\options\main.lua'
+        'mgexes\fonts\ComicRelief.ttf', 'mgexes\shaders\core', 'mgexes\loadscreens\pen.txt', 'mgexes\loadscreens\loadscreen.hlsl', 'Data Files\MWSE\mods\mgexes\options\main.lua'
 $missing = $need | Where-Object { -not (Test-Path "$pkg\$_") }
 if ($missing) { throw "missing: $($missing -join ', ')" }
 

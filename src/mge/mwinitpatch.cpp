@@ -145,9 +145,11 @@ static void seedScreenSize() {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, key, "Screen Width", RRF_RT_REG_DWORD, nullptr, &w, &cb) != ERROR_SUCCESS) { w = 0; }
     cb = sizeof(DWORD);
     if (RegGetValueA(HKEY_LOCAL_MACHINE, key, "Screen Height", RRF_RT_REG_DWORD, nullptr, &h, &cb) != ERROR_SUCCESS) { h = 0; }
-    if (!w || !h) {
-        w = (DWORD)GetSystemMetrics(SM_CXSCREEN);
-        h = (DWORD)GetSystemMetrics(SM_CYSCREEN);
+    // A game whose launcher was never opened has 640x480 there: not a choice anyone made.
+    const DWORD sw = (DWORD)GetSystemMetrics(SM_CXSCREEN), sh = (DWORD)GetSystemMetrics(SM_CYSCREEN);
+    if (w < 1024 || h < 768 || w > sw || h > sh) {
+        w = sw;
+        h = sh;
         from = "the desktop";
     }
     Configuration.ScreenWidth = (int)w;
@@ -157,17 +159,17 @@ static void seedScreenSize() {
                  saved ? "" : " (MGE.ini NOT WRITTEN)");
 }
 
-// Point one of Morrowind.exe's ADVAPI32 import slots at a hook. By NAME when the import has its
+// Point one of Morrowind.exe's import slots (`dll` as its import table names it) at a hook. By NAME when the import has its
 // name table, else by matching the bound address. Returns the original target.
-static void* patchImport(const char* func, void* hook) {
+static void* patchImport(const char* dll, const char* func, void* hook) {
     auto base = (BYTE*)GetModuleHandleA(nullptr);
     auto dos = (IMAGE_DOS_HEADER*)base;
     auto nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
     const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) { return nullptr; }
-    const void* target = (const void*)GetProcAddress(GetModuleHandleA("advapi32.dll"), func);
+    const void* target = (const void*)GetProcAddress(GetModuleHandleA(dll), func);
     for (auto imp = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imp->Name; ++imp) {
-        if (_stricmp((const char*)(base + imp->Name), "ADVAPI32.dll") != 0) { continue; }
+        if (_stricmp((const char*)(base + imp->Name), dll) != 0) { continue; }
         auto iat = (IMAGE_THUNK_DATA*)(base + imp->FirstThunk);
         auto names = imp->OriginalFirstThunk ? (IMAGE_THUNK_DATA*)(base + imp->OriginalFirstThunk) : nullptr;
         for (int i = 0; iat[i].u1.Function; ++i) {
@@ -193,15 +195,66 @@ static void* patchImport(const char* func, void* hook) {
 }
 
 static void hookRegistry() {
-    s_realQuery = (RegQueryValueExA_t)patchImport("RegQueryValueExA", (void*)&hookRegQueryValueExA);
-    s_realSet   = (RegSetValueExA_t)patchImport("RegSetValueExA", (void*)&hookRegSetValueExA);
+    s_realQuery = (RegQueryValueExA_t)patchImport("ADVAPI32.dll", "RegQueryValueExA", (void*)&hookRegQueryValueExA);
+    s_realSet   = (RegSetValueExA_t)patchImport("ADVAPI32.dll", "RegSetValueExA", (void*)&hookRegSetValueExA);
     if (!s_realQuery || !s_realSet) {
         // Restore whichever half landed: a query hook without its set partner (or vice versa) would
         // split gamma between two stores, the exact bug this exists to remove.
-        if (s_realQuery) { patchImport("RegQueryValueExA", (void*)s_realQuery); s_realQuery = nullptr; }
-        if (s_realSet)   { patchImport("RegSetValueExA",   (void*)s_realSet);   s_realSet = nullptr; }
+        if (s_realQuery) { patchImport("ADVAPI32.dll", "RegQueryValueExA", (void*)s_realQuery); s_realQuery = nullptr; }
+        if (s_realSet)   { patchImport("ADVAPI32.dll", "RegSetValueExA",   (void*)s_realSet);   s_realSet = nullptr; }
         LOG::logline("!! [registry] could not hook Morrowind's registry imports — gamma and the window size stay in the registry");
         return;
+    }
+}
+
+// ─── WHAT WE NEED OF Morrowind.ini, ANSWERED FROM MEMORY ────────────────────────────────────
+//
+// The player's Morrowind.ini is never written. Two things in it have to be ours while we draw: the lamps' falloff the
+// renderer is balanced against (a fresh install holds vanilla's linear 3, made for per-vertex light), and the engine's
+// own frame limiter out of the way of ours (framePaceWait). Morrowind asks for them with GetPrivateProfile*.
+struct IniAnswer { const char* section; const char* key; const char* value; };
+static const IniAnswer kMwIni[] = {
+    { "LightAttenuation", "UseConstant", "1" },   { "LightAttenuation", "ConstantValue", "0.36" },
+    { "LightAttenuation", "UseLinear", "1" },     { "LightAttenuation", "LinearMethod", "1" },
+    { "LightAttenuation", "LinearValue", "0" },   { "LightAttenuation", "LinearRadiusMult", "1.0" },
+    { "LightAttenuation", "UseQuadratic", "1" },  { "LightAttenuation", "QuadraticMethod", "2" },
+    { "LightAttenuation", "QuadraticValue", "3.25" }, { "LightAttenuation", "QuadraticRadiusMult", "1.0" },
+    { "LightAttenuation", "OutQuadInLin", "0" },
+    { "General", "Max FPS", "1000" },
+};
+typedef UINT  (WINAPI *GetIniInt_t)(LPCSTR, LPCSTR, INT, LPCSTR);
+typedef DWORD (WINAPI *GetIniStr_t)(LPCSTR, LPCSTR, LPCSTR, LPSTR, DWORD, LPCSTR);
+static GetIniInt_t s_realIniInt = nullptr;
+static GetIniStr_t s_realIniStr = nullptr;
+
+static const char* iniAnswer(LPCSTR section, LPCSTR key) {
+    if (!section || !key) { return nullptr; }
+    for (const IniAnswer& a : kMwIni) {
+        if (_stricmp(section, a.section) == 0 && _stricmp(key, a.key) == 0) {
+            LOG::logline(">> [mwini] [%s] %s = %s (answered, the file is not touched)", section, key, a.value);
+            return a.value;
+        }
+    }
+    return nullptr;
+}
+
+static UINT WINAPI hookIniInt(LPCSTR section, LPCSTR key, INT def, LPCSTR file) {
+    if (const char* v = iniAnswer(section, key)) { return (UINT)std::atoi(v); }
+    return s_realIniInt(section, key, def, file);
+}
+
+static DWORD WINAPI hookIniStr(LPCSTR section, LPCSTR key, LPCSTR def, LPSTR out, DWORD cb, LPCSTR file) {
+    const char* v = iniAnswer(section, key);
+    if (!v || !out || cb == 0) { return s_realIniStr(section, key, def, out, cb, file); }
+    strncpy_s(out, cb, v, _TRUNCATE);
+    return (DWORD)std::strlen(out);
+}
+
+static void hookMorrowindIni() {
+    s_realIniInt = (GetIniInt_t)patchImport("KERNEL32.dll", "GetPrivateProfileIntA", (void*)&hookIniInt);
+    s_realIniStr = (GetIniStr_t)patchImport("KERNEL32.dll", "GetPrivateProfileStringA", (void*)&hookIniStr);
+    if (!s_realIniInt || !s_realIniStr) {
+        LOG::logline("!! [mwini] could not hook Morrowind's ini reads: lamps fall off as Morrowind.ini says");
     }
 }
 
@@ -209,7 +262,9 @@ void MWInitPatch::patch() {
     auto mwBridge = MWBridge::get();
 
     seedScreenSize();
+    Configuration.MatchScreen();
     hookRegistry();
+    if (!(Configuration.MGEFlags & MGE_DISABLED)) { hookMorrowindIni(); }
 
     if ((Configuration.MGEFlags & MGE_DISABLED) || Configuration.OnlyProxyD3D8To9) {
         // User interface still needs to be scaled, normally done by the D3DDevice proxy

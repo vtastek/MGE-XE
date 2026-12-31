@@ -197,10 +197,6 @@ namespace MGEgui {
         public const string fn_mwini = "Morrowind.ini";
         public const string fn_runtimelog = dir + @"\mgexes.log";
         public const string fn_inifile = dir + @"\MGEXES.ini";
-        public const string fn_didata = dir + @"\DInput.data";
-        public const string fn_macro = dir + @"\Macros.sav";
-        public const string fn_triger = dir + @"\Triggers.sav";
-        public const string fn_remap = dir + @"\remap.data";
         public const string fn_dlOverridesPath = dir;
         public const string fn_dlDefaultOverride = dir + @"\MGE XES Default Statics Classifiers.ovr";
         public const string fn_dlLog = dir + @"\DistantLand.log";
@@ -228,8 +224,6 @@ namespace MGEgui {
         public const string fn_fixturemesh = fn_dl + @"\statics\fixture_meshes";
         public const string fn_fixturedata = fn_dl + @"\statics\fixtures.data";
         public const string fn_stattex = fn_dl + @"\statics\textures";
-        public const string fn_postShaders = dir + @"\shaders\XEshaders";
-        public const string fn_testImagePath = dir;
         /* registry keys */
         public const string reg_mw = @"Software\Bethesda Softworks\Morrowind";
 
@@ -240,7 +234,9 @@ namespace MGEgui {
         public static LocalizationInterface Localizations;
         public static Dictionary<string, string> strings = new Dictionary<string, string>();
 
-        public static MainForm mf;
+        // What the pictures of far things are sized for (DistantLandForm): the settings window fills them in.
+        public static int pictureWidth = 1920;
+        public static float pictureFov = 75;
 
         public static Macro[] Macros = new Macro[MACROS];
         public static Trigger[] Triggers = new Trigger[TRIGGERS];
@@ -257,13 +253,30 @@ namespace MGEgui {
             public readonly bool styles;
             public readonly bool mutex;
             public readonly bool bakeSky;
+            public readonly bool firstRun;
+            public readonly bool makeDistantLand;
+            public readonly string shoot;       // --shoot <png>: draw the window into a file (development)
 
             public CommandArgs(string[] args) {
                 styles = true;
                 mutex = true;
                 bakeSky = false;
+                firstRun = false;
+                makeDistantLand = false;
+                shoot = null;
+                string last = "";
                 foreach (string s in args) {
+                    if (last == "--shoot") {
+                        shoot = s;
+                    }
+                    last = s;
                     switch (s) {
+                        case "--make-distant-land":
+                            makeDistantLand = true;
+                            break;
+                        case "--first-run":
+                            firstRun = true;
+                            break;
                         case "-nostyles":
                             styles = false;
                             break;
@@ -324,12 +337,19 @@ namespace MGEgui {
             } catch {
             }
 
-            // The first start takes the settings over from an older MGE XE: a copy, as the game does (configuration.cpp).
-            try {
-                if (!File.Exists(fn_inifile) && File.Exists(@"mge3\MGE.ini")) {
-                    File.Copy(@"mge3\MGE.ini", fn_inifile);
+            // The first start writes the settings file, with the player's choices from an older MGE XE.
+            // The installer asks for just that (--first-run).
+            if (Directory.Exists(dir)) {
+                try {
+                    SettingsForm.FirstRun();
+                } catch (Exception ex) {
+                    if (!args.firstRun) {
+                        MessageBox.Show(fn_inifile + "\n\n" + ex.Message, programName);
+                    }
                 }
-            } catch {
+            }
+            if (args.firstRun) {
+                return;
             }
 
             string language = "English (default)";
@@ -337,12 +357,16 @@ namespace MGEgui {
             try {
                 INIFile MGEini = new INIFile(fn_inifile, new INIFile.INIVariableDef [] {
                     INIFile.iniDefEmpty,
-                    MainForm.iniLanguage,
-                    MainForm.iniAutoLang
+                    SettingsForm.iniLanguage,
+                    SettingsForm.iniAutoLang
                 });
                 language = MGEini.getKeyString("Language");
                 autoLanguage = (MGEini.getKeyValue("AutoLang") == 1);
             } catch {
+            }
+            if (autoLanguage) {
+                language = Array.Find(Localizations.Languages, l => l.StartsWith(LocalizationInterface.SysLangOrg, StringComparison.OrdinalIgnoreCase)
+                    || l.IndexOf(LocalizationInterface.SysLangEng, StringComparison.OrdinalIgnoreCase) >= 0);
             }
             Localizations.Current = language;
             Localizations.ApplyStrings("", strings);
@@ -410,8 +434,18 @@ namespace MGEgui {
                 return;
             }
 
-            mf = new MainForm(autoLanguage);
-            Application.Run(mf);
+            // The whole distant land without a question, then out: for scripts and tests.
+            if (args.makeDistantLand) {
+                Application.Run(new DistantLand.DistantLandForm(File.Exists(fn_dlver), true) { closeWhenDone = true });
+                return;
+            }
+
+            var form = new SettingsForm();
+            if (args.shoot != null) {
+                form.Shoot(args.shoot);
+                return;
+            }
+            Application.Run(form);
         }
 
     }
