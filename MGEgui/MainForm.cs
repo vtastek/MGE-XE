@@ -41,7 +41,7 @@ namespace MGEgui {
             cmbMsgsLocale.ContextMenu = DudMenu;
             cmbUILanguage.ContextMenu = DudMenu;
             // Set initial directories
-            this.OpenFileDialog.InitialDirectory = this.SaveFileDialog.InitialDirectory = Statics.runDir + "\\MGE3";
+            this.OpenFileDialog.InitialDirectory = this.SaveFileDialog.InitialDirectory = Statics.runDir + "\\" + Statics.dir;
             // Title
             Text = Statics.programName + " " + Statics.versionNumber;
             // Set default tooltip text reading speed

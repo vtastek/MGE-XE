@@ -12,17 +12,17 @@ namespace MGEgui {
     /// static_meshes StaticElem blob the host already parses, plus extracts the clear-day cloud
     /// and sun textures as loose uncompressed DDS. One-time; regenerable from game files.
     ///
-    /// Run:  MGEXEgui.exe --bake-sky   (from the Morrowind directory)
-    /// Out:  Data Files\distantland\sky\sky_meshes
-    ///       Data Files\distantland\sky\textures\tx_sky_clear.dds
-    ///       Data Files\distantland\sky\textures\tx_sun_05.dds
+    /// Run:  MGEXESgui.exe --bake-sky   (from the Morrowind directory)
+    /// Out:  Data Files\distantland_xes\sky\sky_meshes
+    ///       Data Files\distantland_xes\sky\textures\tx_sky_clear.dds
+    ///       Data Files\distantland_xes\sky\textures\tx_sun_05.dds
     /// </summary>
     static class SkyBake {
         // Matches NifConverter.cpp StaticType. STATIC_NEAR skips the radius/cutoff cull that
         // STATIC_AUTO applies, so the dome/clouds always bake regardless of size.
         private const byte STATIC_NEAR = 1;
 
-        private const string skyDir = @"Data Files\distantland\sky";
+        private const string skyDir = @"Data Files\distantland_xes\sky";
         private const string meshOut = skyDir + @"\sky_meshes";
         private const string texDir = skyDir + @"\textures";
 

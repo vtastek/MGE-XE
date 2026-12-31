@@ -820,13 +820,11 @@ namespace MGEgui.DistantLand {
             // cbStatFixMips
             //
             this.cbStatFixMips.AutoSize = true;
-            this.cbStatFixMips.Checked = true;
-            this.cbStatFixMips.CheckState = System.Windows.Forms.CheckState.Checked;
             this.cbStatFixMips.Location = new System.Drawing.Point(3, 143);
             this.cbStatFixMips.Name = "cbStatFixMips";
             this.cbStatFixMips.Size = new System.Drawing.Size(180, 19);
             this.cbStatFixMips.TabIndex = 10;
-            this.cbStatFixMips.Text = "Fix incomplete source mipmaps";
+            this.cbStatFixMips.Text = "Complete the mipmaps of my own texture files (changes them, keeps copies)";
             this.cbStatFixMips.UseVisualStyleBackColor = true;
             //
             // cbStatProcGrass

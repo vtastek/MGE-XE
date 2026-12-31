@@ -17066,7 +17066,7 @@ namespace {
                            "(resolve_sc4.frag binds a Tex2DMS where the single-sample upscaled "
                            "output would go — a type mismatch, not a trade-off). Set "
                            "'Antialiasing Level=None' in mgexes/MGEXES.ini, or turn AA off in "
-                           "MGEXEgui, and restart.";
+                           "MGEXESgui, and restart.";
             } else if (!g_live.pSceneColor || !g_live.sceneReferred) {
                 declined = "no scene-referred colour target (nothing to upscale; the shader resolve "
                            "is already inactive in this configuration)";
@@ -68007,7 +68007,7 @@ void destroyHostWindow(Renderer* R);
                          keyMatch, keyRotated, keyMismatch, keyNone,
                          r ? rotDeg[r / 2] : 0.0f, r ? rotDeg[(r * 9) / 10] : 0.0f, r ? rotDeg[r - 1] : 0.0f);
         } else {
-            LOG::logline(">> [gobo] G3 near key: the client sent NO gobo side array (old mgecore?)");
+            LOG::logline(">> [gobo] G3 near key: the client sent NO gobo side array (an old mgexes.dll?)");
         }
         std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.d > b.d; });
         for (size_t k = 0; k < pairs.size() && k < 4 && pairs[k].d >= 1.0f; ++k) {
@@ -72007,7 +72007,7 @@ void destroyHostWindow(Renderer* R);
         if (g_sky.loaded) { return true; }
         std::vector<uint8_t> file;
         if (!dlReadWholeFile(XES_DL "\\sky\\sky_meshes", file) || file.size() < 4) {
-            std::printf("[forge][sky] sky_meshes missing (run MGEXEgui --bake-sky)\n"); return false;
+            std::printf("[forge][sky] sky_meshes missing (run MGEXESgui --bake-sky)\n"); return false;
         }
         const uint8_t* p   = file.data();
         const uint8_t* end = file.data() + file.size();

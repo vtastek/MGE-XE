@@ -164,6 +164,9 @@ namespace MGEgui.DistantLand {
             }
 
             int index = entries.BinarySearch(new BSAEntry(null, path, 0, 0));
+            if (index < 0 && File.Exists(Path.Combine(Statics.fn_ownMeshes, name))) {
+                return File.ReadAllBytes(Path.Combine(Statics.fn_ownMeshes, name));
+            }
             if (index < 0) {
                 throw new ArgumentException("No nif matching the specified filename was found");
             }

@@ -100,14 +100,16 @@
     <PostBuildEvent />
     <PreBuildEvent>
       <Command>robocopy "$(SolutionDir)assets" "$(OutDir)." /E
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64.exe" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)"
+if not exist "$(OutDir)mgexes\compat" mkdir "$(OutDir)mgexes\compat"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\d3d8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgecore.dll" "$(OutDir)"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\dinput8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mge3"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXEgui.exe"</Command>
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXESgui.exe" "$(OutDir)"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexes.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexesHost64.exe" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)mgexes\compat"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXESgui.exe"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -128,14 +130,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa
     <PostBuildEvent />
     <PreBuildEvent>
       <Command>robocopy "$(SolutionDir)assets" "$(OutDir)." /E
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64.exe" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)"
+if not exist "$(OutDir)mgexes\compat" mkdir "$(OutDir)mgexes\compat"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\d3d8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgecore.dll" "$(OutDir)"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\dinput8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mge3"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXEgui.exe"</Command>
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXESgui.exe" "$(OutDir)"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexes.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexesHost64.exe" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)mgexes\compat"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXESgui.exe"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -152,14 +156,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa
     <PostBuildEvent />
     <PreBuildEvent>
       <Command>robocopy "$(SolutionDir)assets" "$(OutDir)." /E
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64.exe" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)"
+if not exist "$(OutDir)mgexes\compat" mkdir "$(OutDir)mgexes\compat"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\d3d8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgecore.dll" "$(OutDir)"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\dinput8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mge3"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXEgui.exe"</Command>
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXESgui.exe" "$(OutDir)"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexes.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexesHost64.exe" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)mgexes\compat"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXESgui.exe"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -180,14 +186,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa
     <PostBuildEvent />
     <PreBuildEvent>
       <Command>robocopy "$(SolutionDir)assets" "$(OutDir)." /E
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64.exe" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)"
+if not exist "$(OutDir)mgexes\compat" mkdir "$(OutDir)mgexes\compat"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\d3d8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgecore.dll" "$(OutDir)"
 copy "$(SolutionDir)bin\MSVC-$(Configuration)\dinput8.dll" "$(OutDir)"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mge3"
-copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXEgui.exe"</Command>
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXESgui.exe" "$(OutDir)"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexes.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\mgexesHost64.exe" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEfuncs.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\SlimDX.dll" "$(OutDir)mgexes"
+copy "$(SolutionDir)bin\MSVC-$(Configuration)\MGEXEgui.exe" "$(OutDir)mgexes\compat"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$(SolutionDir)tools\set-laa.ps1" "$(OutDir)MGEXESgui.exe"</Command>
     </PreBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>

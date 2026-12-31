@@ -9,7 +9,7 @@
     <OutputType>WinExe</OutputType>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>MGEgui</RootNamespace>
-    <AssemblyName>MGEXEgui</AssemblyName>
+    <AssemblyName>MGEXESgui</AssemblyName>
     <ApplicationIcon>AppIcon.ico</ApplicationIcon>
     <FileUpgradeFlags>
     </FileUpgradeFlags>
@@ -151,6 +151,7 @@
       <DependentUpon>WarningsForm.cs</DependentUpon>
     </Compile>
     <Compile Include="DistantLand\Misc.cs" />
+    <Compile Include="Version.cs" />
     <Compile Include="DistantLand\OverrideListForm.cs">
       <SubType>Form</SubType>
     </Compile>

@@ -51,8 +51,8 @@ void usage() {
         "\n"
         "    --mw <dir>     Morrowind install directory (the one holding 'Data Files')\n"
         "    --ini <path>   MGE.ini to read the plugin tick list from\n"
-        "                   (default <mw>\\MGE3\\MGE.ini)\n"
-        "    --out <path>   output file (default <mw>\\Data Files\\distantland\\statics\\grass.bin)\n"
+        "                   (default <mw>\\mgexes\\MGEXES.ini)\n"
+        "    --out <path>   output file (default <mw>\\Data Files\\distantland_xes\\statics\\grass.bin)\n"
         "    --ovr <path>   extra statics classifier override file; repeatable\n"
         "    --no-ini-ovr   ignore the override files listed in MGE.ini\n"
         "    -v             per-plugin blade counts\n");
@@ -85,8 +85,8 @@ int main(int argc, char** argv) {
 
     if (!doGrass || mw.empty()) { usage(); return 2; }
     while (!mw.empty() && (mw.back() == '\\' || mw.back() == '/')) { mw.pop_back(); }
-    if (ini.empty()) { ini = mw + "\\MGE3\\MGE.ini"; }
-    if (out.empty()) { out = mw + "\\Data Files\\distantland\\statics\\grass.bin"; }
+    if (ini.empty()) { ini = mw + "\\mgexes\\MGEXES.ini"; }
+    if (out.empty()) { out = mw + "\\Data Files\\distantland_xes\\statics\\grass.bin"; }
 
     bake::GrassSettings s;
     s.dataFiles = mw + "\\Data Files";

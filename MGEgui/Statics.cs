@@ -166,7 +166,7 @@ namespace MGEgui {
     }
 
     public static class MutexCheck {
-        private const string MutexName = "MGEguiMutex";
+        private const string MutexName = "MGEXESguiMutex";
         private static System.Threading.Mutex mutex;
 
         internal static bool PerformCheck() {
@@ -179,35 +179,36 @@ namespace MGEgui {
     /// <summary>
     /// Contains some constant variables, misc static functions and the program entry point
     /// </summary>
-    public class Statics {
+    public partial class Statics {
         /// <summary>
         /// Used to ensure that created options files match the dll versions
         /// </summary>
-        public const string programName = "Morrowind Graphics Extender XE";
-        public const string versionNumber = "0.20.4";
-        public const string versionString = "v" + versionNumber + "-dev";
+        public const string programName = "MGE XES";
+        public const string versionString = "v" + versionNumber + " beta";
         public const byte SaveVersion = 47;
         public const byte DistantLandVersion = 7;
 
         public const int MACROS = 266;
         public const int TRIGGERS = 4;
 
-        /* names of used files */
+        /* names of used files: ours only, the same as src/support/xespaths.h */
+        public const string dir = "mgexes";
         public const string fn_nul = "NUL";
         public const string fn_mwini = "Morrowind.ini";
-        public const string fn_runtimelog = "mgeXE.log";
-        public const string fn_inifile = @"MGE3\MGE.ini";
-        public const string fn_didata = @"MGE3\DInput.data";
-        public const string fn_macro = @"MGE3\Macros.sav";
-        public const string fn_triger = @"MGE3\Triggers.sav";
-        public const string fn_remap = @"MGE3\remap.data";
-        public const string fn_dlOverridesPath = @"MGE3";
-        public const string fn_dlDefaultOverride = @"MGE3\MGE XE Default Statics Classifiers.ovr";
-        public const string fn_dlLog = @"MGE3\DistantLand.log";
+        public const string fn_runtimelog = dir + @"\mgexes.log";
+        public const string fn_inifile = dir + @"\MGEXES.ini";
+        public const string fn_didata = dir + @"\DInput.data";
+        public const string fn_macro = dir + @"\Macros.sav";
+        public const string fn_triger = dir + @"\Triggers.sav";
+        public const string fn_remap = dir + @"\remap.data";
+        public const string fn_dlOverridesPath = dir;
+        public const string fn_dlDefaultOverride = dir + @"\MGE XES Default Statics Classifiers.ovr";
+        public const string fn_dlLog = dir + @"\DistantLand.log";
         public const string fn_dataFiles = @"Data Files";
         public const string fn_meshes = fn_dataFiles + @"\meshes";
+        public const string fn_ownMeshes = dir + @"\meshes";      // our low-poly stand-ins (_dist), after the user's own
         public const string fn_textures = fn_dataFiles + @"\textures";
-        public const string fn_dl = fn_dataFiles + @"\distantland";
+        public const string fn_dl = fn_dataFiles + @"\distantland_xes";
         public const string fn_dlver = fn_dl + @"\version";
         public const string fn_statics = fn_dl + @"\statics";
         public const string fn_usagedata = fn_dl + @"\statics\usage.data";
@@ -227,8 +228,8 @@ namespace MGEgui {
         public const string fn_fixturemesh = fn_dl + @"\statics\fixture_meshes";
         public const string fn_fixturedata = fn_dl + @"\statics\fixtures.data";
         public const string fn_stattex = fn_dl + @"\statics\textures";
-        public const string fn_postShaders = fn_dataFiles + @"\shaders\XEshaders";
-        public const string fn_testImagePath = "MGE3";
+        public const string fn_postShaders = dir + @"\shaders\XEshaders";
+        public const string fn_testImagePath = dir;
         /* registry keys */
         public const string reg_mw = @"Software\Bethesda Softworks\Morrowind";
 
@@ -292,6 +293,16 @@ namespace MGEgui {
         /// </summary>
         [STAThread]
         public static void Main(string[] sargs) {
+            // SlimDX lies in our own folder. Set up before anything that uses it is compiled, so the program itself is in Run.
+            AppDomain.CurrentDomain.AssemblyResolve += (sender, e) => {
+                string file = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, dir, new System.Reflection.AssemblyName(e.Name).Name + ".dll");
+                return File.Exists(file) ? System.Reflection.Assembly.LoadFrom(file) : null;
+            };
+            Run(sargs);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void Run(string[] sargs) {
             Thread.CurrentThread.CurrentUICulture = Culture;
             CommandArgs args = new CommandArgs(sargs);
 
@@ -306,9 +317,17 @@ namespace MGEgui {
 
             Localizations = new LocalizationInterface();
             try {
-                string[] langfiles = Directory.GetFiles("MGE3", "*.lng");
+                string[] langfiles = Directory.GetFiles(dir, "*.lng");
                 foreach (string langfile in langfiles) {
                     Localizations.Add(langfile);
+                }
+            } catch {
+            }
+
+            // The first start takes the settings over from an older MGE XE: a copy, as the game does (configuration.cpp).
+            try {
+                if (!File.Exists(fn_inifile) && File.Exists(@"mge3\MGE.ini")) {
+                    File.Copy(@"mge3\MGE.ini", fn_inifile);
                 }
             } catch {
             }
@@ -342,7 +361,7 @@ namespace MGEgui {
                 MessageBox.Show(strings["NotMWDir"], strings["Error"]);
                 return;
             }
-            if (!Directory.Exists("MGE3") || !File.Exists("./MGE3/MGEfuncs.dll") || !File.Exists("./d3d8.dll") || !File.Exists("./dinput8.dll")) {
+            if (!File.Exists("./mgexes/mgexes.dll") || !File.Exists("./mgexes/MGEfuncs.dll") || !File.Exists("./d3d8.dll") || !File.Exists("./dinput8.dll")) {
                 MessageBox.Show(strings["MGEMissing"], strings["Error"]);
                 return;
             }
@@ -381,7 +400,7 @@ namespace MGEgui {
             }
             
             // Dev-only offline sky bake (SK-1): bake MW sky meshes + clear-day textures into the
-            // host-loadable distantland\sky blob, then exit without opening the main GUI.
+            // host-loadable distantland_xes\sky blob, then exit without opening the main GUI.
             if (args.bakeSky) {
                 try {
                     SkyBake.Run();

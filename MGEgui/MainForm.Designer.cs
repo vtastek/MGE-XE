@@ -3098,7 +3098,7 @@ namespace MGEgui {
             this.bReportingShowLog.Name = "bReportingShowLog";
             this.bReportingShowLog.Size = new System.Drawing.Size(234, 38);
             this.bReportingShowLog.TabIndex = 0;
-            this.bReportingShowLog.Text = "Open last mgeXE.log";
+            this.bReportingShowLog.Text = "Open last mgexes.log";
             this.bReportingShowLog.UseVisualStyleBackColor = true;
             this.bReportingShowLog.Click += new System.EventHandler(this.bReportingShowLog_Click);
             // 

@@ -207,10 +207,10 @@ namespace MGEgui.DistantLand {
         private static INIFile.INIVariableDef iniActivators = new INIFile.INIVariableDef("Activators", iniDLWizardSets, "Include activators", INIFile.INIBoolType.Text, "True");
         private static INIFile.INIVariableDef iniMiscObj = new INIFile.INIVariableDef("MiscObj", iniDLWizardSets, "Include misc objects", INIFile.INIBoolType.Text, "True");
         private static INIFile.INIVariableDef iniUseStatOvr = new INIFile.INIVariableDef("UseStatOvr", iniDLWizardSets, "Use static overrides", INIFile.INIBoolType.Text, "True");
-        private static INIFile.INIVariableDef iniFixMips = new INIFile.INIVariableDef("FixMips", iniDLWizardSets, "Fix incomplete source mipmaps", INIFile.INIBoolType.OnOff, "On");
+        private static INIFile.INIVariableDef iniFixMips = new INIFile.INIVariableDef("FixMips", iniDLWizardSets, "Change my texture files: complete their mipmaps", INIFile.INIBoolType.OnOff, "Off");
         // Procedural grass: keep grass MESHES in the library but leave their PLACEMENTS out of
         // usage.data, because mgeBake64 --grass has already reduced them to a per-cell density
-        // field (Data Files\distantland\statics\grass.bin). Off by default until the Forge host
+        // field (Data Files\distantland_xes\statics\grass.bin). Off by default until the Forge host
         // reads that file -- with it on and the host not yet wired, a bake has no grass at all.
         // See tasks/dl-gen-ownership.md.
         private static INIFile.INIVariableDef iniProcGrass = new INIFile.INIVariableDef("ProcGrass", iniDLWizardSets, "Procedural grass", INIFile.INIBoolType.OnOff, "Off");
@@ -506,7 +506,7 @@ namespace MGEgui.DistantLand {
                 backgroundWorker.ReportProgress(++progress);
             }
             // Complete truncated mip chains on the LOOSE land textures. Append-only, authored mips
-            // kept byte-for-byte, originals backed up under distantland\\mipfix_backup, BSA-packed
+            // kept byte-for-byte, originals backed up under distantland_xes\\mipfix_backup, BSA-packed
             // vanilla assets never touched. The Forge host renders terrain from these directly
             // (tasks/forge-terrain.md) and buckets them into Texture2DArrays, where ONE short source
             // caps the mip chain of every texture sharing its bucket. This is the only point where
@@ -514,7 +514,9 @@ namespace MGEgui.DistantLand {
             // constructed outside the LTEX branch and is the most-drawn land texture there is.
             landTexPaths.Add(DefaultTex.FilePath);
             MGEgui.DirectX.LandMipFixer.Reset();
-            MGEgui.DirectX.LandMipFixer.Run(landTexPaths);
+            if (cbStatFixMips.Checked) {   // it rewrites the user's own texture files: only when they asked for it
+                MGEgui.DirectX.LandMipFixer.Run(landTexPaths);
+            }
             if (MGEgui.DirectX.LandMipFixer.Fixed > 0 || MGEgui.DirectX.LandMipFixer.SkippedBsa > 0) {
                 warnings.Add("Land texture mipmaps: completed " + MGEgui.DirectX.LandMipFixer.Fixed
                     + " incomplete chain(s) (originals backed up to "
@@ -1461,7 +1463,7 @@ namespace MGEgui.DistantLand {
             + "\r\n"
             + ": Distant land can support dynamic visibility of distant objects by matching either a journal index, script id or persistent unique object edid\r\n"
             + ": Visibility is updated on cell change\r\n"
-            + ": See the file mge3/MGE XE Default Statics Classifiers for examples\r\n"
+            + ": See the file mgexes/MGE XES Default Statics Classifiers for examples\r\n"
             + ": In the [dynamic_vis] section you can use these for dynamic visibility of scripted objects:\r\n"
             + ": All objects with the script id will have dynamic visibility. Ranges indicate when the object is visible. For ranges, the end value is not included in the range. Note that journal entries can have multiple end states >= 100.\r\n"
             + ":     <script id> = journal <journal id> start1(-end1)? [ start2(-end2)? .... start8(-end8)? ]\r\n"
