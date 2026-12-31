@@ -1,11 +1,9 @@
 name: Release
 
-# Builds the full MGE XE distribution zip:
-#   - mgecore.dll + d3d8.dll shim + dinput8.dll + MGEfuncs.dll (x86)
-#   - MGEXEgui.exe (.NET 4.8, large address aware) + SlimDX.dll
-#   - mgeHost64.exe (Release-Fast|x64, no D3D12 validation) + Forge runtime
-#     (Agility SDK / DXC DLLs, gpu.cfg/gpu.data, fonts, compiled FSL shaders)
-#   - assets (Data Files incl. the Cell Fader Fix MWSE mod, readme, customfunctions.dat)
+# Builds the MGE XES package (tools/package.ps1 completes and checks it; the installer is built by hand, installer/build.sh):
+#   - d3d8.dll + dinput8.dll + MGEXESgui.exe (.NET 4.8) in the game folder
+#   - mgexes\: mgexes.dll (x86), mgexesHost64.exe (Release-Fast|x64, no D3D12 validation) + Forge runtime, shaders, fonts
+#   - Data Files\: our MWSE mods, in folders called mgexes
 #
 # Triggers: push a v* tag (creates a DRAFT GitHub release), or run manually.
 # SharedSE is consumed from a sibling MWSE checkout pinned below.
@@ -80,7 +78,7 @@ jobs:
           $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
           Invoke-WebRequest -Uri $url -OutFile vulkan-sdk-installer.exe
 
-      # mgecore (x86) needs the Vulkan headers (dxvk_interop.h); mgeHost64 links
+      # mgexes.dll (x86) needs the Vulkan headers (dxvk_interop.h); the host links
       # vulkan-1.lib. The projects read $(VULKAN_SDK) (not a hardcoded version), so
       # export it for the build steps: GitHub Actions snapshots the environment at job
       # start, so the VULKAN_SDK the installer writes to the registry is NOT visible to
@@ -111,73 +109,19 @@ jobs:
         working-directory: mgexe/MGE-XE/mgeHost64/shaders
         run: python ..\..\3rdparty\The-Forge\Common_3\Tools\ForgeShadingLanguage\fsl.py -d gen -b bin -l DIRECT3D12 --compile FSL\shaders.list
 
-      - name: Assemble Forge runtime into package
+      # The renderer's files, then the check: complete, no dev files, no name that another program or the game uses.
+      - name: Complete and check the package
         working-directory: mgexe/MGE-XE
         run: |
-          $pkg = 'bin\MSVC-Packaged-Release'
-          $tp  = '3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource'
-          # Fast host over the validation exe RELEASE packaged
-          Copy-Item bin\MSVC-Release-Fast\mgeHost64.exe "$pkg\mgeHost64.exe" -Force
-          # Runtime DLLs beside the exe (D3D12SDKPath = "" -> Agility core in exe dir)
-          Copy-Item "$tp\Direct3d12Agility\bin\x64\D3D12Core.dll"        $pkg -Force
-          Copy-Item "$tp\Direct3d12Agility\bin\x64\d3d12SDKLayers.dll"   $pkg -Force
-          Copy-Item "$tp\DirectXShaderCompiler\bin\x64\dxcompiler.dll"   $pkg -Force
-          Copy-Item "$tp\DirectXShaderCompiler\bin\x64\dxil.dll"         $pkg -Force
-          Copy-Item "$tp\ags\ags_lib\lib\amd_ags_x64.dll"                $pkg -Force
-          Copy-Item "$tp\winpixeventruntime\bin\WinPixEventRuntime.dll"  $pkg -Force
-          # DLSS/DLAA runtime (vendored, 3rdparty/DLSS/VENDORED.md). The upscaler ships OFF; without
-          # this beside the exe, turning it on in the panel is declined.
-          Copy-Item '3rdparty\DLSS\lib\Windows_x86_64\rel\nvngx_dlss.dll' $pkg -Force
-          # The Forge GPU config (same files deployed beside the exe today)
-          Copy-Item '3rdparty\The-Forge\Examples_3\Unit_Tests\src\01_Transformations\GPUCfg\gpu.cfg' $pkg -Force
-          Copy-Item '3rdparty\The-Forge\Common_3\OS\Windows\pc_gpu.data' "$pkg\gpu.data" -Force
-          # Compiled shader containers (host loads DIRECT3D12\<name> beside the exe)
-          New-Item -ItemType Directory -Force "$pkg\DIRECT3D12" | Out-Null
-          Copy-Item mgeHost64\shaders\bin\DIRECT3D12\* "$pkg\DIRECT3D12" -Force
-          # Overlay font (RD_FONTS = fonts\ beside the exe)
-          New-Item -ItemType Directory -Force "$pkg\fonts" | Out-Null
-          Copy-Item mgeHost64\fonts\* "$pkg\fonts" -Force
-
-      # The RELEASE prebuild is a cmd batch whose copies don't fail the build if a
-      # source is missing — assert the package is actually complete.
-      - name: Verify package
-        working-directory: mgexe/MGE-XE
-        run: |
-          $pkg = 'bin\MSVC-Packaged-Release'
-          $required = @(
-            "$pkg\d3d8.dll", "$pkg\mgecore.dll", "$pkg\dinput8.dll", "$pkg\d3d9_dxvk.dll",
-            "$pkg\MGEXEgui.exe", "$pkg\SlimDX.dll", "$pkg\mgeHost64.exe",
-            "$pkg\mge3\MGEfuncs.dll",
-            "$pkg\D3D12Core.dll", "$pkg\dxcompiler.dll", "$pkg\dxil.dll",
-            "$pkg\amd_ags_x64.dll", "$pkg\WinPixEventRuntime.dll", "$pkg\nvngx_dlss.dll",
-            "$pkg\gpu.cfg", "$pkg\gpu.data",
-            "$pkg\DIRECT3D12\opaque.frag", "$pkg\DIRECT3D12\opaque.vert",
-            "$pkg\fonts\ComicRelief.ttf",
-            "$pkg\Data Files\MWSE\mods\cellfaderfix\main.lua",
-            "$pkg\MGE XE Readme.txt", "$pkg\customfunctions.dat",
-            # MWSE is fetched on the player's machine, as upstream's installer did: the readme's
-            # manual install is "extract, then run MWSE-Update". Newtonsoft is the updater's JSON dep.
-            "$pkg\MWSE-Update.exe", "$pkg\Newtonsoft.Json.dll"
-          )
-          $missing = $required | Where-Object { -not (Test-Path $_) }
-          if ($missing) { $missing | ForEach-Object { Write-Error "MISSING: $_" }; throw "package incomplete" }
-          # Dev-only files must never ship: probe mods live in tools\mwse-dev-mods, and the verbose-log
-          # marker would turn a player's log back into the multi-MB dev log.
-          $devOnly = @("$pkg\mgeXE_verbose_log.txt", "$pkg\mgeHostPanel.ini", "$pkg\mgeXE_fslwatch.txt",
-                       "$pkg\Data Files\MWSE\mods\ToggleWorldOnStart", "$pkg\Data Files\MWSE\mods\WeatherProbe",
-                       "$pkg\Data Files\MWSE\mods\ControllerProbe")
-          $leaked = $devOnly | Where-Object { Test-Path $_ }
-          if ($leaked) { $leaked | ForEach-Object { Write-Error "DEV-ONLY FILE IN PACKAGE: $_" }; throw "package carries dev files" }
-          $shim = Get-Item "$pkg\d3d8.dll"
-          if ($shim.Length -gt 100KB) { throw "d3d8.dll is $($shim.Length) bytes - expected the small shim, got the full DLL?" }
-          Write-Host "package OK - $((Get-ChildItem $pkg -Recurse -File).Count) files"
+          msbuild mgeBake64\mgeBake64.vcxproj /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$((Get-Location).Path)\"
+          .\tools\package.ps1
 
       - name: Determine version
         id: ver
         working-directory: mgexe/MGE-XE
         run: |
-          $m = Select-String -Path src\mge\mgeversion.h -Pattern 'XE_VERSION_STRING\s+"MGE XE ([^"]+)"'
-          $ver = $m.Matches[0].Groups[1].Value
+          $m = Select-String -Path src\mge\mgeversion.h -Pattern 'XE_VERSION_STRING\s+"MGE XES ([^"]+)"'
+          $ver = $m.Matches[0].Groups[1].Value -replace ' ', '-'
           if ('${{ github.ref_type }}' -eq 'tag') { $name = '${{ github.ref_name }}' }
           else { $name = "$ver-$('${{ github.sha }}'.Substring(0,7))" }
           "name=$name" | Out-File -Append $env:GITHUB_OUTPUT
@@ -185,13 +129,13 @@ jobs:
 
       - name: Zip package
         working-directory: mgexe/MGE-XE
-        run: Compress-Archive -Path 'bin\MSVC-Packaged-Release\*' -DestinationPath "MGE-XE-${{ steps.ver.outputs.name }}.zip" -CompressionLevel Optimal
+        run: Compress-Archive -Path 'bin\MSVC-Packaged-Release\*' -DestinationPath "MGE-XES-${{ steps.ver.outputs.name }}.zip" -CompressionLevel Optimal
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MGE-XE-${{ steps.ver.outputs.name }}
-          path: mgexe/MGE-XE/MGE-XE-${{ steps.ver.outputs.name }}.zip
+          name: MGE-XES-${{ steps.ver.outputs.name }}
+          path: mgexe/MGE-XE/MGE-XES-${{ steps.ver.outputs.name }}.zip
 
       # Tags produce a DRAFT release: review + publish by hand.
       - name: Create draft GitHub release
@@ -199,4 +143,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          files: mgexe/MGE-XE/MGE-XE-${{ steps.ver.outputs.name }}.zip
+          files: mgexe/MGE-XE/MGE-XES-${{ steps.ver.outputs.name }}.zip
