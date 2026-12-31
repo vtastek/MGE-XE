@@ -1468,7 +1468,15 @@ float4 PS_MAIN( VSOutput In )
     // space mapping is alpha² = 2 * varPerAxis, which cancels to exactly this. alphaBase covers
     // structure below EITHER field's finest representable detail — capillary ripple that is simply
     // not in the model.
-    float alpha = sqrt(alphaBase * alphaBase + sigma2);
+    // THE WIND'S SMALL RIPPLES ARE ROUGHNESS ONLY WHERE A PIXEL COVERS THEM (12-31, user: "at this up close ... water looks very
+    // rough": the sun a wide smear beside a puddle's sharp glint). alphaBase is the sea's slope that the wave map does not hold
+    // (Cox-Munk; forgerender waterAlphaBase): ripples from ~1.5 cm (1 u) to the length the map takes over at (~32 u), about even per
+    // octave. The pixel's footprint hides those shorter than itself; the longer ones would be SEEN as shape, not as a blur of the
+    // reflection. So the share is the footprint's place on that log scale: 0 near the eye, all of it from a few tens of metres.
+    const float fpGeo     = sqrt(sqrt(max(fpEll.x * fpEll.y, 0.0f)));   // fpEll = squared axes
+    const float bs0       = saturate(log2(max(2.0f * fpGeo, 1.0f)) * 0.2f);
+    const float baseShare = bs0 * bs0;   // alpha itself then grows evenly with the log distance: no line where the mirror ends
+    float alpha = sqrt(max(alphaBase * alphaBase * baseShare, 2.5e-7f) + sigma2);
 
     // --- reflection LOD from roughness ------------------------------------------------------------
     // The reflection is a planar mirror in MAIN-SCREEN space (the whole screen maps to the whole
