@@ -20,6 +20,7 @@ p{margin:0 0 14px;max-width:70ch}
 dl{display:grid;grid-template-columns:1fr auto;gap:0;margin:0;font-size:15px}
 dt,dd{margin:0;padding:6px 0;border-top:1px solid var(--rule)}dd{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
 .side h4{font:600 16px Inter,system-ui,sans-serif;margin:16px 0 6px}.lg{height:8px;background:var(--rule);margin-bottom:8px}.lg i{display:block;height:100%;background:var(--teal)}
+#time{height:124px}#time button{min-width:19px}#time span.v{writing-mode:vertical-rl;transform:rotate(180deg);font-size:11px;white-space:nowrap}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}
 button,select{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border:1px solid var(--rule);background:none;color:var(--ink);border-radius:4px;cursor:pointer}
 button[aria-pressed=true],#play{background:var(--teal);color:var(--on);border-color:var(--teal)}
@@ -142,7 +143,7 @@ function show(i){k=Math.max(0,Math.min(S.length-1,i));const s=S[k],t=I[s.s],h=he
 function tick(){if(k>=S.length-1){stop();return}if(!img(k+1)){tm=setTimeout(tick,200);return}show(k+1);const next=()=>{tm=setTimeout(tick,+$("spd").value*(S[k+1]&&S[k+1].s!=S[k].s?3.5:1))};const p=$("pic");tm=1;p.complete||p.hidden?next():p.onload=()=>{p.onload=null;if(tm)next()}}
 const mode=h=>{heat=h;$("mh").setAttribute("aria-pressed",h);$("mp").setAttribute("aria-pressed",!h);show(k)};
 (d=>{S=d;MB=Math.max(...S.map(s=>s.bm));$("seek").max=S.length-1;
- $("time").innerHTML=G.map(g=>`<button style="flex:${g[1]} 1 0" title="${g[0]}, ${nf(g[1])} ms" aria-label="${g[0]}, ${nf(g[1])} ms"><i></i><span>${g[1]>=.75?g[0]+"<br>"+nf(g[1],1)+" ms":""}</span></button>`).join("");
+ $("time").innerHTML=G.map(g=>`<button style="flex:${g[1]} 1 0" title="${g[0]}, ${nf(g[1])} ms" aria-label="${g[0]}, ${nf(g[1])} ms"><i></i><span class="${g[1]>=1?"":"v"}">${g[0]}${g[1]>=1?"<br>":" "}${nf(g[1],g[1]>=1?1:2)}${g[1]>=1?" ms":""}</span></button>`).join("");
  [...$("time").children].forEach((b,g)=>b.onclick=()=>{stop();show(S.findIndex(x=>G[g][2].includes(x.s)))});
  const N=[...new Set(S.map(s=>I[s.s][2]))];$("tray").innerHTML=N.map(n=>{const s=S.findLast(x=>I[x.s][2]==n);return`<button data-n="${n}"><div><img alt="" hidden></div>${n}<br><small>${s.w} × ${s.H}</small></button>`}).join("");
  [...$("tray").children].forEach(b=>b.onclick=()=>{stop();show(S.findLastIndex(x=>I[x.s][2]==b.dataset.n));scrollTo({top:0,behavior:"smooth"})});

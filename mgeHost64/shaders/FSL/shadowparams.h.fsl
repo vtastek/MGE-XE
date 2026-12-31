@@ -12,6 +12,12 @@
 
 #define MAX_SHADOW_SLOTS 32   // per-lane ARRAY HALF: lanes 0-31 live in slotPosRad[] & co., 32-63 in the ...Hi[] twins
 #define MAX_SHADOW_LANES 64   // MUST match host kMaxShadowLanes (forgerender.cpp): the GPU lane count (12-20: 32 -> 64)
+#define LANE_CELL_ROW0  64
+#define LANE_CELL_BAND0 104
+#define LANE_CELL_BANDS 32
+#define LANE_CELLS      136
+// The band of eye distance d: two per doubling, from 1 unit.
+#define LANE_CELL_BAND(d) clamp(log2(max(d, 1.0f)) * 2.0f, 0.0f, 31.0f)
 
 // SUN (directional) shadow CASCADE count. MUST match host kSunCascades (forgerender.cpp) — it sizes
 // the matrix array below, so a mismatch silently shifts every float offset publishSunShadowParams
@@ -1285,6 +1291,11 @@ STRUCT(ShadowMaskParams)
     // unit above z = the feet (bridge.h ownLean). w = the
     // body's front along xy (dot). OWN_UPRIGHT gives back the place it is shadowed at, never past that front. Appended last.
     DATA(float4,   ownLean,          None);
+    // WHICH LANES CAN REACH A PIXEL (shadowmask.comp; host laneCellsRecord). A 64-bit lane mask per screen column, per screen row and per
+    // band of eye distance; the lanes in reach of a pixel are among the AND of its three. Mask m sits in laneCell[m >> 1], .xy even / .zw odd:
+    // columns from 0, rows from LANE_CELL_ROW0, bands from LANE_CELL_BAND0. laneReq[1].w = a column's / row's side in pixels (0 = not
+    // written: every active lane). Appended last.
+    DATA(uint4,    laneCell[LANE_CELLS / 2], None);
 };
 #define OWN_UPRIGHT(P, p) ((p) + float3(P.ownLean.xy * min((p).z - P.ownLean.z, \
     max(P.ownLean.w - dot((p).xy, P.ownLean.xy), 0.0f) / max(dot(P.ownLean.xy, P.ownLean.xy), 1.0e-6f)), 0.0f))

@@ -978,7 +978,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 #line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
-#line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 33 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 STRUCT(ShadowMaskParams)
 {
     float4x4 invViewProj;
@@ -1002,7 +1002,7 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 slotBits;
-#line 61 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 67 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 slotFlick[ 32 ];
 
 
@@ -1015,12 +1015,12 @@ STRUCT(ShadowMaskParams)
 
 
     float4x4 sunViewProj[ 2 ];
-#line 86 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 92 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunParams;
 
 
     float4 sunCascadeTexel;
-#line 105 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 111 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunPcf0;
 
 
@@ -1057,7 +1057,7 @@ STRUCT(ShadowMaskParams)
 
 
     float4 volFog3;
-#line 163 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 169 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 volFog4;
 
 
@@ -1067,11 +1067,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 screenAlloc;
-#line 183 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 189 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 shAr;
     float4 shAg;
     float4 shAb;
-#line 198 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 204 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 skyParams;
 
 
@@ -1084,19 +1084,19 @@ STRUCT(ShadowMaskParams)
 
 
     float4 skyAOMap;
-#line 231 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 237 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunOcc;
-#line 247 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 253 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 skyAO2;
-#line 296 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 302 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 toneParams;
-#line 310 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 316 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogCol;
-#line 329 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 335 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogPlane;
-#line 346 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 352 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogLight;
-#line 363 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 369 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterFogExt;
 
 
@@ -1125,9 +1125,9 @@ STRUCT(ShadowMaskParams)
 
 
     float4 waterFogKd;
-#line 427 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 433 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 calParams;
-#line 446 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 452 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 agxCurve;
     float4 agxCurveScale;
     float4 agxLookParams;
@@ -1140,32 +1140,32 @@ STRUCT(ShadowMaskParams)
 
 
     float4 waterFogSun;
-#line 473 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 479 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterDistort;
-#line 487 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 493 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic;
-#line 526 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 532 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic2;
-#line 543 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 549 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticRip;
     float4 waterCausticWake;
-#line 564 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 570 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticDyn;
-#line 586 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 592 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCaustic3;
-#line 601 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 607 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCut;
-#line 632 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 638 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 waterCausticProj;
-#line 650 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 656 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams;
-#line 666 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 672 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams2;
-#line 679 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 685 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams3;
-#line 694 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 700 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams4;
-#line 710 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 716 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams5;
 
 
@@ -1189,31 +1189,31 @@ STRUCT(ShadowMaskParams)
 
 
     float4 grassParams7;
-#line 747 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 753 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 grassParams8;
-#line 768 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 774 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 maskProf;
-#line 786 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 792 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 aoBounce;
-#line 798 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 804 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrParams;
-#line 826 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 832 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrTerrain;
-#line 838 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 844 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrTerrainAO;
-#line 855 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 861 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrStatics;
-#line 868 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 874 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainTex;
-#line 892 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 898 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax;
-#line 906 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 912 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax2;
-#line 923 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 929 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 parallax3;
-#line 940 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 946 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainDisp;
-#line 953 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 959 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainDisp2;
 
 
@@ -1221,9 +1221,9 @@ STRUCT(ShadowMaskParams)
 
 
     float4 terrainDisp3;
-#line 982 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 988 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainMacro;
-#line 994 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1000 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 terrainMacro2;
 
 
@@ -1234,11 +1234,11 @@ STRUCT(ShadowMaskParams)
 
 
     float4 terrainMacro3;
-#line 1023 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1029 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade;
-#line 1036 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1042 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 pbrShade2;
-#line 1051 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1057 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
     float4 sunny16;
 
 
@@ -1476,11 +1476,16 @@ STRUCT(ShadowMaskParams)
 
 
     float4 ownLean;
-#line 1288
+
+
+
+
+    uint4 laneCell[ 136  / 2];
+#line 1299
 };
-#line 1316 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1327 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
-#line 1317 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1328 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 
         CBUFFER(ShadowMaskParams) gShadowMaskParams :  register(b0,space2);
@@ -1865,18 +1870,31 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
 
 
+    uint2 waveBits = activeBits;
     uint2 waveSome = uint2(0u, 0u), waveWhole = uint2(0u, 0u);
     const bool hasP = deviceZ > 0.0f;
     float3 Pw = f3(0.0f);
     if (hasP) { Pw = reconstructWorldPx(px, deviceZ, invScreen); }
-    if ( (((activeBits).x | (activeBits).y) != 0u)  && prof != 1u)
+
+    const uint cellPx = gShadowMaskParams.laneReq[1].w;
+    if (cellPx != 0u && dbg == 0u)
+    {
+        const uint3 c = uint3(uint(px.x) / cellPx,  64  + uint(px.y) / cellPx,  104  + uint( clamp(log2(max(length(Pw), 1.0f)) * 2.0f, 0.0f, 31.0f) ));
+        const uint4 cx = gShadowMaskParams.laneCell[c.x >> 1u], cy = gShadowMaskParams.laneCell[c.y >> 1u], cz = gShadowMaskParams.laneCell[c.z >> 1u];
+        activeBits &= ((c.x & 1u) != 0u) ? cx.zw : cx.xy;
+        activeBits &= ((c.y & 1u) != 0u) ? cy.zw : cy.xy;
+        activeBits &= ((c.z & 1u) != 0u) ? cz.zw : cz.xy;
+        if (!hasP) { activeBits = uint2(0u, 0u); }
+        waveBits = WaveActiveBitOr(activeBits);
+    }
+    if ( (((waveBits).x | (waveBits).y) != 0u)  && prof != 1u)
     {
         const float3 pLo = WaveActiveMin(hasP ? Pw : f3( 1.0e30f));
         const float3 pHi = WaveActiveMax(hasP ? Pw : f3(-1.0e30f));
         const uint nLane = WaveGetLaneCount();
         LOOP for (uint l = WaveGetLaneIndex(); l < 64u; l += nLane)
         {
-            if ( (((((l) < 32u) ? (activeBits).x : (activeBits).y) >> ((l) & 31u)) & 1u)  == 0u) { continue; }
+            if ( (((((l) < 32u) ? (waveBits).x : (waveBits).y) >> ((l) & 31u)) & 1u)  == 0u) { continue; }
             const float4 pr =  (((l) < 32u) ? gShadowMaskParams.slotPosRad[(l) & 31u] : gShadowMaskParams.slotPosRadHi[(l) & 31u]) ;
             const float rr = gShadowMaskParams.maskParams.x * pr.w;
             const float3 dn = max(pLo - pr.xyz, -(pHi - pr.xyz));
@@ -1886,7 +1904,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             const float3 d0 = max(dn, f3(0.0f));
             if (dot(d0, d0) < rb * rb) {  { if ((l) < 32u) { (waveSome).x |= (1u << (l)); } else { (waveSome).y |= (1u << ((l) - 32u)); } } ; }
             if (dot(df, df) < rb * rb) {  { if ((l) < 32u) { (waveWhole).x |= (1u << (l)); } else { (waveWhole).y |= (1u << ((l) - 32u)); } } ; }
-#line 548 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 561 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         }
         waveSome = WaveActiveBitOr(waveSome);
         waveWhole = WaveActiveBitOr(waveWhole);
@@ -1900,13 +1918,13 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     {
 
         float3 P = Pw;
-#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 598 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         float rangeK = gShadowMaskParams.maskParams.x;
 
         uint2 rangeBits = waveWhole;
         uint nInRange = countbits(waveWhole.x) + countbits(waveWhole.y);
         uint2 scan = waveSome & ~waveWhole;
-#line 595 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 608 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         while ( (((scan).x | (scan).y) != 0u) )
         {
             uint rs;
@@ -1916,7 +1934,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             const float3 dr = P - pr.xyz;
             const float rb = rangeK * pr.w *  (gShadowMaskParams.contactParams.w * 1.02f) ;
             if (dot(dr, dr) < rb * rb) {  { if ((rs) < 32u) { (rangeBits).x |= (1u << (rs)); } else { (rangeBits).y |= (1u << ((rs) - 32u)); } } ; ++nInRange; }
-#line 609 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 622 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         }
         if (dbg != 0u) { rangeBits = activeBits; }
 
@@ -1928,7 +1946,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (prof != 4u) { Write2D(gShadowMaskOut, px, mask); if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); } }
             return;
         }
-#line 634 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 647 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         int2 scr = int2(gShadowMaskParams.screenParams.xy);
         int2 pR = min(px + int2(1, 0), scr - int2(1, 1));
         int2 pL = max(px - int2(1, 0), int2(0, 0));
@@ -1980,7 +1998,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             if (hiOn) { Write2D(gShadowMaskOut2, px, mask2); }
             return;
         }
-#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 712 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
         uint2 budgetFull = rangeBits;
         uint fadeSlot = 0xFFFFFFFFu;
         float fadeT = 1.0f;
@@ -2081,7 +2099,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;
             float texelW = 2.0f * ma0 / max(tile.z * uvScale, 1.0f);
             float3 Poff = P + N * (normalOffsetK * sinT * texelW);
-#line 810 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 823 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float texelAngle = texelW / eyeDist;
             float gridMix = saturate((texelAngle -  0.001f  *  0.5f )
                                         / ( 0.001f  * (1.0f -  0.5f )));
@@ -2098,12 +2116,12 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
             gridMix *= budgetW;
 
             float3 d = Poff - posRad.xyz;
-#line 837 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 850 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
             float visSteady = 1.0f, visDummy = 1.0f;
             uint2 flickerBits =  uint2(gShadowMaskParams.slotBits.z, gShadowMaskParams.slotBitsHi.z) ;
             if ( (((((s) < 32u) ? (flickerBits).x : (flickerBits).y) >> ((s) & 31u)) & 1u)  != 0u)
             {
-#line 852 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 865 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float3 wvec = float3(flick.x, flick.y, flick.w);
 
 
@@ -2114,7 +2132,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                 float horiz = length(d.xy) / max(length(d), 1e-4f);
                 wvec.x *= horiz;
                 wvec.y *= horiz;
-#line 924 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 937 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float3 dRot = d + cross(wvec, d);
 
 
@@ -2173,7 +2191,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
 
                 float2 fuv = float2(u, v) / ma * (0.5f * uvScale) + 0.5f;
                 float2 ap = faceOrg + fuv * tile.z;
-#line 995 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 1008 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 float vis = 1.0f;
 
 
@@ -2209,7 +2227,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
                     vis = (gridMix >= 1.0f) ? g
                                             : lerp(shadowBilinear(ap, tmin, tmax, thresh, dynSlot), g, gridMix);
                 }
-#line 1061 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
+#line 1074 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.comp.fsl"
                 const float cLen = gShadowMaskParams.contactParams.x;
                 if (cLen > 0.0f && vis > 0.02f && budgetW > 0.0f && !ownBody)
                 {

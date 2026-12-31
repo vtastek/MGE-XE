@@ -15,16 +15,17 @@ S=[('dnear',611,4445,22,'n',(0,1),1),('dppl',4446,5065,3,'n',(0,1),1),('dland',5
 ('water',29650,29658,9,'c',C16,1),('blend',29668,31213,7,'c',C16,1),('hands',31238,31274,2,'c',C16,0),
 ('resolve',31331,31331,1,('t',2685,'c'),C16,0),('mblur',31353,31353,1,('t',3517,'c'),C16,0),('dof',31368,31368,1,('t',3536,'d'),(0,.03),0),('blur',31380,31380,1,('t',3534,'c'),C16,0),
 ('bloom',31428,31428,1,('t',2694,'c'),(0,1),0),('final',31439,31439,1,'c',(0,1),0),('ui',31467,31467,1,'c',(0,1),0)]
-MS=[(.76,['dnear','dppl','dland']),(.06,['dgrass']),(.26,['lamps']),(.57,['sunobj','sunland','sunfobj','sunfland']),(.51,['sunblur']),(.38,['normals']),
+MS=[(.76,['dnear','dppl','dland']),(.06,['dgrass']),(.26,['lamps']),(.15,['sunobj','sunland']),(.42,['sunfobj','sunfland'])  # near / far: measured by leaving casters out of each map (12-31)
+,(.51,['sunblur']),(.38,['normals']),
 (.29,['ao1']),(.27,['ao2']),(.45,['ao3']),(.20,['ao4']),(.87,['smask']),(.47,['skyvis']),(.31,['msky']),(.31,['mmask']),(.11,['mdnear','mnear']),(.09,['mdfar']),(.10,['mland']),(.33,['mfar']),(.18,['mmips']),
 (.63,['probe']),(.13,['sky']),(3.92,['nfull','nair','nfar']),(.12,['nppl']),(.08,['fdep']),(2.09,['land']),(.17,['far']),(.33,['grass']),(1.08,['water']),(.43,['blend']),(.02,['hands']),
 (.69,['resolve']),(.28,['mblur']),(.30,['dof']),(.26,['blur']),(.31,['bloom']),(.34,['final']),(.02,['ui'])]
 FRAME=21.04
 # the time bar's segments, and the vertex chart's event ranges
-BAR=[('Depth',['dnear','dppl','dland','dgrass']),('Lamp maps',['lamps']),('Sun shadows',['sunobj','sunland','sunfobj','sunfland']),('Sun blur',['sunblur']),('Directions',['normals']),('Corner shade',['ao1','ao2','ao3','ao4']),('Lamps',['smask']),('Sky light',['skyvis']),
+BAR=[('Depth',['dnear','dppl','dland','dgrass']),('Lamp maps',['lamps']),('Sun map near',['sunobj','sunland']),('Sun map far',['sunfobj','sunfland']),('Sun blur',['sunblur']),('Directions',['normals']),('Corner shade',['ao1','ao2','ao3','ao4']),('Lamps',['smask']),('Sky light',['skyvis']),
 ('Mirror',['msky','mmask','mdnear','mdfar','mland','mfar','mnear','mmips']),('Probes',['probe']),('Sky',['sky']),('Near: full',['nfull']),('Near: air',['nair']),('Near: beyond',['nfar']),('People',['nppl']),('Land',['land']),('Distant',['fdep','far']),('Grass',['grass']),
-('Water',['water']),('Glass, smoke, hands',['blend','hands']),('Edges',['resolve']),('Motion',['mblur']),('Focus',['dof','blur']),('Bloom',['bloom']),('Final',['final','ui'])]
-VERTS=[('Sun shadows',[(10911,16075)]),('Depth',[(611,5101)]),('Near objects, people',[(21390,25922)]),('Light probes',[(16129,16162),(20689,21248)]),('Water mirror',[(16401,20647)]),('Land, distant, grass',[(25945,27872)]),('Lamp shadows',[(5115,10895)])]
+('Water',['water']),("Glass, hands",['blend','hands']),('Edges',['resolve']),('Motion',['mblur']),('Focus',['dof','blur']),('Bloom',['bloom']),('Final',['final','ui'])]
+VERTS=[('Sun map near',[(10911,13488)]),('Sun map far',[(13498,16075)]),('Depth',[(611,5101)]),('Near objects, people',[(21390,25922)]),('Light probes',[(16129,16162),(20689,21248)]),('Water mirror',[(16401,20647)]),('Land, distant, grass',[(25945,27872)]),('Lamp shadows',[(5115,10895)])]
 def weigh(D):
     J=json.load(open(D+'list.json'))['ev']; C={int(k):v for k,v in json.load(open(D+'cnt.json')).items()}; W={}; Q={}
     for n,a,b,k,m,r,h in S:

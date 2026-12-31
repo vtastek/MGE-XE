@@ -520,18 +520,31 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     // THE WAVE'S LANES. Outside every branch on purpose: all its threads take part. some = lanes whose range box touches the bounds of
     // this wave's receivers, whole = lanes whose range box holds all of them. Subtraction rounds monotonically, so both agree with the
     // per-pixel test exactly.
+    uint2  waveBits = activeBits;
     uint2  waveSome = uint2(0u, 0u), waveWhole = uint2(0u, 0u);
     const bool hasP = deviceZ > 0.0f;
     float3 Pw = f3(0.0f);
     if (hasP) { Pw = reconstructWorldPx(px, deviceZ, invScreen); }
-    if (ANY64(activeBits) && prof != 1u)
+    // The few lanes that can reach this pixel at all (laneCell). A column and a row are whole waves wide.
+    const uint cellPx = gShadowMaskParams.laneReq[1].w;
+    if (cellPx != 0u && dbg == 0u)
+    {
+        const uint3 c = uint3(uint(px.x) / cellPx, LANE_CELL_ROW0 + uint(px.y) / cellPx, LANE_CELL_BAND0 + uint(LANE_CELL_BAND(length(Pw))));
+        const uint4 cx = gShadowMaskParams.laneCell[c.x >> 1u], cy = gShadowMaskParams.laneCell[c.y >> 1u], cz = gShadowMaskParams.laneCell[c.z >> 1u];
+        activeBits &= ((c.x & 1u) != 0u) ? cx.zw : cx.xy;
+        activeBits &= ((c.y & 1u) != 0u) ? cy.zw : cy.xy;
+        activeBits &= ((c.z & 1u) != 0u) ? cz.zw : cz.xy;
+        if (!hasP) { activeBits = uint2(0u, 0u); }
+        waveBits = WaveActiveBitOr(activeBits);
+    }
+    if (ANY64(waveBits) && prof != 1u)
     {
         const float3 pLo = WaveActiveMin(hasP ? Pw : f3( 1.0e30f));
         const float3 pHi = WaveActiveMax(hasP ? Pw : f3(-1.0e30f));
         const uint nLane = WaveGetLaneCount();
         LOOP for (uint l = WaveGetLaneIndex(); l < 64u; l += nLane)
         {
-            if (BIT64(activeBits, l) == 0u) { continue; }
+            if (BIT64(waveBits, l) == 0u) { continue; }
             const float4 pr = SLOT_POSRAD(gShadowMaskParams, l);
             const float  rr = gShadowMaskParams.maskParams.x * pr.w;
             const float3 dn = max(pLo - pr.xyz, -(pHi - pr.xyz));        // nearest point of the bounds, per axis (< 0 inside)

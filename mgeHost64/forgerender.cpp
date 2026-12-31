@@ -9077,7 +9077,8 @@ namespace {
     constexpr uint32_t kBoltFloat             = kRainFloat + kRainFloats;           // boltFoot / boltTop / boltLook, written by passBolt
     constexpr uint32_t kGiSunFloat            = kBoltFloat + 12;                    // giSunVP[2] / giSunInfo[2], written by giSunFrame
     constexpr uint32_t kOwnLeanFloat          = kGiSunFloat + 40;                   // ownLean
-    constexpr uint32_t kShadowParamsBytes = 12288;
+    constexpr uint32_t kLaneCellFloat         = kOwnLeanFloat + 4;                  // laneCell
+    constexpr uint32_t kShadowParamsBytes = 16384;
     // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
     constexpr uint32_t laneF4(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 4u : hi + (gl - kLaneHalf) * 4u; }
     constexpr uint32_t laneF2(uint32_t lo, uint32_t hi, uint32_t gl) { return gl < kLaneHalf ? lo + gl * 2u : hi + (gl - kLaneHalf) * 2u; }
@@ -9214,7 +9215,9 @@ namespace {
     static_assert(offsetof(ShadowMaskParams, boltFoot) == kBoltFloat * sizeof(float), "kBoltFloat does not land on boltFoot");
     static_assert(offsetof(ShadowMaskParams, giSunVP) == kGiSunFloat * sizeof(float), "kGiSunFloat does not land on giSunVP");
     static_assert(offsetof(ShadowMaskParams, ownLean) == kOwnLeanFloat * sizeof(float), "kOwnLeanFloat does not land on ownLean");
-    static_assert(sizeof(ShadowMaskParams) == (kOwnLeanFloat + 4) * sizeof(float), "ownLean is not the last field / wrong size");
+    static_assert(offsetof(ShadowMaskParams, laneCell) == kLaneCellFloat * sizeof(float), "kLaneCellFloat does not land on laneCell");
+    static_assert(sizeof(ShadowMaskParams) == (kLaneCellFloat + LANE_CELLS * 2) * sizeof(float), "laneCell is not the last field / wrong size");
+    static_assert((kLaneCellFloat + LANE_CELLS * 2) * sizeof(float) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert(sizeof(ShadowMaskParams) <= kShadowParamsBytes, "ShadowMaskParams outgrew kShadowParamsBytes");
     static_assert((kSlotDynFacesFloat + 8) * sizeof(float) <= kShadowParamsBytes, "slotDynFaces must fit inside the ShadowMaskParams CBV");
     static_assert((kFogMapRowFloat + 4 * 2 * IPC::kFogMapMax) * sizeof(float) <= kShadowParamsBytes,
@@ -29365,6 +29368,7 @@ namespace {
     //                caster -> 0, wholly in front of every caster in a face without movers -> 1, no filter taps either way.
     //   maskDynFaces 1 = read the dyn tile only in the cube faces the dyn pass drew movers into (the rest is cleared).
     float g_maskBound        = 0.0f;
+    float g_laneCells        = 1.0f;    // knob laneCells: 0 = every pixel block tests every lamp (laneCellsRecord)
     float g_maskDynFaces     = 0.0f;
     float g_maskNoDyn        = 0.0f;
     float g_maskFilter       = 0.0f;
@@ -30201,7 +30205,7 @@ namespace {
             { "sunOccStrength",     &g_sunOccStrength     },
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
-            { "maskBound",          &g_maskBound          },
+            { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
             { "shadowWhy",          &g_shadowWhy          },
             { "dynRankView",        &g_dynRankView        },   // dyn blocks: lights on a mover in view first (0 = by demand, A/B)   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
@@ -46315,6 +46319,53 @@ void destroyHostWindow(Renderer* R);
     // static tile baked this frame (all baked slots once after the maps are made). Two passes, a UAV barrier after each.
     // THE BOUND MAP (knob maskBound): before the mask reads it, rebuild the (min, max) blocks of every active slot whose static tile
     // baked since its blocks were last built (a fresh slot, a re-bake, the knob turning on). One pass, a UAV barrier after.
+    // laneCell (shadowparams.h.fsl): a lane goes into every column, row and distance band its ball touches. The ball is the mask's own range
+    // test (MASK_BALL), a little widened. A column is the wedge between two planes through the eye, so no projection terms are assumed:
+    // the planes come from the matrix the shader rebuilds its positions with.
+    void laneCellsRecord() {
+        float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
+        uint32_t* u = reinterpret_cast<uint32_t*>(mp);
+        const float W = mp[16], H = mp[17];
+        u[kLaneReqFloat + 7] = 0u;
+        if (g_laneCells <= 0.5f || W < 1.0f || H < 1.0f) { return; }
+        uint32_t side = 64u;
+        while (W > (float)(side * LANE_CELL_ROW0) || H > (float)(side * (LANE_CELL_BAND0 - LANE_CELL_ROW0))) { side += 64u; }
+        const auto ray = [mp](float x, float y, float* o) {
+            float h[4];
+            for (int r = 0; r < 4; ++r) { h[r] = mp[r] * x + mp[4 + r] * y + mp[8 + r] * 0.5f + mp[12 + r]; }
+            for (int r = 0; r < 3; ++r) { o[r] = h[r] / h[3]; }
+        };
+        // Plane k of an axis: through the eye and the screen line at k * side pixels, its normal toward higher pixels.
+        const auto plane = [&](bool row, float px, float* n) {
+            const float t = row ? 1.0f - 2.0f * px / H : 2.0f * px / W - 1.0f, t2 = row ? t - 0.01f : t + 0.01f;
+            float a[3], b[3], c[3];
+            if (row) { ray(-1.0f, t, a); ray(1.0f, t, b); ray(0.0f, t2, c); } else { ray(t, -1.0f, a); ray(t, 1.0f, b); ray(t2, 0.0f, c); }
+            n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
+            const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * ((n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0.0f) ? -1.0f : 1.0f);
+            n[0] /= l; n[1] /= l; n[2] /= l;
+        };
+        const uint32_t nCol = ((uint32_t)W + side - 1u) / side, nRow = ((uint32_t)H + side - 1u) / side;
+        float pc[LANE_CELL_ROW0 + 1][3], pr[LANE_CELL_BAND0 - LANE_CELL_ROW0 + 1][3];
+        for (uint32_t k = 0; k <= nCol; ++k) { plane(false, (float)(k * side), pc[k]); }
+        for (uint32_t k = 0; k <= nRow; ++k) { plane(true,  (float)(k * side), pr[k]); }
+        uint64_t cell[LANE_CELLS] = {};
+        const uint64_t act = (uint64_t)u[kSlotBitsFloat] | ((uint64_t)u[kSlotBitsHiFloat] << 32);
+        for (uint32_t gl = 0; gl < kMaxShadowLanes; ++gl) {
+            if (((act >> gl) & 1ull) == 0ull) { continue; }
+            const uint64_t bit = 1ull << gl;
+            const float* c = mp + laneF4(kSlotPosRadFloat, kSlotPosRadHiFloat, gl);
+            const float R = mp[20] * c[3] * mp[kContactFloat + 19] * 1.02f * 1.01f + 1.0f;
+            const auto d = [c](const float* n) { return n[0] * c[0] + n[1] * c[1] + n[2] * c[2]; };
+            for (uint32_t k = 0; k < nCol; ++k) { if (d(pc[k]) >= -R && d(pc[k + 1]) <= R) { cell[k] |= bit; } }
+            for (uint32_t k = 0; k < nRow; ++k) { if (d(pr[k]) >= -R && d(pr[k + 1]) <= R) { cell[LANE_CELL_ROW0 + k] |= bit; } }
+            const float len = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            const auto band = [](float x) { return (uint32_t)std::min(std::max(std::log2(std::max(x, 1.0f)) * 2.0f, 0.0f), 31.0f); };
+            for (uint32_t k = band((len - R) * 0.999f), e = band((len + R) * 1.001f); k <= e; ++k) { cell[LANE_CELL_BAND0 + k] |= bit; }
+        }
+        std::memcpy(mp + kLaneCellFloat, cell, sizeof(cell));   // (lo, hi) words, two masks to a uint4
+        u[kLaneReqFloat + 7] = side;
+    }
+
     void shadowBoundMapRecord() {
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
         mp[kMaskCullFloat + 2] = 0.0f; mp[kMaskCullFloat + 3] = 0.0f;   // unused since 64 lanes (laneReq[0].xy)
@@ -47183,6 +47234,7 @@ void destroyHostWindow(Renderer* R);
             }
             cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.8f, 0.2f, "SHADOW MASK (atlas -> per-pixel visibility)");
             shadowCasterMapRecord();   // flickParallax 1: the slots baked this frame -> the caster map the mask reads
+            laneCellsRecord();         // the lanes in reach per screen column, row and distance band
             shadowBoundMapRecord();    // maskBound: the slots baked since their blocks were built -> the bound map the mask reads
             cmdBindPipeline(g_live.pCmd, g_live.pShadowMaskPipeline);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pShadowMaskSet);
