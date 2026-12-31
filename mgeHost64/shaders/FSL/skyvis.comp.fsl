@@ -110,6 +110,52 @@ float2 svVisAt(float3 p)
     return float2((covW > 1.0e-4f) ? sumL / covW : 1.0f, cov / max(float(K), 1.0f));
 }
 
+#ifdef SKYVIS_LAMP_PASS
+// HOW MUCH SKY A FIXED LAMP STANDS UNDER (host lampDay). The lamp's own lantern is in the maps, so not at the lamp but at eight points
+// round it, at its height: points inside the wall it hangs on read 0, points under its roof read low.
+// Past the maps: the share of the sky over the height map's horizon, eight ways, six steps each; 0 under a roof or inside a wall.
+float lampSkyFar(float3 p)
+{
+    const float4 m = gSkyVisParams.lampMap;
+    const float  z = p.z + m.z;
+    if (LoadTex2D(gSvHigh, NO_SAMPLER, int2(floor((p.xy - m.xy) * m.w)), 0).r > z + 24.0f) { return 0.0f; }
+    float sum = 0.0f;
+    for (uint a = 0u; a < 8u; ++a)
+    {
+        const float  an = ((float)a + 0.5f) * (6.2831853f / 8.0f);
+        const float2 dv = float2(cos(an), sin(an));
+        float t = 48.0f, tanH = 0.0f;
+        for (uint i = 0u; i < 6u; ++i)
+        {
+            const float h = LoadTex2D(gSvHigh, NO_SAMPLER, int2(floor((p.xy + dv * t - m.xy) * m.w)), 0).r;
+            tanH = max(tanH, (h - z) / t);
+            t *= 2.0f;
+        }
+        sum += 1.0f / (1.0f + tanH * tanH);        // cos^2 of the horizon
+    }
+    return sum / 8.0f;
+}
+
+ROOT_SIGNATURE(ComputeRootSignature)
+NUM_THREADS(8, SKYVIS_LAMPS, 1)
+void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
+{
+    INIT_MAIN;
+    const float4 L = gSkyVisParams.lamps[DispatchThreadID.y];
+    uint v = 255u;
+    if (L.w > 0.5f)
+    {
+        const float  a  = ((float)DispatchThreadID.x + 0.5f) * (6.2831853f / 8.0f);
+        const float3 p  = L.xyz + float3(cos(a) * 56.0f, sin(a) * 56.0f, 0.0f);
+        const float2 vc = svVisAt(p);
+        if (vc.y > 0.75f) { v = (uint)(saturate(vc.x) * 254.0f + 0.5f); }
+        else if (gSkyVisParams.lampMap.w > 0.0f) { v = (uint)(saturate(lampSkyFar(p)) * 254.0f + 0.5f); }
+    }
+    uint was = 0u;
+    AtomicOr(gSvLampOut[DispatchThreadID.y * 2u + (DispatchThreadID.x >> 2u)], v << ((DispatchThreadID.x & 3u) * 8u), was);
+    RETURN();
+}
+#else
 // LAST FRAME'S VALUE AT THE SAME WORLD POINT. vis and coverage are functions of world position alone (the maps hold
 // the STATIC world), so what matters is not which object is at p but whether last frame's texel lay on the surface
 // through p: its plane distance to (p, n). No motion vectors, and a moving thing cannot drag a value along.
@@ -302,3 +348,4 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID, SV_GroupThreadID(uint
     }
     RETURN();
 }
+#endif   // SKYVIS_LAMP_PASS

@@ -11,6 +11,7 @@
 #pragma once
 
 #define SKYVIS_MAX_DIRS 32
+#define SKYVIS_LAMPS    32     // lampsky.comp: fixed lamps asked a frame
 
 STRUCT(SkyVisParams)
 {
@@ -30,6 +31,9 @@ STRUCT(SkyVisParams)
     DATA(float4x4, prevInvViewProj, None);
     DATA(float4,   reuse,       None);   // xyz = this eye - last eye; w = 0 off, else 1 + the 8x8 tile phase (0..3) to refresh
     DATA(float4,   prevCam,     None);   // xyz = where last dispatch's view rays start, relative to ITS eye (not 0 in motion)
+    // LAMPS (lampsky.comp): xyz = the lamp, relative to this frame's eye; w = 1 asked, 0 empty.
+    DATA(float4,   lamps[SKYVIS_LAMPS], None);
+    DATA(float4,   lampMap,     None);   // the height map, for lamps past the maps: xy = its origin relative to the eye, z = eye z, w = 1 / texel (0 = none)
 };
 
 BEGIN_SRT(SkyVisSrtData)
@@ -42,5 +46,7 @@ BEGIN_SRT(SkyVisSrtData)
         // (skyvis.comp's eye texel; read as opaque.srt.h gSkyVisEye). Appended last.
         DECL_RWTEXTURE(PerBatch, WTex2D(float4),        gSvEye)
         DECL_TEXTURE  (PerBatch, Tex2D(float4),         gSvHist)    // gSvOut as the last dispatch left it (w = age)
+        DECL_TEXTURE  (PerBatch, Tex2D(float),          gSvHigh)    // pSkyHeight: the highest surface (lampsky.comp)
+        DECL_RWBUFFER (PerBatch, RWBuffer(uint),        gSvLampOut) // 2 words a lamp: 8 points round it, a byte each (0..254 vis, 255 = no map)
     END_SRT_SET(PerBatch)
 END_SRT(SkyVisSrtData)

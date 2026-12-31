@@ -972,11 +972,11 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1306 "FSL/shaders.list"
+#line 1312 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 #line 30 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
-#line 15 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
+#line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.srt.h"
 STRUCT(SkyVisParams)
 {
     float4x4 invViewProj;
@@ -995,7 +995,10 @@ STRUCT(SkyVisParams)
     float4x4 prevInvViewProj;
     float4 reuse;
     float4 prevCam;
-#line 33
+
+    float4 lamps[ 32 ];
+    float4 lampMap;
+#line 37
 };
 
         CBUFFER(SkyVisParams) gSkyVisParams :  register(b0,space2);
@@ -1006,6 +1009,8 @@ STRUCT(SkyVisParams)
 
         WTex2D(float4) gSvEye :  register(u4,space2);
         Tex2D(float4) gSvHist :  register(t5,space2);
+        Tex2D(float) gSvHigh :  register(t6,space2);
+        RWBuffer(uint) gSvLampOut :  register(u7,space2);
 #line 31 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 
 
@@ -1088,12 +1093,7 @@ float2 svVisAt(float3 p)
     }
     return float2((covW > 1.0e-4f) ? sumL / covW : 1.0f, cov / max(float(K), 1.0f));
 }
-
-
-
-
-
-
+#line 164 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyvis.comp.fsl"
 float4 svReuse(float3 p, float3 n)
 {
     const float3 q = p + gSkyVisParams.reuse.xyz;
@@ -1137,13 +1137,13 @@ float4 svReuse(float3 p, float3 n)
 
 
 #define srt_g_svN g_svN
-#line 160
+#line 206
 groupshared uint g_svN[1];
 #define srt_g_svPx g_svPx
-#line 161
+#line 207
 groupshared uint g_svPx[ 16  *  16  + 1];
 #define srt_g_svPt g_svPt
-#line 162
+#line 208
 groupshared float4 g_svPt[ 16  *  16  + 1];
 
 
@@ -1287,4 +1287,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID 
     }
     return;
 }
-#line 1307 "FSL/shaders.list"
+#line 1313 "FSL/shaders.list"

@@ -4522,6 +4522,11 @@ namespace {
         Pipeline*      pSkyVisPipeline = nullptr;
         Buffer*        pSkyVisParamsCbv = nullptr;   // gSkyVisParams (matrix, dims, knobs, tiles)
         DescriptorSet* pSkyVisSet = nullptr;         // SkyVisSrtData PerBatch
+        Shader*        pLampSkyShader = nullptr;     // lampsky.comp: the same maps at the fixed lamps (lampDay)
+        Pipeline*      pLampSkyPipeline = nullptr;
+        Buffer*        pLampSkyOut = nullptr;        // 2 words a lamp
+        Buffer*        pLampSkyZero = nullptr;
+        Buffer*        pLampSkyReadback = nullptr;
         bool           skyVisReady = false;
         bool           svmScreenInSR = false;        // resting state after the first dispatch
         // ...and its EYE texel (1x1, skyvis.comp gSvEye -> opaque.srt.h gSkyVisEye): the same visibility
@@ -11455,6 +11460,21 @@ namespace {
     // The truth's vertex colours were a source of mismatch (user 2026-10-28). Emissive vcol (1) stays.
     bool g_vcolDrop = false;
     float g_lightKillX = 0.0f, g_lightKillY = 0.0f, g_lightKillZ = 0.0f, g_lightKillR = 0.0f;   // knobs lightKill*: see renderScene
+    // LAMPS IN OPEN DAYLIGHT ARE OFF (user 12-31: "you can use shadows and skyao and kill naked noon lights"). At noon they cost the docks
+    // 1.2-1.7 ms and no pixel shows them. Per fixed lamp: how much sky it stands under (lampsky.comp, read back) x the frame's sky light,
+    // against the lamp's own light 128 u away. Under a roof, at dusk or in a storm the lamp wins and stays; carried and spell lights stay.
+    bool     g_lampDay       = true;     // knob lampDay
+    float    g_lampDayLo     = 0.35f;    // lamp / daylight below which it is off...
+    float    g_lampDayHi     = 0.70f;    // ...and above which it is whole
+    float    g_lampDayCover  = 0.20f;    // the share of the sky below which a lamp counts as under cover
+    struct LampSky { float pos[3] = {}; float vis = -1.0f; float w = 1.0f; float peak = 0.0f; float at = 1.0f; uint32_t asked = 0, seen = 0; uint32_t twin = ~0u; };
+    std::unordered_map<uint64_t, LampSky> g_lampSky;
+    uint64_t g_lampSkyAsk[SKYVIS_LAMPS] = {};                 // this frame's questions (key, 0 = none)
+    uint64_t g_lampSkySent[kFrameSlots][SKYVIS_LAMPS] = {};   // ...and what each frame slot's readback lane answers
+    std::vector<float> g_lampTwinW;                           // per baked light: its live lamp's last weight (1 = never judged)
+    uint32_t g_lampDayOff = 0, g_lampDayFix = 0;
+    bool     g_lampSkyHigh   = false;    // the height map is bound to the lamp question
+    bool     g_lampDayLog    = false;    // knob lampDayLog: list every lamp with its numbers
     inline uint32_t vcsUse(uint32_t vColSource) { return (g_vcolDrop && (vColSource & 0x3u) == 2u) ? 0u : vColSource; }
 
     inline uint32_t packTexAlpha(uint32_t texIndex, float alphaRef, uint32_t vColSource = 0u,
@@ -13250,6 +13270,44 @@ namespace {
                         vpd.mComputeDesc.pShaderProgram = g_live.pSkyVisShader;
                         addPipeline(R, &vpd, &g_live.pSkyVisPipeline);
                     }
+                    {   // lampsky.comp: optional, without it every lamp stays on
+                        BufferLoadDesc lo = {};
+                        lo.mDesc.mDescriptors  = DESCRIPTOR_TYPE_RW_BUFFER;
+                        lo.mDesc.mMemoryUsage  = RESOURCE_MEMORY_USAGE_GPU_ONLY;
+                        lo.mDesc.mStructStride = sizeof(uint32_t);
+                        lo.mDesc.mElementCount = SKYVIS_LAMPS * 2u;
+                        lo.mDesc.mSize         = SKYVIS_LAMPS * 8u;
+                        lo.mDesc.mStartState   = RESOURCE_STATE_UNORDERED_ACCESS;
+                        lo.mDesc.pName         = "lampSkyOut";
+                        lo.ppBuffer            = &g_live.pLampSkyOut;
+                        addResource(&lo, nullptr);
+                        BufferLoadDesc lr = {};
+                        lr.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_GPU_TO_CPU;
+                        lr.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                        lr.mDesc.mSize        = kRbLane * kFrameSlots;
+                        lr.mDesc.mStartState  = RESOURCE_STATE_COPY_DEST;
+                        lr.mDesc.pName        = "lampSkyReadback";
+                        lr.ppBuffer           = &g_live.pLampSkyReadback;
+                        addResource(&lr, nullptr);
+                        BufferLoadDesc lz = {};
+                        lz.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
+                        lz.mDesc.mFlags       = BUFFER_CREATION_FLAG_PERSISTENT_MAP_BIT;
+                        lz.mDesc.mSize        = SKYVIS_LAMPS * 8u;
+                        lz.mDesc.pName        = "lampSkyZero";
+                        lz.ppBuffer           = &g_live.pLampSkyZero;
+                        addResource(&lz, nullptr);
+                        waitForAllResourceLoads();
+                        if (g_live.pLampSkyZero && g_live.pLampSkyZero->pCpuMappedAddress) { std::memset(g_live.pLampSkyZero->pCpuMappedAddress, 0, SKYVIS_LAMPS * 8u); }
+                        ShaderLoadDesc lsd = {};
+                        lsd.mComp.pFileName = "lampsky.comp";
+                        addShader(R, &lsd, &g_live.pLampSkyShader);
+                        if (g_live.pLampSkyShader && g_live.pLampSkyOut && g_live.pLampSkyReadback && g_live.pLampSkyZero) {
+                            PipelineDesc lpd = {};
+                            lpd.mType = PIPELINE_TYPE_COMPUTE;
+                            lpd.mComputeDesc.pShaderProgram = g_live.pLampSkyShader;
+                            addPipeline(R, &lpd, &g_live.pLampSkyPipeline);
+                        }
+                    }
                     DescriptorSetDesc vset = SRT_SET_DESC(SkyVisSrtData, PerBatch, 1, 0);
                     addDescriptorSet(R, &vset, &g_live.pSkyVisSet);
                     if (g_live.pSvmScreen && g_live.pSvmHist && g_live.pSvmEye && g_live.pSkyVisParamsCbv && g_live.pSkyVisPipeline
@@ -13268,6 +13326,12 @@ namespace {
                         d[4].mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvEye);
                         d[4].mCount = 1; d[4].ppTextures = &g_live.pSvmEye;
                         updateDescriptorSet(R, 0, g_live.pSkyVisSet, 6, d);
+                        if (g_live.pLampSkyOut) {
+                            DescriptorData l = {};
+                            l.mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvLampOut);
+                            l.mCount = 1; l.ppBuffers = &g_live.pLampSkyOut;
+                            updateDescriptorSet(R, 0, g_live.pSkyVisSet, 1, &l);
+                        }
                         g_live.skyVisReady = true;
                     } else {
                         std::printf("[forge][svm] screen pass pipeline/set FAILED — lit paths keep the march\n");
@@ -13313,6 +13377,13 @@ namespace {
                 shd.pName = "skyHeight";
                 vramMark(R, "  sceneColor + sun moments");
                 addRenderTarget(R, &shd, &g_live.pSkyHeight);
+                if (g_live.pSkyHeight && g_live.pSkyVisSet) {   // lampsky.comp reads it past the sky maps
+                    DescriptorData l = {};
+                    l.mIndex = SRT_RES_IDX(SkyVisSrtData, PerBatch, gSvHigh);
+                    l.mCount = 1; l.ppTextures = &g_live.pSkyHeight->pTexture;
+                    updateDescriptorSet(R, 0, g_live.pSkyVisSet, 1, &l);
+                    g_lampSkyHigh = true;
+                }
                 shd.mDescriptors = DESCRIPTOR_TYPE_TEXTURE;   // raster-only: no terrain RMW into it
                 shd.pName = "skyHeightLow";
                 addRenderTarget(R, &shd, &g_live.pSkyHeightLow);
@@ -30325,6 +30396,9 @@ namespace {
             { "shadowDemand",       &g_shadowDemand       },   // 1 = shadow slots by measured top-K demand, 0 = r/dist
             { "shadowFadeInStep",   &g_shadowFadeInStep   },   // far-reclaim fade-in per frame (0 = instant; 0.005 = slow check)
             { "debugForceAt",       &g_debugForceAt       },   // ...from this render frame on (0 = always)
+            { "lampDayLo",          &g_lampDayLo          },
+            { "lampDayHi",          &g_lampDayHi          },
+            { "lampDayCover",       &g_lampDayCover       },
             { "lightKillX",         &g_lightKillX         },   // lights within lightKillR of this absolute point go dark
             { "lightKillY",         &g_lightKillY         },
             { "lightKillZ",         &g_lightKillZ         },
@@ -31323,6 +31397,8 @@ namespace {
             { "skyDeferred",         &g_skyDeferred         },
             { "waterBendByDepth",    &g_waterBendByDepth    },   // the refraction's offset by the depth of the water
             { "waterRefractRegion",  &g_waterRefractRegion  },
+            { "lampDayLog",          &g_lampDayLog          },
+            { "lampDay",             &g_lampDay             },   // lamps in open daylight are off
             { "nearLightsOff",       &g_nearLightsOff       },   // test: no near point lights
             { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
             { "waterReflOnly",       &g_waterReflOnly       },   // debug view: the raw mirror RT on the water
@@ -45395,6 +45471,24 @@ void destroyHostWindow(Renderer* R);
             g_lightOccludedBits = *(const uint64_t*)rbLane(g_live.pLightOccReadback);   // 64 lanes: [0] lo, [1] hi
             g_lightOccValid     = true;
         }
+        // ...and the sky over the lamps this slot asked about: the middle of each lamp's eight points (upper of the two).
+        if (g_live.pLampSkyReadback && g_live.pLampSkyReadback->pCpuMappedAddress) {
+            const uint8_t* rb = (const uint8_t*)rbLane(g_live.pLampSkyReadback);
+            for (uint32_t k = 0; k < SKYVIS_LAMPS; ++k) {
+                const uint64_t key = g_lampSkySent[g_readSlot][k];
+                g_lampSkySent[g_readSlot][k] = 0ull;
+                if (!key) { continue; }
+                auto it = g_lampSky.find(key);
+                if (it == g_lampSky.end()) { continue; }
+                uint8_t v[8];
+                std::memcpy(v, rb + k * 8u, 8);
+                std::sort(v, v + 8);
+                if (v[7] == 255u) { continue; }   // some point outside the maps: no answer, keep the last
+                const bool first = it->second.vis < 0.0f;
+                it->second.vis = (float)v[4] / 254.0f;
+                if (first) { it->second.w = -1.0f; }   // the first answer takes effect at once (lampDayFilter)
+            }
+        }
         // APL instrument: mean RGB + mean log-luma of the frame that just finished — one frame late,
         // like every other readback settled here, which is irrelevant for a rolling average.
         // ⚠ AN ALL-SKY FRAME PRODUCES NO MEASUREMENT AT ALL now that sky is rejected — look straight
@@ -50616,6 +50710,7 @@ void destroyHostWindow(Renderer* R);
     bool goboReady();                                                             // G4, below
     bool dlHasBakedTwin(float x, float y, float z, uint32_t* outIdx = nullptr);     // G4b, below
     void dlTwinNearIndex(uint32_t k, uint32_t i);           // G4b: baked twin k's live light is near light i this frame
+    size_t dlBakedCount();
     void dlTwinAuthoredColour(uint32_t k, float* rgb);     // ...and its authored (baked) colour, raw 0..1
 
     // SCENE EXPORT (knobs sceneExport + sceneExportAt; tools/scene-to-blender.py reads it). Called once,
@@ -51042,6 +51137,101 @@ void destroyHostWindow(Renderer* R);
         alphaBytes = alphaCount * (unsigned)sizeof(IPC::AlphaDrawWire);
     }
 
+    // The lamp list without the lamps daylight drowns (g_lampDay). Runs before anything reads the list, so every pass that walks
+    // lamps gets the short one. `eye` = the frame's camera-relative origin.
+    void lampDayFilter(const void*& blob, unsigned& count, unsigned& bytes, const float* eye, std::vector<uint8_t>& out) {
+        std::fill(std::begin(g_lampSkyAsk), std::end(g_lampSkyAsk), 0ull);
+        g_lampDayOff = g_lampDayFix = 0;
+        if (!g_lampDay || !skyVisArmed()) { return; }
+        const double now = hostNowMs();
+        static double s_last = 0.0;
+        const float step = (float)std::min(std::max(now - s_last, 0.0), 100.0) / 1000.0f;   // a second from whole to off
+        s_last = now;
+        const uint32_t wire = (uint32_t)sizeof(IPC::PointLightWire), side = (uint32_t)sizeof(IPC::LightGoboWire);
+        const bool gobo = bytes >= count * (wire + side);
+        const float day = (float)g_litAmbL, lampK = sunnyM() * g_nightLampK;   // last frame's pair: one exposure
+        if (g_lampSky.size() > 8192u) { g_lampSky.clear(); g_lampTwinW.clear(); }
+        if (g_lampTwinW.size() != dlBakedCount()) { g_lampTwinW.assign(dlBakedCount(), 1.0f); }
+        auto ss = [](float a, float b, float x) { const float t = std::min(1.0f, std::max(0.0f, (x - a) / std::max(b - a, 1.0e-4f))); return t * t * (3.0f - 2.0f * t); };
+        auto wanted = [&](const LampSky& S) {
+            if (S.vis < 0.0f || day <= 0.0f) { return 1.0f; }
+            const float r = S.peak * lampK / std::max(S.at, 1.0e-4f) / (day * std::max(S.vis, 0.01f));
+            return 1.0f - (1.0f - ss(g_lampDayLo, g_lampDayHi, r)) * ss(g_lampDayCover * 0.75f, g_lampDayCover * 1.25f, S.vis);
+        };
+        static std::vector<float> s_w;
+        static std::vector<std::pair<uint32_t, uint64_t>> s_ask;
+        s_w.assign(count, 1.0f);
+        s_ask.clear();
+        const IPC::PointLightWire* lw = (const IPC::PointLightWire*)blob;
+        bool any = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const IPC::PointLightWire& L = lw[i];
+            uint32_t id = 0, flags = 0;
+            IPC::unpackLightIdFlags(L.color[3], id, flags);
+            if (!(flags & IPC::kLightFlagFixture) || (flags & IPC::kLightFlagCarried)) { continue; }
+            ++g_lampDayFix;
+            const float p[3] = { L.posRadius[0] + eye[0], L.posRadius[1] + eye[1], L.posRadius[2] + eye[2] };
+            uint64_t key = 1ull;
+            for (int c = 0; c < 3; ++c) { key = (key << 21) | (uint64_t)((int64_t)std::floor(p[c] * 0.25f) & 0x1FFFFF); }
+            LampSky& S = g_lampSky[key];
+            if (!S.seen) { dlHasBakedTwin(p[0], p[1], p[2], &S.twin); }
+            std::memcpy(S.pos, p, sizeof(p));
+            S.seen = g_renderFrame + 1u;
+            s_ask.push_back(std::make_pair(S.asked, key));
+            float c[3] = { L.color[0], L.color[1], L.color[2] };
+            decodeAuthoredRGB(c);
+            S.peak = std::max(S.peak, (float)SceneCal::luma709(c));   // MW pulses the colour: its brightest decides
+            S.at = L.falloff[2] * 128.0f * 128.0f + L.falloff[1] * 128.0f + L.falloff[0];
+            const float want = wanted(S);
+            if (S.w < 0.0f) { S.w = want; }
+            S.w = (S.w < want) ? std::min(want, S.w + step) : std::max(want, S.w - step);
+            if (S.twin < g_lampTwinW.size()) { g_lampTwinW[S.twin] = S.w; }
+            s_w[i] = S.w;
+            if (S.w < 1.0f) { any = true; }
+            if (S.w <= 0.0f) { ++g_lampDayOff; }
+        }
+        // The lamps left behind: their baked twins light the distance, and must come back on at dusk.
+        for (auto& kv : g_lampSky) {
+            LampSky& S = kv.second;
+            if (S.seen == g_renderFrame + 1u || S.twin >= g_lampTwinW.size() || S.w < 0.0f) { continue; }
+            const float want = wanted(S);
+            S.w = (S.w < want) ? std::min(want, S.w + step) : std::max(want, S.w - step);
+            g_lampTwinW[S.twin] = S.w;
+        }
+        const size_t nAsk = std::min<size_t>(s_ask.size(), SKYVIS_LAMPS);   // the longest unasked first
+        std::partial_sort(s_ask.begin(), s_ask.begin() + nAsk, s_ask.end());
+        for (size_t k = 0; k < nAsk; ++k) { g_lampSkyAsk[k] = s_ask[k].second; g_lampSky[s_ask[k].second].asked = g_renderFrame + 1u; }
+        if ((g_renderFrame % 300u) == 0u) {
+            LOG::logline(">> [lampday] fixed lamps %u, off %u | sky light %.4g, lamp scale %.4g", g_lampDayFix, g_lampDayOff, day, lampK);
+            if (g_lampDayLog) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    for (const auto& kv : g_lampSky) {
+                        const LampSky& S = kv.second;
+                        if (S.seen == g_renderFrame + 1u && std::fabs(S.pos[0] - lw[i].posRadius[0] - eye[0]) < 0.5f && std::fabs(S.pos[1] - lw[i].posRadius[1] - eye[1]) < 0.5f
+                            && std::fabs(S.pos[2] - lw[i].posRadius[2] - eye[2]) < 0.5f) {
+                            LOG::logline(">> [lampday]   (%.0f,%.0f,%.0f) R %.0f sky %.2f peak %.3f w %.2f", S.pos[0], S.pos[1], S.pos[2], lw[i].posRadius[3], S.vis, S.peak, S.w);
+                        }
+                    }
+                }
+            }
+        }
+        if (!any) { return; }
+        out.resize(bytes);
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (s_w[i] <= 0.0f) { continue; }
+            IPC::PointLightWire L = lw[i];
+            if (s_w[i] < 1.0f) { const float g = std::pow(s_w[i], 1.0f / 2.2f); for (int c = 0; c < 3; ++c) { L.color[c] *= g; } }
+            std::memcpy(out.data() + (size_t)n * wire, &L, wire);
+            s_w[n++] = (float)i;
+        }
+        if (gobo) {   // the side array rides behind the lights: same order, same gaps
+            const uint8_t* src = (const uint8_t*)blob + (size_t)count * wire;
+            for (uint32_t k = 0; k < n; ++k) { std::memcpy(out.data() + (size_t)n * wire + (size_t)k * side, src + (size_t)s_w[k] * side, side); }
+        }
+        blob = out.data(); count = n; bytes = n * (wire + (gobo ? side : 0u));
+    }
+
     bool renderScene(const float* viewProj, const float* lighting, const void* drawBlob,
                      unsigned drawCount, unsigned drawBytes,
                      const void* skinnedBlob, unsigned skinnedCount, unsigned skinnedBytes,
@@ -51073,6 +51263,10 @@ void destroyHostWindow(Renderer* R);
                 if (dx * dx + dy * dy + dz * dz <= g_lightKillR * g_lightKillR) { L.color[0] = L.color[1] = L.color[2] = 0.0f; }
             }
             lightBlob = s_lightKill.data();
+        }
+        if (lightBlob && lightCount && lighting && lightBytes >= lightCount * (uint32_t)sizeof(IPC::PointLightWire)) {
+            static std::vector<uint8_t> s_lampDay;
+            lampDayFilter(lightBlob, lightCount, lightBytes, lighting + 24, s_lampDay);
         }
         ++g_detTick;                         // the deterministic clock's frame step (MGE_DET_CLOCK; test only)
         const double tEntry = hostNowMs();   // host-frame split: start of renderScene
@@ -67491,6 +67685,7 @@ void destroyHostWindow(Renderer* R);
     // system's intensity match — so the two sides of the light handover are one lamp, pulse and flicker included.
     std::vector<uint32_t> g_dlTwinNearIdx;
     std::vector<uint32_t> g_dlTwinNearFrame;
+    size_t dlBakedCount() { return g_dlBakedLights.size(); }
     void dlTwinAuthoredColour(uint32_t k, float* rgb) {
         if (k >= g_dlBakedLights.size()) { return; }
         const DlBakedLight& L = g_dlBakedLights[k];
@@ -77291,6 +77486,7 @@ void destroyHostWindow(Renderer* R);
                     }
                 }
                 if (!dlSphereInFrustum(planes, dx, dy, dz, reach)) { continue; }
+                if (g_lampDay && i < g_lampTwinW.size() && g_lampTwinW[i] <= 0.0f) { continue; }   // off in daylight (lampDayFilter)
                 s_cand.push_back(std::make_pair(d2, i));
             }
             const uint32_t streamed = (uint32_t)s_cand.size();
@@ -77369,6 +77565,10 @@ void destroyHostWindow(Renderer* R);
                         const uint32_t ki = s_cand[k].second;
                         const bool nearTwin = nearLc && ki < g_dlTwinNearFrame.size() && g_dlTwinNearFrame[ki] == g_renderFrame
                                            && g_dlTwinNearIdx[ki] < nearCount;
+                        if (!nearTwin && g_lampDay && ki < g_lampTwinW.size() && g_lampTwinW[ki] < 1.0f) {
+                            const float g = std::pow(g_lampTwinW[ki], 1.0f / 2.2f);
+                            e[4] *= g; e[5] *= g; e[6] *= g;
+                        }
                         if (nearTwin) {
                             const float* nc = nearLc + 4 + g_dlTwinNearIdx[ki] * 12 + 4;
                             e[4] = nc[0]; e[5] = nc[1]; e[6] = nc[2];
@@ -79512,6 +79712,25 @@ namespace ForgeRender {
             if (-dir[2] >= 0.6612f) { ++g_svmInWindow; }
         }
 
+        // The lamps to ask about this frame (lampDayFilter).
+        {
+            float* m = (float*)&sp->lampMap;
+            m[0] = (float)((double)g_skyHeightOrigin[0] - (double)g_dlEye[0]);
+            m[1] = (float)((double)g_skyHeightOrigin[1] - (double)g_dlEye[1]);
+            m[2] = (float)g_dlEye[2];
+            m[3] = g_skyHeightValid && g_lampSkyHigh ? 1.0f / kSkyHeightTexel : 0.0f;
+        }
+        static_assert(SKYVIS_LAMPS * 8u <= kRbLane, "a lamp answer lane");
+        bool askLamps = false;
+        for (uint32_t k = 0; k < SKYVIS_LAMPS; ++k) {
+            float* l = (float*)&sp->lamps[k];
+            const auto it = g_lampSkyAsk[k] && g_live.pLampSkyPipeline ? g_lampSky.find(g_lampSkyAsk[k]) : g_lampSky.end();
+            const bool on = it != g_lampSky.end();
+            for (int c = 0; c < 3; ++c) { l[c] = on ? (float)((double)it->second.pos[c] - (double)g_dlEye[c]) : 0.0f; }
+            l[3] = on ? 1.0f : 0.0f;
+            askLamps = askLamps || on;
+        }
+
         // REUSE of the last dispatch. Whatever the value depends on besides the world position must be what it was then:
         // the knobs, the water plane, the maps' layout. A refill (new world), a jump of the eye and a gap start over.
         {
@@ -79575,6 +79794,23 @@ namespace ForgeRender {
         }
         cmdResourceBarrier(g_live.pCmd, 0, nullptr, 2, tb, 0, nullptr);
         g_live.svmScreenInSR = true;
+        if (askLamps) {
+            auto bar = [&](ResourceState from, ResourceState to) {
+                BufferBarrier bb = {}; bb.pBuffer = g_live.pLampSkyOut; bb.mCurrentState = from; bb.mNewState = to;
+                cmdResourceBarrier(g_live.pCmd, 1, &bb, 0, nullptr, 0, nullptr);
+            };
+            ID3D12GraphicsCommandList* cl = g_live.pCmd->mDx.pCmdList;
+            bar(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_COPY_DEST);
+            cl->CopyBufferRegion(g_live.pLampSkyOut->mDx.pResource, 0, g_live.pLampSkyZero->mDx.pResource, 0, SKYVIS_LAMPS * 8u);
+            bar(RESOURCE_STATE_COPY_DEST, RESOURCE_STATE_UNORDERED_ACCESS);
+            cmdBindPipeline(g_live.pCmd, g_live.pLampSkyPipeline);
+            cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pSkyVisSet);
+            cmdDispatch(g_live.pCmd, 1, 1, 1);
+            bar(RESOURCE_STATE_UNORDERED_ACCESS, RESOURCE_STATE_COPY_SOURCE);
+            cl->CopyBufferRegion(g_live.pLampSkyReadback->mDx.pResource, rbLaneOff(), g_live.pLampSkyOut->mDx.pResource, 0, SKYVIS_LAMPS * 8u);
+            bar(RESOURCE_STATE_COPY_SOURCE, RESOURCE_STATE_UNORDERED_ACCESS);
+            std::memcpy(g_lampSkySent[g_live.recSlot], g_lampSkyAsk, sizeof(g_lampSkyAsk));
+        }
         cmdEndDebugMarker(g_live.pCmd);
     }
 
@@ -91905,6 +92141,11 @@ namespace ForgeRender {
         if (g_live.pSvmDepth)            { removeRenderTarget(R, g_live.pSvmDepth); g_live.pSvmDepth = nullptr; }
         if (g_live.pGiSunDepth)          { removeRenderTarget(R, g_live.pGiSunDepth); g_live.pGiSunDepth = nullptr; }
         if (g_live.pSkyVisSet)           { removeDescriptorSet(R, g_live.pSkyVisSet); g_live.pSkyVisSet = nullptr; }
+        if (g_live.pLampSkyPipeline)     { removePipeline(R, g_live.pLampSkyPipeline); g_live.pLampSkyPipeline = nullptr; }
+        if (g_live.pLampSkyShader)       { removeShader(R, g_live.pLampSkyShader); g_live.pLampSkyShader = nullptr; }
+        if (g_live.pLampSkyOut)          { removeResource(g_live.pLampSkyOut); g_live.pLampSkyOut = nullptr; }
+        if (g_live.pLampSkyZero)         { removeResource(g_live.pLampSkyZero); g_live.pLampSkyZero = nullptr; }
+        if (g_live.pLampSkyReadback)     { removeResource(g_live.pLampSkyReadback); g_live.pLampSkyReadback = nullptr; }
         if (g_live.pSkyVisPipeline)      { removePipeline(R, g_live.pSkyVisPipeline); g_live.pSkyVisPipeline = nullptr; }
         if (g_live.pSkyVisShader)        { removeShader(R, g_live.pSkyVisShader); g_live.pSkyVisShader = nullptr; }
         if (g_live.pSkyVisParamsCbv)     { removeFrameBuf(g_live.pSkyVisParamsCbv); g_live.pSkyVisParamsCbv = nullptr; }

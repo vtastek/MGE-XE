@@ -1312,6 +1312,12 @@
 #include "skyvis.comp.fsl"
 #end
 
+// ...and the same question at the fixed lamps (host lampDay: a lamp in open daylight is off).
+#comp lampsky.comp
+#define SKYVIS_LAMP_PASS
+#include "skyvis.comp.fsl"
+#end
+
 // Planar-reflection mip pyramid (WT4d / PBR water, P2). Same two-variant shape as the Hi-Z above,
 // but a BOX AVERAGE instead of a min — this is radiance, not conservative depth — and over all four
 // PREMULTIPLIED channels with identical weights (see reflectmip.srt.h). Feeds water.frag's
