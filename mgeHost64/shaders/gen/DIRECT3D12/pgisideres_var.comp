@@ -972,7 +972,7 @@ SamplerState gSampler2xWrapClamp : register( s17 , space100 ) ;
 #line 258 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/../../../3rdparty/The-Forge/Common_3/Graphics/FSL/defaults.h"
 
 #line 11 "FSL/shaders.list"
-#line 1728 "FSL/shaders.list"
+#line 1733 "FSL/shaders.list"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 3 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.comp.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgi.srt.h"
@@ -3179,8 +3179,14 @@ uint pgiNearestOpenScan(int3 c0, uint back, uint kMax, uint er)
     for (uint pass = 0u; pass < 2u; ++pass) {
     if (pass == 1u && er == 0u) { break; }
     const uint want = (pass == 0u) ? er : 0u;
+    uint kAny = 0u;
     uint dead = back;
     for (uint k = 1u; k <= kMax; ++k) {
+
+
+
+
+        if (kAny != 0u && k > kAny + 1u) { break; }
         uint hit = 0u;
         for (uint a = 0u; a < 27u; ++a) {
             if (((dead >> a) & 1u) != 0u) { continue; }
@@ -3190,6 +3196,7 @@ uint pgiNearestOpenScan(int3 c0, uint back, uint kMax, uint er)
             const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
             if (w == 0x80000000u) { dead |= 1u << a; continue; }
             if (w == 0u) { continue; }
+            if (kAny == 0u) { kAny = k; }
             if (want != 0u && ((w >> 24u) & 127u) != want) { continue; }
             hit |= 1u << a;
         }
@@ -3338,6 +3345,18 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
             const uint ew =  gPgiSideCellIn[((uint)ec.x + 128u * ((uint)ec.y + 128u * (uint)ec.z))] ;
             if (ew != 0x80000000u) { eyeReg = (ew >> 24u) & 127u; }
         }
+
+
+
+
+        const float3 gw = (worldAbs / S - G0.yzw) * Rf;
+        for (uint k = 1u; k <= 24u; ++k) {
+            const int3 sc = int3(floor(gw + ve * (0.5f * (float)k)));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int) 128u  || sc.y >= (int) 128u  || sc.z >= (int) 64u ) { break; }
+            const uint w =  gPgiSideCellIn[((uint)sc.x + 128u * ((uint)sc.y + 128u * (uint)sc.z))] ;
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { eyeReg = (w >> 24u) & 127u; break; }
+        }
     }
     const uint kMax = (reachEye && !reachFree) ? kN + 6u * mStep : kN;
     for (uint k = 0u; k < kMax && wOpen <= 0.0f; ++k) {
@@ -3434,7 +3453,7 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
     uint HW[8]; float hw[8]; int3 hcs[8];
     float hwSum = 0.0f;
     UNROLL for (uint j = 0u; j < 8u; ++j) { HW[j] = 0u; hw[j] = 0.0f; hcs[j] = int3(0, 0, 0); }
-#line 349 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
+#line 368 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pgisidesel.h.fsl"
     const bool clutterEye = (soft & 16u) != 0u && (soft & 256u) != 0u && clutter;
     const bool shellAny = (soft & 2048u) != 0u && !clutter;
     bool eyeHome = false;
@@ -3781,4 +3800,4 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
     Write2D(gPgiSideResMOut, h, m);
     return;
 }
-#line 1729 "FSL/shaders.list"
+#line 1734 "FSL/shaders.list"

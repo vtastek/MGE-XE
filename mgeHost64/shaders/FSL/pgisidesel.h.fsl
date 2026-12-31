@@ -74,8 +74,14 @@ uint pgiNearestOpenScan(int3 c0, uint back, uint kMax, uint er)
     for (uint pass = 0u; pass < 2u; ++pass) {
     if (pass == 1u && er == 0u) { break; }
     const uint want = (pass == 0u) ? er : 0u;
+    uint kAny = 0u;     // the first ring with an open inside cell of ANY region
     uint dead = back;   // directions that met an outside cell (nothing past it is this room), and those behind the surface
     for (uint k = 1u; k <= kMax; ++k) {
+        // THE EYE'S REGION WINS A NEAR TIE, NOT A SEARCH (12-31, ibooldebonheartyaguzgistairs: a square of the next hall's light on the
+        // steps, gone a step up or down). A region is a part of the open space, not a room: on a stair the eye stands in one and sees the
+        // steps in the next, and the search went past the steps' own open cells, through the wall, to the eye's region up to 6 cells off.
+        // The tie it settles is across a one-cell wall: that cell is at most a ring farther than the nearest open one.
+        if (kAny != 0u && k > kAny + 1u) { break; }
         uint hit = 0u;
         for (uint a = 0u; a < 27u; ++a) {
             if (((dead >> a) & 1u) != 0u) { continue; }
@@ -85,6 +91,7 @@ uint pgiNearestOpenScan(int3 c0, uint back, uint kMax, uint er)
             const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
             if (w == 0x80000000u) { dead |= 1u << a; continue; }
             if (w == 0u) { continue; }
+            if (kAny == 0u) { kAny = k; }
             if (want != 0u && ((w >> 24u) & 127u) != want) { continue; }
             hit |= 1u << a;
         }
@@ -232,6 +239,18 @@ bool pgiSideSelect(float3 N, float3 Nw, float3 worldAbs, float3 eye, bool clutte
         if (all(ec >= int3(0, 0, 0)) && ec.x < (int)PGI_SIDE_X && ec.y < (int)PGI_SIDE_X && ec.z < (int)PGI_SIDE_Z) {
             const uint ew = PGIS_CELL((uint)ec.x + PGI_SIDE_X * ((uint)ec.y + PGI_SIDE_X * (uint)ec.z));
             if (ew != 0x80000000u) { eyeReg = (ew >> 24u) & 127u; }
+        }
+        // THE REGION THE SURFACE IS SEEN IN (12-31, the same stairs: the trim along the wall kept the next hall's light): the first open
+        // inside cell on the way from the surface to the eye, half a cell at a time. That stretch is open by definition, so the cell is
+        // on the seen side of any wall; the eye's own region is right only while the eye stands in the same one. Only the REGION is
+        // taken from the walk, not its cell (the cell drew view-projected shapes, see pgiNearestOpen). None in 12 cells: the eye's.
+        const float3 gw = (worldAbs / S - G0.yzw) * Rf;
+        for (uint k = 1u; k <= 24u; ++k) {
+            const int3 sc = int3(floor(gw + ve * (0.5f * (float)k)));
+            if (any(sc < int3(0, 0, 0)) || sc.x >= (int)PGI_SIDE_X || sc.y >= (int)PGI_SIDE_X || sc.z >= (int)PGI_SIDE_Z) { break; }
+            const uint w = PGIS_CELL((uint)sc.x + PGI_SIDE_X * ((uint)sc.y + PGI_SIDE_X * (uint)sc.z));
+            if (w == 0x80000000u) { break; }
+            if (w != 0u) { eyeReg = (w >> 24u) & 127u; break; }
         }
     }
     const uint kMax = (reachEye && !reachFree) ? kN + 6u * mStep : kN;
