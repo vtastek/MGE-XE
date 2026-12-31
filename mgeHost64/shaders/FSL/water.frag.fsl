@@ -117,6 +117,52 @@ float waterSceneDevZ(float2 uvAlloc)
 // representative-point sphere-light widening, which is what keeps the GGX core finite on calm
 // water. A physical constant, not a look knob.
 #define kSunAngularRadius 0.00465f
+
+// ─── SUN GLITTER: THE UNRESOLVED SLOPE AS SEPARATE FACETS (12-31) ─────────────────────────────────
+// A GGX lobe of width alpha is the AVERAGE over the waves a pixel hides: a smooth pale column. A real sea shows the sun in
+// single facets that flash as they turn. So the lobe is drawn as what it is an average of: each world cell of the water holds
+// one facet whose slope is a sample of the sea's Gaussian slopes (Cox-Munk; GGX's long tail strewed sparks like snow), turning with time, and it
+// answers with a narrow lobe (kGlintFacet: sun disc + the facet's own curve). The mean over cells keeps the lobe's
+// energy. Cells follow the footprint: four taps along its long axis, two cell sizes cross-faded, so no pixel skips cells.
+#define kGlintAlpha 0.022f   // the lobe width where the facets begin to part
+#define kGlintFacet 0.012f   // one facet's own lobe once they have
+uint3 glitterHash(uint3 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v = v ^ (v >> 16u);
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return v;
+}
+float waterGlitterD(float2 wxy, float2 need, float alpha, float4 fpEll, float time)
+{
+    const float minor = sqrt(max(fpEll.x, 1.0e-6f));
+    const float major = max(sqrt(max(fpEll.y, 1.0e-6f)), minor);
+    const float lod   = max(log2(max(major * 0.25f, minor)), 1.5f);   // cells from ~3 u (4 cm)
+    const float l0    = floor(lod);
+    // The split grows with alpha: at kGlintAlpha the facet IS the smooth lobe (slope 0, full width), so the glitter has no edge.
+    const float own   = smoothstep(kGlintAlpha, 4.0f * kGlintAlpha, alpha);
+    const float g2    = lerp(alpha * alpha, kGlintFacet * kGlintFacet, own);
+    const float as    = sqrt(max(alpha * alpha - g2, 0.0f));
+    float2 sum = float2(0.0f, 0.0f);
+    for (int k = 0; k < 8; ++k)
+    {
+        const int    lv   = k >> 2;
+        const float  cell = exp2(l0 + (float)lv);
+        const float2 p    = wxy + fpEll.zw * (major * (((float)(k & 3) + 0.5f) * 0.25f - 0.5f));
+        const int2   c    = int2(floor(p / cell));
+        const uint3  h    = glitterHash(uint3(asuint(c.x), asuint(c.y), (uint)((int)l0 + lv + 8)));
+        const float  u    = ((float)(h.x >> 8u) + 0.5f) / 16777216.0f;
+        // whole turns in the 20 s water clock, so its wrap does not show; 2-6 rad/s, either way round
+        const float  n    = (float)(6u + (h.z & 15u)) * (((h.z & 16u) != 0u) ? 1.0f : -1.0f);
+        const float  ph   = 6.2831853f * ((float)(h.y >> 8u) / 16777216.0f + n * time / 20.0f);
+        const float2 d    = need - as * sqrt(-log(1.0f - u)) * float2(cos(ph), sin(ph));
+        const float  q    = 1.0f + dot(d, d) / g2;
+        const float  v    = 0.25f / (3.14159265f * g2 * q * q);
+        if (lv == 0) { sum.x += v; } else { sum.y += v; }
+    }
+    return lerp(sum.x, sum.y, lod - l0);
+}
 // FSL defines no PI (aocommon.h.fsl carries its own AO_PI for the same reason). Prefixed so this
 // file can never collide with a future shared one.
 #define kWaterPI 3.14159265359f
@@ -1047,8 +1093,17 @@ float4 PS_MAIN( VSOutput In )
     // surfPos for the same reason worldXY uses it — the footprint has to be the footprint of the
     // surface actually being sampled, or the AF gradients disagree with the coordinate they filter.
     // Still taken BEFORE the lodEye addition, which is the precision point this block is about.
-    float2 dWdx = ddx(surfPos.xy);
-    float2 dWdy = ddy(surfPos.xy);
+    // FROM THE RAY, NOT FROM In.WorldPos (12-31, user: "triangle artifacts on the sun shine"): the attribute is CENTROID, so on a
+    // triangle's edge it moves inside the pixel and its derivative is wrong there — dotted lines along every mesh edge once the
+    // roughness follows the footprint. rayDir is a function of the screen position alone; on a level plane a turn dr of the ray
+    // moves the hit by dist * (dr - r * dr.z / r.z).
+    float2 dWdx, dWdy;
+    {
+        const float3 rdx = ddx(rayDir), rdy = ddy(rayDir);
+        const float  rz  = (rayDir.z < 0.0f) ? min(rayDir.z, -1.0e-4f) : max(rayDir.z, 1.0e-4f);
+        dWdx = dist * (rdx.xy - rayDir.xy * (rdx.z / rz));
+        dWdy = dist * (rdy.xy - rayDir.xy * (rdy.z / rz));
+    }
     // ...and THE SCALAR IS GONE — the footprint is only ever an ELLIPSE now. It survived as long as
     // the normal came from a single mip tap; W2's anisotropic tap set needs both axes and nothing
     // left in this file reads one number.
@@ -2820,6 +2875,14 @@ float4 PS_MAIN( VSOutput In )
     // GGX / Trowbridge-Reitz D.
     float  dDen = NoH * NoH * (a2 - 1.0f) + 1.0f;
     float  D    = a2 / max(kWaterPI * dDen * dDen, 1e-8f);
+    // GLITTER (12-31, user: "I expect sun glitter look, but we get boring wide pale shine"): see waterGlitterD.
+    if (alpha > kGlintAlpha && normal.z > 0.1f && H.z > 0.05f) {
+        const float2 need = H.xy / H.z - normal.xy / normal.z;      // the slope a facet must add to show the sun
+        if (dot(need, need) < 64.0f * alpha * alpha) {
+            const float cH = max(NoH, 0.1f);
+            D = waterGlitterD(worldXY, need, alpha, fpEll, time) / (cH * cH * cH * cH);
+        }
+    }
 
     // Smith height-correlated visibility (V = G / (4 NoL NoV) — the 4 is already folded in).
     float  lv = NoL * sqrt(NoV * NoV * (1.0f - a2) + a2);
