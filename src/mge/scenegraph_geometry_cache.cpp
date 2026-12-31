@@ -5794,7 +5794,7 @@ namespace MGE::GeometryCache {
             const bool is3rd = mwBridge->is3rdPerson();
             const char* bodyAnim = playerBodyAnimData();
             // FP2 liveness: in 1st person MW leaves the body's clock at 0 and its bones still
-            // (A0 probe); an MWSE mod posing it (tools/mwse-dev-mods/FPBodyPose) moves timing[0]
+            // (A0 probe); an MWSE mod posing it (assets, mgexes/bodyPose) moves timing[0]
             // every frame. Live = it moved within the last few frames. No mod, no clock, no body:
             // exactly the FP0 behaviour below. MGE_FP2_BODY=0 turns the whole feature off.
             {

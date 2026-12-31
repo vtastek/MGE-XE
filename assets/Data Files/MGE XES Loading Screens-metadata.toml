@@ -1,0 +1,18 @@
+[package]
+name = "MGE XES Loading Screens"
+description = "Ink creatures that come alive while the game loads, and vistas of the land behind the main menu."
+version = "1.0.0"
+
+[tools.mwse]
+lua-mod = "mgexes.loadingScreens"
+
+[dependencies]
+assets = [
+	"Textures\\mgexes\\loadingScreens\\Background01.dds",
+	"Textures\\mgexes\\loadingScreens\\Logo.dds",
+	"Fonts\\mgexes\\loadingScreens\\AshCards.ttf",
+	"Fonts\\mgexes\\loadingScreens\\AshQuill.ttf",
+]
+
+[dependencies.mge-xe]
+version = ">=0.20.4"

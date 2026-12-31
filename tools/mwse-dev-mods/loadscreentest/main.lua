@@ -1,6 +1,6 @@
 -- MGE XE - LOADING SCREEN TEST (dev tool, NOT a gameplay mod): another mod changing the loading screens through their interop.
 event.register(tes3.event.initialized, function()
-	local ls = include("mgexe.loadingScreens.interop")
+	local ls = include("mgexes.loadingScreens.interop")
 	if not ls then return end
 	local n = #ls.getHints()
 	ls.removeHint("mgexe:tired")

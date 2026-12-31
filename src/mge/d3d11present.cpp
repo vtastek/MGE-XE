@@ -618,7 +618,7 @@ void setWords(const char* utf8) {
     rel(s_wordsSrv);
     wchar_t say[128] = {};
     if (!utf8 || !*utf8 || !s_dev || !s_bbH || MultiByteToWideChar(CP_UTF8, 0, utf8, -1, say, 127) < 2) { return; }
-    static const int s_font = AddFontResourceExA("Data Files\\Fonts\\mgexe\\loadingScreens\\AshCards.ttf", FR_PRIVATE, nullptr);
+    static const int s_font = AddFontResourceExA("Data Files\\Fonts\\mgexes\\loadingScreens\\AshCards.ttf", FR_PRIVATE, nullptr);
     const int letter = std::max(16, (int)s_bbH / 40), pad = letter / 2;
     HDC dc = CreateCompatibleDC(nullptr);
     HFONT font = CreateFontA(-letter, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,

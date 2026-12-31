@@ -605,7 +605,7 @@ namespace {
                 if (!files.read("textures\\" + s.background, b) || !parseImage(b, im)) { error = "background " + s.background; return false; }
                 if (!texture("bg", im)) { return false; }
                 m_bgAspect = (float)im.w / (float)im.h;
-            } else if (files.read("textures\\mgexe\\loadingScreens\\Background01.dds", b) && parseImage(b, im)) {   // the blank sheet between two screens
+            } else if (files.read("textures\\mgexes\\loadingScreens\\Background01.dds", b) && parseImage(b, im)) {   // the blank sheet between two screens
                 if (!texture("bg", im)) { return false; }
                 m_bgAspect = (float)im.w / (float)im.h;
             }
@@ -1714,7 +1714,7 @@ namespace LoadScreen {
                 char dir[MAX_PATH] = {};
                 GetCurrentDirectoryA(sizeof dir, dir);
                 const std::string home = std::string(dir) + "\\" XES_DIR "loadscreens\\";
-                const std::string art = std::string(dir) + "\\Data Files\\Textures\\mgexe\\loadingScreens\\";   // the mod's; without it no ink
+                const std::string art = std::string(dir) + "\\Data Files\\Textures\\mgexes\\loadingScreens\\";   // the mod's; without it no ink
                 auto* r = new Renderer;
                 const bool ok = r->init(dev, home + "loadscreen.hlsl", DXGI_FORMAT_B8G8R8A8_UNORM)
                     && r->paper(art + "Background01.dds") && r->flush();

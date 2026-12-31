@@ -9,7 +9,7 @@ local function where()
 	return string.format("camera (%.0f, %.0f, %.0f), player (%.0f, %.0f, %.0f), third %s", c.x, c.y, c.z, p.x, p.y, p.z, tostring(tes3.is3rdPerson()))
 end
 event.register("loaded", function()
-	local camera = include("mgexe.freeCamera.camera")
+	local camera = include("mgexes.freeCamera.camera")
 	if tes3.player.cell.isInterior then log("indoors") return end
 	local function after(s, what) timer.start({ type = timer.real, duration = s, callback = what }) end
 	after(5, function()
