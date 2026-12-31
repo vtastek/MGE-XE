@@ -28506,6 +28506,10 @@ namespace {
     // 2 (12-28): the mirror is 1024 texels wide against the view's 2560, and at the camera's own rungs its land was ~2 pixels a
     // triangle: 0.9 ms of 1.8 (sea view) was triangles, none of it shading. Same picture from the air and at the shore.
     float g_reflLodBias   = 2.0f;   // <0 = derive from the fidelity; >=0 pins the terrain LOD steps
+    // ...but not for the land at one's feet: a cell nearer than this (units, its nearest point) takes one step less per
+    // halving, none within half of it. At 512 u a triangle steep ground stood tens of units above the water it dips under,
+    // and hung in the reflection as bare triangles (iboascadiantrianglerefs). 0 = the bias everywhere.
+    float g_reflLodNear   = 8192.0f;
     // Where EVERY statics tier stops in the water mirror, in cells. Numidium stops all of them at the near statics' end (4.8);
     // 8 costs the same or less (statics hide mirrored land, which then has to be shaded) and keeps more.
     // <0 = NearStaticEnd; 0 = each tier's own end, as the main view.
@@ -31290,6 +31294,7 @@ namespace {
             { "reflHalfRateEps",     &g_reflHalfRateEps     },
             { "reflTerrainFullRungs", &g_reflTerrainFullRungs },
             { "reflLodBias",         &g_reflLodBias         },
+            { "reflLodNear",         &g_reflLodNear         },
             { "mbShutter",           &g_mbShutter           },
             { "mbShutterFps",        &g_mbShutterFps        },
             { "mbTileJitter",        &g_mbTileJitter        },
@@ -70366,7 +70371,14 @@ void destroyHostWindow(Renderer* R);
             // is a distance->rung map and biasing the DISTANCE would change which rung each cell
             // lands on non-uniformly, while biasing the RUNG is the coarsening that was asked for.
             // Clamped to the last rung — past it there is no coarser step to ask for.
-            if (lodBias) { lod = (lod + lodBias < kTerrainLods) ? (lod + lodBias) : (kTerrainLods - 1); }
+            if (lodBias) {
+                const float x0 = (float)t.gx * Terrain::kCellSize, y0 = (float)t.gy * Terrain::kCellSize;
+                const float nx = std::clamp(eye[0], x0, x0 + Terrain::kCellSize) - eye[0];
+                const float ny = std::clamp(eye[1], y0, y0 + Terrain::kCellSize) - eye[1];
+                const float n  = std::sqrt(nx * nx + ny * ny);
+                const uint32_t bias = (n < 0.5f * g_reflLodNear) ? 0u : (n < g_reflLodNear) ? std::min(lodBias, 1u) : lodBias;
+                lod = (lod + bias < kTerrainLods) ? (lod + bias) : (kTerrainLods - 1);
+            }
             // The per-view floor. A CLAMP rather than a gate, so a view that must not see the fine
             // lattice cannot be handed it by any path — including a future one.
             if (lod < lodFloor) { lod = lodFloor; }
