@@ -1280,7 +1280,7 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   rainMapShift,     None);
     DATA(float4x4, rainMap,          None);
     // THE NAKED LIGHTNING (bolt.vert.fsl): boltFoot / boltTop: xyz = its ends from the eye, w = its width in units / its seed.
-    // boltLook: x = its radiance over the light it throws. Appended last.
+    // boltLook: x = its radiance over the light it throws, y = its kind (forgerender.cpp g_boltKind), z = how many lines it has. Appended last.
     DATA(float4,   boltFoot,         None);
     DATA(float4,   boltTop,          None);
     DATA(float4,   boltLook,         None);

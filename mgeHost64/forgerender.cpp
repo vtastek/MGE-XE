@@ -2436,18 +2436,35 @@ namespace {
     // with shadows, one time. Its place is chosen kArm seconds before it burns, and the shadow maps are built for it then, in the dark.
     float        g_boltNaked = 1.0f;          // 0 = every flash is diffuse
     float        g_boltGlare = 40.0f;         // its own brightness over the light it throws
+    // What it looks like, by the dice: 0 a forked one, 1 one clean stroke, 2 a big tree with twigs on its arms, 3 one that runs along
+    // under the clouds and never comes down, 4 two strokes out of one place.
+    float        g_boltKind = -1.0f;          // -1 = the dice, 0..4 = always that one
+    float        g_boltTest = 0.0f;           // test: ten seconds into heavy rain a flash of this strength (1 = naked) stands still, a new kind every 3 s
+    constexpr int kBoltKinds = 5;
+    constexpr uint32_t kBoltLines[kBoltKinds] = { 8, 3, 15, 15, 9 };
     struct PlayBolt {
+        int   kind = 0;
         static constexpr float kArm = 0.10f;
         bool  naked = false;
         float foot[3] = {}, top[3] = {}, seed = 0.0f;   // in the world
         void place(const float eye[3], const float fwd[3]) {
             const auto dice = [this](uint32_t k) { uint32_t h = (n * 8u + k) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; return (float)(h & 0xFFFFFFu) / 16777216.0f; };
             // Most of them where we look, the rest anywhere.
-            const float yaw = std::atan2(fwd[0], fwd[1]) + (dice(0) < 0.65f ? (dice(1) - 0.5f) * 1.3f : dice(1) * 6.2831853f);
+            const float yaw = std::atan2(fwd[0], fwd[1]) + ((dice(0) < 0.65f || g_boltTest > 0.0f) ? (dice(1) - 0.5f) * 1.3f : dice(1) * 6.2831853f);
             const float far_ = 5000.0f + 11000.0f * dice(2);
             foot[0] = eye[0] + std::sin(yaw) * far_; foot[1] = eye[1] + std::cos(yaw) * far_; foot[2] = std::min(eye[2] - 1500.0f, 0.0f);
             top[0] = foot[0] + (dice(3) - 0.5f) * 5000.0f; top[1] = foot[1] + (dice(4) - 0.5f) * 5000.0f; top[2] = eye[2] + 8000.0f;
             seed = 100.0f * dice(5);
+            const float k = dice(6);
+            kind = k < 0.30f ? 0 : k < 0.50f ? 1 : k < 0.68f ? 2 : k < 0.86f ? 3 : 4;
+            if (g_boltTest > 0.0f) { kind = (int)(n % (uint32_t)kBoltKinds); }
+            if (g_boltKind >= 0.0f) { kind = std::min((int)g_boltKind, kBoltKinds - 1); }
+            if (kind == 3) {   // across the view, low enough over the land to be seen
+                const float d = 9000.0f + 5000.0f * dice(2), half = (4000.0f + 3000.0f * dice(3)) * (dice(4) < 0.5f ? 1.0f : -1.0f);
+                const float s = std::sin(yaw), c = std::cos(yaw), z = eye[2] + 0.36f * d;
+                top[0]  = eye[0] + s * d - c * half; top[1]  = eye[1] + c * d + s * half; top[2]  = z;
+                foot[0] = eye[0] + s * d + c * half; foot[1] = eye[1] + c * d - s * half; foot[2] = z - 900.0f * dice(7);
+            }
         }
         void toward(const float eye[3], float d[3]) const {   // its light, from its middle
             for (int c = 0; c < 3; ++c) { d[c] = 0.45f * foot[c] + 0.55f * top[c] - eye[c]; }
@@ -2464,7 +2481,7 @@ namespace {
                 ++n; naked = g_boltNaked > 0.5f && flash > 0.9f; t = naked ? -kArm : 0.0f;
                 if (naked) { place(eye, fwd); }
                 strong = 0.4f + 0.6f * std::min(flash, 1.0f);   // (0.25, 0.5 or 1)
-                if (n <= 20u) { LOG::logline(">> [bolt] strike %u in play, Morrowind's flash %.2f%s", n, (double)flash, naked ? ", naked" : ""); }
+                if (n <= 20u) { LOG::logline(">> [bolt] strike %u in play, Morrowind's flash %.2f%s, kind %d", n, (double)flash, naked ? ", naked" : "", naked ? kind : -1); }
             }
             was = flash;
             static const float at[3] = { 0.0f, 0.12f, 0.29f }, how[3] = { 0.8f, 0.6f, 1.0f };
@@ -2478,7 +2495,6 @@ namespace {
     } g_playBolt;
     float        g_boltNow = 0.0f;            // the naked one burns this strongly in this frame
     float        g_boltAny = 0.0f;            // ...and any flash, for the raindrops
-    float        g_boltTest = 0.0f;           // test: ten seconds into heavy rain a flash of this strength (1 = naked) stands still
     float        g_vista[16] = {};           // main menu vista (bridge.h vista); [1] != 0 = this frame is one
     uint32_t     g_keepFrameReq = 0;         // 0 / 1 / 2 (bridge.h keepFrame)
     bool         g_frameKept = false;
@@ -30661,6 +30677,7 @@ namespace {
             { "boltNaked",          &g_boltNaked          },
             { "boltGlare",          &g_boltGlare          },
             { "boltTest",           &g_boltTest           },
+            { "boltKind",           &g_boltKind           },
             { "rainFlashGain",      &g_rainFlashGain      },
             { "rainNear",            &g_rainNear },
             { "rainFar",             &g_rainFar },
@@ -51930,7 +51947,8 @@ void destroyHostWindow(Renderer* R);
                 if (g_boltTest > 0.0f && g_rainAsked[0] > 0.5f) {
                     static float s_t = 0.0f;
                     if ((s_t += g_simDt) > 10.0f) {
-                        if (!g_playBolt.held()) { g_playBolt.was = 0.0f; g_playBolt.step(g_boltTest, 0.0f, g_eyeAbsShadow, fwd); }
+                        static float s_next = 0.0f;
+                        if (s_t > s_next) { s_next = s_t + 3.0f; g_playBolt.t = 10.0f; g_playBolt.was = 0.0f; g_playBolt.step(g_boltTest, 0.0f, g_eyeAbsShadow, fwd); }
                         g_playBolt.t = 0.32f; bolt = std::max(g_boltPlay, 0.0f) * g_playBolt.strong;
                     }
                 }
@@ -52086,14 +52104,17 @@ void destroyHostWindow(Renderer* R);
                     // The whole sky lights up, blue like a day's: the sky haze (skyradiance.h.fsl) laid over it as one bright sheet,
                     // so the clouds, the fog and the water's mirror have it too. (The scale lifts the haze's own ceiling.)
                     const float sheet = g_boltSky * bolt / boltE, was = g_skyPhys.cloudScene;
-                    g_skyPhys.sceneScale *= 1.0f + 100.0f * bolt;
-                    fd[68] = g_fogHazeScale = g_fogHazeScale * (1.0f + 100.0f * bolt);
+                    // The sheet comes ON TOP of what the clouds have already: by day they are nearly as bright, and only get brighter.
+                    const float lift = 1.0f + std::min(100.0f * bolt, 3.0f * sheet / std::max(g_skyPhys.cloudAmbient, 1.0e-12f)), day = g_skyPhys.cloudAmbient / std::max(g_skyPhys.cloudAmbient + sheet, 1.0e-12f);   // (cloudScene has a night floor in it)
+                    g_skyPhys.sceneScale *= lift;
+                    fd[68] = g_fogHazeScale = g_fogHazeScale * lift;
                     g_skyPhys.cloudScene = was + 1.2f * sheet;
-                    g_skyPhys.hazeLevel  = sheet / std::max(1.0e-12f, g_skyPhys.cloudScene);
+                    g_skyPhys.hazeLevel  = (g_skyPhys.cloudAmbient + sheet) / std::max(1.0e-12f, g_skyPhys.cloudScene);
                     g_skyPhys.hazeTauZ   = 6.0f * bolt;
                     g_skyPhys.hazeH      = 1.0e6f;
                     g_skyPhys.hazeHueMix = 1.0f;
-                    g_skyPhys.hazeHue[0] = 0.66f; g_skyPhys.hazeHue[1] = 1.01f; g_skyPhys.hazeHue[2] = 1.90f;
+                    static const float kSheet[3] = { 0.66f, 1.01f, 1.90f };
+                    for (int c = 0; c < 3; ++c) { g_skyPhys.hazeHue[c] = kSheet[c] + (1.0f - kSheet[c]) * day; }
                     static int s_said = 0;
                     if (s_said++ < 2) { LOG::logline(">> [bolt] key %.4g over sun %.4g amb %.4g", (double)k, (double)fd[20], (double)fd[24]); }
                 }
@@ -80471,8 +80492,9 @@ namespace ForgeRender {
         float* r = p + kBoltFloat;
         const PlayBolt& B = g_playBolt;
         for (int c = 0; c < 3; ++c) { r[c] = B.foot[c] - g_dlEye[c]; r[4 + c] = B.top[c] - g_dlEye[c]; }
-        r[3] = 14.0f; r[7] = B.seed;
-        r[8] = std::max(g_boltGlare, 0.0f); r[9] = r[10] = r[11] = 0.0f;
+        static const float wide[kBoltKinds] = { 14.0f, 19.0f, 13.0f, 11.0f, 14.0f };
+        r[3] = wide[B.kind]; r[7] = B.seed;
+        r[8] = std::max(g_boltGlare, 0.0f); r[9] = (float)B.kind; r[10] = (float)kBoltLines[B.kind]; r[11] = 0.0f;
         cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.8f, 1.0f, "LIGHTNING");
         BindRenderTargetsDesc b = {};
         b.mRenderTargetCount = 1;
@@ -80486,7 +80508,7 @@ namespace ForgeRender {
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
-        cmdDrawInstanced(g_live.pCmd, 64 * 6, 0, 8, 0);
+        cmdDrawInstanced(g_live.pCmd, 64 * 6, 0, kBoltLines[B.kind], 0);
         cmdBindRenderTargets(g_live.pCmd, nullptr);
         cmdEndDebugMarker(g_live.pCmd);
     }
