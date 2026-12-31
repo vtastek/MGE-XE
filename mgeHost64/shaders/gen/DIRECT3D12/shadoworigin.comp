@@ -1472,8 +1472,11 @@ STRUCT(ShadowMaskParams)
 
 
 
-    float4x4 giSunVP[2];
-    float4 giSunInfo[2];
+
+
+    float4x4 giSunVP[3];
+    float4 giSunInfo[3];
+    float4 giSunMore;
 
 
 
@@ -1483,11 +1486,11 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 laneCell[ 136  / 2];
-#line 1301
+#line 1304
 };
-#line 1329 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1332 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
-#line 1330 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1333 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 20 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowmask.srt.h"
 
         CBUFFER(ShadowMaskParams) gShadowMaskParams :  register(b0,space2);

@@ -8668,6 +8668,10 @@ namespace {
     float    g_giSunPartsNear  = 13.0f;
     float    g_giSunBias       = 1.0f;   // units added to the sun map's own bias: the D16 steps are half a unit
     float    g_giSunPartsFar   = 15.0f;
+    float    g_sunFartherRange = 32768.0f; // half-extent of the farther sun map (sunFarSliced); 0 = none
+    float    g_sunFartherParts = 15.0f;
+    float    g_sunFartherOff   = 2.0f;     // its normal offset, texels
+    float    g_sunFartherMinR  = 128.0f;   // its smallest caster (bound radius)
     float    g_svmDepthHalf = 16384.0f;      // half the depth slab (D16: 0.5 u steps)
     float    g_svmMinRadius = 0.0f;          // statics with a smaller bound radius do not cast
     // 1 = when the maps are incomplete (exterior entry, layout change) draw ALL of them in that one
@@ -9085,7 +9089,7 @@ namespace {
     constexpr uint32_t kRainFloats            = 11 * 4 + 16;
     constexpr uint32_t kBoltFloat             = kRainFloat + kRainFloats;           // boltFoot / boltTop / boltLook, written by passBolt
     constexpr uint32_t kGiSunFloat            = kBoltFloat + 12;                    // giSunVP[2] / giSunInfo[2], written by giSunFrame
-    constexpr uint32_t kOwnLeanFloat          = kGiSunFloat + 40;                   // ownLean
+    constexpr uint32_t kOwnLeanFloat          = kGiSunFloat + 64;                   // ownLean
     constexpr uint32_t kLaneCellFloat         = kOwnLeanFloat + 4;                  // laneCell
     constexpr uint32_t kShadowParamsBytes = 16384;
     // Where lane gl's float4 / float2 / dyn-face byte word lives: the lo array for lanes 0-31, its Hi twin for 32-63.
@@ -13225,7 +13229,7 @@ namespace {
                     addRenderTarget(R, &vd, &g_live.pSvmDepth);
                     if (!g_live.pSvmDepth) { g_svmAllocRes = 0; std::printf("[forge][svm] sky-visibility maps alloc FAILED\n"); }
                     vd.mWidth = vd.mHeight = kSunShadowRes;
-                    vd.mArraySize = kSunCascades + 1u;
+                    vd.mArraySize = kSunCascades + 2u;   // + the farther map + the one being drawn
                     vd.pName = "giSunMap";
                     addRenderTarget(R, &vd, &g_live.pGiSunDepth);
                 }
@@ -30628,6 +30632,10 @@ namespace {
             { "giSunPartsNear",     &g_giSunPartsNear     },   // the probes' sun map: frames per near / far redraw
             { "giSunBias",           &g_giSunBias           },
             { "giSunPartsFar",      &g_giSunPartsFar      },
+            { "sunFartherRange",    &g_sunFartherRange    },
+            { "sunFartherParts",    &g_sunFartherParts    },
+            { "sunFartherOff",      &g_sunFartherOff      },
+            { "sunFartherMinR",     &g_sunFartherMinR     },
             { "skyAOFloorAmb",      &g_skyAOFloorAmb      },
             { "skyAOFloorMax",      &g_skyAOFloorMax      },
             { "svmBias",            &g_svmBias            },
@@ -67973,6 +67981,7 @@ void destroyHostWindow(Renderer* R);
     // reflection has one: the LOD array is read by the neighbour stitch, so two culls sharing it
     // would tear whichever recorded second.
     TerrainView g_terrainSun;
+    TerrainView g_terrainSunFar;   // the farther sun map's land, culled on the frame that draws it
     // ...and the SKY-VISIBILITY maps' views: ONE PER DIRECTION, each with its own ortho box, LOD
     // array and ring for the same reason the sun has one — and one per direction so the loading frame
     // can draw all of them (the ring is CPU-written and read at execution). A map is floored at the
@@ -67981,7 +67990,7 @@ void destroyHostWindow(Renderer* R);
     TerrainView g_terrainSvmV[32];
     // Every view, for the alloc / reset / teardown loops.
     template <class F> void forEachTerrainView(F f) {
-        f(g_terrainMain); f(g_terrainRefl); f(g_terrainCap); f(g_terrainSun);
+        f(g_terrainMain); f(g_terrainRefl); f(g_terrainCap); f(g_terrainSun); f(g_terrainSunFar);
         for (TerrainView& v : g_terrainSvmV) { f(v); }
     }
 
@@ -88967,11 +88976,12 @@ namespace ForgeRender {
     constexpr uint32_t kGiSunInst = 34;   // pSvmFrameCbv / pSvmCullCbv / the 1+k set instances: +0 the running part, +1 the second of a whole draw
     struct GiSunCasc { bool ok; uint32_t slice; float vp[16]; double eye[3]; float dir[3]; float texel, ext; };
     struct GiSunState {
-        GiSunCasc casc[2] = {};
+        GiSunCasc casc[3] = { { false, 0u }, { false, 1u }, { false, 2u } };   // near, far (the probes' and the picture's), farther (the picture's)
         GiSunCasc cur = {};                // the one being drawn
         float     planes[24] = {};
         alignas(16) uint8_t fd[kFrameDataBytes] = {};   // gFrameData as it was when it began
-        uint32_t  seq = 0, part = 0;       // seq: near, near, far; part 0 = nothing begun
+        uint32_t  c = 0;                   // which cascade it is
+        uint32_t  seq = 0, part = 0;       // seq: near, near, far (twice, then farther); part 0 = nothing begun
         uint32_t  whole = 0;
         float     msMin = 1.0e9f, msMax = 0.0f;   // since the last log line
         uint32_t  hold = 0;               // frames still drawn whole
@@ -88987,7 +88997,7 @@ namespace ForgeRender {
         const uint32_t k = kGiSunInst + inst;
         const float eye[3] = { (float)S.cur.eye[0], (float)S.cur.eye[1], (float)S.cur.eye[2] };
         const bool land = part == 0u, statics = both || part > 0u;
-        if (statics) { skyLaneCull(S.planes, 0.0f, k, eye, both ? 1u : parts, both ? 0u : part - 1u); }
+        if (statics) { skyLaneCull(S.planes, S.c == 2u ? std::max(0.0f, g_sunFartherMinR) : 0.0f, k, eye, both ? 1u : parts, both ? 0u : part - 1u); }
         std::memcpy(fbw(g_live.pSvmFrameCbv[k]), S.fd, kFrameDataBytes);
         BindRenderTargetsDesc b = {};
         b.mDepthStencil = { g_live.pGiSunDepth, land ? LOAD_ACTION_CLEAR : LOAD_ACTION_LOAD };
@@ -89009,7 +89019,13 @@ namespace ForgeRender {
             cullLaneExecute(g_live.pSkyArgs);
         }
         if (land && g_pSvmTerrainPipeline) {   // renderSunShadow's own cull of the land, made this frame from this eye
-            terrainRecord(g_live.pCmd, g_terrainSun, g_live.pPerFrameSetSkyHeight, /*mirror*/false, 1u + k, g_pSvmTerrainPipeline);
+            TerrainView& tv = S.c == 2u ? g_terrainSunFar : g_terrainSun;
+            if (S.c == 2u) {
+                float pl[6][4];
+                std::memcpy(pl, S.planes, sizeof(pl));
+                terrainCullAndBuild(tv, /*primary*/false, pl, eye, /*nearCut*/0.0f, /*lodBias*/0u, /*lodFloor*/kTerrainBaseLod);
+            }
+            terrainRecord(g_live.pCmd, tv, g_live.pPerFrameSetSkyHeight, /*mirror*/false, 1u + k, g_pSvmTerrainPipeline);
         }
         cmdBindRenderTargets(g_live.pCmd, nullptr);
     }
@@ -89021,7 +89037,7 @@ namespace ForgeRender {
                       && g_live.pSvmFrameCbv[kGiSunInst + 1] && g_live.pSvmCullCbv[kGiSunInst + 1]
                       && g_live.pCullPipeline && g_live.cullInstCount && g_live.pCullParamsCbv && fbr(g_live.pCullParamsCbv);
         if (!can) {
-            S.casc[0].ok = S.casc[1].ok = false; S.part = 0; S.seq = 0; S.hold = kGiSunHold;
+            S.casc[0].ok = S.casc[1].ok = S.casc[2].ok = false; S.part = 0; S.seq = 0; S.hold = kGiSunHold;
         } else {
             if (S.insts != g_live.cullInstCount) { S.insts = g_live.cullInstCount; S.hold = kGiSunHold; }
             const float* mfd = (const float*)fbr(g_live.pFrameCbv);
@@ -89029,22 +89045,29 @@ namespace ForgeRender {
             // Still about this place, and this light?
             for (GiSunCasc& C : S.casc) {
                 const double dx = g_dlEye[0] - C.eye[0], dy = g_dlEye[1] - C.eye[1], dz = g_dlEye[2] - C.eye[2];
-                const double far0 = 0.75 * sunCascadeExtent(kSunCascades - 1);
-                if (dx * dx + dy * dy + dz * dz > far0 * far0) { C.ok = false; S.hold = kGiSunHold; }
+                const bool   last = &C == &S.casc[2];
+                const double far0 = 0.75 * (last ? C.ext : sunCascadeExtent(kSunCascades - 1));
+                if (dx * dx + dy * dy + dz * dz > far0 * far0) { C.ok = false; if (!last) { S.hold = kGiSunHold; } }
                 if (C.dir[0] * dir[0] + C.dir[1] * dir[1] + C.dir[2] * dir[2] < 0.99f) { C.ok = false; }
             }
+            const bool farther = sunFarSliced() && g_sunFartherRange > g_sunShadowRange;
+            if (!farther || S.casc[2].ext != g_sunFartherRange) { S.casc[2].ok = false; }
             const bool whole = !S.casc[0].ok || !S.casc[1].ok || S.hold > 0u;
             if (S.hold) { --S.hold; }
             auto begin = [&](uint32_t c, uint32_t slice) {
                 S.cur = {};
+                S.c = c;
                 S.cur.slice = slice;
-                std::memcpy(S.cur.vp, sunVP + 16 * c, sizeof(S.cur.vp));
+                const float ext = c == 2u ? g_sunFartherRange : sunCascadeExtent(c), dh = 2.0f * (c == 2u ? ext : g_sunShadowRange);
+                const float tex = 2.0f * ext / (float)kSunShadowRes;
+                if (c == 2u) { buildSunOrthoVP(xa, ya, za, ext, dh, sunSnapOffset(g_sunSnapAccX, tex), sunSnapOffset(g_sunSnapAccY, tex), S.cur.vp); }
+                else         { std::memcpy(S.cur.vp, sunVP + 16 * c, sizeof(S.cur.vp)); }
                 for (int i = 0; i < 3; ++i) { S.cur.eye[i] = g_dlEye[i]; S.cur.dir[i] = dir[i]; }
-                S.cur.texel = texel[c];
-                S.cur.ext = sunCascadeExtent(c);
+                S.cur.texel = tex;
+                S.cur.ext = ext;
                 std::memcpy(S.fd, mfd, kFrameDataBytes);
                 std::memcpy(S.fd, S.cur.vp, sizeof(S.cur.vp));
-                const float e = S.cur.ext + texel[c], dh = 2.0f * g_sunShadowRange;
+                const float e = ext + tex;
                 const float pl[24] = { -xa[0], -xa[1], -xa[2], e,   xa[0], xa[1], xa[2], e,
                                        -ya[0], -ya[1], -ya[2], e,   ya[0], ya[1], ya[2], e,
                                        -za[0], -za[1], -za[2], dh,  za[0], za[1], za[2], dh };
@@ -89057,16 +89080,20 @@ namespace ForgeRender {
             rtb.mNewState     = RESOURCE_STATE_DEPTH_WRITE;
             cmdResourceBarrier(g_live.pCmd, 0, nullptr, 0, nullptr, 1, &rtb);
             if (whole) {
-                for (uint32_t c = 0; c < 2; ++c) {
-                    begin(c, c);
-                    giSunPart(c, 0, 1, /*both*/true);
+                // (the farther map on frames of its own: two draws a frame is what there are buffers for)
+                const bool own = farther && S.casc[0].ok && S.casc[1].ok && (S.hold % 16u) == 8u;
+                for (uint32_t c = own ? 2u : 0u; c < (own ? 3u : 2u); ++c) {
+                    begin(c, S.casc[c].slice);
+                    giSunPart(c & 1u, 0, 1, /*both*/true);
                     S.casc[c] = S.cur; S.casc[c].ok = true;
                 }
                 S.part = 0; S.seq = 0; ++S.whole;
             } else {
-                const uint32_t c     = (S.seq % 3u) == 2u ? 1u : 0u;
-                const uint32_t parts = (uint32_t)std::clamp(c ? g_giSunPartsFar : g_giSunPartsNear, 1.0f, 63.0f);
-                if (S.part == 0u) { begin(c, 3u - S.casc[0].slice - S.casc[1].slice); }   // the spare of slices 0, 1, 2
+                static const uint8_t kTurn[7] = { 0, 0, 1, 0, 0, 1, 2 };
+                if (S.part > 0u && S.c == 2u && !farther) { S.part = 0u; ++S.seq; }   // switched off half way
+                if (S.part == 0u) { begin(kTurn[S.seq % (farther ? 7u : 6u)], 6u - S.casc[0].slice - S.casc[1].slice - S.casc[2].slice); }   // the spare of slices 0..3
+                const uint32_t c     = S.c;
+                const uint32_t parts = (uint32_t)std::clamp(c == 2u ? g_sunFartherParts : c ? g_giSunPartsFar : g_giSunPartsNear, 1.0f, 63.0f);
                 giSunPart(0, S.part, parts, /*both*/false);
                 if (++S.part > parts) {
                     S.casc[c] = S.cur; S.casc[c].ok = true;
@@ -89086,9 +89113,10 @@ namespace ForgeRender {
             S.msMin = std::min(S.msMin, ms); S.msMax = std::max(S.msMax, ms);
         }
         float* mp = (g_live.pShadowMaskParamsCbv && fbr(g_live.pShadowMaskParamsCbv)) ? (float*)fbw(g_live.pShadowMaskParamsCbv) : nullptr;
-        for (uint32_t c = 0; c < 2; ++c) {
+        for (uint32_t c = 0; c < 3; ++c) {
             const GiSunCasc& C = S.casc[c];
-            float* vp = g_pgiSunVP + 16 * c;
+            float farVP[16];
+            float* vp = c == 2u ? farVP : g_pgiSunVP + 16 * c;
             std::memcpy(vp, C.vp, sizeof(C.vp));
             for (int i = 0; i < 3; ++i) {
                 const float d = (float)((double)g_dlEye[i] - C.eye[i]);
@@ -89097,10 +89125,16 @@ namespace ForgeRender {
             if (!mp) { continue; }
             if (c == 1u) { mp[kSunTexelFloat + 2] = (S.casc[1].ok && sunFarSliced()) ? 1.0f : 0.0f; }
             std::memcpy(mp + kGiSunFloat + 16 * c, vp, 16 * sizeof(float));
-            float* o = mp + kGiSunFloat + 32 + 4 * c;
+            float* o = mp + kGiSunFloat + 48 + 4 * c;
             o[0] = (float)C.slice; o[1] = C.texel;
             o[2] = g_giSunBias / (4.0f * std::max(g_sunShadowRange, 1.0f));
             o[3] = g_pgiSunVPValid ? (float)kSunShadowRes : 0.0f;
+            if (c == 2u) {   // two steps of its D16 slab in place of the shared bias
+                const float slab = 4.0f * std::max(C.ext, 1.0f);
+                o[2] = 2.0f / 65535.0f;
+                o[3] = C.ok ? (float)kSunShadowRes : 0.0f;
+                o[4] = slab / (4.0f * std::max(g_sunShadowRange, 1.0f)); o[5] = std::max(0.0f, g_sunFartherOff); o[6] = o[7] = 0.0f;
+            }
         }
     }
 

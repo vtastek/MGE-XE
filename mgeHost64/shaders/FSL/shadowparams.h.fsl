@@ -1287,8 +1287,11 @@ STRUCT(ShadowMaskParams)
     // slice per frame, so older than the frame. giSunVP[c] projects THIS frame's camera-relative positions into it.
     // giSunInfo[c]: x = array slice, y = texel (units), z = constant depth bias (map depth), w = side in texels (0 = no map).
     // Appended last.
-    DATA(float4x4, giSunVP[2],       None);
-    DATA(float4,   giSunInfo[2],     None);
+    // [2] = THE FARTHER MAP, four cells round the eye, of the picture alone (msmrecv.h.fsl sunBeyondOcclusion). Its depth slab is its
+    // own: giSunMore.x = that slab over the shared one, .y = its normal offset in texels.
+    DATA(float4x4, giSunVP[3],       None);
+    DATA(float4,   giSunInfo[3],     None);
+    DATA(float4,   giSunMore,        None);
     // THE PLAYER'S OWN BODY IN 1ST PERSON leans back out of the view, its shadow is the upright body's: xy = how far a point leans per
     // unit above z = the feet (bridge.h ownLean). w = the
     // body's front along xy (dot). OWN_UPRIGHT gives back the place it is shadowed at, never past that front. Appended last.

@@ -1472,8 +1472,11 @@ STRUCT(ShadowMaskParams)
 
 
 
-    float4x4 giSunVP[2];
-    float4 giSunInfo[2];
+
+
+    float4x4 giSunVP[3];
+    float4 giSunInfo[3];
+    float4 giSunMore;
 
 
 
@@ -1483,11 +1486,11 @@ STRUCT(ShadowMaskParams)
 
 
     uint4 laneCell[ 136  / 2];
-#line 1301
+#line 1304
 };
-#line 1329 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1332 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/frozen.h.fsl"
-#line 1330 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
+#line 1333 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/shadowparams.h.fsl"
 #line 21 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.srt.h"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/skyview.h.fsl"
@@ -2679,32 +2682,41 @@ float sunBeyondOcclusion(float3 worldPosRel, float3 N, float slopeBias)
 {
     float mapOcc = sunOccMapOcclusion(worldPosRel + gFrameData.lodEye.xyz);
     if (gShadowParams.sunCascadeTexel.z <= 0.0f) { return mapOcc; }
-    float4 info = gShadowParams.giSunInfo[1];
-    float4 q = mul(gShadowParams.giSunVP[1], float4(worldPosRel + N * (gShadowParams.sunParams.w * info.y), 1.0f));
-    float mm = max(abs(q.x), abs(q.y));
-    if (mm >= 1.0f -  0.008f  || q.z <= 0.0f || q.z >= 1.0f) { return mapOcc; }
-    float ref = q.z + gShadowParams.sunPcf1.x + info.z + slopeBias;
-    float2 uv = q.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
-    float occ = 0.0f, bSum = 0.0f, bCnt = 0.0f;
-    UNROLL for (int b = 0; b < 6; ++b)
+    float sum = 0.0f, left = 1.0f;
+    for (int k = 1; k <= 2; ++k)
     {
-        float4 g = GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(uv + sunDiscTap(b, 6, 0.0f) * (gShadowParams.sunPcf0.x / info.w), info.x));
-        float4 h = step(ref, g);
-        bSum += dot(g, h);
-        bCnt += dot(h, f4(1.0f));
+        float4 info = gShadowParams.giSunInfo[k];
+        if (left <= 0.0f || info.w <= 0.0f) { continue; }
+        float slab = (k == 1) ? 1.0f : gShadowParams.giSunMore.x;
+        float off = (k == 1) ? gShadowParams.sunParams.w : gShadowParams.giSunMore.y;
+        float4 q = mul(gShadowParams.giSunVP[k], float4(worldPosRel + N * (off * info.y), 1.0f));
+        float mm = max(abs(q.x), abs(q.y));
+        if (mm >= 1.0f -  0.008f  || q.z <= 0.0f || q.z >= 1.0f) { continue; }
+        float ref = q.z + gShadowParams.sunPcf1.x / slab + info.z + slopeBias / slab;
+        float2 uv = q.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+        float occ = 0.0f, bSum = 0.0f, bCnt = 0.0f;
+        UNROLL for (int b = 0; b < 6; ++b)
+        {
+            float4 g = GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(uv + sunDiscTap(b, 6, 0.0f) * (gShadowParams.sunPcf0.x / info.w), info.x));
+            float4 h = step(ref, g);
+            bSum += dot(g, h);
+            bCnt += dot(h, f4(1.0f));
+        }
+        float rad = clamp(gShadowParams.sunPcf0.y * slab * max(bSum / max(bCnt, 1.0f) - q.z, 0.0f) / info.y, gShadowParams.sunPcf0.z, gShadowParams.sunPcf0.w);
+        UNROLL for (int i = 0; i <  12 ; ++i)
+        {
+            float2 sp = uv + sunDiscTap(i,  12 , 0.0f) * (rad / info.w);
+            float4 g = step(ref, GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(sp, info.x)));
+            float2 f = frac(sp * info.w - 0.5f);
+            occ += lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
+        }
+        float fade = saturate((mm - (1.0f -  0.008f  -  0.12f )) /  0.12f );
+        sum += left * (1.0f - fade) * occ * (1.0f / float( 12 ));
+        left *= fade;
     }
-    float rad = clamp(gShadowParams.sunPcf0.y * max(bSum / max(bCnt, 1.0f) - q.z, 0.0f) / info.y, gShadowParams.sunPcf0.z, gShadowParams.sunPcf0.w);
-    UNROLL for (int i = 0; i <  12 ; ++i)
-    {
-        float2 sp = uv + sunDiscTap(i,  12 , 0.0f) * (rad / info.w);
-        float4 g = step(ref, GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(sp, info.x)));
-        float2 f = frac(sp * info.w - 0.5f);
-        occ += lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
-    }
-    occ *= 1.0f / float( 12 );
-    return lerp(occ, mapOcc, saturate((mm - (1.0f -  0.008f  -  0.12f )) /  0.12f ));
+    return sum + left * mapOcc;
 }
-#line 480 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+#line 489 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
 float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
 {
     float strength = gShadowParams.sunParams.x;
@@ -2760,7 +2772,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
                                              worldPosRel, bias, slopeBias, cheap);
         occlusion = lerp(occlusion, occNext, t);
     }
-#line 554 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
+#line 563 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
     if (cheap != 0 ||  gShadowParams.sunPcf1.z  <= 0.5f)
     {
         float lbr = gShadowParams.sunParams.z;

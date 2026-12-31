@@ -425,7 +425,7 @@ float sunCascadeShadow(int c, float3 p, float3 worldPosRel, float zBias, float s
     return sunCascadeShadowMode(c, p, worldPosRel, zBias, slopeBias, 0);
 }
 
-// WHAT LIES PAST THE CASCADES: the sliced map (one MW cell round the eye, statics and land alone, up to a second old: its
+// WHAT LIES PAST THE CASCADES: the sliced maps (one MW cell round the eye, then four; statics and land alone, up to a second old: its
 // matrix carries this frame's positions back to the eye it was drawn from), then the height map. The same
 // penumbra as sunPcssOcclusion's, from gathers: 6 of them see 24 blockers.
 // sunCascadeTexel.z = 0: no sliced map, the height map alone.
@@ -436,30 +436,39 @@ float sunBeyondOcclusion(float3 worldPosRel, float3 N, float slopeBias)
 {
     float mapOcc = sunOccMapOcclusion(worldPosRel + gFrameData.lodEye.xyz);
     if (gShadowParams.sunCascadeTexel.z <= 0.0f) { return mapOcc; }
-    float4 info = gShadowParams.giSunInfo[1];
-    float4 q    = mul(gShadowParams.giSunVP[1], float4(worldPosRel + N * (gShadowParams.sunParams.w * info.y), 1.0f));
-    float  mm   = max(abs(q.x), abs(q.y));
-    if (mm >= 1.0f - MSM_CASCADE_INSET || q.z <= 0.0f || q.z >= 1.0f) { return mapOcc; }
-    float  ref = q.z + gShadowParams.sunPcf1.x + info.z + slopeBias;   // reverse-Z: toward the sun
-    float2 uv  = q.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
-    float  occ = 0.0f, bSum = 0.0f, bCnt = 0.0f;
-    UNROLL for (int b = 0; b < 6; ++b)
+    float sum = 0.0f, left = 1.0f;   // left = what the maps so far have not answered: a map's rim fades into the next
+    for (int k = 1; k <= 2; ++k)
     {
-        float4 g = GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(uv + sunDiscTap(b, 6, 0.0f) * (gShadowParams.sunPcf0.x / info.w), info.x));
-        float4 h = step(ref, g);
-        bSum += dot(g, h);
-        bCnt += dot(h, f4(1.0f));
+        float4 info = gShadowParams.giSunInfo[k];
+        if (left <= 0.0f || info.w <= 0.0f) { continue; }
+        float  slab = (k == 1) ? 1.0f : gShadowParams.giSunMore.x;
+        float  off  = (k == 1) ? gShadowParams.sunParams.w : gShadowParams.giSunMore.y;
+        float4 q    = mul(gShadowParams.giSunVP[k], float4(worldPosRel + N * (off * info.y), 1.0f));
+        float  mm   = max(abs(q.x), abs(q.y));
+        if (mm >= 1.0f - MSM_CASCADE_INSET || q.z <= 0.0f || q.z >= 1.0f) { continue; }
+        float  ref = q.z + gShadowParams.sunPcf1.x / slab + info.z + slopeBias / slab;   // reverse-Z: toward the sun
+        float2 uv  = q.xy * float2(0.5f, -0.5f) + float2(0.5f, 0.5f);
+        float  occ = 0.0f, bSum = 0.0f, bCnt = 0.0f;
+        UNROLL for (int b = 0; b < 6; ++b)
+        {
+            float4 g = GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(uv + sunDiscTap(b, 6, 0.0f) * (gShadowParams.sunPcf0.x / info.w), info.x));
+            float4 h = step(ref, g);
+            bSum += dot(g, h);
+            bCnt += dot(h, f4(1.0f));
+        }
+        float  rad = clamp(gShadowParams.sunPcf0.y * slab * max(bSum / max(bCnt, 1.0f) - q.z, 0.0f) / info.y, gShadowParams.sunPcf0.z, gShadowParams.sunPcf0.w);
+        UNROLL for (int i = 0; i < SUN_FAR_TAPS; ++i)
+        {
+            float2 sp = uv + sunDiscTap(i, SUN_FAR_TAPS, 0.0f) * (rad / info.w);
+            float4 g  = step(ref, GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(sp, info.x)));
+            float2 f  = frac(sp * info.w - 0.5f);
+            occ += lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
+        }
+        float fade = saturate((mm - (1.0f - MSM_CASCADE_INSET - MSM_CASCADE_FADE)) / MSM_CASCADE_FADE);
+        sum  += left * (1.0f - fade) * occ * (1.0f / float(SUN_FAR_TAPS));
+        left *= fade;
     }
-    float  rad = clamp(gShadowParams.sunPcf0.y * max(bSum / max(bCnt, 1.0f) - q.z, 0.0f) / info.y, gShadowParams.sunPcf0.z, gShadowParams.sunPcf0.w);
-    UNROLL for (int i = 0; i < SUN_FAR_TAPS; ++i)
-    {
-        float2 sp = uv + sunDiscTap(i, SUN_FAR_TAPS, 0.0f) * (rad / info.w);
-        float4 g  = step(ref, GatherRedTex2D(gSunFarDepth, gSamplerPointClamp, float3(sp, info.x)));
-        float2 f  = frac(sp * info.w - 0.5f);
-        occ += lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
-    }
-    occ *= 1.0f / float(SUN_FAR_TAPS);
-    return lerp(occ, mapOcc, saturate((mm - (1.0f - MSM_CASCADE_INSET - MSM_CASCADE_FADE)) / MSM_CASCADE_FADE));
+    return sum + left * mapOcc;
 }
 
 // THE receiver entry point. worldPosRel = the fragment's CAMERA-RELATIVE world position (what every
