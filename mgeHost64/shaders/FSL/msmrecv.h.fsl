@@ -394,7 +394,7 @@ float sunShadowVolumetric(float3 p)
 // blur (its Gaussian is cut off at 4 texels). Grass was the only reader of the blurred map, 8.4 M texels a frame for 0.25 M pixels.
 #define SUN_SOFT_TAPS   8
 #define SUN_SOFT_RADIUS 4.5f
-#define SUN_SOFT_CLEAR  64.0f   // units: a blocker nearer than this casts nothing. The moments let light through between blades; this keeps that look
+#define SUN_SOFT_CLEAR  64.0f   // units: a blocker nearer than this casts nothing. Grass looks up its shadow grassShadowDrop (40) BELOW the blade, under the land: without this the land shades it
 float sunSoftOcclusion(int c, float3 p, float zBias)
 {
     float4 posLS  = mul(gShadowParams.sunViewProj[c], float4(p, 1.0f));
@@ -560,7 +560,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
     // shadow grew by nearly its whole PCF radius and its penumbra became a hard edge ("shadows are
     // blobby", "I look like the creeper from minecraft", user 2026-10-20). It rode the PCSS path from
     // the day PCSS replaced MSM on hard surfaces.
-    if (cheap != 0 || FZ(sunPcf1, z) <= 0.5f)
+    if (cheap == 1 || (cheap == 0 && FZ(sunPcf1, z) <= 0.5f))   // 2 = depth taps, a true fraction: the gain made 1 hit of 8 a full shadow on grass
     {
         float lbr = gShadowParams.sunParams.z;
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));

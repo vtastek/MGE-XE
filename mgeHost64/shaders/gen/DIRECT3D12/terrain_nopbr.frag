@@ -3132,7 +3132,7 @@ float sunShadowVisibilityMode(float3 worldPosRel, float3 N, int cheap)
         occlusion = lerp(occlusion, occNext, t);
     }
 #line 563 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/msmrecv.h.fsl"
-    if (cheap != 0 ||  gShadowParams.sunPcf1.z  <= 0.5f)
+    if (cheap == 1 || (cheap == 0 &&  gShadowParams.sunPcf1.z  <= 0.5f))
     {
         float lbr = gShadowParams.sunParams.z;
         occlusion = saturate(occlusion / max(1.0f - lbr, 1.0e-4f));
