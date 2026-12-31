@@ -370,7 +370,18 @@ VSOutput VS_MAIN( VSInput In )
     // Armed by a cbuffer scalar, so with it off this is one uniform branch and not a texture fetch.
     // TERRAIN_NO_DISP (terrain_mirror.vert): the water reflection never displaces — a few units of
     // carving under the player's feet are invisible through a wavy mirror, and the fetch is not.
-#ifndef TERRAIN_NO_DISP
+#ifdef TERRAIN_CASTER
+    // THE SUN'S LAND (terrain_caster.vert) lies at the BOTTOM of the carve wherever the ground may be carved (12-31, the triangle
+    // save: dark blobs on a sunlit slope). The carve only goes down, by at most its scale, and the maps draw coarser land than the
+    // eye sees: the seen ground sank up to 14 units under its own caster, which the normal offset (counted in map texels) covered
+    // until the closest map's texels got small. One subtraction and no height fetch; the pebble's shadow keeps its foot, and a
+    // ridge near the eye throws its shadow from a hand lower. Held one fade length past the disc: a coarse triangle spans it.
+    if (gShadowParams.terrainDisp.x != 0.0f)
+    {
+        const float r1c = max(gShadowParams.terrainDisp2.y, gShadowParams.terrainDisp2.x + 1.0f);
+        worldPos.z -= gShadowParams.terrainDisp.y * (1.0f - smoothstep(r1c, 2.0f * r1c, dist));
+    }
+#elif !defined(TERRAIN_NO_DISP)
     if (gShadowParams.terrainDisp.x != 0.0f)
     {
         // ⚠ NEVER ON A STITCHED VERTEX, and this is the crack guard, not a shortcut. A boundary

@@ -489,13 +489,22 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     float vcolA    = (In.VColSource != 0u) ? In.Color.a : 1.0f;
     float matAlpha = asfloat(In.OverlayIndex);
     float outA     = albedo.a * vcolA * matAlpha;
+    if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }   // screen / one-one: the blend reads the colour alone (host blendIsColourAdd)
 
     // The emissive gain lands only on the texels the SDR encode CLIPPED — see scenecolor.h.fsl.
     // outA goes in as the coverage the MEASURE is taken at, not as a factor on the result:
     // MW displayed albedo.rgb * outA, so that product is what its 8-bit encode clipped. These
     // flame textures keep their whole shape in alpha (rgb is a flat bright field), so without
     // it the transparent corners of the quad get the full gain and the flame renders SQUARE.
-    float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
+    // A FLAME'S SHAPE IS ITS ALPHA, AND MW BLENDED IT IN DISPLAY VALUES (12-31, user: "flames ... explode to their alpha"). The
+    // blend multiplies the light by a; what MW put on its 8-bit frame was rgb x a, which is light a^2.2. For a lamp's own emitter
+    // (EmisGain > 1: a flux gain and an exposure that lift even a = 0.1 to white) the difference is the whole picture: the skirt
+    // clipped with the core and the flame filled its card. The texture's own alpha only (a fade keeps its linear share), eased in
+    // with the gain so a plain blended material is untouched; at a = 1 nothing changes.
+    const float  flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
+    const float  flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
+    const float3 emisX  = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
+    float3 c = albedo.rgb * (lit - emis + emisX * flameA);
 #ifdef ADD_GROUP
     // The group layer is lit as MW lit it: with the AUTHORED emissive. The client's flux/area gain (folded
     // in by the vert) gives a shell an HDR radiance consistent with its light's flux over its area — a Forge

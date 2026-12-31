@@ -3302,7 +3302,7 @@ VSOutput VS_MAIN( VSInput In )
 
     float dist = length(worldPos - gFrameData.eyePos.xyz);
     float dispZ = 0.0f;
-#line 461 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 472 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     if (!fine) {
         Out.Normal = terrainCornerNormal(slot, lx, ly, spanX, spanY, (int)gxf, (int)gyf);
     } else {
@@ -3323,7 +3323,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float2 lattice = float2(gxf, gyf);
-#line 509 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 520 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     Out.Lattice = lattice;
     Out.Cell = uint4(slot, (uint)lx, (uint)ly, In.Inst1.x);
 

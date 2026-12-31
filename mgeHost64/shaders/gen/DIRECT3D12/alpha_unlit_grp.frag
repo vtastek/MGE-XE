@@ -7990,13 +7990,12 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     float vcolA = (In.VColSource != 0u) ? In.Color.a : 1.0f;
     float matAlpha = asfloat(In.OverlayIndex);
     float outA = albedo.a * vcolA * matAlpha;
-
-
-
-
-
-
-    float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
+    if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }
+#line 504 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    const float flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
+    const float flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
+    const float3 emisX = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
+    float3 c = albedo.rgb * (lit - emis + emisX * flameA);
 
 
 
@@ -8075,7 +8074,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
     const uint dbg = 0u;
-#line 580 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 589 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

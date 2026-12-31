@@ -3328,15 +3328,10 @@ VSOutput VS_MAIN( VSInput In )
 
     float dist = length(worldPos - gFrameData.eyePos.xyz);
     float dispZ = 0.0f;
-
-
-
-
-
-
+#line 385 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     if (gShadowParams.terrainDisp.x != 0.0f)
     {
-#line 389 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 400 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
         if (axis != 0u)
         {
             worldPos.z += stitchCarve;
@@ -3392,7 +3387,7 @@ VSOutput VS_MAIN( VSInput In )
             dispZ = carve;
         }
     }
-#line 461 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 472 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     if (!fine) {
         Out.Normal = terrainCornerNormal(slot, lx, ly, spanX, spanY, (int)gxf, (int)gyf);
     } else {
@@ -3413,7 +3408,7 @@ VSOutput VS_MAIN( VSInput In )
 
 
     float2 lattice = float2(gxf, gyf);
-#line 493 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
+#line 504 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/terrain.vert.fsl"
     const float reproj = saturate(gShadowParams.terrainDisp.x - 1.0f);
     if (dispZ < 0.0f && reproj > 0.0f)
     {

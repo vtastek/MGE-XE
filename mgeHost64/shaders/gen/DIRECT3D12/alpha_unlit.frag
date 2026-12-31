@@ -7983,14 +7983,13 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     float vcolA = (In.VColSource != 0u) ? In.Color.a : 1.0f;
     float matAlpha = asfloat(In.OverlayIndex);
     float outA = albedo.a * vcolA * matAlpha;
-
-
-
-
-
-
-    float3 c = albedo.rgb * (lit + expandExposedEmissiveDelta(emis, albedo.rgb, outA));
-#line 519 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }
+#line 504 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    const float flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
+    const float flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
+    const float3 emisX = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
+    float3 c = albedo.rgb * (lit - emis + emisX * flameA);
+#line 528 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if ((In.ClampMode & 16u) != 0u)
     {
 
@@ -8014,14 +8013,14 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= encG;
     c *= gFrameData.dbgScales.w;
-#line 571 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 580 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
 
 
     const uint dbg = 0u;
-#line 580 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 589 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

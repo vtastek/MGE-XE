@@ -11559,7 +11559,15 @@ namespace {
         kD3DBLEND_ONE         = 2,
         kD3DBLEND_SRCALPHA    = 5,
         kD3DBLEND_INVSRCALPHA = 6,
+        kD3DBLEND_INVDESTCOLOR = 10,
     };
+    // ADDED LIGHT WHOSE COVERAGE IS ITS COLOUR: screen (INVDESTCOLOR/ONE: torch fires, Apel_fire) and plain ONE/ONE. Neither reads the
+    // source alpha. They fell back to alpha-over, which laid a fire over the wall as dull red cloth (12-31). Drawn as additive layers
+    // with coverage 1 (ParamIndex bit 28, alpha.frag); the add group saturates per layer, where screen eases into white.
+    inline bool blendIsColourAdd(uint32_t src, uint32_t dst)
+    {
+        return dst == kD3DBLEND_ONE && (src == kD3DBLEND_INVDESTCOLOR || src == kD3DBLEND_ONE);
+    }
 
     // Submit + wait the resource loader's UPLOAD ENGINE. beginUpdateResource/endUpdateResource
     // record texture copies on the upload engine (pUploadEngines), which waitForAllResourceLoads
@@ -61204,7 +61212,8 @@ void destroyHostWindow(Renderer* R);
 
                 // Blend-pair pick (sky-pass convention): SRCALPHA/INVSRCALPHA = alpha-over,
                 // SRCALPHA/ONE = additive, anything else falls back to alpha-over + one log.
-                const bool additive = (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_ONE);
+                const bool colourAdd = blendIsColourAdd(it.srcBlend, it.destBlend);
+                const bool additive = colourAdd || (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_ONE);
                 if (!additive && !(it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_INVSRCALPHA)) {
                     static bool warnedAlphaBlend = false;
                     if (!warnedAlphaBlend) {
@@ -61331,6 +61340,7 @@ void destroyHostWindow(Renderer* R);
                 // only the far side of the handover plane). 0 for every ordinary item.
                 inst[idx * kStaticInstU32 + 15] = (it.cullFlags & IPC::kAlphaHeroFar)
                     ? ((1u << 31) | ((it.cullFlags & IPC::kAlphaHeroFarClip) ? (1u << 30) : 0u)) : 0u;
+                if (colourAdd) { inst[idx * kStaticInstU32 + 15] |= (1u << 28); }
                 // Bit 29: an EMISSIVE-1 OVER layer, drawn through the group's display-pinned over twin
                 // (AddGroupTwin::pin; alpha.frag). Same emissive test as the lean pick above; MW-lit VFX
                 // (ffpCeil) keep their own pin, debug views keep the plain path.
@@ -61922,7 +61932,8 @@ void destroyHostWindow(Renderer* R);
                     if (idx >= kMaxAlphaDraws) { break; }
 
                     // Blend/cull PSO pick — same rules as the main alpha loop.
-                    const bool additive = (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_ONE);
+                    const bool colourAdd = blendIsColourAdd(it.srcBlend, it.destBlend);
+                    const bool additive = colourAdd || (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_ONE);
                     const bool twoSided = (it.cullFlags & IPC::kAlphaCullTwoSided) != 0u;
                     const bool mirrored = (it.cullFlags & IPC::kAlphaCullMirrored) != 0u;
                     Pipeline* want;
@@ -61954,7 +61965,7 @@ void destroyHostWindow(Renderer* R);
                     finst[idx * kStaticInstU32 + 12] = it.emissiveGain[0];   // ratio lane — see opaque.vert
                     finst[idx * kStaticInstU32 + 13] = it.emissiveGain[1];
                     finst[idx * kStaticInstU32 + 14] = it.emissiveGain[2];
-                    inst[idx * kStaticInstU32 + 15] = 0u;   // [15] ParamIndex: this pass's frag never reads it — kept explicit, not stale
+                    inst[idx * kStaticInstU32 + 15] = colourAdd ? (1u << 28) : 0u;   // [15] ParamIndex: bit 28 alone (coverage 1) — kept explicit, not stale
                     finst[idx * kStaticInstU32 + 11] = it.matAlpha;      // alpha.frag asfloat's it back
                     // AT3 multi-stage — same table, tail indices (see the main alpha loop).
                     if (g_live.pAlphaStagesBuf) {
@@ -68468,7 +68479,7 @@ void destroyHostWindow(Renderer* R);
         // sun, so drawing both faces cannot produce a wrong answer, only a redundant one.
         {
             ShaderLoadDesc ssd = {};
-            ssd.mVert.pFileName = "terrain.vert";
+            ssd.mVert.pFileName = "terrain_caster.vert";
             ssd.mFrag.pFileName = "sunshadow_terrain.frag";
             addShader(R, &ssd, &g_pSunShadowTerrainShader);
             if (g_pSunShadowTerrainShader) {
