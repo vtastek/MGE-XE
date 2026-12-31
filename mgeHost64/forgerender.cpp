@@ -3184,6 +3184,8 @@ namespace {
         Texture*       pMotionVectors = nullptr;
         Shader*        pMvShader = nullptr;
         Pipeline*      pMvPipeline = nullptr;
+        Shader*        pMvBlurShader = nullptr;      // MV_BLUR_ONLY: the blur's field and nothing else (g_mvFull)
+        Pipeline*      pMvBlurPipeline = nullptr;
         DescriptorSet* pMvSet = nullptr;
         Buffer*        pMvParamsCbv = nullptr;
         // THE FIELD'S OWN STATISTICS (motionvectors.srt.h gMvStats): 4 uints, max/min |mv| as
@@ -12725,6 +12727,20 @@ namespace {
         cmd->mDx.pCmdList->ResourceBarrier(1, &b);
     }
 
+    // motionvectors_blur.comp: the motion pass when only motion blur reads it (g_mvFull 0). Without it the full pass runs.
+    static void mvBlurOnlyAdd(Renderer* R) {
+        if (g_live.pMvBlurPipeline) { removePipeline(R, g_live.pMvBlurPipeline); g_live.pMvBlurPipeline = nullptr; }
+        if (g_live.pMvBlurShader)   { removeShader(R, g_live.pMvBlurShader);     g_live.pMvBlurShader = nullptr; }
+        ShaderLoadDesc sd = {};
+        sd.mComp.pFileName = "motionvectors_blur.comp";
+        addShader(R, &sd, &g_live.pMvBlurShader);
+        if (!g_live.pMvBlurShader) { return; }
+        PipelineDesc pd = {};
+        pd.mType = PIPELINE_TYPE_COMPUTE;
+        pd.mComputeDesc.pShaderProgram = g_live.pMvBlurShader;
+        addPipeline(R, &pd, &g_live.pMvBlurPipeline);
+    }
+
     bool buildOpaquePath(Renderer* R, uint32_t width, uint32_t height) {
         // VRAM phase marks (see vramMark). The first one is the BASELINE: everything the device,
         // the swapchain, the resource loader and the dev UI already hold before this function
@@ -19000,6 +19016,7 @@ namespace {
                     mpd.mComputeDesc.pShaderProgram = g_live.pMvShader;
                     addPipeline(R, &mpd, &g_live.pMvPipeline);
                 }
+                mvBlurOnlyAdd(R);
                 if (g_live.pMvPipeline) {
                     DescriptorSetDesc mset = SRT_SET_DESC(MotionVectorSrtData, Persistent, 1, 0);
                     addDescriptorSet(R, &mset, &g_live.pMvSet);
@@ -29376,6 +29393,10 @@ namespace {
     //   maskDynFaces 1 = read the dyn tile only in the cube faces the dyn pass drew movers into (the rest is cleared).
     float g_maskBound        = 0.0f;
     float g_cutoutPromote    = 1.0f;    // knob: 1 = blended shapes with a clean cutout texture draw as opaque cutouts (cutoutPromote)
+    // knob mvDiag: 1 = the motion pass always writes everything: the upscaler's vectors and reactive mask, last frame's depth, and
+    // the field statistics of the log. 0 = only when something reads them; motion blur alone needs one texture (motionvectors_blur.comp).
+    float g_mvDiag           = 0.0f;
+    bool  g_mvFull           = true;     // this frame's answer
     float g_laneCells        = 1.0f;    // knob laneCells: 0 = every pixel block tests every lamp (laneCellsRecord)
     float g_maskDynFaces     = 0.0f;
     float g_maskNoDyn        = 0.0f;
@@ -30213,7 +30234,7 @@ namespace {
             { "sunOccStrength",     &g_sunOccStrength     },
             { "maskProf",           &g_maskProf           },            { "maskNoDyn",          &g_maskNoDyn          },
             { "maskFilter",         &g_maskFilter         },
-            { "cutoutPromote",      &g_cutoutPromote      }, { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
+            { "mvDiag",             &g_mvDiag             }, { "cutoutPromote",      &g_cutoutPromote      }, { "maskBound",          &g_maskBound          }, { "laneCells", &g_laneCells },
             { "shadowWhy",          &g_shadowWhy          },
             { "dynRankView",        &g_dynRankView        },   // dyn blocks: lights on a mover in view first (0 = by demand, A/B)   // diag: [movelight] caster listing for every baking light
             { "maskDynFaces",       &g_maskDynFaces       },
@@ -44606,6 +44627,7 @@ void destroyHostWindow(Renderer* R);
 
     void mvEnableForProbe() {
         g_mvEnable = true;
+        g_mvDiag = 1.0f;
     }
     void mvReportForProbe() {
         if (!g_live.mvReady) {
@@ -49648,7 +49670,7 @@ void destroyHostWindow(Renderer* R);
                 // must read **0.000%**, and for three weeks it did not, because the host cleared
                 // opts.y after computing it (fixed in MB-2 step 0). It is also the only readout that
                 // can see the ~1e-3 px residue MB-2's gather would smear a still frame with.
-                if (g_live.pMvFsReadback && fbr(g_live.pMvFsReadback)) {
+                if (g_mvFull && g_live.pMvFsReadback && fbr(g_live.pMvFsReadback)) {
                     const uint32_t* fs = (const uint32_t*)rbLane(g_live.pMvFsReadback);
                     const uint32_t tot = fs[3];
                     if (tot > 0u) {
@@ -49723,7 +49745,7 @@ void destroyHostWindow(Renderer* R);
                 // PURE ROTATION there is legitimately no still pixel, so min is large and still% is
                 // 0 — that is correct, not a fault. Translating, min is the smallest true motion in
                 // frame (distant geometry), which is small but not zero.
-                if (g_live.pMvStatsReadback && fbr(g_live.pMvStatsReadback)) {
+                if (g_mvFull && g_live.pMvStatsReadback && fbr(g_live.pMvStatsReadback)) {
                     const uint32_t* st = (const uint32_t*)rbLane(g_live.pMvStatsReadback);
                     const uint32_t total = st[3];
                     if (total > 0u) {
@@ -59448,7 +59470,9 @@ void destroyHostWindow(Renderer* R);
 
                 // Reset the statistics accumulator: a 16-byte copy from a persistent upload buffer
                 // holding {0, 0xFFFFFFFF, 0, 0}. No clear shader, no CPU-visible descriptor handle.
-                if (g_live.pMvStats && g_live.pMvStatsReset) {
+                g_mvFull = g_mvDiag > 0.5f || upscaleActive() || g_msaaUp2Frame || g_debugMode == 17u || g_debugMode == 18u || !g_live.pMvBlurPipeline;
+                if (!g_mvFull) { g_mvPrevDepthValid = false; }   // nothing carries the depth forward: the mask starts over when it is wanted again
+                if (g_mvFull && g_live.pMvStats && g_live.pMvStatsReset) {
                     BufferBarrier sb = {};
                     sb.pBuffer = g_live.pMvStats;
                     sb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -59464,7 +59488,7 @@ void destroyHostWindow(Renderer* R);
 
                 gpuPhaseBegin(kGpuPhaseMotionVec);
                 cmdBeginDebugMarker(g_live.pCmd, 0.9f, 0.3f, 0.9f, "MOTION VECTORS (camera-only reprojection)");
-                cmdBindPipeline(g_live.pCmd, g_live.pMvPipeline);
+                cmdBindPipeline(g_live.pCmd, g_mvFull ? g_live.pMvPipeline : g_live.pMvBlurPipeline);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pMvSet);
                 cmdDispatch(g_live.pCmd, (g_live.width + 7u) / 8u, (g_live.height + 7u) / 8u, 1);
                 cmdEndDebugMarker(g_live.pCmd);
@@ -59487,7 +59511,7 @@ void destroyHostWindow(Renderer* R);
                 // reinterpretation, so next frame's comparison cannot disagree with what this
                 // frame's reconstruction read. pLinearDepth is in SHADER_RESOURCE here — the seam
                 // block's closing barrier put it there.
-                if (g_live.pMvPrevDepth && g_live.pLinearDepth) {
+                if (g_mvFull && g_live.pMvPrevDepth && g_live.pLinearDepth) {
                     TextureBarrier cb[2] = {};
                     cb[0].pTexture      = g_live.pLinearDepth;
                     cb[0].mCurrentState = RESOURCE_STATE_SHADER_RESOURCE;
@@ -60253,7 +60277,7 @@ void destroyHostWindow(Renderer* R);
                 // [[feedback_isolation_lever_killed_its_own_subject]] in an instrument rather than in
                 // a renderer. These statistics belong to the FIELD, not to either of its two
                 // producers, so they run whenever the field was built.
-                if (g_live.mvFsReady && fbr(g_live.pMvFsParamsCbv)) {
+                if (g_mvFull && g_live.mvFsReady && fbr(g_live.pMvFsParamsCbv)) {
                     float* fp = (float*)fbw(g_live.pMvFsParamsCbv);
                     fp[0] = (float)g_live.width;  fp[1] = (float)g_live.height;
                     // z = THIS FRAME'S PARKED FLAG, echoed back out in slot [6]. The readback is
@@ -60311,7 +60335,7 @@ void destroyHostWindow(Renderer* R);
                 // Stage the statistics for a read ONE FRAME LATE — pAplReadback's exact arrangement,
                 // and for the same reason: reading this frame's buffer would mean fencing the frame
                 // we are still recording.
-                if (g_live.pMvStats && g_live.pMvStatsReadback) {
+                if (g_mvFull && g_live.pMvStats && g_live.pMvStatsReadback) {
                     BufferBarrier sb = {};
                     sb.pBuffer = g_live.pMvStats;
                     sb.mCurrentState = RESOURCE_STATE_UNORDERED_ACCESS;
@@ -64468,6 +64492,7 @@ void destroyHostWindow(Renderer* R);
                 mpd.mComputeDesc.pShaderProgram = g_live.pMvShader;
                 addPipeline(R, &mpd, &g_live.pMvPipeline);
             }
+            mvBlurOnlyAdd(R);
             g_live.mvReady = g_live.pMvPipeline && g_live.pMvSet && g_live.pMvParamsCbv
                           && g_live.pMotionVectors;
             LOG::logline(g_live.mvReady
@@ -91965,6 +91990,8 @@ namespace ForgeRender {
         if (g_live.pMvPipeline)         { removePipeline(R, g_live.pMvPipeline);          g_live.pMvPipeline = nullptr; }
         if (g_live.pAtmosViewShader)    { removeShader(R, g_live.pAtmosViewShader);       g_live.pAtmosViewShader = nullptr; }
         if (g_live.pMvViewShader)       { removeShader(R, g_live.pMvViewShader);          g_live.pMvViewShader = nullptr; }
+        if (g_live.pMvBlurPipeline)     { removePipeline(R, g_live.pMvBlurPipeline);      g_live.pMvBlurPipeline = nullptr; }
+        if (g_live.pMvBlurShader)       { removeShader(R, g_live.pMvBlurShader);          g_live.pMvBlurShader = nullptr; }
         if (g_live.pMvShader)           { removeShader(R, g_live.pMvShader);              g_live.pMvShader = nullptr; }
         // MB-1 object velocity: set -> pipelines -> shader -> buffers, the order every block here
         // uses. objVelReady goes false with them so a teardown/rebuild cannot leave the record loop

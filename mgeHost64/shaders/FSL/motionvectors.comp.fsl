@@ -122,6 +122,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             // ─── THE REACTIVE MASK (motionvectors.srt.h carries the whole argument) ─────────────
             // Ask the PREVIOUS frame's depth buffer whether anything was actually at the distance
             // this pixel claims to have come from.
+#ifndef MV_BLUR_ONLY
             if (gMvParams.reactive.z > 0.0f)
             {
                 if (any(puv < f2(0.0f)) || any(puv > f2(1.0f)))
@@ -171,6 +172,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
                 }
                 reactive *= gMvParams.reactive.z;
             }
+#endif
         }
         else
         {
@@ -180,7 +182,9 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
         }
     }
 
+#ifndef MV_BLUR_ONLY
     Write2D(gMvOut, px, mv);
+#endif
     // MB-2d: the blur's field. Zero in object-only mode — the static world contributes no motion, so
     // every pixel the object pass does not cover falls under the velocity floor and is left sharp.
     // At gain 1 this is a copy of gMvOut and the blur is the classic full-frame one.
@@ -191,6 +195,7 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
     {
         Write2D(gMvBlurOut, px, (gMvParams.opts.z > 0.5f) ? float2(0.0f, 0.0f) : mv);
     }
+#ifndef MV_BLUR_ONLY   // the blur alone reads one texture: no mask, no vectors, no statistics (forgerender g_mvFull)
     Write2D(gMvReactive, px, reactive);
 
     // ─── THE FIELD MEASURES ITSELF ───────────────────────────────────────────────────────────────
@@ -222,5 +227,6 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             AtomicAdd(gMvStats[4], 1u, prev);
         }
     }
+#endif
     RETURN();
 }

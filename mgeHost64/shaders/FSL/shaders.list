@@ -860,6 +860,12 @@
 #include "motionvectors.comp.fsl"
 #end
 
+// Motion blur alone: only its own field, no reactive mask, no statistics (host: g_mvFull).
+#comp motionvectors_blur.comp
+#define MV_BLUR_ONLY
+#include "motionvectors.comp.fsl"
+#end
+
 // ...and the vectors LOOKED AT (F12 mode 17). Ships in the same step as the pass for the reason
 // atmosview does: nothing consumes motion vectors yet, so this picture is the only evidence they
 // are right. Fullscreen (modes 11-16's corner overlay cannot show a vector field), reusing
