@@ -2437,35 +2437,94 @@ namespace {
     // with shadows, one time. Its place is chosen kArm seconds before it burns, and the shadow maps are built for it then, in the dark.
     float        g_boltNaked = 1.0f;          // 0 = every flash is diffuse
     float        g_boltGlare = 40.0f;         // its own brightness over the light it throws
-    // What it looks like, by the dice: 0 a forked one, 1 one clean stroke, 2 a big tree with twigs on its arms, 3 one that runs along
-    // under the clouds and never comes down, 4 two strokes out of one place.
-    float        g_boltKind = -1.0f;          // -1 = the dice, 0..4 = always that one
-    float        g_boltTest = 0.0f;           // test: ten seconds into heavy rain a flash of this strength (1 = naked) stands still, a new kind every 3 s
-    constexpr int kBoltKinds = 5;
-    constexpr uint32_t kBoltLines[kBoltKinds] = { 8, 3, 15, 15, 9 };
+    // No two are alike: where it starts and ends, how high, how wide and how it flickers are diced here; its arms, twigs, second and
+    // third strokes, how jagged and how open they are, are made out of its seed in bolt.vert.fsl.
+    float        g_boltTest = 0.0f;           // test: ten seconds into heavy rain a flash of this strength (1 = naked) stands still, a new one every 3 s
+    // THE HIGH PLACES a lightning looks for (user, 01-01: towers in cities, dwemer towers in the wilderness): the tip of the tallest
+    // building model in every 1024 units, made once with the distant statics (loadDistantStatics).
+    struct BoltPeak { float tip[3]; bool dwemer; };
+    std::unordered_map<uint64_t, BoltPeak> g_boltPeaks;
+    constexpr float kPeakBin = 1024.0f;
+    uint64_t peakKey(int x, int y) { return (uint64_t)(uint32_t)x << 32 | (uint32_t)y; }
+    float landTopAt(float x, float y) {   // the land, or the sea
+        const float s = Terrain::kCellSize, q = Terrain::kVertSpacing;
+        const int cx = (int)std::floor(x / s), cy = (int)std::floor(y / s);
+        const Terrain::LandCell* c = Terrain::cellAt(cx, cy);
+        if (!c) { return 0.0f; }
+        const int ix = std::clamp((int)((x - cx * s) / q + 0.5f), 0, 64), iy = std::clamp((int)((y - cy * s) / q + 0.5f), 0, 64);
+        return std::max(0.0f, c->height[iy * Terrain::kCellVerts + ix] * Terrain::kHeightScale);
+    }
+    constexpr uint32_t kBoltLines = 43;       // bolt.vert.fsl: the stroke, 2 more, 12 arms, 28 twigs
     struct PlayBolt {
-        int   kind = 0;
+        float wide = 14.0f, deep = 0.0f;               // deep: how far below its foot the ground is, for its other strokes
+        int   pulses = 3;                              // its flicker: when, how strong, how fast each one goes
+        float at[5] = { 0.0f, 0.12f, 0.29f }, how[5] = { 0.8f, 0.6f, 1.0f }, gone = 0.11f;
+        uint32_t salt = 0;
         static constexpr float kArm = 0.10f;
         bool  naked = false;
         float foot[3] = {}, top[3] = {}, seed = 0.0f;   // in the world
+        float dice(uint32_t k) const {
+            uint32_t h = (n * 32u + k) * 2654435761u + salt;
+            h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+            return (float)(h & 0xFFFFFFu) / 16777216.0f;
+        }
+        void flicker() {
+            pulses = 1 + (int)(dice(16) * 4.99f);
+            gone = 0.06f + 0.09f * dice(17);
+            float t0 = 0.0f;
+            const int best = (int)(dice(18) * (float)pulses);
+            for (int k = 0; k < pulses; ++k) {
+                at[k] = t0; t0 += 0.05f + 0.13f * dice(19 + k);
+                how[k] = k == best ? 1.0f : 0.35f + 0.55f * dice(24 + k);
+            }
+        }
         void place(const float eye[3], const float fwd[3]) {
-            const auto dice = [this](uint32_t k) { uint32_t h = (n * 8u + k) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; return (float)(h & 0xFFFFFFu) / 16777216.0f; };
             // Most of them where we look, the rest anywhere.
             const float yaw = std::atan2(fwd[0], fwd[1]) + ((dice(0) < 0.65f || g_boltTest > 0.0f) ? (dice(1) - 0.5f) * 1.3f : dice(1) * 6.2831853f);
-            const float far_ = 5000.0f + 11000.0f * dice(2);
-            foot[0] = eye[0] + std::sin(yaw) * far_; foot[1] = eye[1] + std::cos(yaw) * far_; foot[2] = std::min(eye[2] - 1500.0f, 0.0f);
-            top[0] = foot[0] + (dice(3) - 0.5f) * 5000.0f; top[1] = foot[1] + (dice(4) - 0.5f) * 5000.0f; top[2] = eye[2] + 8000.0f;
-            seed = 100.0f * dice(5);
-            const float k = dice(6);
-            kind = k < 0.30f ? 0 : k < 0.50f ? 1 : k < 0.68f ? 2 : k < 0.86f ? 3 : 4;
-            if (g_boltTest > 0.0f) { kind = (int)(n % (uint32_t)kBoltKinds); }
-            if (g_boltKind >= 0.0f) { kind = std::min((int)g_boltKind, kBoltKinds - 1); }
-            if (kind == 3) {   // across the view, low enough over the land to be seen
-                const float d = 9000.0f + 5000.0f * dice(2), half = (4000.0f + 3000.0f * dice(3)) * (dice(4) < 0.5f ? 1.0f : -1.0f);
-                const float s = std::sin(yaw), c = std::cos(yaw), z = eye[2] + 0.36f * d;
-                top[0]  = eye[0] + s * d - c * half; top[1]  = eye[1] + c * d + s * half; top[2]  = z;
-                foot[0] = eye[0] + s * d + c * half; foot[1] = eye[1] + c * d - s * half; foot[2] = z - 900.0f * dice(7);
+            const float far_ = 4000.0f + 13000.0f * dice(2), s = std::sin(yaw), c = std::cos(yaw);
+            const BoltPeak* const hit = dice(11) < 0.8f ? peak(eye, yaw, eye[0] + s * std::min(far_, 11000.0f), eye[1] + c * std::min(far_, 11000.0f)) : nullptr;
+            deep = 0.0f;
+            if (hit || dice(3) < 0.62f) {   // down to a high place or to the ground, straight or slanting
+                foot[0] = eye[0] + s * far_; foot[1] = eye[1] + c * far_; foot[2] = std::min(eye[2] - 1500.0f, 0.0f);
+                if (hit) {
+                    deep = hit->tip[2] - foot[2];
+                    for (int k = 0; k < 3; ++k) { foot[k] = hit->tip[k]; }
+                    if (n <= 20u) { LOG::logline(">> [bolt] on a %s at (%.0f, %.0f, %.0f), %.0f over its land", hit->dwemer ? "dwemer tower" : "high place", (double)foot[0], (double)foot[1], (double)foot[2], (double)(foot[2] - landTopAt(foot[0], foot[1]))); }
+                }
+                const float lean = 9000.0f * dice(4) * dice(4);
+                top[0] = foot[0] + (dice(5) - 0.5f) * lean; top[1] = foot[1] + (dice(6) - 0.5f) * lean; top[2] = std::max(eye[2] + 0.75f * std::hypot(foot[0] - eye[0], foot[1] - eye[1]), foot[2]) + 5000.0f + 3500.0f * dice(7);   // out of the picture's top
+            } else {                 // through the air, any way, low enough over the land to be seen
+                const float len = 5000.0f + 8000.0f * dice(4), down = 0.65f * dice(6) * dice(6);
+                const float to = yaw + (dice(10) < 0.5f ? 1.5707963f : -1.5707963f) + (dice(5) - 0.5f) * 1.7f;   // across the view, not end on
+                const float mid[3] = { eye[0] + s * far_, eye[1] + c * far_, eye[2] + (0.24f + 0.24f * dice(7)) * far_ };
+                const float way[3] = { std::sin(to) * std::cos(down), std::cos(to) * std::cos(down), -std::sin(down) };
+                for (int k = 0; k < 3; ++k) { top[k] = mid[k] - 0.5f * len * way[k]; foot[k] = mid[k] + 0.5f * len * way[k]; }
             }
+            wide = 9.0f + 12.0f * dice(8) * dice(8);
+            seed = 100.0f * dice(9);
+        }
+        // The best high place near where it would come down, or a dwemer tower further off: height over its land, a little chance.
+        const BoltPeak* peak(const float eye[3], float yaw, float x, float y) const {
+            const int r = 14, ex = (int)std::floor(eye[0] / kPeakBin), ey = (int)std::floor(eye[1] / kPeakBin);
+            const int px = (int)std::floor(x / kPeakBin), py = (int)std::floor(y / kPeakBin);
+            const BoltPeak* best = nullptr;
+            float bestScore = 0.0f;
+            const auto look = [&](int i, int j, bool onlyDwemer) {
+                const auto it = g_boltPeaks.find(peakKey(i, j));
+                if (it == g_boltPeaks.end() || (onlyDwemer && !it->second.dwemer)) { return; }
+                const BoltPeak& k = it->second;
+                const float dx = k.tip[0] - eye[0], dy = k.tip[1] - eye[1], away = std::hypot(dx, dy);
+                if (away < 1500.0f || (onlyDwemer && std::cos(std::atan2(dx, dy) - yaw) < 0.55f)) { return; }
+                const float rise = k.tip[2] - landTopAt(k.tip[0], k.tip[1]);
+                if (rise < 700.0f) { return; }
+                uint32_t h = ((uint32_t)i * 73856093u ^ (uint32_t)j * 19349663u ^ n * 83492791u) + salt;
+                h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+                const float score = rise * (k.dwemer ? 1.8f : 1.0f) * (0.65f + 0.7f * (float)(h & 0xFFFFu) / 65535.0f);
+                if (score > bestScore) { bestScore = score; best = &k; }
+            };
+            for (int j = -5; j <= 5; ++j) { for (int i = -5; i <= 5; ++i) { look(px + i, py + j, false); } }
+            for (int j = -r; j <= r; ++j) { for (int i = -r; i <= r; ++i) { look(ex + i, ey + j, true); } }
+            return best;
         }
         void toward(const float eye[3], float d[3]) const {   // its light, from its middle
             for (int c = 0; c < 3; ++c) { d[c] = 0.45f * foot[c] + 0.55f * top[c] - eye[c]; }
@@ -2479,17 +2538,18 @@ namespace {
         float step(float flash, float dt, const float eye[3], const float fwd[3]) {
             t += dt;
             if (flash > was + 0.15f && t > 0.6f) {
-                ++n; naked = g_boltNaked > 0.5f && flash > 0.9f; t = naked ? -kArm : 0.0f;
+                if (salt == 0 && g_boltTest <= 0.0f) { salt = (uint32_t)GetTickCount64() * 2654435761u | 1u; }   // (else every session has the same ones)
+                ++n; flicker(); naked = g_boltNaked > 0.5f && flash > 0.9f; t = naked ? -kArm : 0.0f;
                 if (naked) { place(eye, fwd); }
                 strong = 0.4f + 0.6f * std::min(flash, 1.0f);   // (0.25, 0.5 or 1)
-                if (n <= 20u) { LOG::logline(">> [bolt] strike %u in play, Morrowind's flash %.2f%s, kind %d", n, (double)flash, naked ? ", naked" : "", naked ? kind : -1); }
+                if (n <= 20u) { LOG::logline(">> [bolt] strike %u in play, Morrowind's flash %.2f%s, %d pulses", n, (double)flash, naked ? ", naked" : "", pulses); }
             }
             was = flash;
-            static const float at[3] = { 0.0f, 0.12f, 0.29f }, how[3] = { 0.8f, 0.6f, 1.0f };
             if (t > 1.2f || t < 0.0f) { return 0.0f; }
-            const int k = t >= at[2] ? 2 : t >= at[1] ? 1 : 0;
+            int k = 0;
+            while (k + 1 < pulses && t >= at[k + 1]) { ++k; }
             const float s = t - at[k];
-            const float v = strong * how[k] * (s < 0.05f ? 1.0f : std::exp(-(s - 0.05f) / 0.11f));
+            const float v = strong * how[k] * (s < 0.05f ? 1.0f : std::exp(-(s - 0.05f) / gone));
             return v > 0.004f ? v : 0.0f;
         }
         bool held() const { return t < 1.4f; }
@@ -30678,7 +30738,6 @@ namespace {
             { "boltNaked",          &g_boltNaked          },
             { "boltGlare",          &g_boltGlare          },
             { "boltTest",           &g_boltTest           },
-            { "boltKind",           &g_boltKind           },
             { "rainFlashGain",      &g_rainFlashGain      },
             { "rainNear",            &g_rainNear },
             { "rainFar",             &g_rainFar },
@@ -52107,6 +52166,8 @@ void destroyHostWindow(Renderer* R);
                     const float sheet = g_boltSky * bolt / boltE, was = g_skyPhys.cloudScene;
                     // The sheet comes ON TOP of what the clouds have already: by day they are nearly as bright, and only get brighter.
                     const float lift = 1.0f + std::min(100.0f * bolt, 3.0f * sheet / std::max(g_skyPhys.cloudAmbient, 1.0e-12f)), day = g_skyPhys.cloudAmbient / std::max(g_skyPhys.cloudAmbient + sheet, 1.0e-12f);   // (cloudScene has a night floor in it)
+                    // By day the drops have the sky's light already: the flash adds no more to them than to the land.
+                    g_boltAny = bolt * (1.0f - day) * (1.0f - day);
                     g_skyPhys.sceneScale *= lift;
                     fd[68] = g_fogHazeScale = g_fogHazeScale * lift;
                     g_skyPhys.cloudScene = was + 1.2f * sheet;
@@ -66939,7 +67000,7 @@ void destroyHostWindow(Renderer* R);
     // about its base, and that angle is set by where the TIP is, not by where each vertex is.
     // emits: what the model emits (bit0 vertex emissive, bit1 ADD glow layer, bit2 GitD lit-window
     // subset). Filled by loadDistantStatics; the probe-GI emissive census reads it.
-    struct StaticsDefCPU { uint32_t firstSubset, numSubsets; float radius; float centre[3]; float topZ; uint8_t type; uint8_t emits; };
+    struct StaticsDefCPU { uint32_t firstSubset, numSubsets; float radius; float centre[3]; float topZ; uint8_t type; uint8_t emits; float tip[3]; };
 
     Buffer*   g_pStaticsVB       = nullptr;   // mega per-vertex (GPU_ONLY, stride 20)
     Buffer*   g_pStaticsIB       = nullptr;   // mega 16-bit index (GPU_ONLY)
@@ -71448,6 +71509,40 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
+    // The high places of the outside world (BoltPeak): the models that are not plants, by their highest vertex.
+    void boltPeaksBuild() {
+        const double t0 = hostNowMs();
+        std::vector<uint8_t> names;
+        dlReadWholeFile(XES_DL "\\statics\\nifmap.txt", names);   // one model a line, in the order of the defs
+        std::vector<uint8_t> what(g_staticsDefs.size(), 0);          // 1 = a plant or a land rock, 2 = dwemer
+        size_t from = 0;
+        for (size_t d = 0; d < what.size() && from < names.size(); ++d) {
+            const size_t to = (size_t)(std::find(names.begin() + from, names.end(), (uint8_t)'\n') - names.begin());
+            std::string line(names.begin() + from, names.begin() + to);
+            from = to + 1;
+            for (char& c : line) { if (c >= 'A' && c <= 'Z') { c += 32; } }
+            const auto has = [&](const char* w) { return line.find(w) != std::string::npos; };
+            what[d] = has("dwrv") || has("dwemer") ? 2 : has("flora") || has("tree") || has("terrain") || has("rock") || has("_veg") ? 1 : 0;
+        }
+        g_boltPeaks.clear();
+        const uint8_t* rec = &g_usageData[g_ws0Off];
+        for (uint32_t i = 0; i < g_ws0Count; ++i, rec += 34) {
+            uint32_t id; uint16_t group; float pos[3], turn[3], scale;
+            std::memcpy(&id, rec, 4); std::memcpy(&group, rec + 4, 2); std::memcpy(pos, rec + 6, 12); std::memcpy(turn, rec + 18, 12); std::memcpy(&scale, rec + 30, 4);
+            if (id >= g_staticsDefs.size() || group != 0 || what[id] == 1) { continue; }
+            const StaticsDefCPU& def = g_staticsDefs[id];
+            if (def.tip[2] < 200.0f) { continue; }
+            // RotZ(-roll) * RotY(-pitch) * RotX(-yaw), row vectors, as vistaplaces.cpp raiseModel
+            const float cz = std::cos(turn[2]), sz = -std::sin(turn[2]), cy = std::cos(turn[1]), sy = -std::sin(turn[1]), cx = std::cos(turn[0]), sx = -std::sin(turn[0]);
+            const float x = scale * def.tip[0], y = scale * def.tip[1], z = scale * def.tip[2];
+            const float x1 = x * cz - y * sz, y1 = x * sz + y * cz, x2 = x1 * cy + z * sy, z2 = z * cy - x1 * sy;
+            const BoltPeak k = { { pos[0] + x2, pos[1] + y1 * cx - z2 * sx, pos[2] + y1 * sx + z2 * cx }, what[id] == 2 };
+            const auto at = g_boltPeaks.try_emplace(peakKey((int)std::floor(k.tip[0] / kPeakBin), (int)std::floor(k.tip[1] / kPeakBin)), k);
+            if (!at.second && k.tip[2] > at.first->second.tip[2]) { at.first->second = k; }
+        }
+        LOG::logline(">> [bolt] %zu high places in the outside world, %.1f ms", g_boltPeaks.size(), hostNowMs() - t0);
+    }
+
     // Parse static_meshes into the mega VB/IB + per-subset records, and load usage.data resident.
     // The unique geometry is uploaded ONCE; textures + instances are bound later per scope. Idempotent.
     bool loadDistantStatics(Renderer* R) {
@@ -71499,6 +71594,7 @@ void destroyHostWindow(Renderer* R);
             p += 4 + 4 + 12 + 1;                          // numSubsets + radius + center + type
             StaticsDefCPU def; def.firstSubset = (uint32_t)g_staticsSubsets.size(); def.numSubsets = numSubsets;
             def.radius = sradius; def.type = stype; def.topZ = 0.0f; def.emits = 0;
+            def.tip[0] = def.tip[1] = 0.0f; def.tip[2] = -1.0e9f;
             def.centre[0] = scentre[0]; def.centre[1] = scentre[1]; def.centre[2] = scentre[2];
             for (uint32_t ss = 0; ss < numSubsets; ++ss) {
                 if (p + 44 > end) { p = end; break; }
@@ -71516,6 +71612,13 @@ void destroyHostWindow(Renderer* R);
                 if (verts < 0 || faces < 0 || p + vbBytes + ibBytes + 4 > end) { p = end; break; }
                 const uint8_t* vbSrc = p;       p += vbBytes;
                 const uint8_t* ibSrc = p;       p += ibBytes;
+                if (amaxZ > def.tip[2] && amaxZ > 200.0f && stype != 4 && stype != 5) {   // its highest vertex, for the lightning
+                    for (int v = 0; v < verts; ++v) {
+                        uint16_t h[3]; std::memcpy(h, vbSrc + (size_t)v * 20, 6);
+                        const float z = halfToFloatHost(h[2]);
+                        if (z > def.tip[2]) { def.tip[0] = halfToFloatHost(h[0]); def.tip[1] = halfToFloatHost(h[1]); def.tip[2] = z; }
+                    }
+                }
                 // byte[2] {hasAlpha, texFlags}. texFlags was a plain bool (hasUVController) until the
                 // GitD glow windows needed a variant tag; static_meshes carries no version or magic
                 // header (it is parsed positionally), so the tag WIDENS this byte rather than
@@ -71606,6 +71709,8 @@ void destroyHostWindow(Renderer* R);
             }
             g_staticsDefs.push_back(def);
         }
+
+        boltPeaksBuild();
 
         // ---- Hero distant statics: parse hero_anim.data, dedup animations, bake anim slots into
         // subset flags (bits 16-23). Absent file => hero statics stay inert (byte-identical to before).
@@ -80493,9 +80598,8 @@ namespace ForgeRender {
         float* r = p + kBoltFloat;
         const PlayBolt& B = g_playBolt;
         for (int c = 0; c < 3; ++c) { r[c] = B.foot[c] - g_dlEye[c]; r[4 + c] = B.top[c] - g_dlEye[c]; }
-        static const float wide[kBoltKinds] = { 14.0f, 19.0f, 13.0f, 11.0f, 14.0f };
-        r[3] = wide[B.kind]; r[7] = B.seed;
-        r[8] = std::max(g_boltGlare, 0.0f); r[9] = (float)B.kind; r[10] = (float)kBoltLines[B.kind]; r[11] = 0.0f;
+        r[3] = B.wide; r[7] = B.seed;
+        r[8] = std::max(g_boltGlare, 0.0f); r[9] = B.deep; r[10] = r[11] = 0.0f;
         cmdBeginDebugMarker(g_live.pCmd, 0.8f, 0.8f, 1.0f, "LIGHTNING");
         BindRenderTargetsDesc b = {};
         b.mRenderTargetCount = 1;
@@ -80509,7 +80613,7 @@ namespace ForgeRender {
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerLightsSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
         cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSet);
-        cmdDrawInstanced(g_live.pCmd, 64 * 6, 0, kBoltLines[B.kind], 0);
+        cmdDrawInstanced(g_live.pCmd, 64 * 6, 0, kBoltLines, 0);
         cmdBindRenderTargets(g_live.pCmd, nullptr);
         cmdEndDebugMarker(g_live.pCmd);
     }
@@ -80531,7 +80635,7 @@ namespace ForgeRender {
         auto wrapped = [&](double v) { const double w = kRainWrap * box; v = std::fmod(v, w); return (float)(v < 0.0 ? v + w : v); };
         put4(box, (float)nNear, (float)nFar, S.amount);
         put4(wrapped(g_dlEye[0]), wrapped(g_dlEye[1]), wrapped(g_dlEye[2]), S.mapOk && g_live.rainMapBound == g_live.pPerFrameSet ? (float)kRainMapRes : 0.0f);
-        for (int c = 0; c < 4; ++c) { put4(wrapped(S.fall[c][0]), wrapped(S.fall[c][1]), wrapped(S.fall[c][2]), c == 0 ? g_boltAny : c == 1 ? std::max((float)g_exposure * preExpP(), 1.0e-6f) : c == 2 ? std::max(g_rainFlashGain, 0.0f) : 0.0f); }
+        for (int c = 0; c < 4; ++c) { put4(wrapped(S.fall[c][0]), wrapped(S.fall[c][1]), wrapped(S.fall[c][2]), c == 0 ? g_boltAny : c == 1 ? std::max((float)g_exposure * preExpP(), 1.0e-6f) : c == 2 ? std::max(g_rainFlashGain, 0.0f) : g_boltNow > 0.0f ? 0.0f : 1.0f); }
         put4(S.vel[0], S.vel[1], S.vel[2], std::max(g_rainExposure, 0.001f));
         put4(S.cam[0] * g_rainCamBend, S.cam[1] * g_rainCamBend, S.cam[2] * g_rainCamBend, 10.0f / (2.0f * kRainMapDepth));
         // The box's middle a third of a side ahead: what is behind the eye is not seen. viewProj's w column = the way the camera looks.

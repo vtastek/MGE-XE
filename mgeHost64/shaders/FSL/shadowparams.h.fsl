@@ -1268,7 +1268,7 @@ STRUCT(ShadowMaskParams)
     // map's size in texels (0 = no map). rainFall[c]: speed class c: xyz = how far it has moved, modulo the wide box, w = its speed
     // factor. rainVel: xyz = the drops' speed (units/s), w = exposure (s). rainCam: xyz = the camera's speed, w = the map's depth
     // slack. rainAhead: xyz = the box's middle ahead of the eye, in box sides. rainLook: x = drop width, y = opacity, z = light, w = gain of the lights behind.
-    // rainFall[0..2].w = the lightning now, the exposure, the lightning's gain in the drops.
+    // rainFall[0..3].w = the lightning now, the exposure, the lightning's gain in the drops, the sun in them (0 = a lightning is in its place).
     // rainMapShift: xyz = the eye now minus the eye the map was drawn from, w = the water's height from the eye. Appended last.
     DATA(float4,   rainBox,          None);
     DATA(float4,   rainEye,          None);
@@ -1280,7 +1280,7 @@ STRUCT(ShadowMaskParams)
     DATA(float4,   rainMapShift,     None);
     DATA(float4x4, rainMap,          None);
     // THE NAKED LIGHTNING (bolt.vert.fsl): boltFoot / boltTop: xyz = its ends from the eye, w = its width in units / its seed.
-    // boltLook: x = its radiance over the light it throws, y = its kind (forgerender.cpp g_boltKind), z = how many lines it has. Appended last.
+    // boltLook: x = its radiance over the light it throws, y = how far below its foot the ground is. Appended last.
     DATA(float4,   boltFoot,         None);
     DATA(float4,   boltTop,          None);
     DATA(float4,   boltLook,         None);

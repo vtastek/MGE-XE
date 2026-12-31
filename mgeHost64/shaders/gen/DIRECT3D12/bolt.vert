@@ -7217,10 +7217,17 @@ STRUCT(VSOutput)
 float boltHash(float n) { return frac(sin(n * 12.9898f) * 43758.5453f); }
 
 
+float boltDice(float k) { return boltHash(gShadowParams.boltTop.w * 7.13f + k * 3.77f); }
+
+float3 boltAlong() { return normalize(gShadowParams.boltFoot.xyz - gShadowParams.boltTop.xyz); }
+float boltSize() { return length(gShadowParams.boltFoot.xyz - gShadowParams.boltTop.xyz); }
+
+
 float3 boltJag(float t, float seed)
 {
+    const float finer = lerp(0.38f, 0.56f, boltDice(1.0f));
     float3 o = f3(0.0f);
-    float amp = 1.0f, f = 4.0f;
+    float amp = 1.0f, f = lerp(2.2f, 6.0f, boltDice(2.0f));
     for (int k = 0; k < 5; ++k)
     {
         const float x = t * f, i = floor(x), u = x - i;
@@ -7228,63 +7235,68 @@ float3 boltJag(float t, float seed)
         const float3 a = float3(boltHash(s + i), boltHash(s + i + 3.7f), boltHash(s + i + 9.1f)) - 0.5f;
         const float3 b = float3(boltHash(s + i + 1.0f), boltHash(s + i + 4.7f), boltHash(s + i + 10.1f)) - 0.5f;
         o += lerp(a, b, u) * amp;
-        amp *= 0.5f; f *= 2.0f;
+        amp *= finer; f *= 2.0f;
     }
-    return o * float3(1.0f, 1.0f, 0.35f);
+    const float3 on = boltAlong();
+    return o - on * (dot(o, on) * 0.65f);
 }
-
-
-
-
-
-
 
 float3 boltMain(float t)
 {
-    const float3 foot = gShadowParams.boltFoot.xyz, top = gShadowParams.boltTop.xyz;
-    const float amp =  ( gShadowParams.boltLook.y == 1.0f)  ? 0.09f :  ( gShadowParams.boltLook.y == 3.0f)  ? 0.20f : 0.16f;
-    return lerp(top, foot, t) + boltJag(t, gShadowParams.boltTop.w) * (amp * length(top - foot) * saturate(t * 6.0f));
+    return lerp(gShadowParams.boltTop.xyz, gShadowParams.boltFoot.xyz, t)
+         + boltJag(t, gShadowParams.boltTop.w) * (lerp(0.06f, 0.17f, boltDice(3.0f)) * boltSize() * saturate(t * 6.0f) * saturate((1.0f - t) * 8.0f));
 }
 
 
-float3 boltWay(float s, float reach)
+float3 boltSide(float3 from, float s, float len, float t)
 {
-    const float yaw = 6.2831853f * boltHash(s + 2.0f);
-    const float len = reach * (0.12f + 0.20f * boltHash(s + 5.0f)) * ( ( gShadowParams.boltLook.y == 2.0f)  ? 1.6f :  ( gShadowParams.boltLook.y == 1.0f)  ? 0.6f : 1.0f);
-    if ( ( gShadowParams.boltLook.y == 3.0f) )
-    {
-        const float3 on = normalize(gShadowParams.boltFoot.xyz - gShadowParams.boltTop.xyz);
-        return normalize(on * 0.9f + float3(cos(yaw) * 0.8f, sin(yaw) * 0.8f, -0.45f * boltHash(s + 7.0f) + 0.1f)) * len * 1.3f;
-    }
-    return float3(cos(yaw) * 0.8f, sin(yaw) * 0.8f, -0.75f) * len;
+    const float3 on = boltAlong();
+    const float3 u = normalize(cross(on, (abs(on.z) < 0.8f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f)));
+    const float3 v = cross(on, u);
+    const float az = 6.2831853f * boltHash(s + 2.0f);
+    const float open = lerp(0.40f, 0.95f, boltDice(4.0f)) * (0.7f + 0.6f * boltHash(s + 3.0f));
+    const float3 way = on * cos(open) + (u * cos(az) + v * sin(az)) * sin(open);
+    const float back = lerp(-0.1f, 0.8f, boltDice(5.0f));
+    return from + (way * t + (on - way) * (0.5f * back * t * t)) * len + boltJag(t, s) * (0.17f * len * saturate(t * 4.0f));
 }
 
-
-float3 boltArm(uint line_, float t)
+float3 boltArm(uint arm, float t)
 {
-    const float s = gShadowParams.boltTop.w + 31.0f * (float)line_;
-    const float3 way = boltWay(s, length(gShadowParams.boltTop.xyz - gShadowParams.boltFoot.xyz));
-    const float from = ( ( gShadowParams.boltLook.y == 1.0f)  ? 0.35f : 0.12f) + ( ( gShadowParams.boltLook.y == 1.0f)  ? 0.2f : 0.09f) * (float)line_ + 0.06f * boltHash(s);
-    return boltMain(from) + way * t + boltJag(t, s) * (0.3f * length(way) * saturate(t * 4.0f));
+    const float s = gShadowParams.boltTop.w + 31.0f * (float)(arm + 1u);
+    const float from = lerp(lerp(0.03f, 0.35f, boltDice(6.0f)), 0.88f, boltHash(s));
+    const float len = boltSize() * lerp(0.12f, 0.55f, boltDice(7.0f)) * (0.35f + 1.0f * boltHash(s + 5.0f)) * (1.0f - 0.5f * from);
+    return boltSide(boltMain(from), s, len, t);
+}
+
+uint boltStrokes() { const float d = boltDice(8.0f); return (uint)(2.99f * d * d); }
+uint boltArms() { const float d = boltDice(9.0f); return 1u + (uint)(11.99f * d * sqrt(d)); }
+uint boltTwigs() { const float d = boltDice(10.0f); return (uint)(28.99f * d * sqrt(d)); }
+
+bool boltHas(uint line_)
+{
+    if (line_ == 0u) { return true; }
+    if (line_ < 3u) { return line_ - 1u < boltStrokes(); }
+    if (line_ < 15u) { return line_ - 3u < boltArms(); }
+    return line_ - 15u < boltTwigs();
 }
 
 float3 boltAt(uint line_, float t)
 {
     if (line_ == 0u) { return boltMain(t); }
-    const float s = gShadowParams.boltTop.w + 31.0f * (float)line_;
-    if ( ( gShadowParams.boltLook.y == 4.0f)  && line_ == 8u)
+    const float s = gShadowParams.boltTop.w + 31.0f * (float)line_ + 5.3f;
+    if (line_ < 3u)
     {
-        const float3 a = boltMain(0.18f), foot = gShadowParams.boltFoot.xyz;
-        const float h = length(gShadowParams.boltTop.xyz - foot), yaw = 6.2831853f * boltHash(s + 2.0f);
-        const float3 b = foot + float3(cos(yaw), sin(yaw), 0.0f) * (h * (0.30f + 0.25f * boltHash(s + 5.0f)));
-        return lerp(a, b, t) + boltJag(t, s) * (0.14f * h * saturate(t * 6.0f));
+        const float h = boltSize(), yaw = 6.2831853f * boltHash(s + 2.0f);
+        const float3 a = boltMain(0.05f + 0.55f * boltHash(s + 1.0f));
+        const float3 b = gShadowParams.boltFoot.xyz + float3(cos(yaw), sin(yaw), 0.0f) * (h * (0.15f + 0.45f * boltHash(s + 5.0f)))
+                       - float3(0.0f, 0.0f, gShadowParams.boltLook.y);
+        return lerp(a, b, t) + boltJag(t, s) * (0.16f * length(b - a) * saturate(t * 6.0f));
     }
-    if (line_ >= 8u)
-    {
-        const float3 way = boltWay(s, 0.45f * length(gShadowParams.boltTop.xyz - gShadowParams.boltFoot.xyz));
-        return boltArm(line_ - 7u, 0.25f + 0.45f * boltHash(s + 11.0f)) + way * t + boltJag(t, s) * (0.3f * length(way) * saturate(t * 4.0f));
-    }
-    return boltArm(line_, t);
+    if (line_ < 15u) { return boltArm(line_ - 3u, t); }
+
+    const uint arm = min((uint)(boltHash(s + 13.0f) * (float)boltArms()), boltArms() - 1u);
+    const float len = boltSize() * lerp(0.03f, 0.16f, boltDice(11.0f)) * (0.3f + 1.1f * boltHash(s + 5.0f));
+    return boltSide(boltArm(arm, 0.15f + 0.75f * boltHash(s + 11.0f)), s, len, t);
 }
 
 [RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
@@ -7304,13 +7316,14 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
     along = along / max(length(along), 1.0e-4f);
 
     const float unit = length(gFrameData.viewProj[1].xyz) * 0.5f * px.y / max(c0.w, 1.0f);
-    const bool stroke = (InstanceID == 0u) || ( ( gShadowParams.boltLook.y == 4.0f)  && InstanceID == 8u);
-    const float thin = stroke ? ( ( gShadowParams.boltLook.y == 3.0f)  ? 1.0f - 0.7f * t : 1.0f) : (InstanceID >= 8u ? 0.32f : 0.55f) * (1.0f - 0.8f * t);
+    const bool stroke = InstanceID < 3u;
+    const float thin = stroke ? (InstanceID == 0u ? 1.0f : 0.8f) * (1.0f - 0.5f * boltDice(12.0f) * t)
+                              : ((InstanceID >= 15u) ? 0.32f : lerp(0.35f, 0.65f, boltDice(13.0f))) * (1.0f - 0.8f * t);
     const float own = gShadowParams.boltFoot.w * thin * unit;
     const float wide = max(own, 1.5f);
     Out.Position = c0;
     Out.Position.xy += float2(-along.y, along.x) * ((right ? 1.0f : -1.0f) * wide * 2.0f * gFrameData.debugParams.yz * c0.w);
-    if (c0.w < 1.0f) { Out.Position = float4(0.0f, 0.0f, -1.0f, 1.0f); }
+    if (c0.w < 1.0f || !boltHas(InstanceID)) { Out.Position = float4(0.0f, 0.0f, -1.0f, 1.0f); }
     Out.Across = right ? 1.0f : -1.0f;
     const float inCloud = (InstanceID == 0u) ? smoothstep(0.0f, 0.14f, t) : 1.0f;
     const float air = mwFogAirShareAt(mwFogFactor(length(p)), p);

@@ -7404,7 +7404,7 @@ VSOutput VS_MAIN( uint VertexID : SV_VERTEXID, uint InstanceID : SV_INSTANCEID )
 
 
     const float3 lens = skyAmbientAOpW(normalize(V + float3(0.0f, 0.0f, 0.6f)), 1.0f, P, f3(1.0f), -1.0f);
-    float3 lit = gFrameData.sunCol.rgb * sunShadowVisibility(P, float3(0.0f, 0.0f, 1.0f)) * rainScatter(dot(gFrameData.sunDir.xyz, -V));
+    float3 lit = gFrameData.sunCol.rgb * gShadowParams.rainFall[3].w * sunShadowVisibility(P, float3(0.0f, 0.0f, 1.0f)) * rainScatter(dot(gFrameData.sunDir.xyz, -V));
     {
         const uint nLights = (uint)gLights.lightParams.x;
         const float reachK = gLights.lightParams.y;
