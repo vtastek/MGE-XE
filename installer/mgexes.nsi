@@ -447,7 +447,8 @@ Section "Uninstall"
   ; What was made while playing: kept unless the player says so. (Only if nothing of another program is still in mgexes\replaced.)
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete what MGE XES made here: its settings, logs, distant land and converted textures?" /SD IDNO IDNO keep
     RMDir /r "$INSTDIR\Data Files\distantland_xes"
-    RMDir /r "$INSTDIR\Data Files\MGE XES"
+    RMDir /r "$INSTDIR\Data Files\Textures\mgexes\pbr"
+    RMDir "$INSTDIR\Data Files\Textures\mgexes"
     ${If} ${FileExists} "$INSTDIR\mgexes\replaced\*.dll"
     ${OrIf} ${FileExists} "$INSTDIR\mgexes\replaced\*.older"
       DetailPrint "mgexes\replaced is kept: it holds files of another program"

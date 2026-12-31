@@ -89,7 +89,12 @@ namespace MGEgui.DistantLand {
                     index = entries.BinarySearch(new BSAEntry(null, Path.ChangeExtension(name, ".dds"), 0, 0));
                     if(index < 0) index = entries.BinarySearch(new BSAEntry(null, name, 0, 0));
                 } else index = entries.BinarySearch(new BSAEntry(null, name, 0, 0));
-                if(index < 0) throw new ArgumentException("No entry matching specified filename was found");
+                if(index < 0) {
+                    // A material map made from what is installed (mgeBake64 --pbr-convert)
+                    string made = "data files\\textures\\mgexes\\pbr\\" + name.Substring("data files\\textures\\".Length);
+                    if(name.EndsWith("_paramh.dds") && File.Exists(made)) return File.ReadAllBytes(made);
+                    throw new ArgumentException("No entry matching specified filename was found");
+                }
                 entries[index].bsafile.BaseStream.Position = entries[index].offset;
                 byte[] result = entries[index].bsafile.ReadBytes(entries[index].size);
                 return result;

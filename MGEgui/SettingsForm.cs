@@ -13,7 +13,7 @@ namespace MGEgui {
     /// (src/mge/inidata.h) and is left alone here. Morrowind.ini and the registry are never written.
     /// Texts: a language file may have a [SettingsForm.Text] section, one line per control Name.
     /// </summary>
-    public class SettingsForm : Form {
+    public partial class SettingsForm : Form {
         private const string sMain = "Main", sGraph = "Global Graphics", sRend = "Render State", sMisc = "Misc";
 
         private static INIFile.INIVariableDef Def(string section, string key, string def) {
@@ -200,6 +200,7 @@ namespace MGEgui {
 
             BuildPicture();
             BuildDistantLand();
+            BuildMaterials();
             BuildGame();
             BuildHelp();
 
@@ -704,6 +705,10 @@ namespace MGEgui {
                 for (int i = 0; i < tabs.TabCount; ++i) {
                     tabs.SelectedIndex = i;
                     Application.DoEvents();
+                    if (tabs.SelectedTab.Name == "tpMaterials") {
+                        MapScan();
+                        while (mapWork != null) { Application.DoEvents(); }
+                    }
                     using (var one = new Bitmap(Width, Height)) {
                         DrawToBitmap(one, new Rectangle(0, 0, Width, Height));
                         g.DrawImageUnscaled(one, i % 2 * Width, i / 2 * Height);

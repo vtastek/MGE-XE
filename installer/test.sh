@@ -4,7 +4,7 @@
 G="${1:-/mnt/c/mgem/morrowind64}"; R="$(cd "$(dirname "$0")/.." && pwd)"; T="$R/bin/installer-work/try"; X="$R/bin/installer-work/test.exe"; bad=0
 ok() { if [ "$1" = "$2" ]; then echo "  ok    $3"; else echo "  WRONG $3"; diff <(echo "$1") <(echo "$2") | head -12; bad=1; fi; }
 sums() { (cd "$T" && find . -type f ! -path './mgexes/*' ! -path './Data Files/MWSE/mods/mgexes/*' "$@" | sort | tr '\n' '\0' | xargs -0 -r md5sum); }
-all() { (cd "$T" && find . \( -type f -o -type d \) | sort); }
+all() { (cd "$T" && find . \( -type f -o -type d \) ! -path ./mgexes ! -path ./mgexes/MGEXES.ini | sort); }   # the settings are the player's: a silent removal keeps them
 run() { (cd "$T" && timeout 100 "$@"); }
 remove() { run "$T/mgexes/uninstall.exe" /S; for _ in $(seq 40); do [ -e "$T/mgexes/uninstall.exe" ] || break; sleep 0.5; done; sleep 1; }   # as Windows does it: from a copy
 W=$(wslpath -w "$T")

@@ -5,6 +5,7 @@
 // mesh-library and LOD-texture passes follow; they still live in MGEgui today.
 
 #include "grassbake.h"
+#include "pbrconvert.h"
 
 #include <windows.h>
 #include <psapi.h>
@@ -55,7 +56,15 @@ void usage() {
         "    --out <path>   output file (default <mw>\\Data Files\\distantland_xes\\statics\\grass.bin)\n"
         "    --ovr <path>   extra statics classifier override file; repeatable\n"
         "    --no-ini-ovr   ignore the override files listed in MGE.ini\n"
-        "    -v             per-plugin blade counts\n");
+        "    -v             per-plugin blade counts\n"
+        "\n"
+        "  mgeBake64 --pbr-scan | --pbr-convert | --pbr-remove --mw <install dir>\n"
+        "\n"
+        "    material maps for MGE XES out of the ones installed for other renderers, written to\n"
+        "    Data Files\\Textures\\mgexes\\pbr; no other file is touched\n"
+        "    --folder <name>  only this folder of the scan; repeatable\n"
+        "    --shine <auto|asis|invert|ignore>  what the roughness maps mean\n"
+        "    --out <path>     another folder to write to\n");
 }
 
 }  // namespace
@@ -65,6 +74,8 @@ int main(int argc, char** argv) {
     std::string mw, ini, out;
     std::vector<std::string> extraOvr;
     bool verbose = false;
+    char pbr = 0;
+    bake::PbrSettings pbrSettings;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -78,13 +89,27 @@ int main(int argc, char** argv) {
         else if (a == "--out") { val(out); }
         else if (a == "--ovr") { std::string p; val(p); if (!p.empty()) { extraOvr.push_back(p); } }
         else if (a == "--no-ini-ovr") { noIniOvr = true; }
+        else if (a == "--pbr-scan") { pbr = 's'; }
+        else if (a == "--pbr-convert") { pbr = 'c'; }
+        else if (a == "--pbr-remove") { pbr = 'r'; }
+        else if (a == "--folder") { std::string f; val(f); if (!f.empty()) { pbrSettings.folders.push_back(f); } }
+        else if (a == "--shine") {
+            std::string m; val(m);
+            pbrSettings.shine = m == "asis" ? bake::Shine::AsIs : m == "invert" ? bake::Shine::Invert : m == "ignore" ? bake::Shine::Ignore : bake::Shine::Auto;
+        }
         else if (a == "-v" || a == "--verbose") { verbose = true; }
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::printf("unknown argument: %s\n\n", a.c_str()); usage(); return 2; }
     }
 
-    if (!doGrass || mw.empty()) { usage(); return 2; }
+    if ((!doGrass && !pbr) || mw.empty()) { usage(); return 2; }
     while (!mw.empty() && (mw.back() == '\\' || mw.back() == '/')) { mw.pop_back(); }
+    if (pbr) {
+        pbrSettings.mw = mw;
+        pbrSettings.out = out;
+        pbrSettings.verbose = verbose;
+        return pbr == 's' ? bake::pbrScan(pbrSettings) : pbr == 'c' ? bake::pbrConvert(pbrSettings) : bake::pbrRemove(pbrSettings);
+    }
     if (ini.empty()) { ini = mw + "\\mgexes\\MGEXES.ini"; }
     if (out.empty()) { out = mw + "\\Data Files\\distantland_xes\\statics\\grass.bin"; }
 

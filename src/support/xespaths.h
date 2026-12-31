@@ -9,3 +9,5 @@
 #define XES_HOST "mgexesHost64"
 #define XES_INI  XES_DIR "MGEXES.ini"
 #define XES_DL   "Data Files\\distantland_xes"
+// Under Data Files\Textures: material maps made from what the player has installed (mgeBake64 --pbr-convert). A mod's own _paramh comes first.
+#define XES_PBR  "mgexes\\pbr"

@@ -16,6 +16,7 @@
 // (_HAS_EXCEPTIONS=0 + IMemory.h's new/delete override). Nothing allocated here is ever freed by
 // forgerender.cpp — it sees POD through terrain.h only.
 
+#include "support/xespaths.h"
 #include "terrain.h"
 
 #include "support/winheader.h"
@@ -888,6 +889,13 @@ namespace Terrain {
         const auto t0 = std::chrono::steady_clock::now();
 
         indexTextureDir("Data Files\\Textures", "", 0);
+        // Material maps made from what is installed (XES_PBR) stand in for the ones no mod ships.
+        {
+            const std::string made = XES_PBR "\\";
+            std::vector<std::pair<std::string, std::string>> add;
+            for (const auto& f : g_looseTex) { if (f.first.compare(0, made.size(), made) == 0) { add.emplace_back(f.first.substr(made.size()), f.second); } }
+            for (auto& a : add) { g_looseTex.emplace(std::move(a.first), std::move(a.second)); }
+        }
 
         // Every BSA beside the plugins. Later archives win on a key collision (emplace keeps the
         // first), which matches the loose-first-then-BSA precedence readLandTextureFile applies.

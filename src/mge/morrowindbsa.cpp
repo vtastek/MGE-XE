@@ -262,6 +262,16 @@ static bool readWholeFileMalloc(HANDLE h, void** outData, unsigned* outSize) {
     return true;
 }
 
+// A material map (textures\\<name>_paramh.dds) that no mod ships may have been made from what is installed: XES_PBR.
+static bool madeMapPath(const char* filename, char (&pathbuf)[MAX_PATH]) {
+    static const bool s_any = GetFileAttributes("Data Files\\Textures\\" XES_PBR) != INVALID_FILE_ATTRIBUTES;   // most lookups are misses
+    static const char kEnd[] = "_paramh.dds";
+    const size_t len = strlen(filename);
+    if (!s_any || len < sizeof(kEnd) + 8 || _stricmp(filename + len - (sizeof(kEnd) - 1), kEnd) != 0 || _strnicmp(filename, "textures\\", 9) != 0) { return false; }
+    std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\Textures\\" XES_PBR "\\%s", filename + 9);
+    return true;
+}
+
 // loadFileBytesExact - Resolve a path to raw bytes via the same source priority as
 // loadTextureExact (distantland_xes\statics -> loose Data Files -> BSA). No D3D9 texture.
 // skipDistantStatics: the distantland_xes\statics folder holds MGE-generated DOWNSCALED LOD
@@ -294,7 +304,14 @@ static bool loadFileBytesExact(const char* filename, void** outData, unsigned* o
     }
 
     // BSAs
-    return BSALoadFileMalloc(hashString(filename), outData, outSize);
+    if (BSALoadFileMalloc(hashString(filename), outData, outSize)) { return true; }
+
+    if (!madeMapPath(filename, pathbuf)) { return false; }
+    h = CreateFile(pathbuf, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) { return false; }
+    const bool ok = readWholeFileMalloc(h, outData, outSize);
+    CloseHandle(h);
+    return ok;
 }
 
 // loadFileBytes - Public raw-bytes loader, mirrors loadTexture's prefix + .dds substitution.
@@ -328,7 +345,8 @@ static bool existsExact(const char* filename, bool skipDistantStatics) {
     }
     std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\%s", filename);
     if (GetFileAttributes(pathbuf) != INVALID_FILE_ATTRIBUTES) { return true; }
-    return cacheMap.find(hashString(filename).LValue) != cacheMap.end();
+    if (cacheMap.find(hashString(filename).LValue) != cacheMap.end()) { return true; }
+    return madeMapPath(filename, pathbuf) && GetFileAttributes(pathbuf) != INVALID_FILE_ATTRIBUTES;
 }
 
 static bool fileExistsNamed(const char* filename, bool skipDistantStatics) {

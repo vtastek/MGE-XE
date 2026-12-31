@@ -76,10 +76,12 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="grassbake.cpp" />
+    <ClCompile Include="pbrconvert.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="espreader.h" />
     <ClInclude Include="grassbake.h" />
+    <ClInclude Include="pbrconvert.h" />
     <ClInclude Include="grassformat.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -73171,6 +73171,13 @@ void destroyHostWindow(Renderer* R);
                 if (dot == std::string::npos || (sep != std::string::npos && dot < sep)) { return nm; }
                 return nm.substr(0, dot);
             };
+            // The source tree: beside its picture, else among the maps made from what is installed (XES_PBR).
+            auto fromSource = [&](const std::string& f, std::vector<uint8_t>& out, std::string* which) -> bool {
+                for (const std::string& path : { srcTexDir + f, srcTexDir + XES_PBR "\\" + f }) {
+                    if (dlReadWholeFile(path.c_str(), out)) { if (which) { *which = path; } ++pFromSource; return true; }
+                }
+                return false;
+            };
             // Read a companion, library first then the source tree, and say which file answered.
             auto readCompanion = [&](const std::string& nm, std::vector<uint8_t>& out,
                                      std::string* which) -> bool {
@@ -73185,21 +73192,13 @@ void destroyHostWindow(Renderer* R);
                 if (texFromSrcP && texFromSrcP->count(nm)) {
                     for (int s = 0; s < 2; ++s) {
                         const std::string f = stem + suffix[s];
-                        if (dlReadWholeFile((srcTexDir + f).c_str(), out)) {
-                            if (which) { *which = srcTexDir + f; }
-                            ++pFromSource;
-                            return true;
-                        }
+                        if (fromSource(f, out, which)) { return true; }
                     }
                 }
                 for (int s = 0; s < 2; ++s) {
                     const std::string f = stem + suffix[s];
                     if (dlReadWholeFile((texDir + f).c_str(), out)) { if (which) { *which = texDir + f; } return true; }
-                    if (dlReadWholeFile((srcTexDir + f).c_str(), out)) {
-                        if (which) { *which = srcTexDir + f; }
-                        ++pFromSource;
-                        return true;
-                    }
+                    if (fromSource(f, out, which)) { return true; }
                 }
                 return false;
             };

@@ -25,7 +25,7 @@ namespace TexSame {
     inline std::atomic<const Names*> s_names{ nullptr };          // set once, never freed
 
     struct Hash { std::uint64_t a = 0, b = 0; bool operator<(const Hash& o) const { return std::tie(a, b) < std::tie(o.a, o.b); } };
-    struct File { std::string name; std::uint64_t size = 0, time = 0; Hash hash; bool known = false; };
+    struct File { std::string name, path; std::uint64_t size = 0, time = 0; Hash hash; bool known = false; };
     constexpr std::uint64_t kSmallest = 256 * 1024;               // below this it saves nothing
     constexpr const char* kFolder = "Data Files\\Textures\\";
 
@@ -42,13 +42,14 @@ namespace TexSame {
             }
             const std::uint64_t size = (std::uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow;
             if (size < kSmallest || n.size() < 5 || n.compare(n.size() - 4, 4, ".dds") != 0) { continue; }
-            out.push_back({ sub + n, size, (std::uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime });
+            // A made map (XES_PBR) goes by the name it is asked for.
+            out.push_back({ sub.compare(0, sizeof XES_PBR, XES_PBR "\\") == 0 ? sub.substr(sizeof XES_PBR) + n : sub + n, sub + n, size, (std::uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime });
         } while (FindNextFileA(h, &d));
         FindClose(h);
     }
     // The whole file, two ways at once: 128 bits.
     inline bool read(File& f, std::vector<char>& room) {
-        HANDLE h = CreateFileA((kFolder + f.name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        HANDLE h = CreateFileA((kFolder + f.path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
         if (h == INVALID_HANDLE_VALUE) { return false; }
         std::uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full, got = 0;
         DWORD n = 0;
@@ -96,7 +97,7 @@ namespace TexSame {
         unsigned readNow = 0;
         // Most sizes are shared by many different files (every 4K map has one of two): a piece from the middle tells those apart.
         const auto middle = [&room](const File& f) {
-            HANDLE h = CreateFileA((kFolder + f.name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+            HANDLE h = CreateFileA((kFolder + f.path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
             std::uint64_t a = 0;
             if (h == INVALID_HANDLE_VALUE) { return a; }
             for (int part = 1; part <= 3; ++part) {

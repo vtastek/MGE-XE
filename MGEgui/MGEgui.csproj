@@ -142,6 +142,7 @@
     <Compile Include="DistantLand\OverrideListForm.Designer.cs">
       <DependentUpon>OverrideListForm.cs</DependentUpon>
     </Compile>
+    <Compile Include="MaterialsPage.cs" />
     <Compile Include="SettingsForm.cs">
       <SubType>Form</SubType>
     </Compile>
