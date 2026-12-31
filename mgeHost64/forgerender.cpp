@@ -11310,6 +11310,10 @@ namespace {
     // S — THE LOCAL WATER SIM (swsim; tasks/forge-water-3d.md). OFF until the user's eye check. All
     // untuned starting points: "we haven't tuned water displacement" (user, 2026-10-09).
     bool     g_waterSim        = false;
+    // THE LITTLE 3D WAVES (waves3d.h.fsl; user 12-31: "add some little 3D waves, old mge like for now"). Height scale, 0 = flat water.
+    float    g_water3D         = 1.0f;
+    float    g_water3DCalm     = 0.35f;     // share of the height on a windless day; the weather's wind (0..1) adds to it
+    float    g_water3DShelter  = 0.35f;     // share kept in enclosed water (harbours, coves)
     float    g_swVertGain      = 1.0f;      // display: vertical displacement x
     float    g_swHorizGain     = 1.0f;      // display: horizontal displacement x
     float    g_swNormalGain    = 1.0f;      // display: sim slope into the normal x
@@ -30902,6 +30906,9 @@ namespace {
             { "swSpongeRate",        &g_swSpongeRate        },
             { "swSwellAmp",          &g_swSwellAmp          },
             { "swSwellPeriod",       &g_swSwellPeriod       },
+            { "water3D",             &g_water3D             },   // the little 3D waves' height (0 = flat)
+            { "water3DCalm",         &g_water3DCalm         },
+            { "water3DShelter",      &g_water3DShelter      },
             { "swShelterDamp",       &g_swShelterDamp       },
             { "swGust",              &g_swGust              },
             { "swGustScale",         &g_swGustScale         },
@@ -34983,6 +34990,7 @@ namespace {
           t.sliderF("Water foam (rivers + shore; 0 = off)", &g_waterFoam, 0.0f, 2.0f, 0.05f);
           t.sliderF("Water open-sea swell (0 = off)", &g_waterSwell, 0.0f, 3.0f, 0.05f);
           t.sliderF("Water BODY VIEW (1 = sea blue / river green / pond red / beach yellow, 2 = flow direction)", &g_waterBodyView, 0.0f, 2.0f, 1.0f, "%.0f");
+          t.sliderF("Water 3D waves (height; 0 = flat)", &g_water3D, 0.0f, 3.0f, 0.05f);
           t.checkbox("Water SIM (local 44 m push-pull: 3D displacement + whitewater)", &g_waterSim);
           t.sliderF("Water sim: vertical gain", &g_swVertGain, 0.0f, 4.0f, 0.05f);
           t.sliderF("Water sim: horizontal gain", &g_swHorizGain, 0.0f, 4.0f, 0.05f);
@@ -38000,6 +38008,9 @@ namespace {
         q[9]  = underwater ? -kWaterMeshSnap : kWaterMeshSnap;
         q[10] = g_waterSnapNear;
         q[11] = std::max(g_waterSnapFar, g_waterSnapNear + 1.0f);
+        q[12] = exterior ? std::max(g_water3D, 0.0f) * (g_water3DCalm + std::clamp(g_skyPhysLastRow.mwWindSpeed, 0.0f, 1.0f)) : 0.0f;
+        q[13] = q[2];
+        q[14] = std::clamp(g_water3DShelter, 0.0f, 1.0f);
         std::memcpy(wbuf + 17 * 64, q, 64);
     }
 
@@ -46511,7 +46522,7 @@ void destroyHostWindow(Renderer* R);
             // BEHIND flat water, so a crest raised over a far rock was shaded at the far rate — dark
             // 2x2-rate tiles along every silhouette the waves crossed (swsim, 3x amplitude A/B).
             // Only the two rings the sim displaces (levels 0-1) lose it; the far rings keep their 2x2.
-            const bool swShown = g_waterSim && g_dlExterior;   // sim or its far-field train displaces
+            const bool swShown = (g_waterSim || g_water3D > 0.0f) && g_dlExterior;   // sim, its far-field train or the little waves displace
             const bool vrsW = g_vrsWater && g_live.vrsBuilt && !underwater && !waterDebugBitsSet();
             g_vrsMaskCur |= 16u | (underwater ? 32u : 0u) | (waterDebugBitsSet() ? 64u : 0u);
             bool vrsOn = false;

@@ -59,6 +59,7 @@
 
 #include "opaque.srt.h"
 #include "swswell.h.fsl"
+#include "waves3d.h.fsl"
 #include "tonemap.h.fsl"   // tonemap() — the curve itself; scenecolor.h.fsl below decides who applies it
 #include "linearize.h.fsl" // srgbToLinear()/mod2xLinear() — the scene's transfer function (step 5)
 #include "scenecolor.h.fsl" // tonemapInPass() — class 1: the curve moved to resolve.frag (step 6a)
@@ -232,6 +233,7 @@ STRUCT(VSOutput)
     DATA(float4, Position, SV_Position);
     DATA(CENTROID(float3), WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0)
     DATA(CENTROID(float2), RestXY,   TEXCOORD1);     // S: undisplaced camera-relative XY (water.vert)
+    DATA(CENTROID(float),  Wave3D,   TEXCOORD2);     // the little waves' height scale here (water.vert)
 };
 
 // Reconstruct camera-relative world position from a screen UV + reverse-Z device depth, exactly as
@@ -1517,6 +1519,14 @@ float4 PS_MAIN( VSOutput In )
             const float2 base5 = normal.xy / max(normal.z, 1e-4f);
             normal = normalize(float3(base5 + sslope, 1.0f));
         }
+    }
+
+    // THE LITTLE 3D WAVES: the slope of the shape water.vert moved the mesh into.
+    if (In.Wave3D > 0.0f && !flatWater)
+    {
+        float3 d3; float2 sl;
+        waves3dEval(In.RestXY + gFrameData.lodEye.xy, length(In.RestXY), In.Wave3D, transpose(gBatch.worlds[17])[3].y, d3, sl);
+        normal = normalize(float3(normal.xy / max(normal.z, 1.0e-4f) - sl, 1.0f));
     }
 
     // sigma2 sums both slope axes, so the per-axis variance is sigma2/2; the Beckmann/GGX slope-

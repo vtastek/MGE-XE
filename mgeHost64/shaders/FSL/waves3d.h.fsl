@@ -1,0 +1,49 @@
+// mgeHost64 — THE LITTLE 3D WAVES (user, 2026-12-31: "add some little 3D waves, old mge like for now").
+//
+// Old MGE moved its water mesh by a small height map, damped to nothing by 6400 u. Same idea here: eight short trains at mixed
+// headings, a few units to a hand's width tall. ONE function for the mesh (water.vert) and the shading (water.frag), so the light
+// sits on the shape that is drawn.
+//
+//   - HEADINGS ARE FIXED. The phase is k . (absolute position): a heading that followed the wind would swing the phase by
+//     thousands of radians at Morrowind's coordinates each time it turned. The wind only sets the height (forgerender waves3dAmp).
+//   - Each train goes out with distance by ITS OWN length (2 to 3.7 wavelengths), so no train outlives the mesh rings that can
+//     carry it (a ring's cell at distance d is d/32 to d/16) and the longest is gone at 6300 u.
+//   - A function of world position alone: the shared edges of two rings agree.
+//   - Deep-water speed (omega = sqrt(g k)), rounded to a whole number of turns in the host's 1200 s clock, so it never jumps.
+#pragma once
+
+#define WAVES3D_COUNT 8
+#define WAVES3D_CHOP  0.8f      // horizontal swing against the vertical: crests narrower than troughs
+
+// (wavelength u, heading rad, height u, phase)
+float4 waves3dTrain(int i)
+{
+    return (i == 0) ? float4(1700.0f, 0.64f, 16.0f, 0.0f) : (i == 1) ? float4(1250.0f, 1.32f, 12.0f, 2.1f)
+         : (i == 2) ? float4( 940.0f, 0.10f,  9.0f, 4.0f) : (i == 3) ? float4( 700.0f, 1.85f,  6.7f, 1.3f)
+         : (i == 4) ? float4( 520.0f,-0.45f,  5.0f, 5.2f) : (i == 5) ? float4( 390.0f, 0.95f,  3.7f, 0.7f)
+         : (i == 6) ? float4( 290.0f,-0.95f,  2.8f, 3.3f) :            float4( 215.0f, 2.40f,  2.0f, 5.9f);
+}
+
+// w = absolute world XY at rest, r = distance from the eye, A = height scale, t = host clock (s, wraps at 1200).
+// disp = the surface point's move; slope = d(height)/d(xy) of the moved surface.
+void waves3dEval(float2 w, float r, float A, float t, out float3 disp, out float2 slope)
+{
+    disp  = float3(0.0f, 0.0f, 0.0f);
+    slope = float2(0.0f, 0.0f);
+    float squeeze = 0.0f;
+    UNROLL for (int i = 0; i < WAVES3D_COUNT; ++i)
+    {
+        const float4 q  = waves3dTrain(i);
+        const float  a  = q.z * A * (1.0f - smoothstep(2.0f * q.x, 3.7f * q.x, r));
+        const float  k  = 6.28318531f / q.x;
+        const float2 d  = float2(cos(q.y), sin(q.y));
+        const float  om = round(sqrt(689.69f * k) * 190.985932f) / 190.985932f;    // 1200 / (2 pi)
+        const float  ph = k * dot(w, d) - om * t + q.w;
+        const float  s  = sin(ph), c = cos(ph);
+        disp.z  += a * c;
+        disp.xy -= d * (WAVES3D_CHOP * a * s);
+        slope   -= d * (a * k * s);
+        squeeze += WAVES3D_CHOP * a * k * c * 0.5f;     // half: the trains cross, so each squeezes one axis of two
+    }
+    slope /= max(1.0f - squeeze, 0.5f);
+}

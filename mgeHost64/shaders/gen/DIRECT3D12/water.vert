@@ -2177,12 +2177,46 @@ float3 swSwellState(float2 w, float2 wind, float A, float per, float c, float t)
     return r;
 }
 #line 16 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/water.vert.fsl"
+#line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waves3d.h.fsl"
+#line 19 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/waves3d.h.fsl"
+float4 waves3dTrain(int i)
+{
+    return (i == 0) ? float4(1700.0f, 0.64f, 16.0f, 0.0f) : (i == 1) ? float4(1250.0f, 1.32f, 12.0f, 2.1f)
+         : (i == 2) ? float4( 940.0f, 0.10f, 9.0f, 4.0f) : (i == 3) ? float4( 700.0f, 1.85f, 6.7f, 1.3f)
+         : (i == 4) ? float4( 520.0f,-0.45f, 5.0f, 5.2f) : (i == 5) ? float4( 390.0f, 0.95f, 3.7f, 0.7f)
+         : (i == 6) ? float4( 290.0f,-0.95f, 2.8f, 3.3f) : float4( 215.0f, 2.40f, 2.0f, 5.9f);
+}
+
+
+
+void waves3dEval(float2 w, float r, float A, float t, out float3 disp, out float2 slope)
+{
+    disp = float3(0.0f, 0.0f, 0.0f);
+    slope = float2(0.0f, 0.0f);
+    float squeeze = 0.0f;
+    UNROLL for (int i = 0; i <  8 ; ++i)
+    {
+        const float4 q = waves3dTrain(i);
+        const float a = q.z * A * (1.0f - smoothstep(2.0f * q.x, 3.7f * q.x, r));
+        const float k = 6.28318531f / q.x;
+        const float2 d = float2(cos(q.y), sin(q.y));
+        const float om = round(sqrt(689.69f * k) * 190.985932f) / 190.985932f;
+        const float ph = k * dot(w, d) - om * t + q.w;
+        const float s = sin(ph), c = cos(ph);
+        disp.z += a * c;
+        disp.xy -= d * ( 0.8f  * a * s);
+        slope -= d * (a * k * s);
+        squeeze +=  0.8f  * a * k * c * 0.5f;
+    }
+    slope /= max(1.0f - squeeze, 0.5f);
+}
+#line 17 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/water.vert.fsl"
 
 STRUCT(VSInput)
 {
     DATA(float3, Position, POSITION);
     DATA(uint, DrawIndex, TEXCOORD1);
-#line 21
+#line 22
 };
 
 STRUCT(VSOutput)
@@ -2190,9 +2224,10 @@ STRUCT(VSOutput)
     DATA(float4, Position, SV_Position);
     DATA(CENTROID(float3), WorldPos, TEXCOORD0);
     DATA(CENTROID(float2), RestXY, TEXCOORD1);
-#line 28
+    DATA(CENTROID(float), Wave3D, TEXCOORD2);
+#line 30
 };
-#line 51 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/water.vert.fsl"
+#line 54 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/water.vert.fsl"
 [RootSignature( "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT)," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "3" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "3" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "2" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "2" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "CBV(b0, numDescriptors = unbounded, space = " "1" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "1" ", offset = 0))," "DescriptorTable(" "SRV(t0, numDescriptors = unbounded, space = " "0" ", offset = 0, flags = DESCRIPTORS_VOLATILE)," "CBV(b0, numDescriptors = unbounded, space = " "0" ", offset = 0)," "UAV(u0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "DescriptorTable(" "SAMPLER(s0, numDescriptors = unbounded, space = " "0" ", offset = 0))," "StaticSampler(s0, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s1, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s2, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s3, space = 100," "filter = FILTER_MIN_MAG_LINEAR_MIP_POINT," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s4, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s5, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s6, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s7, space = 100," "filter = FILTER_MIN_MAG_MIP_POINT, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s8, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR," "addressU = TEXTURE_ADDRESS_MIRROR, addressV = TEXTURE_ADDRESS_MIRROR, addressW = TEXTURE_ADDRESS_MIRROR)," "StaticSampler(s9, space = 100," "filter = FILTER_MIN_MAG_MIP_LINEAR, borderColor = STATIC_BORDER_COLOR_TRANSPARENT_BLACK," "addressU = TEXTURE_ADDRESS_BORDER, addressV = TEXTURE_ADDRESS_BORDER, addressW = TEXTURE_ADDRESS_BORDER)," "StaticSampler(s10, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s11, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s12, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s13, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 8," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s14, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s15, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," "StaticSampler(s16, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_WRAP, addressW = TEXTURE_ADDRESS_WRAP)," "StaticSampler(s17, space = 100," "filter = FILTER_ANISOTROPIC, maxAnisotropy = 2," "addressU = TEXTURE_ADDRESS_WRAP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_WRAP)" )]
 VSOutput VS_MAIN( VSInput In )
 {
@@ -2266,6 +2301,37 @@ VSOutput VS_MAIN( VSInput In )
             const float k = wGeo * guard;
             worldPos.z += dsp.z * s1.x * k;
             worldPos.xy += dsp.xy * s1.y * k;
+        }
+    }
+
+
+    Out.Wave3D = 0.0f;
+    if (SWQ[3].x > 0.0f)
+    {
+        const float2 wAbs = Out.RestXY + gFrameData.lodEye.xy;
+        const float r = length(Out.RestXY);
+        float A = SWQ[3].x * lerp(saturate(r / max(s2.z, 1.0f)), 1.0f, saturate(abs(s2.w) / max(s2.y, 1.0f)));
+        const float4 xf = gShadowParams.waterFlowMap;
+        if (xf.z > 0.0f)
+        {
+            const float2 buv = (wAbs - xf.xy) * xf.zw;
+            const float4 bw = SampleLvlTex2D(gWaterBodies, gSamplerBilinearClamp, buv, 0.0f);
+            const float ws = bw.r + bw.g + bw.b + bw.a;
+            if (ws > 1.0e-3f) { A *= dot(bw, gShadowParams.waterBodyAmp) / ws; }
+            A *= lerp(SWQ[3].z, 1.0f, SampleLvlTex2D(gWaterFlow, gSamplerBilinearClamp, buv, 0.0f).a);
+        }
+        const float4 sm = gShadowParams.skyAOMap;
+        if (sm.z > 0.0f)
+        {
+            const float bed = SampleLvlTex2D(gSkyHeight, gSamplerBilinearClamp, (wAbs - sm.xy) * sm.z, 0.0f).r;
+            A *= saturate((worldPos.z + gFrameData.lodEye.z - bed) / 160.0f);
+        }
+        if (A > 0.0f)
+        {
+            float3 d3; float2 sl;
+            waves3dEval(wAbs, r, A, SWQ[3].y, d3, sl);
+            worldPos.xyz += d3;
+            Out.Wave3D = A;
         }
     }
 

@@ -13,6 +13,7 @@
 
 #include "opaque.srt.h"
 #include "swswell.h.fsl"
+#include "waves3d.h.fsl"
 
 STRUCT(VSInput)
 {
@@ -25,6 +26,7 @@ STRUCT(VSOutput)
     DATA(float4, Position, SV_Position);
     DATA(CENTROID(float3), WorldPos, TEXCOORD0);     // camera-relative world position (eyePos == 0 this frame); CENTROID: see water.frag
     DATA(CENTROID(float2), RestXY,   TEXCOORD1);     // S: the UNDISPLACED camera-relative XY (field lookups)
+    DATA(CENTROID(float),  Wave3D,   TEXCOORD2);     // height scale of the little waves here (waves3d.h.fsl; 0 = flat)
 };
 
 // S — the local water sim (swsim.srt.h). gBatch.worlds[15], host-written rows:
@@ -40,6 +42,7 @@ STRUCT(VSOutput)
 //   [1] = (analytic GEOMETRY fade start, end — Chebyshev distance from the eye, the sim's displacement
 //          relax rate)   [2].x = body debug view (water.frag); [2].y = the mesh snap's undo lift (u),
 //          [2].zw = the eye distances it ramps in over (see the end of VS_MAIN)
+//   [3] = (little waves' height scale, 0 = off; their clock (s); share of the height kept in sheltered water; 0)
 //
 // SEAMLESS NEAR/FAR (user, 2026-10-09: "normal version should seamlessly merge to far"): outside the
 // sim window — and from above its eye-height fade — the surface carries the SAME swell train the sim's
@@ -121,6 +124,37 @@ VSOutput VS_MAIN( VSInput In )
             const float k = wGeo * guard;
             worldPos.z  += dsp.z  * s1.x * k;
             worldPos.xy += dsp.xy * s1.y * k;
+        }
+    }
+    // THE LITTLE WAVES (waves3d.h.fsl). Calmed by the water body (ponds, rivers), by shelter, by shallow water (no crest climbs a
+    // beach, no trough bares the bed) and around an eye at the waterline, as the swell above.
+    Out.Wave3D = 0.0f;
+    if (SWQ[3].x > 0.0f)
+    {
+        const float2 wAbs = Out.RestXY + gFrameData.lodEye.xy;
+        const float  r    = length(Out.RestXY);
+        float A = SWQ[3].x * lerp(saturate(r / max(s2.z, 1.0f)), 1.0f, saturate(abs(s2.w) / max(s2.y, 1.0f)));
+        const float4 xf = gShadowParams.waterFlowMap;
+        if (xf.z > 0.0f)
+        {
+            const float2 buv = (wAbs - xf.xy) * xf.zw;
+            const float4 bw  = SampleLvlTex2D(gWaterBodies, gSamplerBilinearClamp, buv, 0.0f);
+            const float  ws  = bw.r + bw.g + bw.b + bw.a;
+            if (ws > 1.0e-3f) { A *= dot(bw, gShadowParams.waterBodyAmp) / ws; }
+            A *= lerp(SWQ[3].z, 1.0f, SampleLvlTex2D(gWaterFlow, gSamplerBilinearClamp, buv, 0.0f).a);
+        }
+        const float4 sm = gShadowParams.skyAOMap;
+        if (sm.z > 0.0f)
+        {
+            const float bed = SampleLvlTex2D(gSkyHeight, gSamplerBilinearClamp, (wAbs - sm.xy) * sm.z, 0.0f).r;
+            A *= saturate((worldPos.z + gFrameData.lodEye.z - bed) / 160.0f);
+        }
+        if (A > 0.0f)
+        {
+            float3 d3; float2 sl;
+            waves3dEval(wAbs, r, A, SWQ[3].y, d3, sl);
+            worldPos.xyz += d3;
+            Out.Wave3D = A;
         }
     }
     // THE CAMERA-AVOIDANCE SNAP, NEAR THE EYE ONLY (2026-12-11). The host draws the lattice kWaterMeshSnap (5 u)
