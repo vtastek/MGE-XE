@@ -1,4 +1,5 @@
 // D3D11 PRESENT FROM MORROWIND'S PROCESS — see d3d11present.h.
+#include "../support/xespaths.h"
 #include "d3d11present.h"
 
 #include "support/log.h"
@@ -487,7 +488,7 @@ namespace {
             more.notify_one();
         }
         void run() {
-            FILE* f = std::fopen("mge3\\pictures.csv", "w");
+            FILE* f = std::fopen(XES_DIR "pictures.csv", "w");
             HANDLE done = CreateEventA(nullptr, FALSE, FALSE, nullptr);
             if (!f || !done) { return; }
             std::fprintf(f, "presented,done,what,host,x,y,z,fx,fy,fz\n");
@@ -836,7 +837,7 @@ namespace {
     ID3D11Texture2D* s_fadeTex = nullptr;           // ours: the last one, while the world comes through it
     ID3D11ShaderResourceView* s_fadeSrv = nullptr;
     double           s_fadeAt = -1.0, s_fadeThen = 0.0;   // ms into the fade; < 0 = none
-    double           s_loadFadeMs = 1200.0;         // worldfade in mge3\\loadscreens\\pen.txt
+    double           s_loadFadeMs = 1200.0;         // worldfade in mgexes\\loadscreens\\pen.txt
 }
 
 static bool fadeCopy(ID3D11Texture2D* from) {
@@ -856,7 +857,7 @@ static bool fadeCopy(ID3D11Texture2D* from) {
 static bool s_keptFade = false;   // the fade is the fly-by's, not a loading picture's
 static void fadeStart() {
     s_loadFadeMs = 1200.0;
-    if (FILE* f = std::fopen("mge3\\loadscreens\\pen.txt", "r")) {
+    if (FILE* f = std::fopen(XES_DIR "loadscreens\\pen.txt", "r")) {
         char key[32];
         float v;
         while (std::fscanf(f, "%31s %f", key, &v) == 2) { if (!std::strcmp(key, "worldfade")) { s_loadFadeMs = 1000.0 * std::clamp(v, 0.05f, 10.0f); } }
@@ -962,7 +963,7 @@ bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now) {
     return ok;
 }
 
-// MGE_LOADSCREEN_DUMP=<n>: every nth loading picture as mge3\\loadscreens\\shot<k>.bmp, 24 at most (tests: works minimized or covered).
+// MGE_LOADSCREEN_DUMP=<n>: every nth loading picture as mgexes\\loadscreens\\shot<k>.bmp, 24 at most (tests: works minimized or covered).
 // MGE_LOADSCREEN_DUMP_FROM=<k>: only from the kth on (sixty a second; the first change while the player is away is near 750).
 static void dumpLoadPicture(ID3D11Texture2D* bb) {
     static const int every = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_LOADSCREEN_DUMP", v, sizeof v) ? std::atoi(v) : 0; }();
@@ -970,7 +971,7 @@ static void dumpLoadPicture(ID3D11Texture2D* bb) {
     static int s_n = 0, s_shot = 0;
     if (every <= 0 || s_n++ < from || s_n % every || s_shot >= 24) { return; }
     char name[64];
-    std::snprintf(name, sizeof name, "mge3\\loadscreens\\shot%02d.bmp", s_shot++);
+    std::snprintf(name, sizeof name, XES_DIR "loadscreens\\shot%02d.bmp", s_shot++);
     saveBmp(bb, name);
 }
 
@@ -995,7 +996,7 @@ static void drawLoadFade(ID3D11Texture2D* bb, std::uint32_t slot) {
     if (dump && s_shot < 24 && s_fadeAt >= s_next) {
         s_next = s_fadeAt + 100.0;
         char name[64];
-        std::snprintf(name, sizeof name, "mge3\\loadscreens\\fade%02d.bmp", s_shot++);
+        std::snprintf(name, sizeof name, XES_DIR "loadscreens\\fade%02d.bmp", s_shot++);
         saveBmp(bb, name);
     }
 }

@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -449,8 +450,8 @@ static FILE* mouseTraceFile() {
     if (!checked) {
         checked = true;
         const char* env = std::getenv("MGE_MOUSE_TRACE");
-        if ((env && env[0] == '1') || GetFileAttributesA("mgeXE_mouse_trace.txt") != INVALID_FILE_ATTRIBUTES) {
-            f = std::fopen("mgeXE-mouse.csv", "w");
+        if ((env && env[0] == '1') || GetFileAttributesA(XES_DIR "mgeXE_mouse_trace.txt") != INVALID_FILE_ATTRIBUTES) {
+            f = std::fopen(XES_DIR "mgeXE-mouse.csv", "w");
             if (f) {
                 std::fputs("qpc_ms,lX,lY,hr\n", f);
             }

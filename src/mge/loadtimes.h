@@ -1,6 +1,7 @@
 #pragma once
-// How long a load will take: every load of a save is remembered by the cell it ended in (mge3\loadtimes.txt), the fly-by (flyby.h)
+// How long a load will take: every load of a save is remembered by the cell it ended in (mgexes\loadtimes.txt), the fly-by (flyby.h)
 // takes its time from it. Main thread only.
+#include "../support/xespaths.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace LoadTimes {
     inline std::vector<Place>& all() {
         static std::vector<Place> s_all = [] {
             std::vector<Place> v;
-            if (std::FILE* f = std::fopen("mge3\\loadtimes.txt", "r")) {
+            if (std::FILE* f = std::fopen(XES_DIR "loadtimes.txt", "r")) {
                 Place p;
                 while (v.size() < 400 && std::fscanf(f, "%d %d %f %d", &p.x, &p.y, &p.seconds, &p.flight) == 4) { if (p.seconds > 0.2f && p.seconds < 120.0f) { v.push_back(p); } }
                 std::fclose(f);
@@ -52,7 +53,7 @@ namespace LoadTimes {
         }
         v.push_back(now);   // the newest last
         if (v.size() > 300) { v.erase(v.begin()); }
-        if (std::FILE* f = std::fopen("mge3\\loadtimes.txt", "w")) {
+        if (std::FILE* f = std::fopen(XES_DIR "loadtimes.txt", "w")) {
             for (const Place& p : v) { std::fprintf(f, "%d %d %.2f %d\n", p.x, p.y, p.seconds, p.flight); }
             std::fclose(f);
         }

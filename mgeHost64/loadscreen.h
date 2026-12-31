@@ -27,11 +27,11 @@ namespace LoadScreen {
     // "MGE XE Loading Screens"; without it Morrowind's own are shown. Off with MGE_LOADSCREEN=0.
     void serve(void* clientProcess, void* (*device)());
 
-    // mgeHost64.exe --loadscreen <game dir> <shader> <layout file> <screen> <out.tga> [width height] [key=value ...]
+    // mgexesHost64.exe --loadscreen <game dir> <shader> <layout file> <screen> <out.tga> [width height] [key=value ...]
     // One picture without the game; the keys override every figure's own (front=0.2 time=1.5 ...).
     int offline(int argc, char** argv);
 
-    // mgeHost64.exe --loadscreen-view <game dir> <shader> <layout file> <screen>
+    // mgexesHost64.exe --loadscreen-view <game dir> <shader> <layout file> <screen>
     // The same screen in a window with sliders. Space plays it from the start, R reads the layout and the shader again, S writes the slider values next to the
     // layout file (sliders.txt), Esc closes.
     int viewer(int argc, char** argv);

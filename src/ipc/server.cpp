@@ -13,7 +13,7 @@ namespace {
     // --- getVisibleMeshesAllRanges profiling instrumentation ---
     // Breaks the AllRanges drain into per-range quadtree walks vs the final
     // merged sort, so we know which half of the ~3.5ms client-side wait to
-    // attack. Rolling average logged to mgeHost64.log every kInterval calls
+    // attack. Rolling average logged to mgexesHost64.log every kInterval calls
     // to avoid per-frame log spam.
     inline double msBetween(const LARGE_INTEGER& a, const LARGE_INTEGER& b) {
         static const double msPerTick = [] {

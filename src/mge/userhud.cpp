@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "userhud.h"
 #include "morrowindbsa.h"
 #include "drawstats.h"
@@ -37,7 +38,7 @@ bool MGEhud::init(IDirect3DDevice9* d) {
     }
 
     ID3DXBuffer* errors = nullptr;
-    hr = D3DXCreateEffectFromFile(device, "Data Files\\shaders\\core\\XE HUD.fx", 0, 0, D3DXFX_LARGEADDRESSAWARE, 0, &effectStandard, &errors);
+    hr = D3DXCreateEffectFromFile(device, XES_DIR "shaders\\core\\XE HUD.fx", 0, 0, D3DXFX_LARGEADDRESSAWARE, 0, &effectStandard, &errors);
     if (hr != D3D_OK) {
         if (errors) {
             LOG::write("!! Shader compile errors:\n");
@@ -45,7 +46,7 @@ bool MGEhud::init(IDirect3DDevice9* d) {
             LOG::write("\n");
             errors->Release();
         } else {
-            LOG::logline("!! HUD Shader error: Could not create effect from %s", "Data Files\\shaders\\core\\XE HUD.fx");
+            LOG::logline("!! HUD Shader error: Could not create effect from %s", XES_DIR "shaders\\core\\XE HUD.fx");
             LOG::logline("!! Ensure that the file exists. Note: This file does not currently support Mod Organizer 2. Install it manually.");
         }
         LOG::flush();

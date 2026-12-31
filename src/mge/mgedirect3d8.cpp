@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "mgedirect3d8.h"
 #include "mged3d8device.h"
 #include "configuration.h"
@@ -35,9 +36,9 @@ static HWND takeoverDeviceWindow(UINT w, UINT h) {
         WNDCLASSA wc = {};
         wc.lpfnWndProc = DefWindowProcA;
         wc.hInstance = GetModuleHandleA(nullptr);
-        wc.lpszClassName = "MGEXE_DxvkSink";
+        wc.lpszClassName = "MGEXES_DxvkSink";
         RegisterClassA(&wc);   // fails harmlessly if already registered
-        s_wnd = CreateWindowExA(WS_EX_TOOLWINDOW, wc.lpszClassName, "MGE XE device sink", WS_POPUP,
+        s_wnd = CreateWindowExA(WS_EX_TOOLWINDOW, wc.lpszClassName, "MGE XES device sink", WS_POPUP,
                                 0, 0, (int)std::max<UINT>(w, 1u), (int)std::max<UINT>(h, 1u),
                                 nullptr, nullptr, wc.hInstance, nullptr);   // never shown
         LOG::logline(s_wnd ? ">> [takeover] DXVK device window = hidden sink %p (%ux%u); Morrowind's window is the host's alone"

@@ -1,11 +1,11 @@
 -- MGE XE - VISTA SHOTS (dev tool, NOT a gameplay mod): saves views for the main menu (tasks/forge-menu-vistas.md).
 --   Ctrl+Shift+V in play  = save the current camera, hour and weather as a vista.
 --   `ACTIVE` beside this file = visit every line of views.txt and save each one.
--- MGE does the saving: this mod only writes the name into mge3\vistas\capture.txt, which MGE takes and deletes.
+-- MGE does the saving: this mod only writes the name into mgexes\vistas\capture.txt, which MGE takes and deletes.
 local dir = "Data Files/MWSE/mods/mgexe/vistashot/"
 local function exists(p) local f = io.open(p, "r"); if f then f:close() end; return f ~= nil end
 local function save(name)
-    local f = io.open("mge3/vistas/capture.txt", "w")
+    local f = io.open("mgexes/vistas/capture.txt", "w")
     if not f then return false end
     f:write(name, "\n"); f:close()
     return true

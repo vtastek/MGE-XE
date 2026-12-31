@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "proxydx/d3d8header.h"
 #include "proxydx/devicelock.h"
 #include "support/log.h"
@@ -255,7 +256,7 @@ bool DistantLand::init() {
     // callback fires at BeginScene(0) with the engine's current-frame drawn set,
     // which buildFrustumVisibleSet consumes as the engine-classified cache set.
     // Runs after the rest of distant-land is wired up so install()'s banner lands
-    // next to the other distant-land init lines in mgeXE.log; install() refuses
+    // next to the other distant-land init lines in mgexes.log; install() refuses
     // whenever msoc.dll is present at all (two detours on one 5-byte prologue is
     // unrecoverable), which then leaves the frustum-only fallback standing.
     MGE::EngineCull::setVisibleGeomCallback(onVisibleGeom);
@@ -279,7 +280,7 @@ bool DistantLand::initIpc() {
         return true;
     }
 
-    if (!ipcClient.startServer("mgeHost64.exe")) {
+    if (!ipcClient.startServer(XES_DIR XES_HOST ".exe")) {
         return false;
     }
 
@@ -322,7 +323,7 @@ bool DistantLand::initIpc() {
     // Present-seam: bring up the out-of-process Forge D3D12 renderer + the DXVK
     // Vulkan-interop seam that imports its shared render target
     // (gated by Configuration.UseRenderProcess; no-op otherwise). Runs here, under the
-    // "...MGE XE..." loading bar, so the cold bring-up hides behind the bar instead of
+    // "...MGE XES..." loading bar, so the cold bring-up hides behind the bar instead of
     // stalling the first menu present. DistantLand::device is set at startup.
     RenderProcess::init(&ipcClient, DistantLand::device);
 
@@ -344,8 +345,8 @@ bool DistantLand::reloadShaders() {
 }
 
 static const string shaderCoreModPrefix = "XE Mod";
-static const string pathCoreShaders = "Data Files\\shaders\\core\\";
-static const string pathCoreMods = "Data Files\\shaders\\core-mods\\";
+static const string pathCoreShaders = XES_DIR "shaders\\core\\";
+static const string pathCoreMods = XES_DIR "shaders\\core-mods\\";
 
 struct CoreModInclude : public ID3DXInclude {
     vector<string> modsFound;
@@ -434,7 +435,7 @@ static bool createCoreEffectWithMods(const char *name, IDirect3DDevice9* device,
         return true;
     } else {
         LOG::logline("!! Core shader %s failed to compile with core-mods. All core-mods are disabled. Checking for errors...", name);
-        StatusOverlay::setStatus("Shader core mod error. Core mods are disabled for this session. Check mgeXE.log for error details.", StatusOverlay::PriorityError);
+        StatusOverlay::setStatus("Shader core mod error. Core mods are disabled for this session. Check mgexes.log for error details.", StatusOverlay::PriorityError);
         if (errors) {
             errors->Release();
         }
@@ -461,7 +462,7 @@ static bool createCoreEffectWithMods(const char *name, IDirect3DDevice9* device,
     if (hr == D3D_OK) {
         return true;
     } else {
-        LOG::logline("!! Core shader %s failed to compile. Do not replace core shaders. Reinstall MGE XE.", name);
+        LOG::logline("!! Core shader %s failed to compile. Do not replace core shaders. Reinstall MGE XES.", name);
         logShaderError(errors);
     }
     return false;
@@ -524,7 +525,7 @@ bool DistantLand::initShader() {
     // The shared-uniform carrier (tasks/startup-time.md S2): setupCommonEffect writes the pool's
     // shared uniforms through `effect`, and XE FixedFuncEmu.fx reads them. This was XE Main.fx, whose
     // DX9 distant-land/water/grass/sky techniques nothing draws any more, ~2.9 s of compile at the
-    // "Loading MGE XE..." bar. XE Shared.fx declares the same parameters (it is XE Common.fx).
+    // "Loading MGE XES..." bar. XE Shared.fx declares the same parameters (it is XE Common.fx).
     if (!createCoreEffectWithMods("XE Shared.fx", device, features, effectPool, &effect, true)) {
         return false;
     }
@@ -634,7 +635,7 @@ bool DistantLand::initDistantStaticsClient(bool hostKept) {
         return false;
     }
 
-    if (GetFileAttributes("Data Files\\distantland\\statics") == INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributes(XES_DL "\\statics") == INVALID_FILE_ATTRIBUTES) {
         LOG::logline("!! Distant statics have not been generated");
         LOG::flush();
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
@@ -701,9 +702,9 @@ bool DistantLand::loadStaticMeshes(HANDLE h, T& distantStatics, U& distantSubset
     // we don't actually know yet how many subsets there will be, but it'll probably be at least this many
     distantSubsets.reserve(DistantStaticCount);
     
-    HANDLE h2 = CreateFile("Data Files\\distantland\\statics\\static_meshes", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    HANDLE h2 = CreateFile(XES_DL "\\statics\\static_meshes", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
     if (h2 == INVALID_HANDLE_VALUE) {
-        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland/statics/static_meshes");
+        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland_xes/statics/static_meshes");
         LOG::flush();
         return false;
     }
@@ -918,7 +919,7 @@ bool DistantLand::loadDistantStaticsClient(T& distantStatics, U& distantSubsets)
 }
 
 bool DistantLand::initLandscapeClient() {
-    HANDLE file = CreateFile("Data Files\\distantland\\world", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    HANDLE file = CreateFile(XES_DL "\\world", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (file == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -1013,7 +1014,7 @@ bool DistantLand::initLandscape() {
     // keyed by this process's VB pointers — only ever answered VIS_LAND cull requests, which nothing
     // has issued since S4b. Skipping it keeps ~80 MB of VB/IB + atlas textures out of Morrowind.exe.
     //
-    // ⚠ AND IT MUST COME BEFORE THE FILE CHECK. The generator no longer writes distantland\world,
+    // ⚠ AND IT MUST COME BEFORE THE FILE CHECK. The generator no longer writes distantland_xes\world,
     // so a clean install has none; checked first, its absence failed the whole distant-land init
     // (the "serious error condition" overlay and a white screen) for a file Forge never reads. Dev
     // installs never saw it because they still carry a world file from an older generator.
@@ -1022,27 +1023,27 @@ bool DistantLand::initLandscape() {
         return true;
     }
 
-    if (GetFileAttributes("Data Files\\distantland\\world") == INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributes(XES_DL "\\world") == INVALID_FILE_ATTRIBUTES) {
         LOG::logline("!! Distant land files have not been generated");
         LOG::flush();
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
     }
 
-    hr = D3DXCreateTextureFromFileEx(device, "Data Files\\distantland\\world.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldColour);
+    hr = D3DXCreateTextureFromFileEx(device, XES_DL "\\world.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldColour);
     if (hr != D3D_OK) {
-        LOG::logline("!! Could not load world texture for distant land - distantland/world.dds");
+        LOG::logline("!! Could not load world texture for distant land - distantland_xes/world.dds");
         LOG::flush();
         return false;
     }
 
-    hr = D3DXCreateTextureFromFileEx(device, "Data Files\\distantland\\world_n.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldNormals);
+    hr = D3DXCreateTextureFromFileEx(device, XES_DL "\\world_n.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldNormals);
     if (hr != D3D_OK) {
-        LOG::logline("!! Could not load world normal map texture for distant land - distantland/world_n.dds");
+        LOG::logline("!! Could not load world normal map texture for distant land - distantland_xes/world_n.dds");
         LOG::flush();
         return false;
     }
 
-    hr = D3DXCreateTextureFromFileEx(device, "Data Files\\textures\\MGE\\world_detail.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldDetail);
+    hr = D3DXCreateTextureFromFileEx(device, XES_DIR "textures\\world_detail.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldDetail);
     if (hr != D3D_OK) {
         LOG::logline("!! Could not load world detail texture for distant land - textures/MGE/world_detail.dds");
         LOG::flush();
@@ -1055,7 +1056,7 @@ bool DistantLand::initLandscape() {
         return initLandscapeClient();
     }
 
-    HANDLE file = CreateFile("Data Files\\distantland\\world", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
+    HANDLE file = CreateFile(XES_DL "\\world", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
     if (file == INVALID_HANDLE_VALUE) {
         return false;
     }

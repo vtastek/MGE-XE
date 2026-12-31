@@ -3,7 +3,7 @@
 // Host-side IPC recording (tasks/forge-ipc-replay.md in the devkit).
 //
 // The host records the ARGUMENTS of every core call an RPC makes (renderScene's resolved lists,
-// uploadGeometry's blob, …), not the client's shared memory. Replay (`mgeHost64.exe --forge-replay`)
+// uploadGeometry's blob, …), not the client's shared memory. Replay (`mgexesHost64.exe --forge-replay`)
 // feeds them straight back into the same calls, so the host runs the recorded frames with no
 // Morrowind, no client, and no cross-process seam: a single D3D12 process that GPU Trace, PIX and
 // RenderDoc can all attach to.

@@ -1,3 +1,4 @@
+#include "../support/xespaths.h"
 #include "renderprocess.h"
 #include "framepace.h"
 #include "mwstall.h"
@@ -310,7 +311,7 @@ namespace {
     std::int64_t g_traceCopyFence = -1;
     // Last host phase split received over the wire (Tier 1, tasks/forge-host-gpu-lane.md). Feeds
     // the Tracy plots at the finish site and the [hb] echo below — the echo is the CHECK that the
-    // x86/x64 struct actually arrived intact: its numbers must match mgeHost64.log's own
+    // x86/x64 struct actually arrived intact: its numbers must match mgexesHost64.log's own
     // `host split` / `gpu split` for the same frames. Garbage or zeros here = layout mismatch.
     IPC::HostFrameTimings g_lastHostTimings{};
     // VRAM TIERS state (see updateVramFull / evictStaleTextures).
@@ -344,7 +345,7 @@ namespace {
     // Periodic FPS dips are suspected to come from the client feed (geometry/texture
     // uploads + the blocking host RPC), not the host GPU. Time each phase of onPresent
     // with QPC and, when the whole feed exceeds kSpikeMs, emit ONE breakdown line to
-    // mgeXE.log so the periodic culprit (almost certainly texture streaming) is visible.
+    // mgexes.log so the periodic culprit (almost certainly texture streaming) is visible.
     constexpr double kSpikeMs = 10.0;  // spike-log threshold (raised from 5.0 — 5ms was log spam)
     double g_lastPresentMs = 0.0;      // for the inter-present delta (dip magnitude)
 
@@ -1599,7 +1600,7 @@ namespace {
             r.found = true;
             return r;
         }
-        // skipDistantStatics=true: the Forge near path must NOT pick the distantland\statics
+        // skipDistantStatics=true: the Forge near path must NOT pick the distantland_xes\statics
         // downscaled-LOD copies (they blur near geometry) — resolve loose Data Files -> BSA.
         if (BSA::loadFileBytes(name.c_str(), &r.data, &r.size, true) && r.data && r.size > 0) {
             r.found = true;
@@ -1761,7 +1762,7 @@ namespace {
     // reused until real texture is loaded, without a stall or hitch"). A cell load or a door used to
     // resolve 100-370 MB of textures in ONE frame and ship them in one blocking flush (texflush 50-105
     // ms). Now a first-sight texture that the distant-land bake made a LOD copy of gets that copy
-    // (distantland\statics\textures, KB-sized) as its slot's first upload — drawable this frame — and
+    // (distantland_xes\statics\textures, KB-sized) as its slot's first upload — drawable this frame — and
     // the full file joins g_texStreamQueue; streamPendingTextures ships at most g_texStreamBudgetMB
     // of full files per frame into the SAME slots (the host replaces a slot's texture in place, as it
     // always has for re-uploads). _paramh companions have no LOD copy: they are queued with the slot
@@ -9292,7 +9293,7 @@ namespace RenderProcess {
             return;
         }
         MGE::EnchantColor::init();   // reads every plugin, on its own thread
-        // Bring up the seam NOW, under the "...MGE XE..." loading bar (this runs inside
+        // Bring up the seam NOW, under the "...MGE XES..." loading bar (this runs inside
         // DistantLand::init()), so the shared texture is live by the main menu.
         lazyInit(device);
     }
@@ -9489,10 +9490,10 @@ namespace RenderProcess {
         // texture back and WE present it, a frame or two later), so a UI-triggered capture lands
         // on whatever frame RenderDoc guessed at — never the one on screen. Needs renderdoc.dll in
         // the HOST process: launch via the RenderDoc UI with child-process capture, or set
-        // MGE_RDOC=1. The host logs loudly to mgeHost64.log if it is not attached.
+        // MGE_RDOC=1. The host logs loudly to mgexesHost64.log if it is not attached.
         if (GetAsyncKeyState(VK_NUMPAD0) & 0x0001) {
             g_gpuCapturePending = 1u;
-            LOG::logline(">> [seam] GPU frame capture requested (numpad 0) — see mgeHost64.log");
+            LOG::logline(">> [seam] GPU frame capture requested (numpad 0) — see mgexesHost64.log");
         }
         // Numpad 1: dump the host's LINEAR scene target (fp16, pre-exposure, pre-curve) as an EXR,
         // plus the composited frame as a TGA, into hdrdump/ in the install dir. Latched on the same
@@ -9501,7 +9502,7 @@ namespace RenderProcess {
         // build — at 1x or LDR there is no linear target to dump and the host says so and declines.
         if (GetAsyncKeyState(VK_NUMPAD1) & 0x0001) {
             g_hdrDumpPending = true;
-            LOG::logline(">> [seam] linear HDR frame dump requested (numpad 1) — see mgeHost64.log");
+            LOG::logline(">> [seam] linear HDR frame dump requested (numpad 1) — see mgexesHost64.log");
         }
         // FP1b: numpad-/ toggles MW first-person arm suppression live (A/B of MW arms
         // over the host FP pass vs host arms alone). Only takes effect while the FP
@@ -9904,7 +9905,7 @@ namespace RenderProcess {
                          g_hb.captured / g_hb.n,
                          g_hb.maxFeed, g_hb.maxDt,
                          g_hb.dt > 0.0 ? 1000.0 * g_hb.n / g_hb.dt : 0.0);
-            FrameTrace::dump("mgeXE-trace.csv", "client");
+            FrameTrace::dump(XES_DIR "mgexes-trace.csv", "client");
             if (g_fspk.n25) {
                 // worst: ours = our feed; mwPre = Present return -> BeginScene (MW input/sim/AI);
                 // present = the engine Present call; rest = MW's scene work + its DXVK calls + anything unzoned.
@@ -10222,7 +10223,7 @@ namespace RenderProcess {
                 g_lfPresSum = 0.0; g_lfPaceSum = 0.0; g_lfPresMax = 0.0; g_lfPresN = 0;
             }
             // Host phase split as the CLIENT received it (Tier 1 wire echo). Cross-check against
-            // mgeHost64.log's `host split`/`gpu split`: matching numbers prove the x86/x64
+            // mgexesHost64.log's `host split`/`gpu split`: matching numbers prove the x86/x64
             // HostFrameTimings layout agrees. gpuFrame is whole-command-buffer GPU EXECUTION —
             // compare it to the "Forge Host Frame (inflight)" Tracy box, which is the whole RPC
             // round trip and typically ~2x this. Instantaneous (last frame), not averaged.
@@ -10445,7 +10446,7 @@ namespace RenderProcess {
         return *m;
     }
     int g_switchTrace = 0, g_switchFilm = 0; double g_switchT0 = 0.0;   // MGE_SWITCHTRACE; MGE_FILM=4 = the 16 pictures after each switch to 3rd person
-    // MGE_FILM=1 (tests): 40 pictures in a row from high up; 2 = the three after each of MW's bars. mge3\\film\\NN.bmp.
+    // MGE_FILM=1 (tests): 40 pictures in a row from high up; 2 = the three after each of MW's bars. mgexes\\film\\NN.bmp.
     // 3 = every 6th picture in play, 120 of them, from the 300th on (what pulses?): hdrdump\\film\\NNN.bmp, times in the log.
     void kaFilm() {
         static const char s_on = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_FILM", v, sizeof v) && v[0] != '0' ? v[0] : (char)0; }();
@@ -10455,7 +10456,7 @@ namespace RenderProcess {
             static int s_pic = 0, s_got = 0;
             if (s_got >= 120 || ++s_pic < 300 || s_pic % 6) { return; }
             char path[64];
-            std::snprintf(path, sizeof path, "hdrdump\\film\\%03d.bmp", s_got++);
+            std::snprintf(path, sizeof path, XES_DIR "hdrdump\\film\\%03d.bmp", s_got++);
             LOG::logline("-- [film] %s at %.1f ms", path, nowMs());
             D3D11Present::saveNextPicture(path);
             return;
@@ -10465,7 +10466,7 @@ namespace RenderProcess {
             if (g_switchFilm <= 0) { return; }
             --g_switchFilm;
             char path[64];
-            std::snprintf(path, sizeof path, "mge3\\film\\s%03d%c.bmp", s_shot++, g_ka.inStep ? 'K' : 'M');
+            std::snprintf(path, sizeof path, XES_DIR "film\\s%03d%c.bmp", s_shot++, g_ka.inStep ? 'K' : 'M');
             LOG::logline("-- [film] %s at %.1f ms", path, nowMs() - g_switchT0);
             D3D11Present::saveNextPicture(path);
             return;
@@ -10478,7 +10479,7 @@ namespace RenderProcess {
         }
         if (!s_on || !g_ka.high.on || s_n >= 40 || ++s_n <= 0) { return; }
         char path[64];
-        std::snprintf(path, sizeof path, "mge3\\film\\%02d%c.bmp", s_n, g_ka.inStep ? 'K' : 'M');
+        std::snprintf(path, sizeof path, XES_DIR "film\\%02d%c.bmp", s_n, g_ka.inStep ? 'K' : 'M');
         D3D11Present::saveNextPicture(path);
     }
     double kaTakeDue() {
@@ -14545,7 +14546,7 @@ namespace RenderProcess {
     static std::unordered_map<std::string, std::uint32_t> s_vistaMesh;   // sky mesh file -> host slot
     struct SkyKept { std::vector<std::uint8_t> bytes; std::uint32_t vc, ic; };
     static std::unordered_map<std::uint32_t, SkyKept> s_skyKept;         // geometry key -> its upload
-    static const bool s_vistaDir = GetFileAttributesA("mge3\\vistas") != INVALID_FILE_ATTRIBUTES;
+    static const bool s_vistaDir = GetFileAttributesA(XES_DIR "vistas") != INVALID_FILE_ATTRIBUTES;
 
     void keepSkyMesh(std::uint32_t key, const void* verts, std::uint32_t vc, const std::uint16_t* indices, std::uint32_t ic) {
         if (!s_vistaDir) { return; }
@@ -14861,8 +14862,8 @@ namespace RenderProcess {
     static bool vistaAtMenu(bool inPlayOnce) {
         static int s_on = -1;
         static char s_want[64] = {};
-        static bool s_sheet = false;   // MGE_VISTA=sheet: every view for a few seconds, each saved as mge3\\vistas\\<name>.bmp; sheet:<text>: those with it in their name
-        static bool s_reveal = false;  // MGE_VISTA=reveal:<name>: the reveal's pictures as mge3\\vistas\\reveal<k>.bmp
+        static bool s_sheet = false;   // MGE_VISTA=sheet: every view for a few seconds, each saved as mgexes\\vistas\\<name>.bmp; sheet:<text>: those with it in their name
+        static bool s_reveal = false;  // MGE_VISTA=reveal:<name>: the reveal's pictures as mgexes\\vistas\\reveal<k>.bmp
         if (s_on < 0) {
             GetEnvironmentVariableA("MGE_VISTA", s_want, sizeof s_want);
             s_on = std::strcmp(s_want, "0") != 0 && D3D11Present::enabled();
@@ -14906,7 +14907,7 @@ namespace RenderProcess {
             // One of them by chance, not last time's.
             static std::vector<std::string> s_seen;
             char last[64] = {};
-            if (FILE* f = std::fopen("mge3\\lastvista.txt", "r")) { if (std::fscanf(f, "%63s", last) != 1) { last[0] = 0; } std::fclose(f); }
+            if (FILE* f = std::fopen(XES_DIR "lastvista.txt", "r")) { if (std::fscanf(f, "%63s", last) != 1) { last[0] = 0; } std::fclose(f); }
             LARGE_INTEGER tick;
             QueryPerformanceCounter(&tick);
             const unsigned chance = (unsigned)((std::uint64_t)tick.QuadPart * 2654435761ull >> 16);
@@ -14921,7 +14922,7 @@ namespace RenderProcess {
             s_seen.push_back(s_vista->name);
             if (!s_vistaNext) { s_vistaFirst = now; }
             s_vistaT0 = s_sheet ? now - 1000.0 * kVistaFull : s_vistaNext ? now - 1000.0 * kVistaHidden : now;   // the next one is drawn at once
-            if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen("mge3\\lastvista.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
+            if (!s_sheet && !s_reveal) { if (FILE* f = std::fopen(XES_DIR "lastvista.txt", "w")) { std::fprintf(f, "%s\n", s_vista->name.c_str()); std::fclose(f); } }
             s_vistaSeed = (float)((std::uint32_t)now % 997u) / 997.0f;
             s_vistaMoved = 0.0;
             s_vistaClick = false;
@@ -14932,7 +14933,7 @@ namespace RenderProcess {
             static const Vista::View* s_saved = nullptr;
             if (t > 3500.0 && s_saved != s_vista) {
                 s_saved = s_vista;
-                D3D11Present::saveNextPicture(("mge3\\vistas\\" + s_vista->name + ".bmp").c_str());
+                D3D11Present::saveNextPicture((XES_DIR "vistas\\" + s_vista->name + ".bmp").c_str());
             } else if (t > 4000.0) {
                 if (s_vista == &all.back()) { static bool s_done = false; if (!s_done) { s_done = true; LOG::logline(">> [vista] sheet done"); } }
                 else { ++s_vista; s_vistaT0 = nowMs() - 1000.0 * kVistaFull; }
@@ -14943,10 +14944,10 @@ namespace RenderProcess {
                                           22.0f, 24.5f, 26.0f, 27.0f, 28.6f, 30.0f, 30.5f, 30.7f, 30.9f, 31.1f, 31.3f, 31.5f, 31.7f, 32.0f, 33.0f, 36.0f, 38.0f, 40.0f, 44.0f, 50.0f };
             static double s_shot = 0.0;   // and the way a click takes, close together
             static int s_rushed = 0;
-            if (s_vistaRush && s_rushed < 40 && nowMs() - s_shot >= 250.0) { s_shot = nowMs(); D3D11Present::saveNextPicture(("mge3\\vistas\\rush" + std::to_string(10 + s_rushed++) + ".bmp").c_str()); }
+            if (s_vistaRush && s_rushed < 40 && nowMs() - s_shot >= 250.0) { s_shot = nowMs(); D3D11Present::saveNextPicture((XES_DIR "vistas\\rush" + std::to_string(10 + s_rushed++) + ".bmp").c_str()); }
             static std::size_t s_k = 0;
             if (s_k < std::size(kAt) && (nowMs() - s_vistaFirst) * 0.001 >= kAt[s_k]) {
-                D3D11Present::saveNextPicture(("mge3\\vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());
+                D3D11Present::saveNextPicture((XES_DIR "vistas\\reveal" + std::to_string(10 + s_k) + ".bmp").c_str());
                 if (++s_k == std::size(kAt)) { LOG::logline(">> [vista] sheet done"); }
             }
         }
@@ -15098,7 +15099,7 @@ namespace RenderProcess {
         return f.fresh < 8 && !(flyPlace(w) < 60.0 && w.after >= 2);
     }
 
-    // MGE_FLY_FILM=<ms>: a picture that often as mge3\\film\\fly<k>.bmp, from the start of a flight to five seconds into the world.
+    // MGE_FLY_FILM=<ms>: a picture that often as mgexes\\film\\fly<k>.bmp, from the start of a flight to five seconds into the world.
     // MGE_FLY_FILM_FROM=<s>: a new game's way only from there on.
     void flyFilm() {
         static const int every = [] { char v[8] = {}; return GetEnvironmentVariableA("MGE_FLY_FILM", v, sizeof v) ? std::atoi(v) : 0; }();
@@ -15111,7 +15112,7 @@ namespace RenderProcess {
         if (g_fly.state.load() < 3) { s_shown = now; }
         if (every <= 0 || (g_fly.state.load() == 0 && s_filmMs <= 0.0) || (now < s_next && !(g_fly.endAt < 1e17 && s_n < 85 && ++s_near <= 14)) || now - s_shown > 1000.0 * seconds || s_n >= 90) { return; }
         s_next = now + every;
-        D3D11Present::saveNextPicture(("mge3\\film\\fly" + std::to_string(100 + s_n++) + ".bmp").c_str());
+        D3D11Present::saveNextPicture((XES_DIR "film\\fly" + std::to_string(100 + s_n++) + ".bmp").c_str());
     }
 
     static D3D11Present::Eye flyEye(const Vista::View& v) {
@@ -16055,13 +16056,13 @@ namespace RenderProcess {
         return true;
     }
 
-    // Saves the running game's newest frame as a vista: mge3\\vistas\\capture.txt holds the name (tools/mwse-dev-mods/vistashot).
+    // Saves the running game's newest frame as a vista: mgexes\\vistas\\capture.txt holds the name (tools/mwse-dev-mods/vistashot).
     static void vistaCapture() {
         static double s_next = 0.0;
-        static const bool s_dir = GetFileAttributesA("mge3\\vistas") != INVALID_FILE_ATTRIBUTES;
+        static const bool s_dir = GetFileAttributesA(XES_DIR "vistas") != INVALID_FILE_ATTRIBUTES;
         if (!s_dir || !g_client || nowMs() < s_next || Vista::folder().empty()) { return; }
         s_next = nowMs() + 500.0;
-        const char* const file = "mge3\\vistas\\capture.txt";
+        const char* const file = XES_DIR "vistas\\capture.txt";
         if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) { return; }
         const IPC::RenderFrameParameters* p = g_client->lastFrame();
         // name [eye x y z, target x y z]: with a camera the view looks from there, the horizon level.
@@ -17494,7 +17495,7 @@ void DrawForgeDevPanel() {
     ImGui::Text("GPU capture (RenderDoc)");
     if (ImGui::Button("Capture next host frame")) {
         g_gpuCapturePending = 1u;
-        LOG::logline(">> [seam] GPU frame capture requested (panel) — see mgeHost64.log");
+        LOG::logline(">> [seam] GPU frame capture requested (panel) — see mgexesHost64.log");
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(
@@ -17502,7 +17503,7 @@ void DrawForgeDevPanel() {
             "its own, so RenderDoc's hotkey would capture a Morrowind frame instead).\n"
             "Needs renderdoc.dll in the HOST process: launch under the RenderDoc UI with\n"
             "'capture child processes', or set MGE_RDOC=1. Writes forge_frame_frameNNN.rdc\n"
-            "next to mgeHost64.exe; mgeHost64.log says ARMED / STARTED / WRITTEN.\n"
+            "next to mgexesHost64.exe; mgexesHost64.log says ARMED / STARTED / WRITTEN.\n"
             "Equivalent to numpad 0.");
 
     ImGui::Separator();

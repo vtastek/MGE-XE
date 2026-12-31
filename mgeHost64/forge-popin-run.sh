@@ -39,7 +39,7 @@ DEGREES="${8:-360}"
 CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR"
 
 MW="/mnt/c/mgem/morrowind64"
-XELOG="$MW/mgeXE.log"
+XELOG="$MW/mgexes/mgexes.log"
 MWSELOG="$MW/MWSE.log"
 ILCFG="$MW/Data Files/MWSE/config/instant load.json"
 ATCFG="$MW/Data Files/MWSE/config/AutoTurn360.json"
@@ -81,9 +81,9 @@ with open(at, "w") as f:
 PY
 echo "[popin] pinned save=$SAVE | autoturn delay=${DELAY}s duration=${DURATION}s settle=${SETTLE}s reload=${RELOAD}"
 
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 for _ in $(seq 1 20); do
-  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgeHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
+  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgexesHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
   [ "${alive:-0}" = "0" ] && break
   sleep 1
 done
@@ -93,7 +93,7 @@ done
 ARCHIVE="$MW/logarchive"
 mkdir -p "$ARCHIVE"
 stamp=$(date +%Y%m%d-%H%M%S)
-for f in "$XELOG" "$MW/mgeHost64.log" "$MWSELOG"; do
+for f in "$XELOG" "$MW/mgexes/mgexesHost64.log" "$MWSELOG"; do
   [ -s "$f" ] && cp "$f" "$ARCHIVE/$(basename "$f" .log)-$stamp.log" 2>/dev/null
 done
 ls -1t "$ARCHIVE"/mgeXE-*.log 2>/dev/null | tail -n +21 | xargs -r rm -f
@@ -149,7 +149,7 @@ done
 
 echo
 echo "=== VERIFY (device removed / FAILED / fatal) ==="
-grep -Ei "device removed|FAILED|fatal|crash" "$MW/mgeHost64.log" 2>/dev/null | tail -10 || true
+grep -Ei "device removed|FAILED|fatal|crash" "$MW/mgexes/mgexesHost64.log" 2>/dev/null | tail -10 || true
 echo "  (end)"
 
 echo
@@ -215,5 +215,5 @@ PY
 
 echo
 echo "[popin] killing procs..."
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 echo "[popin] done"

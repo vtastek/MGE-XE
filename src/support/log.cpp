@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "winheader.h"
 #include "log.h"
 
@@ -15,7 +16,7 @@ namespace LOG {
     static HANDLE handle = INVALID_HANDLE_VALUE;
 
     // ── QUIET BY DEFAULT: a per-TAG line budget ──────────────────────────────────────────────────
-    // Both mgecore (mgeXE.log) and mgeHost64 (mgeHost64.log) log through here, and both carry
+    // Both mgecore (mgexes.log) and mgeHost64 (mgexesHost64.log) log through here, and both carry
     // thousands of diagnostic sites — heartbeats, per-frame traces, per-event dumps — written for
     // the dev machine. A player's session wrote 8 MB + 3.6 MB of them. Auditing every site would be
     // endless and the next one added would leak again, so the gate sits at the choke point instead:
@@ -23,7 +24,7 @@ namespace LOG {
     // prefix) gets kQuietBudget lines per session, then one notice, then silence. Startup lines and
     // the first heartbeats survive for bug reports; anything that repeats stops.
     //
-    // The full log is a per-INSTALL choice, the same shape as mgeXE_fslwatch.txt: a file named
+    // The full log is a per-INSTALL choice, the same shape as fslwatch.txt: a file named
     // kVerboseMarker beside Morrowind.exe (the host's cwd is that same directory). A release install
     // never has it; the dev install and its harness do.
     //
@@ -32,7 +33,7 @@ namespace LOG {
     // Budgets: a warning ("!! ") keeps a few more lines than routine output, which in a player's
     // log is almost all developer instrumentation. One notice says the cap exists — the first time
     // anything is capped, not once per tag (that was ~70 lines of notices on its own).
-    static const char* const kVerboseMarker = "mgeXE_verbose_log.txt";
+    static const char* const kVerboseMarker = XES_DIR "verbose_log.txt";
     static const LONG kQuietBudgetInfo = 4;
     static const LONG kQuietBudgetWarn = 8;
     static bool quiet = true;

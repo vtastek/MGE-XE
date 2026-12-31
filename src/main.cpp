@@ -1,4 +1,5 @@
 
+#include "support/xespaths.h"
 #include "mge/configuration.h"
 #include "mge/mgeversion.h"
 #include "mge/mwinitpatch.h"
@@ -41,13 +42,13 @@ extern "C" BOOL _stdcall DllMain(HANDLE hModule, DWORD reason, void* unused) {
     isMW = bool(GetModuleHandle("Morrowind.exe"));
 
     if (isMW) {
-        LOG::open("mgeXE.log");
+        LOG::open(XES_DIR "mgexes.log");
         LOG::logline(welcomeMessage);
 
         setDPIScalingAware();
 
         if (!Configuration.LoadSettings()) {
-            LOG::logline("Error: MGE XE is not configured. MGE XE will be disabled for this session.");
+            LOG::logline("Error: MGE XES is not configured. MGE XES will be disabled for this session.");
             isMW = false;
             return true;
         }

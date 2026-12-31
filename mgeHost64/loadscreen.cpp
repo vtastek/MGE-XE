@@ -1,3 +1,4 @@
+#include "support/xespaths.h"
 #include "loadscreen.h"
 #include "nifmodel.h"
 #include "terrain.h"
@@ -56,7 +57,7 @@ namespace {
         // the start; the first begins a third weaker, from the side, and comes round onto the figure at `dawn`, taking `dawning`.
         float lr = 1.0f, lg = 0.62f, lb = 0.3f, sx = 0.9f, sy = 0.15f, sz = -0.1f, sr = 0.15f, sg = 0.5f, sb = 0.8f, second = 1.6f, lying = 0.0f /* 1 = h is the length of the body, not its height */, dawn = 0.1f, dawning = 1.1f;
     };
-    // THE PEN AND ITS TIMES, the same for every screen: made to be tuned by eye (--loadscreen-tune), kept in <game>\\mge3\\loadscreens\\pen.txt.
+    // THE PEN AND ITS TIMES, the same for every screen: made to be tuned by eye (--loadscreen-tune), kept in <game>\\mgexes\\loadscreens\\pen.txt.
     struct Tune { const char* label; const char* key; float lo, hi, v; };
     // (The fly-by's are the client's: src/mge/flyby.h; the world's fade d3d11present.cpp's.)
     enum { tInk, tHead, tColourAt, tColour, tWakeAt, tWaking, tHold, tRate, tHands, tTurns, tSlant, tFill, tThick, tSoft, tShaky, tApart, tFade, tFlyNear, tFlyFar, tFlySpeed, tFlyHeight, tFlyBack, tFlyDown, tFlyFade, tFlySky, tFlyStart, tCount };
@@ -1337,7 +1338,7 @@ namespace LoadScreen {
     int offline(int argc, char** argv) {
         if (argc < 7) { std::printf("--loadscreen <game dir> <shader> <layout> <screen> <out.tga> [w h] [key=value ...]\n"); return 2; }
         const std::string game = argv[2], shader = argv[3], layout = argv[4], screen = argv[5], outPath = argv[6];
-        readTune(game + "\\mge3\\loadscreens\\pen.txt");
+        readTune(game + "\\" XES_DIR "loadscreens\\pen.txt");
         UINT w = 1920, h = 1080;
         int next = 7;
         if (argc > 8 && !std::strchr(argv[7], '=')) { w = (UINT)std::atoi(argv[7]); h = (UINT)std::atoi(argv[8]); next = 9; }
@@ -1511,7 +1512,7 @@ namespace LoadScreen {
     int viewer(int argc, char** argv) {
         const bool tuning = std::strcmp(argv[1], "--loadscreen-tune") == 0;
         if (argc < (tuning ? 5 : 6)) { std::printf("--loadscreen-view <game dir> <shader> <layout> <screen>\n--loadscreen-tune <game dir> <shader> <layout> [screen]\n"); return 2; }
-        const std::string game = argv[2], shader = argv[3], layout = argv[4], penFile = game + "\\mge3\\loadscreens\\pen.txt";
+        const std::string game = argv[2], shader = argv[3], layout = argv[4], penFile = game + "\\" XES_DIR "loadscreens\\pen.txt";
         std::vector<std::string> ids;   // the drawn ones (the dark stage has no pen)
         FILE* list = nullptr;
         if (!fopen_s(&list, layout.c_str(), "r") && list) {
@@ -1534,7 +1535,7 @@ namespace LoadScreen {
         SetProcessDPIAware();
         InitCommonControls();
         WNDCLASSA wc = {};
-        wc.lpfnWndProc = viewProc; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "MGELoadScreen";
+        wc.lpfnWndProc = viewProc; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "MGEXESLoadScreen";
         wc.hCursor = LoadCursorA(nullptr, (LPCSTR)IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
         RegisterClassA(&wc);
         const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN), barW = tuning ? 420 : 340;
@@ -1543,9 +1544,9 @@ namespace LoadScreen {
         AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE);
         const DWORD seen = GetEnvironmentVariableA("MGE_TUNE_HIDDEN", nullptr, 0) ? 0 : WS_VISIBLE;   // (tests)
         const int rowH = std::min(46, (sh - 200) / (int)g_shown.size());
-        HWND win = CreateWindowA("MGELoadScreen", "Loading screen    Space: from the start    R: read files again    S: save sliders    Esc: close", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen,
+        HWND win = CreateWindowA("MGEXESLoadScreen", "Loading screen    Space: from the start    R: read files again    S: save sliders    Esc: close", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen,
                                  0, 0, rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, wc.hInstance, nullptr);
-        HWND bars = CreateWindowA("MGELoadScreen", "Look", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen, rc.right - rc.left, 0, barW,
+        HWND bars = CreateWindowA("MGEXESLoadScreen", "Look", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | seen, rc.right - rc.left, 0, barW,
                                   (int)g_shown.size() * rowH + (tuning ? 96 : 50), win, nullptr, wc.hInstance, nullptr);
         int y = 4;
         if (tuning) {
@@ -1712,7 +1713,7 @@ namespace LoadScreen {
             std::thread([dev] {
                 char dir[MAX_PATH] = {};
                 GetCurrentDirectoryA(sizeof dir, dir);
-                const std::string home = std::string(dir) + "\\mge3\\loadscreens\\";
+                const std::string home = std::string(dir) + "\\" XES_DIR "loadscreens\\";
                 const std::string art = std::string(dir) + "\\Data Files\\Textures\\mgexe\\loadingScreens\\";   // the mod's; without it no ink
                 auto* r = new Renderer;
                 const bool ok = r->init(dev, home + "loadscreen.hlsl", DXGI_FORMAT_B8G8R8A8_UNORM)
@@ -1744,7 +1745,7 @@ namespace LoadScreen {
             dev->AddRef();
             char dir[MAX_PATH] = {};
             GetCurrentDirectoryA(sizeof dir, dir);
-            const std::string game = dir, home = game + "\\mge3\\loadscreens\\";
+            const std::string game = dir, home = game + "\\" XES_DIR "loadscreens\\";
             const ULONGLONG t0 = GetTickCount64();
             NifModel::Files files(game);
             Renderer r;

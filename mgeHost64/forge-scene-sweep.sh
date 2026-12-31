@@ -17,8 +17,8 @@ SAMPLES="${1:-4}"
 TIMEOUT="${2:-180}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${SWEEP_OUT:-/tmp/forge-sweep}"
-HOSTLOG="/mnt/c/mgem/morrowind64/mgeHost64.log"
-CLIENTLOG="/mnt/c/mgem/morrowind64/mgeXE.log"
+HOSTLOG="/mnt/c/mgem/morrowind64/mgexes/mgexesHost64.log"
+CLIENTLOG="/mnt/c/mgem/morrowind64/mgexes/mgexes.log"
 
 # Ordered floors-first so the table reads bottom-up from the fixed cost.
 SAVES=(

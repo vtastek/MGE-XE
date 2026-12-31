@@ -23,7 +23,7 @@ namespace IPC {
 	// The body of a RenderFrame RPC; the live server and --forge-replay both call it.
 	void renderFrameCore(RenderFrameParameters& params, const FrameLists& lists);
 
-	// mgeHost64.exe --forge-replay <file> [loops] [cpuMs] [window] (ipc/replay.cpp).
+	// mgexesHost64.exe --forge-replay <file> [loops] [cpuMs] [window] (ipc/replay.cpp).
 	int replayMain(int argc, char** argv);
 
 	/**

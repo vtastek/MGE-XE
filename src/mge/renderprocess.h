@@ -20,7 +20,7 @@ struct LightState;
 // additionally toggled live with F11. Off = the game frame is untouched.
 namespace RenderProcess {
     // Called once after the IPC host is up, from inside DistantLand::init() — i.e.
-    // UNDER the "...MGE XE..." loading bar, before the first menu present. No-op unless
+    // UNDER the "...MGE XES..." loading bar, before the first menu present. No-op unless
     // Configuration.UseRenderProcess. Brings up the seam synchronously here (DXVK
     // Vulkan-interop QI + RenderInit RPC + shared-RT import) so the cost hides behind the
     // bar instead of stalling the first menu frame. Needs the live device for the bring-up.

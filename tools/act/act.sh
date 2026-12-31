@@ -1,6 +1,6 @@
 # act.sh <tag> <save> <plan.lua> [env] : 1st person with scripted keys. plan.lua returns { {name, pitch, seconds, keys={..}, act=function, shot=true}, ... }
 G=/mnt/c/mgem/morrowind64; W='C:\mgem\morrowind64'; D="$G/Data Files/MWSE/mods/zz_act"
-[ "$(tasklist.exe | grep -ci 'morrowind.exe\|mgehost64.exe')" = 0 ] || { echo game running; exit 3; }
+[ "$(tasklist.exe | grep -ci 'morrowind.exe\|mge[a-z]*host64.exe')" = 0 ] || { echo game running; exit 3; }
 mkdir -p "$D"; cp "$3" "$D/plan.lua"; cat > "$D/main.lua" <<L
 local mine, t0, n, since, home, down = true, nil, 1, nil, nil, {}
 local plan = include("zz_act.plan")

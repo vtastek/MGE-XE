@@ -191,7 +191,7 @@ onSimulate = function(e)
             if not handDll then
                 local ffi = require("ffi")
                 ffi.cdef("int MGETestMouseRead();")
-                handDll = ffi.load("mgecore.dll")
+                handDll = ffi.load("mgexes")
             end
             handYaw = handYaw + 0.0025 * handDll.MGETestMouseRead()
             tes3.player.orientation = tes3vector3.new(math.rad(cfg.pitch), 0, heading + handYaw)

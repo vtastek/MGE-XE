@@ -39,8 +39,8 @@ THIRDP="${14:-0}"
 CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_FP2_PROBE"
 
 MW="/mnt/c/mgem/morrowind64"
-XELOG="$MW/mgeXE.log"
-HOSTLOG="$MW/mgeHost64.log"
+XELOG="$MW/mgexes/mgexes.log"
+HOSTLOG="$MW/mgexes/mgexesHost64.log"
 MWSELOG="$MW/MWSE.log"
 ILCFG="$MW/Data Files/MWSE/config/instant load.json"
 AZCFG="$MW/Data Files/MWSE/config/AutoZip.json"
@@ -80,9 +80,9 @@ with open(az, "w") as f:
 PY
 echo "[zip] pinned save=$SAVE | mode=$MODE delay=${DELAY}s target=$TARGET seed=$SEED farChance=$FARCHANCE settle=${SETTLE}s hops=$HOPS dwell=${DWELL}s interior='$INTERIOR' thirdPerson=$THIRDP"
 
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 for _ in $(seq 1 20); do
-  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgeHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
+  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgexesHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
   [ "${alive:-0}" = "0" ] && break
   sleep 1
 done
@@ -191,5 +191,5 @@ PY
 
 echo
 echo "[zip] killing procs..."
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 echo "[zip] done (alive at end: $alive_at_end)"

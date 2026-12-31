@@ -122,7 +122,7 @@ namespace IPC {
 		std::int64_t m_clock[4] = {};   // the last frame: kicked, taken up by the host, replied, collected here
 
 		// Dev FSL hot-reload watcher: a child launched alongside the host and killed with it, opt-in
-		// per install via an untracked mgeXE_fslwatch.txt next to Morrowind.exe (see startWatcher —
+		// per install via an untracked fslwatch.txt next to Morrowind.exe (see startWatcher —
 		// no dev path is compiled in). INVALID when not spawned, which is every shipped install.
 		HANDLE m_watcherProcess;
 		// Job object owning the watcher, with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: when THIS process

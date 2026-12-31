@@ -7,11 +7,11 @@
 # interior number is bound by real work. Comparing the two as-is compares a cap against a workload.
 # Exteriors are unaffected (12-15 ms, nowhere near the cap); this is an interior-only correction.
 #
-# The cap is a CLIENT setting in mge3/MGE.ini, not a host knob, so it cannot be reached with
+# The cap is a CLIENT setting in mgexes/MGEXES.ini, not a host knob, so it cannot be reached with
 # MGE_HOST_KNOBS. It is edited here and restored on EXIT (including ctrl-C and crash), because
 # leaving the user's frame cap raised after a measurement run would silently change normal play.
 set -u
-INI="/mnt/c/mgem/morrowind64/mge3/MGE.ini"
+INI="/mnt/c/mgem/morrowind64/mgexes/MGEXES.ini"
 BAK="$(mktemp)"
 cp "$INI" "$BAK"
 trap 'cp "$BAK" "$INI"; rm -f "$BAK"; echo "[uncapped] restored MGE.ini FPS Limit"' EXIT

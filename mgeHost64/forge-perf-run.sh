@@ -50,7 +50,7 @@ KNOBS="${5:-}"
 if [ -n "${6:-}" ]; then MGE_FRAME_TRACE=1; fi
 CLIENTENV="${7:-}"
 CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_FRAME_AHEAD MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_FREEZE_CLOCK MGE_SET_HOUR MGE_TEX_STREAM_ASYNC MGE_TEX_IO_THREAD MGE_STEP_DOWN MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_KEEPALIVE MGE_CLIENT_MSAA MGE_IPC_RECORD MGE_IPC_RECORD_FRAMES MGE_UI_CENSUS MGE_SEAM_PROBE MGE_COPY_SYNC MGE_COPY_FLUSH MGE_COPY_PRERECORD MGE_SHOT_PATH MGE_SHOT_DELAY MGE_FP2_PROBE MGE_FP2_BODY MGE_ROTATE_REF MGE_ADVANCE_TIME MGE_COPY_THREAD MGE_COPY_WAIT_MS MGE_HOST_UI MGE_D3D11_PRESENT MGE_PACE MGE_PACE_MARGIN"
-LOG="$DIR/mgeHost64.log"
+LOG="$DIR/mgexes/mgexesHost64.log"
 CFG="$DIR/Data Files/MWSE/config/instant load.json"
 CFGBAK="$(mktemp)"
 
@@ -64,7 +64,7 @@ CFGBAK="$(mktemp)"
 # mod reports from enterFrame.delta in whichever install it is deployed to. One script, one metric,
 # both installs; the alternative is two rulers and a table nobody can defend.
 #
-# NOTE the fork ships its OWN mgeHost64.exe writing its OWN mgeHost64.log. Same names as ours. The
+# NOTE the fork ships its OWN mgexesHost64.exe writing its OWN mgeHost64.log. Same names as ours. The
 # kill/archive paths below therefore work unchanged for it, but never run both installs at once.
 METRIC="${MGE_METRIC:-gpusplit}"
 case "$METRIC" in
@@ -104,9 +104,9 @@ fi
 # launched while the first was still shutting down, exited immediately, and the sweep then copied the
 # PREVIOUS scene's log as this scene's result — a silently wrong row, which is worse than a missing
 # one. Kill and wait for the handles to actually go before touching the log offset.
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 for _ in $(seq 1 20); do
-  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgeHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
+  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgexesHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
   [ "${alive:-0}" = "0" ] && break
   sleep 1
 done
@@ -117,7 +117,7 @@ done
 ARCHIVE="$DIR/logarchive"
 mkdir -p "$ARCHIVE"
 stamp=$(date +%Y%m%d-%H%M%S)
-for f in "$LOG" "$DIR/mgeXE.log" "$DIR/MWSE.log"; do
+for f in "$LOG" "$DIR/mgexes/mgexes.log" "$DIR/MWSE.log"; do
   [ -s "$f" ] && cp "$f" "$ARCHIVE/$(basename "$f" .log)-$stamp.log" 2>/dev/null
 done
 # Keep the 20 most recent of each; these run to tens of MB.
@@ -136,7 +136,7 @@ mstartlines=0
 # bottleneck" — only the client's render=[host=] / overlap= pair says how much of the host frame the
 # client actually waited for. mgecore does NOT truncate mgeXE.log, so this offset is what separates
 # this run from the session before it.
-CLOG="$DIR/mgeXE.log"
+CLOG="$DIR/mgexes/mgexes.log"
 cstartlines=0
 [ -f "$CLOG" ] && cstartlines=$(wc -l < "$CLOG")
 echo "[harness] start offset = $mstartlines lines; want $SAMPLES new '$MPAT' samples (timeout ${TIMEOUT}s)"
@@ -279,7 +279,7 @@ while :; do
   # not every poll: each call spawns a powershell, and the setting is sticky for the process
   # lifetime. Skipping this cost ~2.2x on every number in the run — see forge-perf-unthrottle.ps1.
   if [ "$unthrottled" = "0" ]; then
-    unthrottle_on=mgeHost64
+    unthrottle_on=mgexesHost64
     [ "$METRIC" = "fpsprobe" ] && unthrottle_on=Morrowind
     hostalive=$(powershell.exe -Command "@(Get-Process $unthrottle_on -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
     if [ "${hostalive:-0}" -gt 0 ]; then
@@ -375,5 +375,5 @@ fi
 rm -f "${DISMISS_LOG:-}" 2>/dev/null
 
 echo "[harness] killing procs..."
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 echo "[harness] done"

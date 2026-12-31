@@ -3,11 +3,12 @@
 #ifndef _INIDATA_H_
 #define _INIDATA_H_
 
+#include "../support/xespaths.h"
 #include "configinternal.h"
 
 
 
-const char* mgeini = "MGE3/MGE.ini";
+const char* mgeini = XES_INI;
 
 const char* sections[] = {
     "Global Graphics",

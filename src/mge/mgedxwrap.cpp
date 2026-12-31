@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "mgedirect3d8.h"
 #include "mge/configuration.h"
 #include "proxydx/devicelock.h"
@@ -31,7 +32,9 @@ void* CreateD3DWrapper(UINT version) {
         LOG::logline(">> [routing] MGE_D3D9_NATIVE=1: MW's device on the system d3d9.dll (%s)", d3ddll ? "loaded" : "FAILED");
     }
     if (!d3ddll) {
-        d3ddll = LoadLibrary("d3d9_dxvk.dll");
+        // DXVK's log files beside ours, not in the game folder.
+        if (GetEnvironmentVariableA("DXVK_LOG_PATH", nullptr, 0) == 0) { SetEnvironmentVariableA("DXVK_LOG_PATH", "mgexes"); }
+        d3ddll = LoadLibrary(XES_DIR "d3d9_dxvk.dll");
     }
     if (!d3ddll) {
         LOG::logline("!! [routing] d3d9_dxvk.dll not found; using system d3d9.dll (native, no DXVK interop seam)");

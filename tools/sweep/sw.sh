@@ -1,6 +1,6 @@
 # sw.sh <name> <here> <arms file>: a held view, all arms in one run (host knob sweep), minimised. SAVE HOUR WEATHER SETTLE CAP REC RECN MOVE
-H=$(dirname "$(realpath "$0")"); S=${OUT:-/tmp/mge-sweep}; mkdir -p $S; G=/mnt/c/mgem/morrowind64; W='C:\mgem\morrowind64'; L=$G/mgeHost64.log
-[ "$(tasklist.exe | grep -ci 'morrowind.exe\|numidium.exe\|mgehost64.exe')" = 0 ] || { echo game running; exit 3; }
+H=$(dirname "$(realpath "$0")"); S=${OUT:-/tmp/mge-sweep}; mkdir -p $S; G=/mnt/c/mgem/morrowind64; W='C:\mgem\morrowind64'; L=$G/mgexes/mgexesHost64.log
+[ "$(tasklist.exe | grep -ci 'morrowind.exe\|numidium.exe\|mge[a-z]*host64.exe')" = 0 ] || { echo game running; exit 3; }
 [ "$(tasklist.exe | grep -ci 'qrenderdoc.exe')" = 0 ] || { echo 'a RenderDoc replay is open: times would be wrong'; exit 3; }
 D="$G/Data Files/MWSE"; C="$D/config/farbench.go"; rm -f "$C.move"; [ -n "$MOVE" ] && : > "$C.move"
 mkdir -p "$D/mods/zz_farbench"; cp $H/main.lua "$D/mods/zz_farbench/"; printf '%s\n%s\n%s\n%s\n' "$SAVE" "$2" "${HOUR:-12}" "${WEATHER:-0}" > "$C"; cp $3 $G/knobsweep.arms; : > $G/MWSE.log

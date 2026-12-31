@@ -127,7 +127,7 @@ end
 local function connect()
 	local ffi = require("ffi")
 	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days, int next, float ofNext); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
-	local lib = ffi.load("mgecore")
+	local lib = ffi.load("mgexes")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
 	local holds, hold = pcall(function() return lib.MGELoadingScreensHold end)

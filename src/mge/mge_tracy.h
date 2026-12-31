@@ -30,7 +30,7 @@ extern bool g_tracyActive;
 // It was called "Forge Host GPU", which invited reading its width as GPU time and concluding
 // "GPU bound": a ~9.5ms box against ~4.0ms of summed [forge-hb] gpu-split timestamps, i.e. the
 // GPU is under half of it and ~26% of a 15.3ms frame. There is no real GPU lane in this capture
-// (the host has no Tracy of its own); read per-pass GPU cost from mgeHost64.log's `gpu split`.
+// (the host has no Tracy of its own); read per-pass GPU cost from mgexesHost64.log's `gpu split`.
 // Begin and End may run on DIFFERENT OS threads (the produce worker kicks the host; the main
 // thread drains it) — the fiber rebinds the zone context by name regardless of the caller thread.
 #define MGE_TracyHostFrameBegin(ctxLValue) do { if (g_tracyActive) { \

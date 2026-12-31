@@ -42,9 +42,9 @@ for try in $(seq 1 "$TRIES"); do
   echo "[retry] try $try/$TRIES: DEAD RUN (0 samples — load aborted, see MWSE.log for the script-local warning)"
   # Make sure nothing is left holding the seam before relaunching: a relaunch inside the previous
   # process's teardown is its own failure mode, separate from the load abort.
-  powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+  powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
   for _ in $(seq 1 30); do
-    n=$(powershell.exe -Command "(Get-Process -Name Morrowind,mgeHost64 -ErrorAction SilentlyContinue | Measure-Object).Count" 2>/dev/null | tr -d '\r')
+    n=$(powershell.exe -Command "(Get-Process -Name Morrowind,mgexesHost64 -ErrorAction SilentlyContinue | Measure-Object).Count" 2>/dev/null | tr -d '\r')
     [ "${n:-0}" = "0" ] && break
     sleep 2
   done

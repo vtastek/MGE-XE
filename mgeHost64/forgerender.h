@@ -404,7 +404,7 @@ namespace ForgeRender {
     void applyEnvOverrides();
 
     // Print every registered MGE_HOST_KNOBS knob to stdout, sorted by name, one per line, and
-    // return the count. `mgeHost64.exe --knob-dump` — no GPU, no IPC, no Morrowind, the same
+    // return the count. `mgexesHost64.exe --knob-dump` — no GPU, no IPC, no Morrowind, the same
     // standalone shape as --terrain-census.
     //
     // ⚠ THIS EXISTS AS A REFACTOR ORACLE FIRST AND A TOOL SECOND. tasks/forge-host-decomposition.md
@@ -468,7 +468,7 @@ namespace ForgeRender {
     void debugReadbackAO();
 
     // Phase 1a standalone probe (--forge-dl): bring Forge up, build the land pipeline, load the
-    // host-owned distant land (Data Files\distantland\world + atlas) from the cwd, render it from a
+    // host-owned distant land (Data Files\distantland_xes\world + atlas) from the cwd, render it from a
     // synthetic camera into the owned RT and read back. No MW / IPC — proves the DL loader +
     // pipeline + atlas in isolation. Returns true if any land covered the frame. Run from morrowind64.
     bool renderDistantLandProbe();

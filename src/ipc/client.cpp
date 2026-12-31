@@ -1,3 +1,4 @@
+#include "../support/xespaths.h"
 #include "client.h"
 #include "support/log.h"
 
@@ -117,18 +118,18 @@ namespace IPC {
 		//
 		// Opt-in PER INSTALL via a marker file next to the running Morrowind.exe:
 		//
-		//     mgeXE_fslwatch.txt   — one line, the command to run, e.g.
+		//     fslwatch.txt   — one line, the command to run, e.g.
 		//     "<...>\python.exe" "<repo>\mgeHost64\shaders\watch_shaders.py" "<install>\DIRECT3D12"
 		//
 		// So every machine-specific path — and every developer's user name — lives in an UNTRACKED
-		// file on the dev box, not in this source and not in the shipped mgecore.dll. It used to be a
-		// pair of hardcoded absolute paths, which meant `strings mgecore.dll` handed every player the
+		// file on the dev box, not in this source and not in the shipped mgexes.dll. It used to be a
+		// pair of hardcoded absolute paths, which meant `strings mgexes.dll` handed every player the
 		// build machine's profile path. A shipped install has no marker file and starts nothing; and
 		// because the marker is per-DIRECTORY, a release install on the same dev machine stays quiet
 		// without this code having to pattern-match install paths (the old gate (2)).
 		//
 		// Not new attack surface: anything that can write next to Morrowind.exe can already replace
-		// mgecore.dll outright.
+		// mgexes.dll outright.
 		char cmd[1024] = { 0, };
 		{
 			char marker[MAX_PATH];
@@ -136,7 +137,7 @@ namespace IPC {
 			if (n == 0 || n >= MAX_PATH) { return; }
 			char* slash = std::strrchr(marker, '\\');
 			if (slash == nullptr) { return; }
-			static const char kMarkerName[] = "mgeXE_fslwatch.txt";
+			static const char kMarkerName[] = XES_DIR "fslwatch.txt";
 			if (std::size_t(slash + 1 - marker) + sizeof(kMarkerName) > MAX_PATH) { return; }
 			std::strcpy(slash + 1, kMarkerName);
 

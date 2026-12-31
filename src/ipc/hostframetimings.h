@@ -10,7 +10,7 @@
 // as GPU time yields a false "we are GPU bound": measured dense scene, a ~9.5ms box over only
 // ~4.0ms of real GPU work, i.e. GPU busy ~26% of a 15.3ms frame, with the host's CPU and GPU halves
 // SERIAL (they add). The lever is overlap, not shader work — but that is only obvious once the
-// split is visible in the capture instead of hand-reconstructed from mgeHost64.log's `gpu split`.
+// split is visible in the capture instead of hand-reconstructed from mgexesHost64.log's `gpu split`.
 // The host already computed every field per frame (real D3D12 timestamp pool); it was merely
 // logged 1-in-300 and never sent.
 //

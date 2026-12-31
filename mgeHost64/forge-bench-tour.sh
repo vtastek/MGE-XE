@@ -50,7 +50,7 @@ for save in "${TOUR[@]}"; do
   fi
   bash "$R/mgeHost64/forge-perf-run.sh" 99999 "$DUR" "$save" "" "$hk" "" "$ce" > "$OUT/$name.run.txt" 2>&1
   kill $smi 2>/dev/null
-  cp "$D/mgeHost64.log" "$OUT/$name.host.log"
-  cp "$D/mgeXE.log" "$OUT/$name.cli.log"
+  cp "$D/mgexes/mgexesHost64.log" "$OUT/$name.host.log"
+  cp "$D/mgexes/mgexes.log" "$OUT/$name.cli.log"
 done
 python3 "$R/mgeHost64/forge-bench-tour.py" "$OUT" | tee "$OUT/tour.txt"

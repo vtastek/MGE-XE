@@ -29,7 +29,7 @@ INSTALL="/mnt/c/mgem/morrowind64"
 RINGCFG="$INSTALL/Data Files/MWSE/config/tw_weatherring.json"
 DUMPDIR="$INSTALL/hdrdump"
 OUT="$DUMPDIR/pics/$TAG"
-LOG="$INSTALL/mgeHost64.log"
+LOG="$INSTALL/mgexes/mgexesHost64.log"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # The dump frame. Frames tick only while the world renders, so this counts GAMEPLAY: ~2000 at ~73fps

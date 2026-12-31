@@ -3,7 +3,8 @@
 // every name Morrowind uses: Old Ebonheart's wood is there nine times, with its _paramh nine times more, 342 MB of the card for nothing.
 // A thread finds the loose files that are the same, byte for byte, and every name of such a file is looked up as one of them. Only
 // the NAME is changed, right before the slot table (renderprocess.cpp, sameFile): loading, streaming and freeing know nothing of it.
-// The hashes are kept in mge3\sametextures.txt with size and time of each file, so only new files are read again. MGE_TEX_SAME=0 = off.
+// The hashes are kept in mgexes\sametextures.txt with size and time of each file, so only new files are read again. MGE_TEX_SAME=0 = off.
+#include "../support/xespaths.h"
 #include "support/log.h"
 
 #include <windows.h>
@@ -77,7 +78,7 @@ namespace TexSame {
         std::vector<File> files;
         list("", files, 0);
         std::unordered_map<std::string, File> kept;
-        if (FILE* f = std::fopen("mge3\\sametextures.txt", "r")) {
+        if (FILE* f = std::fopen(XES_DIR "sametextures.txt", "r")) {
             char line[600], name[512];
             while (std::fgets(line, sizeof line, f)) {
                 File k;
@@ -135,13 +136,13 @@ namespace TexSame {
                 // The one that has a distant-land copy stands for all: that is what is shown until the file is in.
                 File* one = s.second[0];
                 for (File* f : s.second) {
-                    if (GetFileAttributesA(("Data Files\\distantland\\statics\\textures\\" + f->name).c_str()) != INVALID_FILE_ATTRIBUTES) { one = f; break; }
+                    if (GetFileAttributesA((XES_DL "\\statics\\textures\\" + f->name).c_str()) != INVALID_FILE_ATTRIBUTES) { one = f; break; }
                 }
                 for (File* f : s.second) { if (f != one) { names->emplace(f->name, one->name); saved += f->size; } }
             }
         }
         if (readNow || kept.empty()) {
-            if (FILE* f = std::fopen("mge3\\sametextures.txt", "w")) {
+            if (FILE* f = std::fopen(XES_DIR "sametextures.txt", "w")) {
                 for (const File& k : files) { if (k.known) { std::fprintf(f, "%llu %llu %llx %llx %s\n", k.size, k.time, k.hash.a, k.hash.b, k.name.c_str()); } }
                 std::fclose(f);
             }

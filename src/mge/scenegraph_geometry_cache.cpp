@@ -1,3 +1,4 @@
+#include "../support/xespaths.h"
 #include "mge_se_prelude.h"
 
 #include "NIAmbientLight.h"
@@ -5532,7 +5533,7 @@ namespace MGE::GeometryCache {
         void heroLoadMasters(void* dh) {
             s_heroLoaded = true;
             std::vector<uint8_t> h;
-            if (!heroReadFile("Data Files\\distantland\\statics\\hero_anim.data", h) || h.size() < 12) {
+            if (!heroReadFile(XES_DL "\\statics\\hero_anim.data", h) || h.size() < 12) {
                 LOG::logline(">> [hero-far] no hero_anim.data - no far hero protos");
                 return;
             }
@@ -5561,7 +5562,7 @@ namespace MGE::GeometryCache {
             const size_t nStill = ords.size();
             ords.insert(ords.end(), liveOrds.begin(), liveOrds.end());
             std::vector<uint8_t> nm;
-            if (!heroReadFile("Data Files\\distantland\\statics\\nifmap.txt", nm)) {
+            if (!heroReadFile(XES_DL "\\statics\\nifmap.txt", nm)) {
                 LOG::logline("!! [hero-far] nifmap.txt missing - no far hero protos");
                 return;
             }

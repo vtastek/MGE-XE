@@ -51,7 +51,7 @@
 // ⚠ IT DOES NOT COST THE NON-NVIDIA FALLBACK, which was the one thing worth checking before
 // committing to a static link. The SDK `LoadLibrary`s `_nvngx.dll` inside `NVSDK_NGX_D3D12_Init*` —
 // there is no import-table entry for it (`dumpbin /DIRECTIVES` on the lib names only MSVCRT,
-// OLDNAMES, msvcprt and uuid) — so mgeHost64.exe still LOADS on an AMD or Intel machine and the
+// OLDNAMES, msvcprt and uuid) — so mgexesHost64.exe still LOADS on an AMD or Intel machine and the
 // backend declines at init with a named reason, which is exactly the contract upscale.h promises.
 //
 // ─── THE MECHANISM ───────────────────────────────────────────────────────────────────────────────
@@ -141,7 +141,7 @@ namespace
     const char* NgxWinerrorMap(int)
     {
         return "unknown error (msvcp120 std::_Winerror_map is not available in the UCRT; see "
-               "mgeHost64.log's [ngx] lines for the code)";
+               "mgexesHost64.log's [ngx] lines for the code)";
     }
 }
 

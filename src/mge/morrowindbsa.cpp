@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "morrowindbsa.h"
 #include "proxydx/d3d8header.h"
 #include "proxydx/devicelock.h"
@@ -184,7 +185,7 @@ static IDirect3DTexture9* loadTextureExact(IDirect3DDevice9* dev, const char* fi
     }
 
     // Next check the distant land folder
-    std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\distantland\\statics\\%s", filename);
+    std::snprintf(pathbuf, sizeof(pathbuf), XES_DL "\\statics\\%s", filename);
     if (GetFileAttributes(pathbuf) != INVALID_FILE_ATTRIBUTES) {
         HRESULT hr = D3DXCreateTextureFromFileEx(dev, pathbuf, D3DX_FROM_FILE, D3DX_FROM_FILE, D3DX_FROM_FILE, 0, D3DFMT_UNKNOWN,
                      D3DPOOL_DEFAULT, D3DX_FILTER_NONE, D3DX_FILTER_NONE, 0, 0, 0, &tex);
@@ -262,8 +263,8 @@ static bool readWholeFileMalloc(HANDLE h, void** outData, unsigned* outSize) {
 }
 
 // loadFileBytesExact - Resolve a path to raw bytes via the same source priority as
-// loadTextureExact (distantland\statics -> loose Data Files -> BSA). No D3D9 texture.
-// skipDistantStatics: the distantland\statics folder holds MGE-generated DOWNSCALED LOD
+// loadTextureExact (distantland_xes\statics -> loose Data Files -> BSA). No D3D9 texture.
+// skipDistantStatics: the distantland_xes\statics folder holds MGE-generated DOWNSCALED LOD
 // copies for distant statics. The Forge NEAR-geometry path must NOT pick those up (it would
 // sample a low-res LOD for near objects — visible blur); pass true to match the engine's near
 // renderer (loose Data Files -> BSA only). Distant-land callers leave it false.
@@ -274,7 +275,7 @@ static bool loadFileBytesExact(const char* filename, void** outData, unsigned* o
 
     // Distant land folder (downscaled LOD copies — skipped for the near path)
     if (!skipDistantStatics) {
-        std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\distantland\\statics\\%s", filename);
+        std::snprintf(pathbuf, sizeof(pathbuf), XES_DL "\\statics\\%s", filename);
         h = CreateFile(pathbuf, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
         if (h != INVALID_HANDLE_VALUE) {
             bool ok = readWholeFileMalloc(h, outData, outSize);
@@ -298,7 +299,7 @@ static bool loadFileBytesExact(const char* filename, void** outData, unsigned* o
 
 // loadFileBytes - Public raw-bytes loader, mirrors loadTexture's prefix + .dds substitution.
 // skipDistantStatics: pass true for near-geometry texturing (the Forge host) so the
-// distantland\statics downscaled-LOD copies are NOT preferred over the full-res loose/BSA
+// distantland_xes\statics downscaled-LOD copies are NOT preferred over the full-res loose/BSA
 // source — see loadFileBytesExact.
 static bool loadFileBytesNamed(const char* filename, void** outData, unsigned* outSize, bool skipDistantStatics) {
     char pathbuf[MAX_PATH];
@@ -322,7 +323,7 @@ static bool loadFileBytesNamed(const char* filename, void** outData, unsigned* o
 static bool existsExact(const char* filename, bool skipDistantStatics) {
     char pathbuf[MAX_PATH];
     if (!skipDistantStatics) {
-        std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\distantland\\statics\\%s", filename);
+        std::snprintf(pathbuf, sizeof(pathbuf), XES_DL "\\statics\\%s", filename);
         if (GetFileAttributes(pathbuf) != INVALID_FILE_ATTRIBUTES) { return true; }
     }
     std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\%s", filename);
@@ -345,7 +346,7 @@ static bool fileExistsNamed(const char* filename, bool skipDistantStatics) {
 static bool loadDistantLodBytesNamed(const char* filename, void** outData, unsigned* outSize) {
     char pathbuf[MAX_PATH];
     for (int pass = 0; pass < 2; ++pass) {
-        std::snprintf(pathbuf, sizeof(pathbuf), "Data Files\\distantland\\statics\\textures\\%s", filename);
+        std::snprintf(pathbuf, sizeof(pathbuf), XES_DL "\\statics\\textures\\%s", filename);
         size_t len = strlen(pathbuf);
         if (pass == 0) {
             if (len < 3) { continue; }

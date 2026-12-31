@@ -1,4 +1,5 @@
 
+#include "../support/xespaths.h"
 #include "proxydx/d3d8header.h"
 #include "proxydx/devicelock.h"
 #include "support/log.h"
@@ -26,6 +27,12 @@ const char* effectVariableList[] = {
 
 const int effectVariableCount = sizeof(effectVariableList) / sizeof(const char*);
 const char* compatibleShader = "MGE XE 0";
+
+// A post shader that is installed (MGE XE's folder, where mods put theirs), else our own.
+static void shaderFile(char* path, size_t size, const char* name) {
+    std::snprintf(path, size, "Data Files\\shaders\\XEshaders\\%s.fx", name);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { std::snprintf(path, size, XES_DIR "shaders\\XEshaders\\%s.fx", name); }
+}
 std::thread PostShaders::shaderLoadThread;
 std::atomic<bool> PostShaders::isLoading{ false };
 
@@ -95,7 +102,7 @@ bool PostShaders::initShaderChainThreaded() {
             ID3DXEffect* newEffect;
             ID3DXBuffer* errors;
 
-            std::snprintf(path, sizeof(path), "Data Files\\shaders\\XEshaders\\%s.fx", p);
+            shaderFile(path, sizeof(path), p);
             if (!GetFileAttributesEx(path, GetFileExInfoStandard, &fileAttrs)) {
                 LOG::logline("!! Post shader %s missing", path);
                 continue;
@@ -166,7 +173,7 @@ bool PostShaders::loadNewShader(const char* name) {
     ID3DXEffect* newEffect;
     ID3DXBuffer* errors;
 
-    std::snprintf(path, sizeof(path), "Data Files\\shaders\\XEshaders\\%s.fx", name);
+    shaderFile(path, sizeof(path), name);
     if (!GetFileAttributesEx(path, GetFileExInfoStandard, &fileAttrs)) {
         LOG::logline("!! Post shader %s missing", path);
         return false;
@@ -224,7 +231,7 @@ bool PostShaders::updateShaderChain() {
         ID3DXEffect* newEffect;
         ID3DXBuffer* errors;
 
-        std::snprintf(path, sizeof(path), "Data Files\\shaders\\XEshaders\\%s.fx", s->name.c_str());
+        shaderFile(path, sizeof(path), s->name.c_str());
         if (!GetFileAttributesEx(path, GetFileExInfoStandard, &fileAttrs)) {
             continue;
         }
@@ -378,6 +385,9 @@ void PostShaders::loadShaderDependencies(MGEShader* shader) {
         if (effect->GetString(ehTextureSrc, &texturesrc) == D3D_OK) {
             IDirect3DTexture9* tex;
             std::snprintf(texturepath, sizeof(texturepath), "Data Files\\textures\\%s", texturesrc);
+            if (GetFileAttributesA(texturepath) == INVALID_FILE_ATTRIBUTES && _strnicmp(texturesrc, "MGE", 3) == 0) {
+                std::snprintf(texturepath, sizeof(texturepath), XES_DIR "textures\\%s", texturesrc + 4);
+            }
 
             if (D3DXCreateTextureFromFile(device, texturepath, &tex) == D3D_OK) {
                 effect->SetTexture(ehTextureRef, tex);

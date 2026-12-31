@@ -3,6 +3,7 @@
 // where the player stands, is reached by air. This is the way: from the vista's eye over the land to the player, slower and slower short
 // of them for as long as the world is not whole, then on, a little around them, and down in a spiral until the camera is behind them, faces
 // what they face, and is in their head. It never stands still. Pure arithmetic; renderprocess.cpp draws it.
+#include "../support/xespaths.h"
 #include "ipc/loadscreenlink.h"
 
 #include <algorithm>
@@ -11,7 +12,7 @@
 #include <cstring>
 
 namespace FlyBy {
-    // From mge3\loadscreens\pen.txt, where the tuning window (mgeHost64 --loadscreen-tune) keeps them.
+    // From mgexes\loadscreens\pen.txt, where the tuning window (mgeHost64 --loadscreen-tune) keeps them.
     struct Settings {
         float nearest = 1.5f, farthest = 30.0f;   // cells between the vista and the player; farthest 0 = never
         float speed = 1.0f;                        // x the usual
@@ -22,7 +23,7 @@ namespace FlyBy {
         float sky = 3.5f;                          // seconds from the vista's hour and weather to the save's (at most; 0 = never)
         float start = 3.0f;                        // seconds from rest to full speed
         void read() {
-            FILE* f = std::fopen("mge3\\loadscreens\\pen.txt", "r");
+            FILE* f = std::fopen(XES_DIR "loadscreens\\pen.txt", "r");
             if (!f) { return; }
             char key[32];
             float v;

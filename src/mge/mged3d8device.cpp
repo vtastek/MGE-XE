@@ -1744,7 +1744,7 @@ void initOnLoad() {
         ++firstWordLength;
     }
 
-    std::snprintf(buffer, sizeof(buffer), "%.*s MGE XE...", firstWordLength, loadingMessage);
+    std::snprintf(buffer, sizeof(buffer), "%.*s MGE XES...", firstWordLength, loadingMessage);
     const double tBar0 = LOG::sinceLaunchMs();
     LOG::logline(">> [startup] \"%s\" bar up at %.1f ms since launch", buffer, tBar0);
     mwBridge->showLoadingBar(buffer, 95.0);
@@ -1757,7 +1757,7 @@ void initOnLoad() {
         }
     } else {
         Configuration.MGEFlags &= ~USE_DISTANT_LAND;
-        StatusOverlay::setStatus("MGE XE serious error condition. Exit Morrowind and check mgeXE.log for details.", StatusOverlay::PriorityError);
+        StatusOverlay::setStatus("MGE XES serious error condition. Exit Morrowind and check mgexes.log for details.", StatusOverlay::PriorityError);
     }
 
     // Clean up loading bar menu, otherwise it persists in the background

@@ -49,7 +49,7 @@ public class StuckProbe {
 "@
 
 $mwse = Join-Path $Install "MWSE.log"
-$hostlog = Join-Path $Install "mgeHost64.log"
+$hostlog = Join-Path $Install "mgexes\mgexesHost64.log"
 $deadline = (Get-Date).AddSeconds($Seconds)
 $lastHostSize = -1
 $stalledTicks = 0

@@ -1,9 +1,9 @@
 #pragma once
 
-#define XE_VERSION_STRING "MGE XE 0.20.4"
+#define XE_VERSION_STRING "MGE XES 0.21.0 beta"
 #define MGE_MAJOR_VERSION 4
-#define MGE_MINOR_VERSION 20
-#define MGE_BUILD_VERSION 4
+#define MGE_MINOR_VERSION 21
+#define MGE_BUILD_VERSION 0
 
 #define MGE_SAVE_VERSION 47
 #define MGE_DL_VERSION 7

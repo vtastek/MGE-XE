@@ -1,3 +1,4 @@
+#include "support/xespaths.h"
 #include "support/winheader.h"
 #include "support/log.h"
 #include "mge/configuration.h"
@@ -35,7 +36,7 @@ extern "C" {
 //     gDXGIdll  = LoadLibraryExA("dxgi.dll",  NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 //                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ Direct3D12.c
 //
-// so a proxy DLL sitting beside mgeHost64.exe is bypassed by construction and can NEVER be reached.
+// so a proxy DLL sitting beside mgexesHost64.exe is bypassed by construction and can NEVER be reached.
 // Measured 2026-09-02: an install with ReShade 6.8.0 installed as `d3d12.dll` right next to the host
 // produced not one line of ReShade output across many host runs, because the host never opened that
 // file.
@@ -61,7 +62,7 @@ extern "C" {
 // note there for why that is new and why it matters.
 //
 
-// The report, held until mgeHost64.log exists. See the note at the printf below.
+// The report, held until mgexesHost64.log exists. See the note at the printf below.
 static char gProxyReport[4][512] = {};
 static int  gProxyReportCount = 0;
 static void proxyReport(const char* fmt, ...) {
@@ -182,7 +183,7 @@ static void preloadGraphicsProxies() {
 		}
 		wchar_t path[MAX_PATH] = L"";
 		GetModuleFileNameW(h, path, MAX_PATH);
-		// ⚠ BUFFERED, NOT LOGGED HERE — mgeHost64.log is opened a few lines into main() and this
+		// ⚠ BUFFERED, NOT LOGGED HERE — mgexesHost64.log is opened a few lines into main() and this
 		// has to run before the renderer, so LOG::write would silently no-op on a closed handle.
 		// printf alone was the first attempt and it was WRONG for the case that matters: the client
 		// spawns this process with CREATE_NO_WINDOW, so a game session has no stdout to read.
@@ -198,7 +199,7 @@ int main(int argc, char** argv) {
 	// what loads the graphics DLLs. See preloadGraphicsProxies.
 	preloadGraphicsProxies();
 
-	// Standalone Forge bring-up probe (Milestone D1): run `mgeHost64.exe --forge-probe`
+	// Standalone Forge bring-up probe (Milestone D1): run `mgexesHost64.exe --forge-probe`
 	// to validate the vendored Forge (D3D12) build initialises a device, with no
 	// IPC handles / Morrowind needed.
 	if (argc >= 2 && std::strcmp(argv[1], "--forge-probe") == 0) {
@@ -305,7 +306,7 @@ int main(int argc, char** argv) {
 	// verified (cell count, extent, texture count, parse time) without driving the game.
 	// MUST run with cwd = the install dir.
 	if (argc >= 2 && std::strcmp(argv[1], "--terrain-census") == 0) {
-		LOG::open("mgeHost64_terrain.log");
+		LOG::open(XES_DIR XES_HOST "_terrain.log");
 		Terrain::beginLoadAsync();
 		const bool ok = Terrain::waitLoaded(600000);
 		LOG::flush();
@@ -314,11 +315,11 @@ int main(int argc, char** argv) {
 
 	// The places main menu vistas can use in this install (vistaplaces.h). cwd = the install dir.
 	if (argc >= 2 && std::strcmp(argv[1], "--vista-places") == 0) {
-		LOG::open("mgeHost64_places.log");
+		LOG::open(XES_DIR XES_HOST "_places.log");
 		return VistaPlaces::census();
 	}
 
-	LOG::open("mgeHost64.log");
+	LOG::open(XES_DIR XES_HOST ".log");
 	LOG::logline("Host process started");
 	// What the pre-main proxy preload did, now that there is somewhere to say it.
 	flushProxyReport();

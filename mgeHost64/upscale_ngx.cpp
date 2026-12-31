@@ -58,7 +58,7 @@
 #include <cstdarg>
 #include <cstring>
 
-#include "support/log.h"   // LOG::logline -> mgeHost64.log
+#include "support/log.h"   // LOG::logline -> mgexesHost64.log
 
 #include "OS/Interfaces/IOperatingSystem.h"
 #include "Graphics/GraphicsConfig.h"
@@ -83,9 +83,9 @@ namespace
     // NVSDK_NGX_ENGINE_TYPE_CUSTOM"). Fixed, not generated per run: it is how NGX recognises this
     // application across sessions for its own driver-side per-app settings.
     const char* const kNgxProjectId    = "a2f0a4c1-7f3e-4d59-9b6b-2c9d1f5e83b4";
-    const char* const kNgxEngineVersion = "MGE XE mgeHost64 (The-Forge D3D12)";
+    const char* const kNgxEngineVersion = "MGE XES host (The-Forge D3D12)";
 
-    // NGX's own diagnostics, piped into mgeHost64.log. The whole 4b/4d instrument argument in one
+    // NGX's own diagnostics, piped into mgexesHost64.log. The whole 4b/4d instrument argument in one
     // line: when DLSS declines, the reason exists — it is just written somewhere nobody reads. The
     // callback may be invoked from any thread and must not retain `message`; LOG::logline copies.
     //
@@ -104,7 +104,7 @@ namespace
     // ─── THIS BACKEND'S OWN LINES GO TO **BOTH** SINKS ───────────────────────────────────────────
     // ⚠ AND THAT IS NOT BELT-AND-BRACES, IT IS THE ONLY WAY THEY SURVIVE THE ONE RUN THAT MATTERS
     // MOST. `LOG::open` uses CREATE_ALWAYS and The Forge's own LOGF holds a SECOND handle on the
-    // same `mgeHost64.log` with an independent file pointer ([[project_forge_scene_probe_truncates_log]]).
+    // same `mgexesHost64.log` with an independent file pointer ([[project_forge_scene_probe_truncates_log]]).
     // Under `--forge-scene` the two interleave such that the LOG::logline half of the file is
     // overwritten — measured here: a probe run that reached NGX's CreateFeature left NOT ONE
     // `[upscale-ngx]` line in the file, while NVIDIA's own runtime chatter came through on stdout.
@@ -401,16 +401,16 @@ namespace
 
             // The application data path is where NGX writes its own logs and caches; it must be
             // WRITABLE. `.` is the Morrowind install directory (main.cpp sets cwd), which is also
-            // where mgeHost64.log lives and where nvngx_dlss.dll has to be deployed — NGX's default
+            // where mgexesHost64.log lives and where nvngx_dlss.dll has to be deployed — NGX's default
             // search path for a feature dll is the application folder.
             NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init_with_ProjectID(
                 kNgxProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kNgxEngineVersion,
-                L".", mDevice, &mCommonInfo);
+                L"mgexes", mDevice, &mCommonInfo);
             if (NVSDK_NGX_FAILED(r))
             {
                 ngxLog("!! [upscale-ngx] NVSDK_NGX_D3D12_Init_with_ProjectID FAILED: 0x%08X "
                              "(%s) — backend DECLINED. The usual cause is nvngx_dlss.dll missing "
-                             "beside mgeHost64.exe, or a non-NVIDIA adapter.",
+                             "beside mgexesHost64.exe, or a non-NVIDIA adapter.",
                              (unsigned)r, ngxResultStr(r));
                 shutdown(pRenderer);
                 return false;

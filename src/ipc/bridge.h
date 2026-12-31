@@ -423,7 +423,7 @@ namespace IPC {
         // derives the magnitude from this vector instead, so there is exactly one wind on the wire
         // and the flicker and the grass can never disagree about it. [38..39] spare. 40 floats total.
         // ⚠ Growing this array MOVES EVERY FIELD BELOW IT, and there is no version or size assert on
-        // this struct (see waterParams below). mgecore.dll and mgeHost64.exe ship — and must be
+        // this struct (see waterParams below). mgexes.dll and mgexesHost64.exe ship — and must be
         // DEPLOYED — together.
         IN float lighting[40];
         IN VecId drawList;               // chunked byte vec of DrawItemWire[]; Invalid ⇒ triangle
@@ -476,7 +476,7 @@ namespace IPC {
         //        number can honestly be found ([[feedback_prior_art_constants_dont_transfer]]).
         // ⚠ GROWING THIS ARRAY MOVES EVERY FIELD BELOW IT. There is no protocol version or size
         // assert on this struct, so a client/host pair built from different revisions of it will
-        // silently read garbage from devMouseX down. mgecore.dll and mgeHost64.exe ship together.
+        // silently read garbage from devMouseX down. mgexes.dll and mgexesHost64.exe ship together.
         IN float waterParams[14];
         IN std::uint32_t waterEnabled;
 
@@ -649,7 +649,7 @@ namespace IPC {
         //
         // Appended at the very end of the IN block so every existing offset is unchanged — the same
         // rule actorRipples and devDumpHdr above followed. ⚠ The struct is shared BY LAYOUT across
-        // x86/x64, so mgecore.dll and mgeHost64.exe must be rebuilt and deployed together.
+        // x86/x64, so mgexes.dll and mgexesHost64.exe must be rebuilt and deployed together.
         IN float playerCrush[4];
 
         // S1 ATMOSPHERE: MW's live weather, as parameters. ipc/weatherwire.h says what each lane
@@ -658,7 +658,7 @@ namespace IPC {
         //
         // Appended at the very end of the IN block so every existing offset is unchanged — the same
         // rule actorRipples, devDumpHdr and playerCrush above followed. ⚠ The struct is shared BY
-        // LAYOUT across x86/x64, so mgecore.dll and mgeHost64.exe must be rebuilt and deployed
+        // LAYOUT across x86/x64, so mgexes.dll and mgexesHost64.exe must be rebuilt and deployed
         // together.
         IN WeatherWire weather;
 
@@ -672,7 +672,7 @@ namespace IPC {
         //
         // Appended at the very end of the IN block so every existing offset is unchanged — the same
         // rule actorRipples, devDumpHdr, playerCrush and weather above followed. ⚠ The struct is
-        // shared BY LAYOUT across x86/x64, so mgecore.dll and mgeHost64.exe must be rebuilt and
+        // shared BY LAYOUT across x86/x64, so mgexes.dll and mgexesHost64.exe must be rebuilt and
         // deployed together.
         IN VecId fpMMList;
         IN std::uint32_t fpMMCount;

@@ -42,8 +42,8 @@ namespace LoadScreenLink {
         std::uint8_t rise[kRiseSpan * kRiseSpan];       // the highest thing on every quarter of a cell (2048 units), land, rock, tree or house, in 128 units, rounded up
     };
     inline void names(DWORD clientPid, char (&block)[64], char (&work)[64], char (&done)[64]) {
-        std::snprintf(block, sizeof block, "Local\\MGELoadScreen-%lu", clientPid);
-        std::snprintf(work, sizeof work, "Local\\MGELoadScreen-%lu-work", clientPid);   // auto-reset: a request, or up changed
-        std::snprintf(done, sizeof done, "Local\\MGELoadScreen-%lu-done", clientPid);   // auto-reset: `done` moved
+        std::snprintf(block, sizeof block, "Local\\MGEXESLoadScreen-%lu", clientPid);
+        std::snprintf(work, sizeof work, "Local\\MGEXESLoadScreen-%lu-work", clientPid);   // auto-reset: a request, or up changed
+        std::snprintf(done, sizeof done, "Local\\MGEXESLoadScreen-%lu-done", clientPid);   // auto-reset: `done` moved
     }
 }

@@ -1,3 +1,4 @@
+#include "../support/xespaths.h"
 #include "dlshare.h"
 
 #include "mge/configuration.h"
@@ -41,9 +42,9 @@ HANDLE DistantLandShare::beginReadStatics() {
     DWORD unused;
     HANDLE h;
 
-    h = CreateFile("Data Files\\distantland\\version", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    h = CreateFile(XES_DL "\\version", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) {
-        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland/version");
+        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland_xes/version");
         LOG::flush();
         return INVALID_HANDLE_VALUE;
     }
@@ -56,9 +57,9 @@ HANDLE DistantLandShare::beginReadStatics() {
     }
     CloseHandle(h);
 
-    h = CreateFile("Data Files\\distantland\\statics\\usage.data", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    h = CreateFile(XES_DL "\\statics\\usage.data", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) {
-        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland/statics/usage.data");
+        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland_xes/statics/usage.data");
         LOG::flush();
         return INVALID_HANDLE_VALUE;
     }
@@ -67,7 +68,7 @@ HANDLE DistantLandShare::beginReadStatics() {
 }
 
 bool DistantLandShare::initDistantStaticsServer(IPC::Vec<DistantStatic>& distantStatics, IPC::Vec<DistantSubset>& distantSubsets) {
-    if (GetFileAttributes("Data Files\\distantland\\statics") == INVALID_FILE_ATTRIBUTES) {
+    if (GetFileAttributes(XES_DL "\\statics") == INVALID_FILE_ATTRIBUTES) {
         LOG::logline("!! Distant statics have not been generated");
         LOG::flush();
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
@@ -87,7 +88,7 @@ bool DistantLandShare::initDistantStaticsServer(IPC::Vec<DistantStatic>& distant
 }
 
 bool DistantLandShare::initLandscapeServer(IPC::Vec<IPC::LandscapeBuffers>& landscapeBuffers, ptr32<IDirect3DTexture9> texWorldColour) {
-    HANDLE file = CreateFile("Data Files\\distantland\\world", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    HANDLE file = CreateFile(XES_DL "\\world", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (file == INVALID_HANDLE_VALUE) {
         LOG::winerror("Server failed to open landscape data");
         return false;

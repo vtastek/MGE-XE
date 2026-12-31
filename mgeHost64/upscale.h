@@ -80,7 +80,7 @@ struct Texture;
 // ⚠⚠ THIS EXISTS BECAUSE THE OBVIOUS ROUTE CANNOT WORK IN THIS ARCHITECTURE. ReShade, OptiScaler and
 // every other in-game DLSS settings overlay injects into the GAME process and hooks the NGX calls it
 // makes. Ours are not there: Morrowind.exe presents through DXVK (which is why those tools report
-// this as a "Vulkan" game), while DLSS runs in **mgeHost64.exe under D3D12**, a separate process
+// this as a "Vulkan" game), while DLSS runs in **mgexesHost64.exe under D3D12**, a separate process
 // they never attach to. No amount of configuring them reaches it.
 //
 // So the preset is exposed HERE instead, through the SDK's own per-mode hint parameters

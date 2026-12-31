@@ -16,7 +16,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "support/log.h"   // LOG::logline -> mgeHost64.log
+#include "support/log.h"   // LOG::logline -> mgexesHost64.log
 
 #include "OS/Interfaces/IOperatingSystem.h"
 #include "Graphics/GraphicsConfig.h"

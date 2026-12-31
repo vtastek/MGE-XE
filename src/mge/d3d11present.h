@@ -2,7 +2,7 @@
 // D3D11 PRESENT FROM MORROWIND'S PROCESS (G-Sync pass, 2026-12-16; tasks/forge-host-ui.md "G-SYNC RESULT").
 //
 // NVIDIA's G-Sync engages only for presents from the process that owns the window: the host presenting into
-// Morrowind's window from mgeHost64.exe never got VRR (PresentMon + the indicator), this presenter does. So in the
+// Morrowind's window from mgexesHost64.exe never got VRR (PresentMon + the indicator), this presenter does. So in the
 // takeover Morrowind's own process presents, through a plain D3D11 flip swapchain on its window, and it is the
 // window's ONLY presenter for the whole session (DXVK presents into the hidden device window, mgedirect3d8.cpp):
 //   - world frames: the host renders world + UI into its two shared slots (P1 mode); here a GPU wait
@@ -55,7 +55,7 @@ namespace D3D11Present {
     bool presentKept(HWND window, UINT backW, UINT backH, const Eye& now);
     bool pictureDone(std::uint64_t hostFenceValue);   // the card has finished it
     void fadeKeptPicture(double seconds);
-    // MGE_PICTURE_TRACE=1: every picture that is announced here goes to mge3\\pictures.csv: when it was presented, when the graphics
+    // MGE_PICTURE_TRACE=1: every picture that is announced here goes to mgexes\\pictures.csv: when it was presented, when the graphics
     // card was done with it, what it was and from where it was seen.
     void tracePicture(char what, const Eye& from, float hostMs);
     void keptEye(const Eye& now);    // of the world picture that is presented next; nothing without a fade

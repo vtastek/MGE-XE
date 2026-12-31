@@ -1,3 +1,4 @@
+#include "../support/xespaths.h"
 #include "mwstall.h"
 #include "maptiles.h"
 #include "datahandler_view.h"
@@ -55,7 +56,7 @@ namespace {
     void __fastcall hkUpdate(void* t, void* d, float f, int a, int b) { MarkScope m("tileLandUpdate"); s_update(t, d, f, a, b); }
     std::atomic<int64_t> s_loaderT0{ 0 };
 
-    // MGE_MWPROF=1: where MW's main thread is during a border crossing, once a millisecond, into mge3\\mwprof.txt (tools/motion/mwprof.py).
+    // MGE_MWPROF=1: where MW's main thread is during a border crossing, once a millisecond, into mgexes\\mwprof.txt (tools/motion/mwprof.py).
     // =2: every frame instead, kept when it took over 60 ms. Addresses only: the names come from MWSE's sources.
     namespace Prof {
         constexpr int kMost = 1200, kStack = 1024;                 // samples of one crossing; stack words of one sample
@@ -102,7 +103,7 @@ namespace {
                 DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
                 s_top = (DWORD)(uintptr_t)reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase;
                 s_samples = new Sample[kMost];
-                s_out = std::fopen("mge3\\mwprof.txt", "w");
+                s_out = std::fopen(XES_DIR "mwprof.txt", "w");
                 HANDLE h = CreateThread(nullptr, 0, run, nullptr, 0, nullptr);
                 SetThreadPriority(h, THREAD_PRIORITY_HIGHEST);
             }

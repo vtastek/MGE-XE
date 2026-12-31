@@ -1,3 +1,4 @@
+#include "support/xespaths.h"
 #include "vistaplaces.h"
 #include "terrain.h"
 #include "ipc/loadscreenlink.h"
@@ -98,7 +99,7 @@ namespace VistaPlaces {
     }
 
     static bool modelBounds(std::vector<float>& radius, std::vector<float>& centreZ, std::vector<unsigned char>& type, std::vector<Box>& boxes, std::uint32_t n) {
-        HANDLE f = CreateFileA("Data Files\\distantland\\statics\\static_meshes", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        HANDLE f = CreateFileA(XES_DL "\\statics\\static_meshes", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         if (f == INVALID_HANDLE_VALUE) { return false; }
         LARGE_INTEGER size = {};
         GetFileSizeEx(f, &size);
@@ -136,7 +137,7 @@ namespace VistaPlaces {
     }
 
     static bool readWorld(World& w) {
-        const std::vector<char> usage = readFile("Data Files\\distantland\\statics\\usage.data");
+        const std::vector<char> usage = readFile(XES_DL "\\statics\\usage.data");
         if (usage.size() < 12) { return false; }
         std::uint32_t models, groups, placed;
         std::memcpy(&models, &usage[0], 4); std::memcpy(&groups, &usage[4], 4);
@@ -149,7 +150,7 @@ namespace VistaPlaces {
         std::vector<Box> boxes;
         if (!modelBounds(radius, centreZ, type, boxes, models)) { return false; }
         std::vector<char> door(models, 0);
-        const std::vector<char> names = readFile("Data Files\\distantland\\statics\\nifmap.txt");   // one model a line
+        const std::vector<char> names = readFile(XES_DL "\\statics\\nifmap.txt");   // one model a line
         std::size_t from = 0;
         for (std::uint32_t i = 0; i < models && from < names.size(); ++i) {
             const std::size_t to = (std::size_t)(std::find(names.begin() + from, names.end(), '\n') - names.begin());
@@ -172,7 +173,7 @@ namespace VistaPlaces {
             raiseModel(boxes[id], p, turn, scale);
             if (rad > 100.0f) { w.solids[k].push_back({ p[0], p[1], p[2] + centreZ[id] * scale + 0.7f * rad, rad }); }
         }
-        const std::vector<char> lamps = readFile("Data Files\\distantland\\lights.data");
+        const std::vector<char> lamps = readFile(XES_DL "\\lights.data");
         for (std::size_t o = 8; o + 32 <= lamps.size(); o += 32) {
             Vec v;
             std::memcpy(&v, &lamps[o], 12);

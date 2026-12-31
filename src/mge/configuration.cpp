@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <algorithm>
 #include "support/winheader.h"
+#include "support/log.h"
 
 #include "configuration.h"
 #include "inidata.h"
@@ -97,6 +98,11 @@ void utf8cpyToA_s(char* _Dst, size_t _SizeInBytes, const char* _Src) {
 
 bool ConfigurationStruct::LoadSettings() {
     char buffer[4096];
+
+    // The first start beside an MGE XE: its settings are copied once. Its own file is never written.
+    if (GetFileAttributesA(mgeini) == INVALID_FILE_ATTRIBUTES && CopyFileA("mge3\\MGE.ini", mgeini, TRUE)) {
+        LOG::logline(">> [settings] taken over from mge3\\MGE.ini (a copy: %s)", mgeini);
+    }
 
     MGEFlags = 0;
     GetPrivateProfileSectionNames(buffer, countof(buffer), mgeini);

@@ -19,6 +19,7 @@
 // meshoptimizer (vendored): the distant statics' simplified LOD index ranges (g_staticsLod).
 // FIRST, before any Forge header: its allocator section names ::operator new, which Forge's
 // memory-tracking macros rewrite.
+#include "support/xespaths.h"
 #include "../3rdparty/meshoptimizer/src/meshoptimizer.h"
 #include "forgerender.h"
 #include "ipc/geomwire.h"
@@ -27,7 +28,7 @@
 #include "ipc/fogmapwire.h"          // IPC::FogMapWire (NIF fog-map overlays, setFogMaps)
 #include "ipc/frametrace.h"          // MGE_FRAME_TRACE=1 timeline spans (frametrace-html.py)
 #include "mge/configuration.h"   // Configuration.DL.* for the host-owned live distant-land cull
-#include "support/log.h"   // LOG::logline -> mgeHost64.log (LOGF goes to uncaptured stdout)
+#include "support/log.h"   // LOG::logline -> mgexesHost64.log (LOGF goes to uncaptured stdout)
 // The knob registry (tasks/forge-host-decomposition.md Phase 1). This file still DECLARES most of
 // the knobs, but it no longer has to be the only file that can: a knob is now an entry in a
 // process-wide registry, so a new subsystem TU registers its own. POD across the header.
@@ -235,7 +236,7 @@ static void groups(const std::vector<Row>& v, char* out, size_t cap) {
 
 // ---- Long-session regime probes (VRAM budget + EcoQoS) -------------------------------------
 // WHY THESE TWO, TOGETHER. The client sees a sticky ~5.8x regime change in the present seam
-// (mgeXE.log `[rtcopy] flush=6.5 -> 38ms`) which flips BOTH ways and then persists for thousands
+// (mgexes.log `[rtcopy] flush=6.5 -> 38ms`) which flips BOTH ways and then persists for thousands
 // of frames. Every GPU timestamp in the `gpu split` is FLAT across that flip, so whatever it is
 // does not live in a pass. Exactly two mechanisms have that signature:
 //   * VRAM over-commit — usage crosses the driver budget, it starts paging, and it STAYS
@@ -624,7 +625,7 @@ namespace ForgeRender { void shadowMaskBindGobo(); }   // the gobo array into pS
     (ForgeRender::descWriteGuard(__LINE__), ::updateDescriptorSet((R_), (i_), (set_), (n_), (d_)))
 
 namespace {
-    const char* kAppName = "mgeHost64";
+    const char* kAppName = XES_HOST;
 
     inline uint32_t roundUp(uint32_t v, uint32_t a) { return a ? ((v + a - 1) / a) * a : v; }
     inline uint64_t roundUp64(uint64_t v, uint32_t a) { return a ? ((v + a - 1) / a) * a : v; }
@@ -737,21 +738,21 @@ namespace {
         // loadShader finds DIRECT3D12/<name> beside the exe; gpu.cfg/gpu.data sit
         // under RD_GPU_CONFIG.
         std::printf("[forge] setting resource dirs...\n");
-        fsSetPathForResourceDir(pSystemFileIO, RD_LOG, "");
-        fsSetPathForResourceDir(pSystemFileIO, RD_GPU_CONFIG, "");
-        fsSetPathForResourceDir(pSystemFileIO, RD_OTHER_FILES, "");
-        fsSetPathForResourceDir(pSystemFileIO, RD_SHADER_BINARIES, "");
-        fsSetPathForResourceDir(pSystemFileIO, RD_PIPELINE_CACHE, "");
+        fsSetPathForResourceDir(pSystemFileIO, RD_LOG, "mgexes/");
+        fsSetPathForResourceDir(pSystemFileIO, RD_GPU_CONFIG, "mgexes/");
+        fsSetPathForResourceDir(pSystemFileIO, RD_OTHER_FILES, "mgexes/");
+        fsSetPathForResourceDir(pSystemFileIO, RD_SHADER_BINARIES, "mgexes/");
+        fsSetPathForResourceDir(pSystemFileIO, RD_PIPELINE_CACHE, "mgexes/");
         // Dev overlay font lives in morrowind64/fonts/ (deployed beside the exe).
         // ⚠ TRAILING SLASH REQUIRED: PlatformOpenFile (WindowsFileSystem.cpp:178) strcat's the dir and
         // the file name with no separator, so "fonts" opened "fontsComicRelief.ttf", the font never
         // loaded, and the panel sat on ImGui's fixed 13 px bitmap font, which ignores any size.
-        fsSetPathForResourceDir(pSystemFileIO, RD_FONTS, "fonts/");
+        fsSetPathForResourceDir(pSystemFileIO, RD_FONTS, "mgexes/fonts/");
 
         std::printf("[forge] initLog...\n");
         initLog(kAppName, DEFAULT_LOG_LEVEL);
 #if defined(ENABLE_LOGGING)
-        // ⚠ FORGE'S OWN FILE SINK NEVER OPENS. initLog adds "<appName>.log" = mgeHost64.log, which
+        // ⚠ FORGE'S OWN FILE SINK NEVER OPENS. initLog adds "<appName>.log" = mgexesHost64.log, which
         // LOG::open (main.cpp) already holds, so the open fails silently and every LOGF — including
         // the D3D12 debug layer's InfoQueue messages (Forge's DebugMessageCallback) — went only to
         // stdout, which a CREATE_NO_WINDOW host does not have. A validation run therefore reported
@@ -774,7 +775,7 @@ namespace {
         // MessageBox ("Display more asserts? Yes/No") that FREEZES this headless host mid-frame
         // and blocks the game. Disable interactive mode so a failed assert returns silently
         // instead of blocking — the D3D12 validation layer (InfoQueue -> LOGF) and the
-        // GetDeviceRemovedReason logging still record the actual fault to mgeHost64.log.
+        // GetDeviceRemovedReason logging still record the actual fault to mgexesHost64.log.
         _EnableInteractiveMode(false);
 
         Renderer*    pRenderer = nullptr;
@@ -801,7 +802,7 @@ namespace {
 #if defined(ENABLE_GRAPHICS_VALIDATION)
         // The D3D12 debug/validation layer is compiled in. Forge registers an InfoQueue
         // message callback (DebugMessageCallback -> LOGF) so validation errors land in
-        // mgeHost64.log, but it ALSO sets break-on-CORRUPTION/ERROR. In this headless host
+        // mgexesHost64.log, but it ALSO sets break-on-CORRUPTION/ERROR. In this headless host
         // (no debugger attached) a break raises EXCEPTION_BREAKPOINT and kills the process
         // BEFORE we can read the message. Disable the breaks so validation messages are
         // LOGGED but never abort — exactly what we want for diagnosing the exterior fault.
@@ -812,7 +813,7 @@ namespace {
                 pInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, FALSE);
                 pInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
                 pInfoQueue->Release();
-                std::printf("[forge] D3D12 validation layer ON (breaks disabled; errors -> mgeHost64.log)\n");
+                std::printf("[forge] D3D12 validation layer ON (breaks disabled; errors -> mgexesHost64.log)\n");
                 LOGF(eINFO, "[forge] D3D12 validation layer ON (breaks disabled)");
             } else {
                 std::printf("[forge] validation compiled in but InfoQueue unavailable (debug layer not installed?)\n");
@@ -854,7 +855,7 @@ namespace {
             if (prio >= 3u) { prio = 0u; }
             queueDesc.mPriority = (QueuePriority)prio;
             // ⚠ ECHOED VIA A GLOBAL, NOT FROM HERE. LOGF and LOG::logline are DIFFERENT SINKS and
-            // only the latter reaches mgeHost64.log -- so a LOGF here is invisible to a minimized
+            // only the latter reaches mgexesHost64.log -- so a LOGF here is invisible to a minimized
             // harness run, and the arm a measurement was taken in would be unrecoverable from its
             // own log ([[feedback_verify_the_right_artifact]]). The knob echo below prints it.
             g_queuePriorityApplied = prio;
@@ -1299,7 +1300,7 @@ namespace {
     // (5435,3207,1317), orange, fitting tau_550 = 0.7..1.1 for a 62-93 km lambda^-4 path against
     // the 112 km the geometry needs. Gate the deck off and the same horizon reads (7033,8538,9423),
     // blue, within 3% of a clear sky. Checked first: NOTHING AUTHORED IS ORANGE — every
-    // [Weather Overcast] colour in Morrowind.ini has B >= R, mge3/MGE.ini has no colour knobs at
+    // [Weather Overcast] colour in Morrowind.ini has B >= R, mgexes/MGEXES.ini has no colour knobs at
     // all, and the row's tint is (1,1,1).
     float g_atmosDeckDown = 1.0f;
 
@@ -2378,7 +2379,7 @@ namespace {
     bool     g_upscaleModeChanged = false;
     // ─── THE DLSS MODEL / RENDER PRESET, LIVE (the "DLSS4 vs DLSS5 model" selector) ─────────────
     // ⚠⚠ IT IS HERE BECAUSE RESHADE AND OPTISCALER PHYSICALLY CANNOT REACH IT. Those tools inject
-    // into the GAME process and hook the NGX calls it makes; ours are in mgeHost64.exe under D3D12,
+    // into the GAME process and hook the NGX calls it makes; ours are in mgexesHost64.exe under D3D12,
     // a different process they never attach to. (It is also why they classify this as a "Vulkan"
     // game — what they CAN see is Morrowind.exe presenting through DXVK.) The SDK's per-mode hint
     // parameters are the supported way an application picks its model, so the control lives in our
@@ -5105,7 +5106,7 @@ namespace {
     // skinned body. What actually bounds this is the BONE pool: kMaxBatches windows x kBatchSize =
     // 8192 matrices, and the logged parts average ~5 bones, so 1024 parts sits inside it with room
     // for heavier rigs. The entry costs 12 B, so the cap itself is free. Overflow of EITHER is
-    // counted and logged to mgeHost64.log from the colour loop.
+    // counted and logged to mgexesHost64.log from the colour loop.
     constexpr uint32_t kMaxSkinned      = 1024;
     // Skinned per-instance stride, in uint32s: { Base, texAlpha, matAlphaBits }. The third lane
     // arrived with blended skinned parts (ghosts, mane cards): alpha.frag needs the real
@@ -12327,7 +12328,7 @@ namespace {
     bool loadWaterNormalVolume(Renderer* R) {
         (void)R;   // addResource takes the loader's renderer; kept for the caller's symmetry
         if (g_live.pWaterNormalVol) { return true; }
-        const char* path = "Data Files\\textures\\MGE\\water_NRM.dds";
+        const char* path = XES_DIR "textures\\water_NRM.dds";
         FILE* f = std::fopen(path, "rb");
         if (!f) { std::printf("[forge][water] water_NRM.dds not found (%s)\n", path); return false; }
         std::fseek(f, 0, SEEK_END);
@@ -17004,7 +17005,7 @@ namespace {
                 declined = "MSAA is ON. An upscaler REPLACES MSAA and cannot run beside it "
                            "(resolve_sc4.frag binds a Tex2DMS where the single-sample upscaled "
                            "output would go — a type mismatch, not a trade-off). Set "
-                           "'Antialiasing Level=None' in mge3/MGE.ini, or turn AA off in "
+                           "'Antialiasing Level=None' in mgexes/MGEXES.ini, or turn AA off in "
                            "MGEXEgui, and restart.";
             } else if (!g_live.pSceneColor || !g_live.sceneReferred) {
                 declined = "no scene-referred colour target (nothing to upscale; the shader resolve "
@@ -17131,9 +17132,9 @@ namespace {
                     g_upscaleName = nullptr;
                     g_upscaleTemporal = false;   // every path that clears one clears the other
                     g_upscaleDeclineReason = "the backend failed to create or initialise — the "
-                                             "named reason is in mgeHost64.log just above the "
+                                             "named reason is in mgexesHost64.log just above the "
                                              "DECLINED line (no NVIDIA GPU, a driver too old, or "
-                                             "nvngx_dlss.dll missing beside mgeHost64.exe)";
+                                             "nvngx_dlss.dll missing beside mgexesHost64.exe)";
                     LOG::logline("!! [upscale] DECLINED — backend '%s' create/init FAILED. Upscaling "
                                  "forced OFF; the frame renders exactly as it does without this "
                                  "feature. The named reason is on the lines above this one.",
@@ -19877,7 +19878,7 @@ namespace {
                     g_upscaleName = nullptr;
                     g_upscaleTemporal = false;
                     g_upscaleDeclineReason = "a required input resource is missing (colour, depth "
-                                             "or motion vectors) — see mgeHost64.log";
+                                             "or motion vectors) — see mgexesHost64.log";
                     LOG::logline("!! [upscale] DECLINED — bindInputs FAILED (a required input "
                                  "resource is missing). Upscaling forced OFF; the frame renders "
                                  "exactly as it does without this feature.");
@@ -26734,7 +26735,7 @@ namespace {
     // tracks "MW's own delivered level", and against MW alone it does; against MW TIMES a look dial
     // it tracks the dial too, and the dial is per-weather.
     //
-    // What that cost, measured on this install's own ini (mge3/MGE.ini, [Per Pixel Lighting]) and
+    // What that cost, measured on this install's own ini (mgexes/MGEXES.ini, [Per Pixel Lighting]) and
     // reproduced exactly by the three heartbeats in hdrdump/pics/look-ship:
     //
     //     weather    SunMult/AmbMult    mwRef sun/amb    setpoint      picture
@@ -29244,7 +29245,7 @@ namespace {
     // The count that means "as hard as it rains". ⚠ MEASURED, and the measurement overturned the
     // first guess by more than an order of magnitude. This was 650, taken from Morrowind.ini
     // [Weather Rain] Max Raindrops, which turns out NOT to be what the 0x13c counter holds: a
-    // Thunderstorm logs `rain` in the 25..50 band and peaks near 49 (mgeHost64.log, `[ripl]
+    // Thunderstorm logs `rain` in the 25..50 band and peaks near 49 (mgexesHost64.log, `[ripl]
     // weather:`). Max Raindrops is the particle system's own budget, a different quantity that
     // happens to sit in the same ini section. At 650 a full thunderstorm produced density 0.07 and
     // the surface read as dry. 50 is the observed ceiling.
@@ -32335,7 +32336,7 @@ namespace {
     // ONLY WHAT DIFFERS FROM THE DEFAULT IS WRITTEN. That keeps the file short enough to read and
     // diff, and it means a future build that changes a default is picked up everywhere you did not
     // deliberately override — a full snapshot would silently pin every old default forever.
-    const char* kPanelSettingsFile = "mgeHostPanel.ini";
+    const char* kPanelSettingsFile = XES_DIR "mgeHostPanel.ini";
 
     // The one formatter both the file and any future echo go through.
     static std::string panelValueText(const PanelItem& it) {
@@ -32387,7 +32388,7 @@ namespace {
     // (none, or the next preset) puts `base` back. A knob the user moved by hand while the preset held
     // it is THEIRS, and is left where they put it. SAVE writes the layer underneath, never the
     // preset's values, so mgeHostPanel.ini cannot quietly become "whatever preset was on".
-    const char* kPresetFile = "mgeHostPresets.ini";
+    const char* kPresetFile = XES_DIR "mgeHostPresets.ini";
     struct KnobRef { void* p = nullptr; char kind = 0; uint32_t umin = 0, umax = 0xffffffffu; };
     static bool knobResolve(const char* key, KnobRef& out) {
         for (const PanelTab& tab : g_panelTabs) {
@@ -33505,7 +33506,7 @@ namespace {
           // declined at startup" look identical on screen. Filled every frame in renderScene.
           // ─── THE MODEL, and the reason it is in OUR panel rather than ReShade's ───────────
           // ⚠ ReShade / OptiScaler / any in-game DLSS overlay hooks the GAME process. DLSS here runs
-          // in mgeHost64.exe under D3D12 — a different process — so those tools cannot see it at
+          // in mgexesHost64.exe under D3D12 — a different process — so those tools cannot see it at
           // all, and what they DO see (Morrowind.exe presenting through DXVK) is why they report
           // this as a Vulkan game. This dropdown is the supported route: the SDK's own per-mode
           // render-preset hint.
@@ -37827,9 +37828,9 @@ namespace {
         };
         rd(g_sw.S[0], RESOURCE_STATE_UNORDERED_ACCESS, rbS);
         rd(g_sw.D[0], g_sw.inShaderState ? RESOURCE_STATE_SHADER_RESOURCE : RESOURCE_STATE_UNORDERED_ACCESS, rbD);
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         char path[MAX_PATH];
-        std::snprintf(path, sizeof(path), "hdrdump\\swsim_%ld.bin", s_at);
+        std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\swsim_%ld.bin", s_at);
         if (FILE* f = std::fopen(path, "wb")) {
             const float hdr[6] = { (float)kSwGrid, kSwCell, g_sw.originX, g_sw.originY, waterZ, (float)g_sw.lastSteps };
             std::fwrite(hdr, 4, 6, f);
@@ -38904,7 +38905,7 @@ namespace {
                 return true;
             };
             std::vector<std::pair<float, float>> px;   // render pixels
-            if (FILE* pf = std::fopen("hdrdump\\probe_pixels.txt", "r")) {
+            if (FILE* pf = std::fopen(XES_DIR "hdrdump\\probe_pixels.txt", "r")) {
                 float u = 0, v = 0;
                 while (std::fscanf(pf, "%f %f", &u, &v) == 2) { px.push_back({ u * (float)W, v * (float)H }); }
                 std::fclose(pf);
@@ -39196,14 +39197,14 @@ namespace {
 
         // ---- all faces: write ---------------------------------------------------------------------
         g_probeDone = true;
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         unsigned n = 0;
         char binPath[MAX_PATH] = {}, jsonPath[MAX_PATH] = {};
         for (; n < 10000u; ++n) {
-            std::snprintf(binPath, sizeof(binPath), "hdrdump\\probeoracle_%04u.bin", n);
+            std::snprintf(binPath, sizeof(binPath), XES_DIR "hdrdump\\probeoracle_%04u.bin", n);
             if (GetFileAttributesA(binPath) == INVALID_FILE_ATTRIBUTES) { break; }
         }
-        std::snprintf(jsonPath, sizeof(jsonPath), "hdrdump\\probeoracle_%04u.json", n);
+        std::snprintf(jsonPath, sizeof(jsonPath), XES_DIR "hdrdump\\probeoracle_%04u.json", n);
         bool ok = false;
         if (FILE* f = std::fopen(binPath, "wb")) {
             // "PROBORC2", u32 {sites, faceRes, renderW, renderH, depthW, depthH}, f32 {eyeAbs[3],
@@ -39277,7 +39278,7 @@ namespace {
         // its Cycles truth (scene-to-blender.py), so a probe's truth is rendered where the oracle stood.
         {
             char sitesPath[MAX_PATH] = {};
-            std::snprintf(sitesPath, sizeof(sitesPath), "hdrdump\\probeoracle_%04u_sites.json", n);
+            std::snprintf(sitesPath, sizeof(sitesPath), XES_DIR "hdrdump\\probeoracle_%04u_sites.json", n);
             if (FILE* sj = std::fopen(sitesPath, "w")) {
                 std::fprintf(sj, "{\n  \"sites\": [\n");
                 for (size_t i = 0; i < g_probeSites.size(); ++i) {
@@ -39294,7 +39295,7 @@ namespace {
         // AT-PROBES sidecar: per site u32 slot, then the probe's 7 stored planes + meta (32 f32).
         if (!g_probeSiteSlots.empty() && g_pgi.shRb && g_pgi.shRb->pCpuMappedAddress) {
             char pgiPath[MAX_PATH] = {};
-            std::snprintf(pgiPath, sizeof(pgiPath), "hdrdump\\probeoracle_%04u_pgi.bin", n);
+            std::snprintf(pgiPath, sizeof(pgiPath), XES_DIR "hdrdump\\probeoracle_%04u_pgi.bin", n);
             if (FILE* pf = std::fopen(pgiPath, "wb")) {
                 const uint8_t* lane = (const uint8_t*)g_pgi.shRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiShLane;
                 auto texel = [&](uint32_t slice, uint32_t x, uint32_t y, float out[4]) {
@@ -39326,7 +39327,7 @@ namespace {
             // _lit.bin: per site u32 slot, then 6 faces x 8 x 8 x (direct rgb, G-buffer albedo luma) f32 — the relight's
             // own split at its last relight (pgi.comp.fsl, capMisc.w 2), face order and texel layout as the G-buffer.
             if (g_pgi.litRb && g_pgi.litRb->pCpuMappedAddress) {
-                std::snprintf(pgiPath, sizeof(pgiPath), "hdrdump\\probeoracle_%04u_lit.bin", n);
+                std::snprintf(pgiPath, sizeof(pgiPath), XES_DIR "hdrdump\\probeoracle_%04u_lit.bin", n);
                 if (FILE* lf = std::fopen(pgiPath, "wb")) {
                     const uint8_t* lane = (const uint8_t*)g_pgi.litRb->pCpuMappedAddress + (uint64_t)g_readSlot * kPgiLitLane;
                     const uint32_t cnt = (uint32_t)g_probeSiteSlots.size();
@@ -39363,7 +39364,7 @@ namespace {
         // the relight's own direct formula at every pixel (block-averaged to faceRes like the G-buffer modes).
         if (g_probeModes >= 6u && !g_probeRelit.empty()) {
             char rlPath[MAX_PATH] = {};
-            std::snprintf(rlPath, sizeof(rlPath), "hdrdump\\probeoracle_%04u_relit.bin", n);
+            std::snprintf(rlPath, sizeof(rlPath), XES_DIR "hdrdump\\probeoracle_%04u_relit.bin", n);
             if (FILE* rf = std::fopen(rlPath, "wb")) {
                 const uint32_t hdr2[2] = { (uint32_t)g_probeSites.size(), g_probeFaceRes };
                 std::fwrite("PGIRLT01", 1, 8, rf);
@@ -39377,7 +39378,7 @@ namespace {
         // (front faces, block-averaged like the emission), so the tool's spec row is the frame's own term.
         if (g_probeModes >= 7u && !g_probeSpec.empty()) {
             char spPath[MAX_PATH] = {};
-            std::snprintf(spPath, sizeof(spPath), "hdrdump\\probeoracle_%04u_spec.bin", n);
+            std::snprintf(spPath, sizeof(spPath), XES_DIR "hdrdump\\probeoracle_%04u_spec.bin", n);
             if (FILE* sf = std::fopen(spPath, "wb")) {
                 const uint32_t hdr2[2] = { (uint32_t)g_probeSites.size(), g_probeFaceRes };
                 std::fwrite("PGISPC01", 1, 8, sf);
@@ -39435,11 +39436,11 @@ namespace {
             return b;
         };
         Buffer* rbS = readAtlas(g_live.pShadowAtlas);   // one texture: static blocks + this frame's dyn blocks
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         char path[MAX_PATH] = {};
         unsigned n = 0;
         for (; n < 10000u; ++n) {
-            std::snprintf(path, sizeof(path), "hdrdump\\shadowatlas_%04u.bin", n);
+            std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\shadowatlas_%04u.bin", n);
             if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
         }
         uint32_t nAct = 0;
@@ -39541,13 +39542,13 @@ namespace {
         c.mQueueType = QUEUE_TYPE_GRAPHICS;
         c.mBufferOffset = 0;
         SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         char path[MAX_PATH] = {};
         unsigned n = 0;
         if (g_peekDumpPath[0]) { std::snprintf(path, sizeof(path), "%s", g_peekDumpPath); g_peekDumpPath[0] = 0; }
         else {
             for (; n < 10000u; ++n) {
-                std::snprintf(path, sizeof(path), "hdrdump\\peek_%04u.bin", n);
+                std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\peek_%04u.bin", n);
                 if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
             }
         }
@@ -39613,11 +39614,11 @@ namespace {
             c.mBufferOffset = slice * s;
             SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
         }
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         char path[MAX_PATH] = {};
         unsigned n = 0;
         for (; n < 10000u; ++n) {
-            std::snprintf(path, sizeof(path), "hdrdump\\nearcube_%04u.bin", n);
+            std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\nearcube_%04u.bin", n);
             if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { break; }
         }
         uint32_t live = 0;
@@ -39673,7 +39674,7 @@ namespace {
         Buffer* rbZ = readTex(g_live.pLinearDepth);
         Buffer* rbN = g_live.prepassNormal ? readTex(g_live.pSceneNormal1x) : nullptr;
         char gpath[MAX_PATH] = {};
-        std::snprintf(gpath, sizeof(gpath), "hdrdump\\nearcube_%04u_gbuf.bin", n);
+        std::snprintf(gpath, sizeof(gpath), XES_DIR "hdrdump\\nearcube_%04u_gbuf.bin", n);
         if (rbZ) {
             if (FILE* f = std::fopen(gpath, "wb")) {
                 const uint32_t gu[4] = { gW, gH, g_renderFrame, rbN ? 1u : 0u };
@@ -39746,14 +39747,14 @@ namespace {
         if (rbM) { readTex(g_live.pSkyHeight->pTexture, RESOURCE_STATE_SHADER_RESOURCE, rbM); }
         if (rbL) { readTex(g_live.pSkyHeightLow->pTexture, RESOURCE_STATE_SHADER_RESOURCE, rbL); }
 
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         unsigned n = 0;
         char binPath[MAX_PATH] = {}, jsonPath[MAX_PATH] = {};
         for (; n < 10000u; ++n) {
-            std::snprintf(binPath, sizeof(binPath), "hdrdump\\skyoracle_%04u.bin", n);
+            std::snprintf(binPath, sizeof(binPath), XES_DIR "hdrdump\\skyoracle_%04u.bin", n);
             if (GetFileAttributesA(binPath) == INVALID_FILE_ATTRIBUTES) { break; }
         }
-        std::snprintf(jsonPath, sizeof(jsonPath), "hdrdump\\skyoracle_%04u.json", n);
+        std::snprintf(jsonPath, sizeof(jsonPath), XES_DIR "hdrdump\\skyoracle_%04u.json", n);
 
         // Header: 8-byte magic, then u32 W, H, mapRes, K, drawn, then f32 mapOrigin.xy, mapExtent,
         // eyeAbs.xyz, and the sky-AO knobs AS PUBLISHED (publishSkyAO's clamps applied), so the
@@ -39827,7 +39828,7 @@ namespace {
             } else {
                 const uint32_t dPitch = roundUp(g_svmAllocRes * 2u, rowAlign);
                 char svPath[MAX_PATH] = {};
-                std::snprintf(svPath, sizeof(svPath), "hdrdump\\skyvis_%04u.bin", n);
+                std::snprintf(svPath, sizeof(svPath), XES_DIR "hdrdump\\skyvis_%04u.bin", n);
                 bool sok = false;
                 if (FILE* f = std::fopen(svPath, "wb")) {
                     const uint32_t hu[3] = { sK, sRes, g_svmDrawn };
@@ -40062,9 +40063,9 @@ namespace {
         const uint32_t kGap = 6u;   // frames between a knob flip and the dump that must hold it
         switch (g_giCapStage) {
         case 1u: {
-            CreateDirectoryA("hdrdump", nullptr);
+            CreateDirectoryA(XES_DIR "hdrdump", nullptr);
             for (unsigned n = 0; n < 10000u; ++n) {
-                std::snprintf(g_giCapDir, sizeof(g_giCapDir), "hdrdump\\gicap_%04u", n);
+                std::snprintf(g_giCapDir, sizeof(g_giCapDir), XES_DIR "hdrdump\\gicap_%04u", n);
                 if (GetFileAttributesA(g_giCapDir) == INVALID_FILE_ATTRIBUTES) { break; }
             }
             CreateDirectoryA(g_giCapDir, nullptr);
@@ -40304,17 +40305,17 @@ namespace {
                 SyncToken tk = {}; copyResource(&c, &tk); waitForToken(&tk);
             }
 
-            // Output lands next to mgeHost64.log — the host's cwd IS the install dir, so this
+            // Output lands next to mgexesHost64.log — the host's cwd IS the install dir, so this
             // follows whatever install is running instead of one developer's hardcoded path (the
             // same reasoning the RenderDoc capture template uses).
-            CreateDirectoryA("hdrdump", nullptr);
+            CreateDirectoryA(XES_DIR "hdrdump", nullptr);
             static unsigned s_next = 0;
             char exrPath[MAX_PATH] = {}, tgaPath[MAX_PATH] = {};
             for (; s_next < 10000u; ++s_next) {
-                std::snprintf(exrPath, sizeof(exrPath), "hdrdump\\mge_%04u.exr", s_next);
+                std::snprintf(exrPath, sizeof(exrPath), XES_DIR "hdrdump\\mge_%04u.exr", s_next);
                 if (GetFileAttributesA(exrPath) == INVALID_FILE_ATTRIBUTES) { break; }
             }
-            std::snprintf(tgaPath, sizeof(tgaPath), "hdrdump\\mge_%04u.tga", s_next);
+            std::snprintf(tgaPath, sizeof(tgaPath), XES_DIR "hdrdump\\mge_%04u.tga", s_next);
             const bool giCap = g_giCapName[0] != 0;   // the GI capture names its own files (giCaptureStep)
             if (giCap) {
                 std::snprintf(exrPath, sizeof(exrPath), "%s.exr", g_giCapName);
@@ -40325,7 +40326,7 @@ namespace {
             const AgxScales sc = agxScalesF();
             char state[512] = {};
             std::snprintf(state, sizeof(state),
-                          "MGE XE forge host | LINEAR SCENE RADIANCE, PRE-exposure PRE-curve, "
+                          "MGE XES host | LINEAR SCENE RADIANCE, PRE-exposure PRE-curve, "
                           "PREMULTIPLIED by alpha (coverage) | E=%.4f curve=%s "
                           "sigmoid=%.3f/%.3f/%.3f scales=%.4f/%.4f look=%.2f/%.2f/%.2f/%.2f "
                           "samples=%u render=%ux%u alloc=%ux%u apl=%.5f,%.5f,%.5f",
@@ -40405,7 +40406,7 @@ namespace {
             //   fog      — FrameData.fogParams.xy, MW's near fog start/end in world units.
             // One-shot reads of the write-combined frame cbuffer: slow, correct, and paid once per dump.
             char jsonPath[MAX_PATH] = {};
-            std::snprintf(jsonPath, sizeof(jsonPath), "hdrdump\\mge_%04u.json", s_next);
+            std::snprintf(jsonPath, sizeof(jsonPath), XES_DIR "hdrdump\\mge_%04u.json", s_next);
             if (giCap) { std::snprintf(jsonPath, sizeof(jsonPath), "%s.json", g_giCapName); }
             if (FILE* jf = std::fopen(jsonPath, "w")) {
                 const float* fdr = (g_live.pFrameCbv && fbr(g_live.pFrameCbv))
@@ -40781,7 +40782,7 @@ void destroyHostWindow(Renderer* R);
         // the frame path deliberately: the frame path has early exits, so "it will have run by the
         // time it is needed" is a claim about control flow that nothing enforces — and the failure
         // mode is silent (vanilla defaults: right ballpark, wrong for anyone who edited their ini).
-        // AFTER forgeBringUp, because that is what opens mgeHost64.log — called before it, the one
+        // AFTER forgeBringUp, because that is what opens mgexesHost64.log — called before it, the one
         // line that says which numbers were picked up goes nowhere, which is how this was caught.
         // cwd is the install dir here (see main.cpp), so the relative open resolves.
         loadWaterIniOnce();
@@ -41238,12 +41239,12 @@ void destroyHostWindow(Renderer* R);
         // MAKEINTRESOURCE. It is an INTEGER resource id in both encodings, so reinterpreting it for
         // the W entry point is correct rather than merely convenient.
         wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
-        wc.lpszClassName = L"mgeHost64Overlay";
+        wc.lpszClassName = L"MGEXES_HostOverlay";
         RegisterClassExW(&wc);   // ERROR_CLASS_ALREADY_EXISTS on a re-init is fine and expected
         RECT r = { 0, 0, (LONG)kHostWindowW, (LONG)kHostWindowH };
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
         g_hostHwnd = CreateWindowExW(0, wc.lpszClassName,
-                                     L"MGE XE — host overlay (ReShade / OptiScaler / DLSS settings)",
+                                     L"MGE XES — host overlay (ReShade / OptiScaler / DLSS settings)",
                                      WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                      r.right - r.left, r.bottom - r.top,
                                      nullptr, nullptr, wc.hInstance, nullptr);
@@ -43039,7 +43040,7 @@ void destroyHostWindow(Renderer* R);
                 // gi-tools/threadmap.py's floor plans (and walkroute.py's routes; knob pgiThreadDump writes it alone).
                 if (g_pgiThreadView > 0.5f || g_pgiThreadDump > 0.5f) {
                     char path[MAX_PATH] = {};
-                    std::snprintf(path, sizeof(path), "hdrdump\\thread_%04u.bin", g_pgi.threadBuild);
+                    std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\thread_%04u.bin", g_pgi.threadBuild);
                     if (FILE* f = std::fopen(path, "wb")) {
                         const int32_t hdr[8] = { 0x31524854, g_thr.cutO[0], g_thr.cutO[1], g_thr.cutO[2], 0, g_thr.eye[0], g_thr.eye[1], g_thr.eye[2] };
                         int32_t h2[8]; std::memcpy(h2, hdr, sizeof(hdr)); std::memcpy(&h2[4], &g_thr.cutVox, 4);
@@ -43049,7 +43050,7 @@ void destroyHostWindow(Renderer* R);
                     }
                     // ...and both walks from the eye: hdrdump\threadg_<build>.bin ('THG1', then the flood walk and the walk along the
                     // thread, 128x128x64 uint16 each, 8191 = not reached)
-                    std::snprintf(path, sizeof(path), "hdrdump\\threadg_%04u.bin", g_pgi.threadBuild);
+                    std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\threadg_%04u.bin", g_pgi.threadBuild);
                     if (FILE* f = std::fopen(path, "wb")) {
                         const int32_t magic = 0x32474854;   // 'THG2': tenths of a cell, 0xFFFF = not reached
                         std::fwrite(&magic, 4, 1, f);
@@ -43059,7 +43060,7 @@ void destroyHostWindow(Renderer* R);
                     }
                     // ...and the probe reach: hdrdump\\threadr_<build>.bin ('THR9', then reach 8 B/cell, reachSide 8 B/cell,
                     // cornerSides (33 x 33 x 17): PgiThreadJob)
-                    std::snprintf(path, sizeof(path), "hdrdump\\threadr_%04u.bin", g_pgi.threadBuild);
+                    std::snprintf(path, sizeof(path), XES_DIR "hdrdump\\threadr_%04u.bin", g_pgi.threadBuild);
                     if (FILE* f = std::fopen(path, "wb")) {
                         const int32_t magic = 0x39524854;
                         std::fwrite(&magic, 4, 1, f);
@@ -48085,7 +48086,7 @@ void destroyHostWindow(Renderer* R);
             static FILE* s_wfTrace = nullptr;
             static bool  s_wfTraceWas = false;
             if (g_waterFogTrace && !s_wfTraceWas) {
-                s_wfTrace = std::fopen("waterfog_trace.csv", "w");
+                s_wfTrace = std::fopen(XES_DIR "waterfog_trace.csv", "w");
                 if (s_wfTrace) {
                     std::fprintf(s_wfTrace,
                         "frame,t_ms,eyeX,eyeY,eyeZ,wireEyeX,wireEyeY,wireEyeZ,"
@@ -48860,7 +48861,7 @@ void destroyHostWindow(Renderer* R);
         g_lastSkyDrawn = skyDrawn;
         g_lastAlphaDrawn = alphaDrawn;
 
-        // Host-side heartbeat to mgeHost64.log (LOG::logline; LOGF goes to uncaptured stdout).
+        // Host-side heartbeat to mgexesHost64.log (LOG::logline; LOGF goes to uncaptured stdout).
         // dynamic = meshes in the upload-heap ring (must stay tiny — hundreds = over-promotion);
         // meshHigh = total slots ever populated (monotonic leak check). Lets us correlate the
         // client's [hb] frame cost with what the Forge renderer is actually drawing.
@@ -50888,11 +50889,11 @@ void destroyHostWindow(Renderer* R);
                           const float* lightBlob, uint32_t nL, float reachK, unsigned skinnedCount,
                           const void* alphaBlob, unsigned alphaCount, unsigned alphaBytes) {
         const double t0 = hostNowMs();
-        CreateDirectoryA("hdrdump", nullptr);
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
         char dir[MAX_PATH] = {};
         unsigned n = 0;
         for (; n < 10000u; ++n) {
-            std::snprintf(dir, sizeof(dir), "hdrdump\\scene_%04u", n);
+            std::snprintf(dir, sizeof(dir), XES_DIR "hdrdump\\scene_%04u", n);
             if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES) { break; }
         }
         CreateDirectoryA(dir, nullptr);
@@ -51656,7 +51657,7 @@ void destroyHostWindow(Renderer* R);
                     // reduced to one luma each on the client, by the same Rec.709 weights, so the
                     // two processes cannot disagree about what "level" means.
                     //
-                    // ⚠ THE ZERO GUARD IS A WIRE-VERSION TEST, not a physical one. An mgecore.dll
+                    // ⚠ THE ZERO GUARD IS A WIRE-VERSION TEST, not a physical one. An mgexes.dll
                     // built before these lanes existed ships two zeroes here, and silently aiming a
                     // setpoint at zero would drive E to its ceiling in every exterior. Both-zero is
                     // the only reading a live client cannot produce (MW's ambient is never exactly 0
@@ -52130,7 +52131,7 @@ void destroyHostWindow(Renderer* R);
                 static FILE* s_f = nullptr;
                 static unsigned s_n = 0;
                 if (!s_f && s_n == 0) {
-                    s_f = std::fopen("lighttrace.csv", "w");
+                    s_f = std::fopen(XES_DIR "lighttrace.csv", "w");
                     if (s_f) { std::fputs("frame,ms,eyeX,eyeY,eyeZ,sunR,sunG,sunB,ambR,ambG,ambB,lift,city,envK,P,E,aplR,aplG,aplB,t,fogHaze,gpuMs,sunShadowMs,bolt,flight,skyScale,skyAmb,cloud,wx,moonRaw,night,air,kind,fly14\n", s_f); }
                 }
                 ++s_n;
@@ -58773,7 +58774,7 @@ void destroyHostWindow(Renderer* R);
             // ⚠ BOTH WAYS A SHIPPED PART CAN FAIL TO DRAW, COUNTED. A crowded modded city (Dragonstar,
             // 2026-09-24) pinned `skinned=256` on the heartbeat for a whole session and every NPC past
             // the cap lost its chest, hands, feet and tail while its rigid parts drew — and the only
-            // warning went to LOGF + stdout, neither of which reaches mgeHost64.log. A cap that drops
+            // warning went to LOGF + stdout, neither of which reaches mgexesHost64.log. A cap that drops
             // silently is a lottery by walk order ([[feedback_guard_fallback_is_the_bug]]).
             uint32_t skinCapDropped = 0, skinPackDropped = 0;
             double   skinPrepMs = 0.0, skinRecMs = 0.0;   // record probe (see g_lastSkinPrepMs)
@@ -58795,7 +58796,7 @@ void destroyHostWindow(Renderer* R);
                 sp = palette + paletteBytes;   // advance regardless of whether we draw
 
                 if (skinnedDrawn >= kMaxSkinned) {
-                    ++skinCapDropped;   // reported once per second after the loop, in mgeHost64.log
+                    ++skinCapDropped;   // reported once per second after the loop, in mgexesHost64.log
                     continue;
                 }
                 const uint32_t slot = item.slot;
@@ -59080,7 +59081,7 @@ void destroyHostWindow(Renderer* R);
         {
             if (!g_markersLoaded) {
                 g_markersLoaded = true;
-                if (FILE* f = std::fopen("forge_markers.txt", "r")) {
+                if (FILE* f = std::fopen(XES_DIR "forge_markers.txt", "r")) {
                     float x, y, z;
                     while (g_markerCount < kMaxForgeMarkers && std::fscanf(f, "%f %f %f", &x, &y, &z) == 3) {
                         g_markerPos[g_markerCount][0] = x; g_markerPos[g_markerCount][1] = y;
@@ -59107,7 +59108,7 @@ void destroyHostWindow(Renderer* R);
                              g_eyeAbsShadow[0], g_eyeAbsShadow[1], g_eyeAbsShadow[2]);
             }
             if (rewrite) {
-                if (FILE* f = std::fopen("forge_markers.txt", "w")) {
+                if (FILE* f = std::fopen(XES_DIR "forge_markers.txt", "w")) {
                     for (uint32_t i = 0; i < g_markerCount; ++i) {
                         std::fprintf(f, "%.1f %.1f %.1f\n", g_markerPos[i][0], g_markerPos[i][1], g_markerPos[i][2]);
                     }
@@ -63355,7 +63356,7 @@ void destroyHostWindow(Renderer* R);
             g_upscaleStatusColor = float4(1.0f, 0.80f, 0.45f, 1.0f);
             bformat(&g_upscaleStatusText,
                     "REFUSED — '%s' is armed and set to %s, but recorded nothing this frame. The "
-                    "reason is in mgeHost64.log; the frame is the un-upscaled one.",
+                    "reason is in mgexesHost64.log; the frame is the un-upscaled one.",
                     g_upscaleName, kUpscaleModeNames[g_upscaleMode]);
         }
         // THE ONE-FRAME LAG, ARMED HERE. Snapshotting AFTER the evaluate is what makes `ui.exposure`
@@ -64519,7 +64520,7 @@ void destroyHostWindow(Renderer* R);
             }
             FrameTrace::span("host CPU", "submit", traceQpc(tRec1),   traceQpc(tSubmit1), fv);
             FrameTrace::span("host CPU", "post",   traceQpc(tSubmit1), traceQpc(tEnd), fv);
-            if ((fv % 300) == 0) { FrameTrace::dump("mgeHost64-trace.csv", "host"); }
+            if ((fv % 300) == 0) { FrameTrace::dump(XES_DIR XES_HOST "-trace.csv", "host"); }
         }
         return true;
     }
@@ -65221,7 +65222,7 @@ void destroyHostWindow(Renderer* R);
             return;
         }
         WIN32_FILE_ATTRIBUTE_DATA fad = {};
-        if (!GetFileAttributesExA("DIRECT3D12\\gtao.comp_0.dxil", GetFileExInfoStandard, &fad)) {
+        if (!GetFileAttributesExA(XES_DIR "DIRECT3D12\\gtao.comp_0.dxil", GetFileExInfoStandard, &fad)) {
             return;
         }
         unsigned long long w = ((unsigned long long)fad.ftLastWriteTime.dwHighDateTime << 32) |
@@ -67059,7 +67060,7 @@ void destroyHostWindow(Renderer* R);
     std::vector<float>            g_staticsDefMaxScale;   // per def: the largest usage.data scale (exterior)
 
     // Hero distant statics (ghostfence/lava): real per-subset UV animation + alpha blend, parsed from
-    // Data Files\distantland\statics\hero_anim.data (owned by the bake). Phase 3 = animation only.
+    // Data Files\distantland_xes\statics\hero_anim.data (owned by the bake). Phase 3 = animation only.
     // Subsets are deduped to a handful of UNIQUE animations (all fence meshes share 3 layer anims,
     // all lava meshes share 3) — each gets a 1-based slot baked into subset.flags bits 16-23, and its
     // per-frame U/V offset lands in FrameData.uvOffsets[slot-1]. See tasks/forge-hero-statics.md.
@@ -67260,7 +67261,7 @@ void destroyHostWindow(Renderer* R);
 
     // --- SK V2 viewer sky (--forge-view only): baked MW sky meshes + a sun billboard --------------
     // The standalone viewer's host-side sky: sky_atmosphere.nif (dome) + sky_clouds_01.nif (clouds)
-    // baked offline into the StaticElem library (Data Files\distantland\sky\sky_meshes, index 0 dome /
+    // baked offline into the StaticElem library (Data Files\distantland_xes\sky\sky_meshes, index 0 dome /
     // 1 cloud) + the clear-weather cloud/sun DDS loaded into dedicated bindless slots. Drawn as a few
     // fixed, camera-relative draws (no usage.data / no instancing / no grid). See tasks/forge-viewer-sky.md.
     constexpr uint32_t kSkyInstStride = 128;                 // 4 world rows (64B) + 4 sky-param float4 (64B)
@@ -67484,7 +67485,7 @@ void destroyHostWindow(Renderer* R);
         g_fixMeshes.clear(); g_fixSubsets.clear(); g_fixSubsetTex.clear();
         g_fixVB.clear(); g_fixIB.clear(); g_fixEmitR.clear();
         std::vector<uint8_t> file;
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\fixture_meshes", file)) {
+        if (!dlReadWholeFile(XES_DL "\\statics\\fixture_meshes", file)) {
             LOG::logline(">> [gobo] fixture_meshes missing — no gobos (regen distant land)");
             return false;
         }
@@ -67599,7 +67600,7 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
-    // Fixture gobos: distantland\statics\fixtures.data (MGEgui BuildFixtureLibrary). Fixture N is
+    // Fixture gobos: distantland_xes\statics\fixtures.data (MGEgui BuildFixtureLibrary). Fixture N is
     // record N of statics\fixture_meshes (static_meshes format) and gobo layer N. Layout: "MGFX",
     // int32 version 1, int32 fixtureCount, int32 idCount; per fixture float attach[3], float
     // boundRadius, uint16 len + model path; per LIGH id uint32 FNV-1a(lowercase id), uint16 fixture,
@@ -67608,7 +67609,7 @@ void destroyHostWindow(Renderer* R);
         g_dlFixtures.clear();
         g_dlFixtureById.clear();
         std::vector<uint8_t> f;
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\fixtures.data", f) || f.size() < 16
+        if (!dlReadWholeFile(XES_DL "\\statics\\fixtures.data", f) || f.size() < 16
             || std::memcmp(f.data(), "MGFX", 4) != 0) {
             LOG::logline(">> [gobo] fixtures.data missing or bad — no fixture table (regen distant land)");
             return;
@@ -67647,7 +67648,7 @@ void destroyHostWindow(Renderer* R);
         dlLoadFixtureMeshes();
     }
 
-    // Phase B: load the DL-gen baked static lights (distantland\lights.data) into the resident set.
+    // Phase B: load the DL-gen baked static lights (distantland_xes\lights.data) into the resident set.
     // One-shot (missing file is fine — pre-Phase-A DL gens have none). Format v1: int32 version;
     // int32 count; then count * { float x,y,z; float radius; byte r,g,b; byte flags(bit0=hasMesh) }.
     // v2 appends a `ushort visIndex` per record (20 B -> 22 B) — the dynamic-vis group that gates the
@@ -67681,7 +67682,7 @@ void destroyHostWindow(Renderer* R);
         g_dlBakedLights.clear();
 
         std::vector<uint8_t> file;
-        if (!dlReadWholeFile("Data Files\\distantland\\lights.data", file) || file.size() < 8) {
+        if (!dlReadWholeFile(XES_DL "\\lights.data", file) || file.size() < 8) {
             LOG::logline(">> [forge][dl] baked lights: none (lights.data missing/empty)");
             return;
         }
@@ -71454,7 +71455,7 @@ void destroyHostWindow(Renderer* R);
 
         // usage.data: DWORD DistantStaticCount, DWORD dynamicVisGroupCount, [visgroups 130 B each],
         // then per-worldspace { DWORD count; (ws>0) char[64] name; records[count*34] }. ws0 = exterior.
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\usage.data", g_usageData) || g_usageData.size() < 8) {
+        if (!dlReadWholeFile(XES_DL "\\statics\\usage.data", g_usageData) || g_usageData.size() < 8) {
             std::printf("[forge][dl] usage.data missing\n"); return false;
         }
         uint32_t distantStaticCount = 0, visGroupCount = 0;
@@ -71476,7 +71477,7 @@ void destroyHostWindow(Renderer* R);
         //   { float r; float3 c; float3 amin; float3 amax; int verts; int faces; vbytes[verts*20];
         //     idx[faces*3]u16; bool[2]{hasAlpha,uvCtrl}; u16 pathsize; char name[pathsize] } }.
         std::vector<uint8_t> file;
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\static_meshes", file) || file.size() < 4) {
+        if (!dlReadWholeFile(XES_DL "\\statics\\static_meshes", file) || file.size() < 4) {
             std::printf("[forge][dl] static_meshes missing\n"); return false;
         }
         const uint8_t* p   = file.data();
@@ -71611,7 +71612,7 @@ void destroyHostWindow(Renderer* R);
         g_heroAnims.clear(); g_heroSubsets.clear(); g_heroLiveOrds.clear();
         {
             std::vector<uint8_t> hf;
-            if (dlReadWholeFile("Data Files\\distantland\\statics\\hero_anim.data", hf) && hf.size() >= 12
+            if (dlReadWholeFile(XES_DL "\\statics\\hero_anim.data", hf) && hf.size() >= 12
                 && hf[0] == 'M' && hf[1] == 'G' && hf[2] == 'H' && hf[3] == 'A') {
                 const uint8_t* hp   = hf.data() + 4;
                 const uint8_t* hend = hf.data() + hf.size();
@@ -71863,7 +71864,7 @@ void destroyHostWindow(Renderer* R);
         for (const StaticsSubsetGPU& s : g_staticsSubsets) { if (s.flags & 0x4u) { ++uvAnimSubsets; } }
         // logline, not printf: printf/LOGF go to stdout, which is UNCAPTURED in normal play (it only
         // shows up under --forge-view). This count is the one that tells us whether UV animation can
-        // work at all, so it belongs in mgeHost64.log where it is readable in-game.
+        // work at all, so it belongs in mgexesHost64.log where it is readable in-game.
         LOG::logline(">> [forge][dl] statics library: %zu statics, %zu subsets (%zu uv-animated), megaVB %.1fMB megaIB %.1fMB",
                      g_staticsDefs.size(), g_staticsSubsets.size(), uvAnimSubsets, megaVB.size()/1e6, megaIB.size()/1e6);
         LOG::flush();
@@ -71892,7 +71893,7 @@ void destroyHostWindow(Renderer* R);
         return true;
     }
 
-    // SK V2 — parse the baked viewer sky meshes (Data Files\distantland\sky\sky_meshes): the SAME
+    // SK V2 — parse the baked viewer sky meshes (Data Files\distantland_xes\sky\sky_meshes): the SAME
     // per-static / per-subset StaticElem layout as static_meshes (see loadDistantStatics), but tiny —
     // static index 0 = atmosphere dome, 1 = clouds. Keep subset[0] of each into a dedicated sky mega
     // VB/IB (GPU_ONLY). NO usage.data / instancing / grid — the sky is a couple of fixed, camera-
@@ -71900,7 +71901,7 @@ void destroyHostWindow(Renderer* R);
     bool loadSkyMeshes(Renderer* R) {
         if (g_sky.loaded) { return true; }
         std::vector<uint8_t> file;
-        if (!dlReadWholeFile("Data Files\\distantland\\sky\\sky_meshes", file) || file.size() < 4) {
+        if (!dlReadWholeFile(XES_DL "\\sky\\sky_meshes", file) || file.size() < 4) {
             std::printf("[forge][sky] sky_meshes missing (run MGEXEgui --bake-sky)\n"); return false;
         }
         const uint8_t* p   = file.data();
@@ -71975,8 +71976,8 @@ void destroyHostWindow(Renderer* R);
 
         // Cloud + sun DDS into dedicated bindless gTextures slots (reuses parseDds + the atlas upload/
         // rebind path). Missing textures leave the slot at default white (same as the land atlases).
-        bool tc = dlLoadAtlas(R, "Data Files\\distantland\\sky\\textures\\tx_sky_clear.dds", kSkyCloudSlot);
-        bool ts = dlLoadAtlas(R, "Data Files\\distantland\\sky\\textures\\tx_sun_05.dds",   kSkySunSlot);
+        bool tc = dlLoadAtlas(R, XES_DL "\\sky\\textures\\tx_sky_clear.dds", kSkyCloudSlot);
+        bool ts = dlLoadAtlas(R, XES_DL "\\sky\\textures\\tx_sun_05.dds",   kSkySunSlot);
         g_sky.texOk = tc && ts;
 
         std::printf("[forge][sky] loaded: dome %u idx, cloud %u idx, cloudTex=%d sunTex=%d\n",
@@ -72654,14 +72655,14 @@ void destroyHostWindow(Renderer* R);
     bool buildStaticsTextureArrays(Renderer* R) {
         if (g_staticsTexReady) { return true; }
         if (!g_staticsLoaded || !g_live.pPersistentSet || !g_live.pStaticsWhiteArray) { return false; }
-        const std::string texDir = "Data Files\\distantland\\statics\\textures\\";
+        const std::string texDir = XES_DL "\\statics\\textures\\";
         // ...and the SOURCE tree, as a fallback. The LOD library is an OPTIMISATION — a pre-shrunk
         // copy the bake makes — not the authority; the authority is the texture the mesh names, which
         // lives here. When the library has no copy, read the real one.
         //
         // ⚠ WITHOUT THIS, A MISSING LOD TEXTURE IS SILENTLY WHITE. `missing` below routes the subset
         // to bucket 0, which is the reserved 4x4 white array, and the only report was a std::printf
-        // that never reaches mgeHost64.log. G1 walked straight into it: the bake carries grass
+        // that never reaches mgexesHost64.log. G1 walked straight into it: the bake carries grass
         // geometry and 830,457 placements but NOT ONE of the 27 grass textures (there is no `rem\`
         // folder under statics\textures at all), so the whole field drew as white cards — correctly
         // lit, correctly swaying, and completely untextured, with nothing anywhere saying why.
@@ -73345,7 +73346,7 @@ void destroyHostWindow(Renderer* R);
                     (unsigned long long)(vram >> 20));
         // ...and to the LOG, not just stdout. `missing` is the count of subsets now drawing as the
         // reserved WHITE array, and it was reported ONLY through std::printf — which nothing
-        // captures, so mgeHost64.log had no trace of it. That is how G1's entire grass field came up
+        // captures, so mgexesHost64.log had no trace of it. That is how G1's entire grass field came up
         // untextured with no diagnostic anywhere: 27 textures the bake never wrote, silently white.
         // A count is not enough either, so NAME the first few — "27 missing" does not tell you it is
         // all of one folder, and that is the fact that identifies the cause.
@@ -73366,7 +73367,7 @@ void destroyHostWindow(Renderer* R);
                 if (shown >= 8) { names += ", ..."; break; }
             }
             LOG::logline("!! [statics-tex] MISSING textures draw as WHITE. Not in the LOD library"
-                         " (Data Files\\distantland\\statics\\textures\\) and not in the source tree"
+                         " (Data Files\\distantland_xes\\statics\\textures\\) and not in the source tree"
                          " (Data Files\\textures\\): %s", names.c_str());
         }
         LOG::flush();
@@ -73454,8 +73455,8 @@ void destroyHostWindow(Renderer* R);
         std::vector<uint8_t> sheet((size_t)SW * SH * 4);
         for (size_t k = 0; k < sheet.size(); k += 4) { sheet[k] = 255; sheet[k + 1] = 0; sheet[k + 2] = 255; sheet[k + 3] = 255; }
         g_gobo.open.assign(N, 1.0f); g_gobo.usable.assign(N, 1u);
-        if (writeSheet) { CreateDirectoryA("hdrdump", nullptr); }
-        std::FILE* txt = writeSheet ? std::fopen("hdrdump\\gobo_sheet.txt", "w") : nullptr;
+        if (writeSheet) { CreateDirectoryA(XES_DIR "hdrdump", nullptr); }
+        std::FILE* txt = writeSheet ? std::fopen(XES_DIR "hdrdump\\gobo_sheet.txt", "w") : nullptr;
         const uint8_t* src = (const uint8_t*)rb->pCpuMappedAddress;
         uint32_t sealed = 0, open = 0;
         for (uint32_t L = 0; L < N; ++L) {
@@ -73491,7 +73492,7 @@ void destroyHostWindow(Renderer* R);
         LOG::logline(">> [gobo] %u of %u layers SEALED (<%.0f%% open) -> not used, their lights stay plain spheres: %s",
                      sealed, N, kGoboSealedOpen * 100.0f, sealedNames.empty() ? "none" : sealedNames.c_str());
         if (!writeSheet) { return; }
-        const bool ok = writeTga32("hdrdump\\gobo_sheet.tga", SW, SH, sheet.data(), SW * 4);
+        const bool ok = writeTga32(XES_DIR "hdrdump\\gobo_sheet.tga", SW, SH, sheet.data(), SW * 4);
         LOG::logline(">> [gobo] dump %s: hdrdump\\gobo_sheet.tga (%ux%u, %u layers, %u sealed <2%%, %u fully open >98%%)"
                      " + gobo_sheet.txt", ok ? "written" : "FAILED", SW, SH, N, sealed, open);
     }
@@ -74308,7 +74309,7 @@ void destroyHostWindow(Renderer* R);
         // pReflectColor (a mirror RT the viewer never renders -> would sample black), so re-point it at
         // a 4x4 fog-colour texture. Single-colour reflection, no mirror pass, no shader change.
         const float kViewerFog[3]     = { 0.60f, 0.66f, 0.78f };   // horizon/fog colour (== fd[28..30])
-        // Sun/ambient CAPTURED FROM THE LIVE GAME (auto-load test scene; mgeHost64.log
+        // Sun/ambient CAPTURED FROM THE LIVE GAME (auto-load test scene; mgexesHost64.log
         // ">> [forge-hb][light]", 2026-07-14) instead of invented. The old made-up values (sun
         // 1.0/0.96/0.86, ambient 0.34/0.38/0.46) carried barely HALF the game's real ambient, so the
         // viewer rendered at roughly twice MW's lit-to-shadow ratio — statics came out "very dark or
@@ -75349,7 +75350,7 @@ void destroyHostWindow(Renderer* R);
         g_grassFieldPlanes.clear(); g_grassFieldPal.clear(); g_grassFieldByCell.clear();
         g_grassFieldUnresolved = 0;
 
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\grass.bin", g_grassFieldRaw) ||
+        if (!dlReadWholeFile(XES_DL "\\statics\\grass.bin", g_grassFieldRaw) ||
             g_grassFieldRaw.size() < sizeof(grassfmt::Header)) {
             std::printf("[forge][grass] grass.bin missing — no distant grass\n");
             LOG::logline(">> [forge][grass] grass.bin missing — run mgeBake64 --grass");
@@ -75365,10 +75366,10 @@ void destroyHostWindow(Renderer* R);
         if (td == 0 || td > 64) { std::printf("[forge][grass] grass.bin tileDim %u\n", td); return false; }
 
         std::vector<uint8_t> nifmap;
-        if (!dlReadWholeFile("Data Files\\distantland\\statics\\nifmap.txt", nifmap)) {
+        if (!dlReadWholeFile(XES_DL "\\statics\\nifmap.txt", nifmap)) {
             std::printf("[forge][grass] nifmap.txt missing — re-run the distant land wizard\n");
             LOG::logline(">> [forge][grass] nifmap.txt missing — grass meshes cannot be resolved; "
-                         "re-run the MGE XE distant land wizard");
+                         "re-run the MGE XES distant land wizard");
             return false;
         }
         std::unordered_map<std::string, uint32_t> nameToDef;
@@ -83877,8 +83878,8 @@ namespace ForgeRender {
         uint8_t* m = nullptr;
         D3D12_RANGE rr = { 0, (SIZE_T)(2u * g_pgiVer.sideBytes) };
         if (FAILED(g_pgiVer.rb->Map(0, &rr, (void**)&m)) || !m) { return; }
-        CreateDirectoryA("hdrdump", nullptr);
-        if (FILE* f = std::fopen("hdrdump\\sideres.bin", "wb")) {
+        CreateDirectoryA(XES_DIR "hdrdump", nullptr);
+        if (FILE* f = std::fopen(XES_DIR "hdrdump\\sideres.bin", "wb")) {
             std::fwrite("PGISID01", 1, 8, f);
             const uint32_t fr = (uint32_t)g_pgiVer.dumpFrame;
             std::fwrite(&fr, 4, 1, f);
@@ -85751,7 +85752,7 @@ namespace ForgeRender {
                     }
                     LOG::logline("%s", ll);
                     // every live probe and every pair with a link either way, for offline study (hdrdump\pgi_links.csv, overwritten)
-                    if (FILE* lf = std::fopen("hdrdump\\pgi_links.csv", "w")) {
+                    if (FILE* lf = std::fopen(XES_DIR "hdrdump\\pgi_links.csv", "w")) {
                         for (uint32_t k = 1; k < kPgiN; ++k) {
                             if (!alive[k]) { continue; }
                             const PgiBall& b = g_pgi.pool[g_pgi.slotOwner[k]];
@@ -86547,7 +86548,7 @@ namespace ForgeRender {
                 }
                 static const double kShot[5] = { 60.0, 300.0, 600.0, 1500.0, 7900.0 };
                 if (g_pgiSettleLog > 1.5f && s_shot < 5u && ms >= kShot[s_shot]) {
-                    std::snprintf(g_giCapName, sizeof(g_giCapName), "hdrdump\\settle%u_%u_%u", (unsigned)(g_pgiWarmHold > 0.5f), s_f0, (unsigned)kShot[s_shot]);
+                    std::snprintf(g_giCapName, sizeof(g_giCapName), XES_DIR "hdrdump\\settle%u_%u_%u", (unsigned)(g_pgiWarmHold > 0.5f), s_f0, (unsigned)kShot[s_shot]);
                     ++s_shot;
                     g_dumpLdrOnly = true; g_hdrDumpArmed = true;
                 }
@@ -88851,7 +88852,7 @@ namespace ForgeRender {
                         // node, side, seed (absolute), slot, faces, validity, SH DC rgb (plane 0, premultiplied by validity).
                         if (g_pgiTrace > 0.5f) {
                             const uint8_t* rb = (const uint8_t*)rbLane(g_pgi.shRb);
-                            if (FILE* f = std::fopen("hdrdump\\sideprobes.csv", "w")) {
+                            if (FILE* f = std::fopen(XES_DIR "hdrdump\\sideprobes.csv", "w")) {
                                 std::fprintf(f, "nx,ny,nz,side,px,py,pz,slot,faces,valid,r,g,b,winx,winy,winz,vox\n");
                                 for (const PgiBall& b : g_pgi.pool) {
                                     if (!b.grid) { continue; }
@@ -90981,7 +90982,7 @@ namespace ForgeRender {
         }
         if (!ensureArena()) { return 0; }
         // A0 probe: the client measures ~5ms geom-RPC turnaround for 1-part KB-sized
-        // flushes (see [geomflush] in mgeXE.log). Split this handler's cost — part loop
+        // flushes (see [geomflush] in mgexes.log). Split this handler's cost — part loop
         // vs the static-load wait vs the arena streamer flush — so the A1 cut targets
         // the right component. One line per >=1ms upload.
         const double tUp0 = hostNowMs();

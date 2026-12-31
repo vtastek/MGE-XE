@@ -9,7 +9,7 @@
 //     MGE_SCOPED_TIMER("cullDistantStatics");
 // and the RAII destructor will add the elapsed microseconds into a
 // named accumulator at scope exit. MGEPhaseTimers::report() flushes a
-// one-line-per-bucket summary into mgeXE.log and resets the counters;
+// one-line-per-bucket summary into mgexes.log and resets the counters;
 // it's called from the per-frame diagnostic block in cullDistantStatics
 // when LogDistantPipeline is enabled.
 //

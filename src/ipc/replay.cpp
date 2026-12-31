@@ -1,4 +1,4 @@
-// mgeHost64.exe --forge-replay <file> [loops=3] [cpuMs=0] [window=300]   (cwd = the install dir)
+// mgexesHost64.exe --forge-replay <file> [loops=3] [cpuMs=0] [window=300]   (cwd = the install dir)
 //
 // Plays a host recording (ipc/ipcrecord.h, MGE_IPC_RECORD) back through the same core calls the live
 // server makes, with no Morrowind and no client: one D3D12 process that GPU Trace / PIX / RenderDoc can

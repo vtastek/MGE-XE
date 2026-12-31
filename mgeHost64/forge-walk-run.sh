@@ -42,7 +42,7 @@ INTERIOR="${13:-}"
 CLIENT_ENV_NAMES="MGE_TIER1_SEM MGE_TIER1_EVENT MGE_COPY_AT_BLIT MGE_COPY_PRERECORD MGE_FRAME_AHEAD MGE_TEX_PREFETCH_MB MGE_TEX_STREAM_MB MGE_TEX_EVICT_FRAMES MGE_TEX_BOOKKEEP MGE_GEOM_CONTENT_PROBE MGE_GEOM_ALIAS MGE_GEOM_ALIAS_SKIN MGE_GEOM_MEMO MGE_PGI_EMIT MGE_GEOM_KEEP_MB MGE_TEX_STREAM_ASYNC MGE_TEX_TAIL MGE_TEX_IO_THREAD MGE_SCOPED_WALK MGE_GATE_LAZY MGE_WALK_RESUME MGE_KEEP_EXTERIOR MGE_KEEPALIVE MGE_MWLINE MGE_MAPLATER MGE_MAPTILES MGE_PACEPICTURE MGE_FPSLIMIT MGE_LOADSCREEN MGE_VISTA MGE_LOADSCREEN_DUMP MGE_BARAFTER MGE_TEX_PREFETCH_BELOW MGE_HIGHCAM MGE_FILM MGE_SKYOWN MGE_HIGHTURN MGE_MWPROF MGE_LOADAHEAD MGE_HIGHMOVE MGE_KAFAST MGE_MAPSCENE MGE_MOUSE_SYN MGE_MOTIONLOG"
 
 MW="/mnt/c/mgem/morrowind64"
-XELOG="$MW/mgeXE.log"
+XELOG="$MW/mgexes/mgexes.log"
 MWSELOG="$MW/MWSE.log"
 ILCFG="$MW/Data Files/MWSE/config/instant load.json"
 AWCFG="$MW/Data Files/MWSE/config/AutoWalk.json"
@@ -91,9 +91,9 @@ with open(aw, "w") as f:
 PY
 echo "[walk] pinned save=$SAVE | delay=${DELAY}s speed=$SPEED distance=$DISTANCE heading=$HEADING settle=${SETTLE}s"
 
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 for _ in $(seq 1 20); do
-  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgeHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
+  alive=$(powershell.exe -Command "@(Get-Process Morrowind,mgexesHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
   [ "${alive:-0}" = "0" ] && break
   sleep 1
 done
@@ -101,7 +101,7 @@ done
 ARCHIVE="$MW/logarchive"
 mkdir -p "$ARCHIVE"
 stamp=$(date +%Y%m%d-%H%M%S)
-for f in "$XELOG" "$MW/mgeHost64.log" "$MWSELOG"; do
+for f in "$XELOG" "$MW/mgexes/mgexesHost64.log" "$MWSELOG"; do
   [ -s "$f" ] && cp "$f" "$ARCHIVE/$(basename "$f" .log)-$stamp.log" 2>/dev/null
 done
 ls -1t "$ARCHIVE"/mgeXE-*.log 2>/dev/null | tail -n +21 | xargs -r rm -f
@@ -141,7 +141,7 @@ while :; do
   # Undo Windows' minimized power throttling (EcoQoS) once the host exists, as forge-perf-run.sh does. Without it every GPU
   # timing in a walk run was inflated, non-uniformly (user 2026-11-22: "my fans are pretty quiet ... all day during runs").
   if [ "$unthrottled" = "0" ]; then
-    hostalive=$(powershell.exe -Command "@(Get-Process mgeHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
+    hostalive=$(powershell.exe -Command "@(Get-Process mgexesHost64 -ErrorAction SilentlyContinue).Count" 2>/dev/null | tr -d '\r\n ')
     if [ "${hostalive:-0}" -gt 0 ]; then
       powershell.exe -ExecutionPolicy Bypass -File 'C:\projects\mgexe\MGE-XE\mgeHost64\forge-perf-unthrottle.ps1' 2>&1 | sed 's/^/[walk] /'
       unthrottled=1
@@ -160,7 +160,7 @@ done
 
 echo
 echo "=== VERIFY (device removed / FAILED / fatal) ==="
-grep -Ei "device removed|FAILED|fatal|crash" "$MW/mgeHost64.log" 2>/dev/null | tail -10 || true
+grep -Ei "device removed|FAILED|fatal|crash" "$MW/mgexes/mgexesHost64.log" 2>/dev/null | tail -10 || true
 echo "  (end)"
 
 echo
@@ -181,5 +181,5 @@ grep -E "^>> \[hb\] [0-9]+ frames" "$XELOG" 2>/dev/null | sed -E 's/.*(dt=[0-9.]
 
 echo
 echo "[walk] killing procs..."
-powershell.exe -Command "Stop-Process -Name Morrowind,mgeHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
+powershell.exe -Command "Stop-Process -Name Morrowind,mgexesHost64 -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1
 echo "[walk] done"

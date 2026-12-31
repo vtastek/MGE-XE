@@ -3,9 +3,11 @@
 #include <windows.h>
 #include <objbase.h>
 #include <cstdio>
+#include <cstring>
+#include "../support/xespaths.h"
 
 // Tiny forwarding shim. Morrowind loads game-dir d3d8.dll; only inside
-// Morrowind.exe does this load the real MGE DLL (mgecore.dll). The launcher
+// Morrowind.exe does this load the real MGE DLL (mgexes.dll). The launcher
 // and Construction Set never execute any MGE/SharedSE code, so their loader
 // can't be killed by CRT static initializers touching Morrowind.exe addresses.
 
@@ -43,7 +45,15 @@ extern "C" BOOL __stdcall DllMain(HANDLE hModule, DWORD reason, void* unused) {
     if (GetModuleHandleA("Morrowind.exe")) {
         // Load at import time to preserve MGE init ordering; MWInitPatch and
         // MWSE injection must run before any Morrowind code executes.
-        mgeCore = LoadLibraryA("mgecore.dll");
+        // It lives in our own folder beside this file, with the libraries it needs (support/xespaths.h).
+        char path[MAX_PATH];
+        const DWORD n = GetModuleFileNameA((HMODULE)hModule, path, MAX_PATH);
+        char* const slash = (n > 0 && n < MAX_PATH) ? std::strrchr(path, '\\') : NULL;
+        const size_t left = slash ? MAX_PATH - (slash + 1 - path) : 0;
+        if (left > sizeof(XES_DIR XES_CORE)) {
+            strcpy_s(slash + 1, left, XES_DIR XES_CORE);
+            mgeCore = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        }
         if (mgeCore) {
             mgeDirect3DCreate8 = (D3DProc)GetProcAddress(mgeCore, "Direct3DCreate8");
             mgeDirectInput8Create = (DInputProc)GetProcAddress(mgeCore, "DirectInput8Create");
