@@ -1133,7 +1133,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID )
         const float3 p = L.xyz + float3(cos(a) * 56.0f, sin(a) * 56.0f, 0.0f);
         const float2 vc = svVisAt(p);
         if (vc.y > 0.75f) { v = (uint)(saturate(vc.x) * 254.0f + 0.5f); }
-        else if (gSkyVisParams.lampMap.w > 0.0f) { v = (uint)(saturate(lampSkyFar(p)) * 254.0f + 0.5f); }
+        else if (gSkyVisParams.lampMap.w > 0.0f) { v = (uint)(saturate(max(lampSkyFar(p), lampSkyFar(2.0f * p - L.xyz))) * 254.0f + 0.5f); }
     }
     uint was = 0u;
     AtomicOr(gSvLampOut[DispatchThreadID.y * 2u + (DispatchThreadID.x >> 2u)], v << ((DispatchThreadID.x & 3u) * 8u), was);
