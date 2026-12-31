@@ -1,0 +1,7 @@
+[package]
+name = "MGE XES Tamriel Data Fixes"
+description = "Repairs a crash after a new game and the stops in snow, in memory: no file of Tamriel Data is changed."
+version = "1.0.0"
+
+[tools.mwse]
+lua-mod = "mgexes.tamrielDataFixes"
