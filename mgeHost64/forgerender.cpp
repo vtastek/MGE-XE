@@ -46360,8 +46360,9 @@ void destroyHostWindow(Renderer* R);
     // THE BOUND MAP (knob maskBound): before the mask reads it, rebuild the (min, max) blocks of every active slot whose static tile
     // baked since its blocks were last built (a fresh slot, a re-bake, the knob turning on). One pass, a UAV barrier after.
     // laneCell (shadowparams.h.fsl): a lane goes into every column, row and distance band its ball touches. The ball is the mask's own range
-    // test (MASK_BALL), a little widened. A column is the wedge between two planes through the eye, so no projection terms are assumed:
-    // the planes come from the matrix the shader rebuilds its positions with.
+    // test (MASK_BALL), a little widened. A column is the wedge between two planes through the CAMERA, so no projection terms are assumed:
+    // the planes and the camera come from the matrix the shader rebuilds its positions with. The camera is not the origin: while the player
+    // moves it is some units off it, and planes through the origin dropped lamps at the column borders (flicker, 12-31).
     void laneCellsRecord() {
         float* mp = (float*)fbw(g_live.pShadowMaskParamsCbv);
         uint32_t* u = reinterpret_cast<uint32_t*>(mp);
@@ -46375,11 +46376,15 @@ void destroyHostWindow(Renderer* R);
             for (int r = 0; r < 4; ++r) { h[r] = mp[r] * x + mp[4 + r] * y + mp[8 + r] * 0.5f + mp[12 + r]; }
             for (int r = 0; r < 3; ++r) { o[r] = h[r] / h[3]; }
         };
-        // Plane k of an axis: through the eye and the screen line at k * side pixels, its normal toward higher pixels.
+        // The point all view rays share: the clip z axis unprojected (infinitely near plane).
+        float cam[3] = {};
+        if (std::fabs(mp[11]) > 1.0e-12f) { for (int r = 0; r < 3; ++r) { cam[r] = mp[8 + r] / mp[11]; } }
+        // Plane k of an axis: through the camera and the screen line at k * side pixels, its normal toward higher pixels.
         const auto plane = [&](bool row, float px, float* n) {
             const float t = row ? 1.0f - 2.0f * px / H : 2.0f * px / W - 1.0f, t2 = row ? t - 0.01f : t + 0.01f;
             float a[3], b[3], c[3];
             if (row) { ray(-1.0f, t, a); ray(1.0f, t, b); ray(0.0f, t2, c); } else { ray(t, -1.0f, a); ray(t, 1.0f, b); ray(t2, 0.0f, c); }
+            for (int r = 0; r < 3; ++r) { a[r] -= cam[r]; b[r] -= cam[r]; c[r] -= cam[r]; }
             n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
             const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * ((n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0.0f) ? -1.0f : 1.0f);
             n[0] /= l; n[1] /= l; n[2] /= l;
@@ -46395,7 +46400,7 @@ void destroyHostWindow(Renderer* R);
             const uint64_t bit = 1ull << gl;
             const float* c = mp + laneF4(kSlotPosRadFloat, kSlotPosRadHiFloat, gl);
             const float R = mp[20] * c[3] * mp[kContactFloat + 19] * 1.02f * 1.01f + 1.0f;
-            const auto d = [c](const float* n) { return n[0] * c[0] + n[1] * c[1] + n[2] * c[2]; };
+            const auto d = [c, &cam](const float* n) { return n[0] * (c[0] - cam[0]) + n[1] * (c[1] - cam[1]) + n[2] * (c[2] - cam[2]); };
             for (uint32_t k = 0; k < nCol; ++k) { if (d(pc[k]) >= -R && d(pc[k + 1]) <= R) { cell[k] |= bit; } }
             for (uint32_t k = 0; k < nRow; ++k) { if (d(pr[k]) >= -R && d(pr[k + 1]) <= R) { cell[LANE_CELL_ROW0 + k] |= bit; } }
             const float len = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
