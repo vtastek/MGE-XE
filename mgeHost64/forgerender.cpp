@@ -78368,12 +78368,15 @@ namespace ForgeRender {
         std::memcpy(cp, fbr(g_live.pCullParamsCbv), sizeof(cp));
         float cand[6][4];
         int   nc = 0;
+        float off = 0.0f;   // how far the camera is off the origin the wedge goes through (some units in motion)
         if (g_waterOutOfView) {
             for (int i = 0; i < 6; ++i) { if (std::fabs(cp[4 * i + 3]) <= 64.0f) { std::memcpy(cand[nc++], cp + 4 * i, 16); } }
         } else {
             // The four corner rays, each on two neighbouring side planes: the crossings no other side plane rejects.
             float side[6][3]; int ns = 0;
-            for (int i = 0; i < 6; ++i) { if (std::fabs(cp[4 * i + 3]) <= 64.0f) { std::memcpy(side[ns++], cp + 4 * i, 12); } }
+            for (int i = 0; i < 6; ++i) {
+                if (std::fabs(cp[4 * i + 3]) <= 64.0f) { std::memcpy(side[ns++], cp + 4 * i, 12); off = std::max(off, 2.0f * std::fabs(cp[4 * i + 3])); }
+            }
             float ray[16][2]; int nr = 0;
             float fx = 0.0f, fy = 0.0f;
             bool  poleUp = true, poleDown = true;
@@ -78425,7 +78428,7 @@ namespace ForgeRender {
             used[best] = true;
             float* o = out + 4 * g_sunViewPlanes++;
             std::memcpy(o, cand[best], 4 * sizeof(float));
-            o[3] += 64.0f;   // the penumbra's width and the receivers' normal offset
+            o[3] += 64.0f + off;   // the penumbra's width and the receivers' normal offset
         }
     }
 
