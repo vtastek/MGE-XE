@@ -24,7 +24,7 @@
 // REFLMASK_TILES^2 screen tile that shows water; reflmaskgrow widens it by the isotropic pad and then by
 // the water lobe's reach along each tile's own vertical plane; the fill masks what is left out. Mirror texels and
 // main-view pixels share screen uv. gRmBins: [BINS + step * T*T) = stamped / padded;
-// gRmPrefix: [BINS + 2 + tile] = 0 blank, 1 needed, 2 sky alone (no geometry: the ray starts inside the ground or a rock), [BINS + 2 + T*T] = 1 the map is on.
+// gRmPrefix: [BINS + 2 + tile] = 0 blank, 1 needed, 2 sky alone (no geometry; no longer written, 01-01), [BINS + 2 + T*T] = 1 the map is on.
 #define REFLMASK_TILES 128u
 #define REFLMASK_TT    (REFLMASK_TILES * REFLMASK_TILES)
 

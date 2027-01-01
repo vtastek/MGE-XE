@@ -29652,7 +29652,7 @@ namespace {
     //                caster -> 0, wholly in front of every caster in a face without movers -> 1, no filter taps either way.
     //   maskDynFaces 1 = read the dyn tile only in the cube faces the dyn pass drew movers into (the rest is cleared).
     float g_maskBound        = 0.0f;
-    float g_cutoutPromote    = 1.0f;    // knob: 1 = blended shapes with a clean cutout texture draw as opaque cutouts (cutoutPromote)
+    float g_cutoutPromote    = 2.0f;    // knob: 1 = blended shapes with a clean cutout texture draw as opaque cutouts (cutoutPromote); 2 = and leaves
     // knob mvDiag: 1 = the motion pass always writes everything: the upscaler's vectors and reactive mask, last frame's depth, and
     // the field statistics of the log. 0 = only when something reads them; motion blur alone needs one texture (motionvectors_blur.comp).
     float g_mvDiag           = 0.0f;
@@ -31730,6 +31730,7 @@ namespace {
             { "drawReflectNear",    &g_drawReflectNear    },
             { "reflNearPrepass",    &g_reflNearPrepass    },
             { "reflMaskSolid",      &g_reflMaskSolid      },
+            { "alphaToCoverage",    &g_alphaToCoverage    },
             { "reflMaskCull",       &g_reflMaskCull       },
             { "reflNearCut",        &g_reflNearCut        },
             { "reflStatPrepass",    &g_reflStatPrepass    },
@@ -51326,6 +51327,10 @@ void destroyHostWindow(Renderer* R);
     // (they describe the attic behind it), and no _paramh. Cut at half coverage it is the same picture, so it moves to the
     // opaque list, before the first reader of either. It stays blended when anything in it really fades: a soft texture, a
     // material alpha, a vertex alpha, additive light, an emissive body.
+    // LEAVES (user 01-01: "far trees turn near ... leaves thin"). Morrowind's own trees are blended, never alpha-tested, over a texture
+    // of leaf and hole. The distant twin is a cutout; the near one, blended, let the small mips' averaged alpha through and a tree
+    // went see-through where it turned near. Same cut as the distant statics then (statics.frag, 133/255). Mods that make leaves
+    // alpha-tested in the NIF already come this way.
     static void cutoutPromote(const IPC::DrawItemWire*& items, uint32_t& count,
                               const void*& alphaBlob, unsigned& alphaCount, unsigned& alphaBytes) {
         if (g_cutoutPromote < 0.5f || !alphaBlob || !alphaCount) { return; }
@@ -51343,7 +51348,9 @@ void destroyHostWindow(Renderer* R);
                 && !(it.cullFlags & ~(IPC::kAlphaCullMirrored | IPC::kAlphaCullTwoSided));
             const float emMax = std::max(it.matEmissive[0], std::max(it.matEmissive[1], it.matEmissive[2]));
             bool solid = plain && it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == kD3DBLEND_INVSRCALPHA
-                && it.matAlpha >= 0.999f && it.vColSource != 1u && emMax < 0.05f && texAlphaHard(it.texIndex)
+                && it.matAlpha >= 0.999f && it.vColSource != 1u && emMax < 0.05f
+                && (texAlphaHard(it.texIndex)
+                    || (g_cutoutPromote >= 1.5f && texAlphaKindOf(it.texIndex) == kTexAlphaMask))
                 && (it.vColSource == 0u || g_meshes[it.slot].vcolAMin >= 250u);
             if (solid && (it.cullFlags & IPC::kAlphaCullTwoSided)) { solid = false; ++nTwoSided; }   // the opaque path culls back faces
             if (!solid || count + s_opq.size() >= g_live.maxDraws) { s_alpha.push_back(it); continue; }
@@ -51351,7 +51358,7 @@ void destroyHostWindow(Renderer* R);
             d.slot = it.slot;
             std::memcpy(d.world, it.world, sizeof(d.world));
             d.texIndex = it.texIndex;
-            d.alphaRef = (texAlphaKindOf(it.texIndex) == kTexAlphaOpaque) ? 0.0f : 0.5f;
+            d.alphaRef = (texAlphaKindOf(it.texIndex) == kTexAlphaOpaque) ? 0.0f : texAlphaHard(it.texIndex) ? 0.5f : 133.0f / 255.0f;
             std::memcpy(d.matDiffuse, it.matDiffuse, sizeof(d.matDiffuse));
             std::memcpy(d.matAmbient, it.matAmbient, sizeof(d.matAmbient));
             std::memcpy(d.matEmissive, it.matEmissive, sizeof(d.matEmissive));

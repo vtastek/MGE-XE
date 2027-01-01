@@ -1062,6 +1062,8 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID 
     }
 
 
+
+
     if (need != 0u && gRmParams.landMap.w > 0.0f && gRmBins[ 4096u  +  ( 128u * 128u )  + at] != stamp && d.z < -1.0e-4f)
     {
         const float3 w0 = gRmParams.eyeWater.xyz + d * ((gRmParams.eyeWater.w - gRmParams.eyeWater.z) / d.z);
@@ -1073,7 +1075,7 @@ void CS_MAIN( uint3 DispatchThreadID : SV_DISPATCHTHREADID, uint3 GroupThreadID 
             const float low = -LoadTex2D(gRmLow, NO_SAMPLER, q, 0).r;
             const bool land = LoadTex2D(gRmLand, NO_SAMPLER, q, 0).r > wz;
             const bool rock = LoadTex2D(gRmHigh, NO_SAMPLER, q, 0).r > wz && low < wz - 16.0f;
-            if (land || rock) { need = (sky != 0u) ? 2u : 0u; }
+            if ((land || rock) && sky == 0u) { need = 0u; }
         }
     }
     gRmPrefix[ 4096u  + 2u + at] = need;
