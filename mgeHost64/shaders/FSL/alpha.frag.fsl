@@ -263,6 +263,9 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     const bool needLight = !unlitMat || gFrameData.debugParams.x >= 0.5f;
     const bool needLamps = needLight;
 #endif
+    // SNOW (ParamIndex bit 26, client kAlphaSnow): a flake turns as it falls and scatters light to every side, so it takes half of any
+    // light whichever way its quad looks, from a lamp as from the sky, and has none of its own. White as fresh snow (0.85), not 1.
+    const bool snow = (In.ParamIndex & (1u << 26u)) != 0u;
     float  sunVis = 1.0f;
     float3 d = f3(0.0f);
     float3 a = f3(0.0f);
@@ -273,6 +276,11 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
         // SH1 sky-directional ambient — geometric normal, not the possibly-bent N (see skyamb.h.fsl).
         a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
                                    : skyAmbient(In.Normal, In.WorldPos);
+        if (snow)
+        {
+            d = gFrameData.sunCol.rgb * 0.5f * sunShadowVisibility(In.WorldPos, float3(0.0f, 0.0f, 1.0f));
+            if ((aoFlags & 4u) == 0u) { a = 0.5f * (skyAmbient(float3(0.0f, 0.0f, 1.0f), In.WorldPos) + skyAmbient(float3(0.0f, 0.0f, -1.0f), In.WorldPos)); }
+        }
         // W7b — absorption on the way IN, before the point-light loop adds into `d` (waterfog.h.fsl,
         // and see opaque.frag for why point lights are excluded). Lockstep with opaque.frag.
         { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
@@ -309,7 +317,8 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // Tier 3a point lights — same evalOnePointLight loop as opaque.frag.
     uint litCount = 0u;   // debug (mode 9): point lights that reach this pixel
     {
-        uint nLights = needLamps ? (uint)gLights.lightParams.x : 0u;   // 0: unlit material (above)
+        // A blizzard's sheet (ParamIndex bit 25) is a flat pane standing for blown snow: a lamp's shadow would cut straight edges into it.
+        uint nLights = (needLamps && (In.ParamIndex & (1u << 25u)) == 0u) ? (uint)gLights.lightParams.x : 0u;   // 0: unlit material (above)
         float reachK = gLights.lightParams.y;   // host-slaved light reach — see opaque.srt.h
         // Clustered as opaque.frag: this pixel's froxel lists its lamps; the reflection and the first-person set brute-loop.
         const int  nfTilesX  = (int)gLights.froxelDimsNear.x;
@@ -358,6 +367,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
 
                 float  ndlp    = dot(N, toLight) * invDist;
                 float  lambert = clothSide != 0.0f ? saturate(ndlp * clothSide) : twoSidedLight ? abs(ndlp) : saturate(ndlp);   // two-sided lights the far face
+                if (snow) { lambert = 0.5f; att = min(att, 0.5f); }   // capped beside the lamp, as the rain: no flake outshines the flame
                 if (lambert <= 0.0f && transStrength == 0.0f) { continue; }     // nothing to add: no shadow test either
 
                 // Change 1: receive point-light shadows — byte-identical to opaque.frag:143-152. The
@@ -462,6 +472,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     if ((In.ParamIndex & (1u << 27u)) != 0u && !unlitMat && (In.VColSource == 0u || In.VColSource == 2u) && all(In.MatEmissive <= f3(0.0f)))
     { albedo.rgb = physAlbedo(albedo.rgb); }
 #endif
+    if (snow) { albedo.rgb *= 0.85f; }
     albedo.rgb *= gFrameData.dbgScales.z;
 
     // AT3 multi-stage: the dark/detail/glow maps MW folded into this same DIP. A CAPTURED blended

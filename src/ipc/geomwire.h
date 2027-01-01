@@ -850,8 +850,13 @@ namespace IPC {
     constexpr std::uint32_t kAlphaHeroFarClip  = 32u;
     // bit6: a proto whose shape hangs under a camera-facing NiBillboardNode (Phase 7, see heroProtoPack).
     constexpr std::uint32_t kAlphaHeroBillboard = 64u;
+    // bit8 (captured DIPs only): falling SNOW or a blizzard's sheets. Morrowind draws them self-lit (emissive 1 / 0.3); the client
+    // takes that out and the host lights them evenly with the light where they are, as its rain.
+    constexpr std::uint32_t kAlphaSnow         = 256u;
+    // bit9: with bit8, one of the blizzard's large drifting sheets, not a flake: no lamps on it.
+    constexpr std::uint32_t kAlphaSnowSheet    = 512u;
     static_assert((kAlphaCullTwoSided ^ kAlphaCullMirrored ^ kAlphaCullOffView ^ kAlphaFfpFolded ^ kAlphaHeroProto
-                   ^ kAlphaHeroFar ^ kAlphaHeroFarClip ^ kAlphaHeroBillboard) == 255u, "AlphaDrawWire::cullFlags: a bit is used twice");
+                   ^ kAlphaHeroFar ^ kAlphaHeroFarClip ^ kAlphaHeroBillboard ^ kAlphaSnow ^ kAlphaSnowSheet) == 1023u, "AlphaDrawWire::cullFlags: a bit is used twice");
 
     // LIVE HERO MODELS (tasks/forge-hero-statics.md Phase 7). A `_herodist` model whose NIF animates its
     // transforms (NiKeyframeController) or faces the camera (NiBillboardNode) is drawn past the handover

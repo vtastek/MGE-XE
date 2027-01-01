@@ -61546,6 +61546,7 @@ void destroyHostWindow(Renderer* R);
                 inst[idx * kStaticInstU32 + 15] = (it.cullFlags & IPC::kAlphaHeroFar)
                     ? ((1u << 31) | ((it.cullFlags & IPC::kAlphaHeroFarClip) ? (1u << 30) : 0u)) : 0u;
                 if (colourAdd) { inst[idx * kStaticInstU32 + 15] |= (1u << 28); }
+                if (isCaptured && (it.cullFlags & IPC::kAlphaSnow)) { inst[idx * kStaticInstU32 + 15] |= (1u << 26) | ((it.cullFlags & IPC::kAlphaSnowSheet) ? (1u << 25) : 0u); }   // falling snow, a blizzard's sheet: alpha.frag SNOW
                 // Bit 27: a SURFACE laid over (leaves, cloth, glass), no light and no captured effect: alpha.frag gives its texture the
                 // physical albedo every opaque surface and the distant twin have. The frag cannot tell the blend by itself.
                 if (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == 6u /* INVSRCALPHA */ && !isCaptured) { inst[idx * kStaticInstU32 + 15] |= (1u << 27); }

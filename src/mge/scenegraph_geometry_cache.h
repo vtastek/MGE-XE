@@ -854,6 +854,8 @@ namespace MGE::GeometryCache {
     // removed as unused; see scenegraph_geometry_cache.cpp). Always returns null until
     // a consumer repopulates it incrementally from extractMaterial.
     const char* resolveTextureName(IDirect3DTexture9* tex);
+    // `name` (from resolveTextureName) hangs under Morrowind's snow node (1) or its storm node (2: blizzard, ash, blight); 0 = neither.
+    int weatherTextureKind(const char* name);
 
     // Engine references on the classify set, so a first-sight key stays alive for the async build that
     // reads it (see the .cpp). All three are MAIN-thread only. pinVisibleShapes: at the classify

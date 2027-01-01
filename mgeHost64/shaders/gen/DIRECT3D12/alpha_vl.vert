@@ -7424,6 +7424,11 @@ VSOutput VS_MAIN( VSInput In )
         const uint ao = (uint)(gFrameData.debugParams.w + 0.5f);
         float3 vd = gFrameData.sunCol.rgb * saturate(dot(Nv, -gFrameData.sunDir.xyz)) * sunShadowVisibility(Out.WorldPos, Nv);
         float3 va = ((ao & 4u) != 0u) ? f3(1.0f) : skyAmbient(Out.Normal, Out.WorldPos);
+        if ((In.ParamIndex & (1u << 26u)) != 0u)
+        {
+            vd = gFrameData.sunCol.rgb * 0.5f * sunShadowVisibility(Out.WorldPos, float3(0.0f, 0.0f, 1.0f));
+            if ((ao & 4u) == 0u) { va = 0.5f * (skyAmbient(float3(0.0f, 0.0f, 1.0f), Out.WorldPos) + skyAmbient(float3(0.0f, 0.0f, -1.0f), Out.WorldPos)); }
+        }
         { float3 tSun, tAmb; waterLightTransmit(Out.WorldPos, tSun, tAmb); vd *= tSun; va *= tAmb; }
         Out.VLitD = vd;
         Out.VLitA = va;

@@ -7799,7 +7799,8 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     const bool needLight = false;
 
     const bool needLamps = true;
-#line 266 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 268 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    const bool snow = (In.ParamIndex & (1u << 26u)) != 0u;
     float sunVis = 1.0f;
     float3 d = f3(0.0f);
     float3 a = f3(0.0f);
@@ -7810,6 +7811,11 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
         a = ((aoFlags & 4u) != 0u) ? float3(1.0f, 1.0f, 1.0f)
                                    : skyAmbient(In.Normal, In.WorldPos);
+        if (snow)
+        {
+            d = gFrameData.sunCol.rgb * 0.5f * sunShadowVisibility(In.WorldPos, float3(0.0f, 0.0f, 1.0f));
+            if ((aoFlags & 4u) == 0u) { a = 0.5f * (skyAmbient(float3(0.0f, 0.0f, 1.0f), In.WorldPos) + skyAmbient(float3(0.0f, 0.0f, -1.0f), In.WorldPos)); }
+        }
 
 
         { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
@@ -7828,13 +7834,14 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 307 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 315 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     a *= gFrameData.dbgScales.x;
 
 
     uint litCount = 0u;
     {
-        uint nLights = needLamps ? (uint)gLights.lightParams.x : 0u;
+
+        uint nLights = (needLamps && (In.ParamIndex & (1u << 25u)) == 0u) ? (uint)gLights.lightParams.x : 0u;
         float reachK = gLights.lightParams.y;
 
         const int nfTilesX = (int)gLights.froxelDimsNear.x;
@@ -7883,13 +7890,14 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
                 float ndlp = dot(N, toLight) * invDist;
                 float lambert = clothSide != 0.0f ? saturate(ndlp * clothSide) : twoSidedLight ? abs(ndlp) : saturate(ndlp);
+                if (snow) { lambert = 0.5f; att = min(att, 0.5f); }
                 if (lambert <= 0.0f && transStrength == 0.0f) { continue; }
 
 
 
 
                 uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
-#line 392 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 402 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
                 const bool useSlot = slotP1 != 0u && !inReflect && gLights.lightParams.z < 0.5f;
                 if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
                 if (receiveShadows && useSlot)
@@ -7954,9 +7962,10 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
     if (albedo.a < In.AlphaRef) { discard; }
-#line 465 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 475 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    if (snow) { albedo.rgb *= 0.85f; }
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 482 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 493 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -7985,7 +7994,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     float matAlpha = asfloat(In.OverlayIndex);
     float outA = albedo.a * vcolA * matAlpha;
     if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }
-#line 521 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 532 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const float flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
     const float flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
     const float3 emisX = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
@@ -8035,7 +8044,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     c *= gFrameData.dbgScales.w;
 
     cGrp *= encG * gFrameData.dbgScales.w;
-#line 581 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 592 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     {
         const float Eref = 1.0f / max(gShadowParams.sunny16.y, 1.0e-4f);
         const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? linearToSrgb(saturate(albedo.rgb * In.MatEmissive))
@@ -8063,7 +8072,7 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
     const uint dbg = 0u;
-#line 611 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 622 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 

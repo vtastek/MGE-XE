@@ -3307,7 +3307,7 @@ VSOutput VS_MAIN( VSInput In )
     if ((In.ParamIndex >> 31u) != 0u) {
         Out.Clip = ((In.ParamIndex >> 30u) & 1u) != 0u ? handoverFarClip(worldPos.xyz) : 1.0f;
     }
-#line 233 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.vert.fsl"
+#line 238 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.vert.fsl"
     return (Out);
 }
 #line 37 "FSL/shaders.list"

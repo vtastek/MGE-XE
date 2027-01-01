@@ -752,7 +752,8 @@ namespace MGE::GeometryCache {
         // textures absent from g_textureNameMap, fell back to slot 0, and drew as opaque WHITE
         // quads (ashstorm/blizzard whiteout). Culled subtrees are swept too, so inactive
         // precipitation pre-registers before its storm starts.
-        void registerSubtreeTextureNames(NI::AVObject* av) {
+        std::unordered_map<const char*, int> g_weatherTexKind;   // interned name -> weatherTextureKind; under g_texNameMx
+        void registerSubtreeTextureNames(NI::AVObject* av, int weatherKind = 0) {
             if (!av) return;
             if (av->isInstanceOfType(NI::RTTIStaticPtr::NiGeometry)) {
                 auto* geom = static_cast<NI::Geometry*>(av);
@@ -761,6 +762,12 @@ namespace MGE::GeometryCache {
                     const auto* baseMap = ps->texture->getBaseMap();
                     if (baseMap && baseMap->texture) {
                         registerTextureName(baseMap->texture.get());
+                        if (weatherKind != 0) {
+                            if (const char* name = resolveTextureName(getDX9Texture(baseMap->texture.get()))) {
+                                std::lock_guard<std::mutex> lk(g_texNameMx);
+                                g_weatherTexKind[name] = weatherKind;
+                            }
+                        }
                     }
                 }
                 return;
@@ -769,7 +776,7 @@ namespace MGE::GeometryCache {
                 auto* node = static_cast<NI::Node*>(av);
                 const auto count = node->children.getEndIndex();
                 for (size_t i = 0; i < count; ++i) {
-                    registerSubtreeTextureNames(node->children.at(i).get());
+                    registerSubtreeTextureNames(node->children.at(i).get(), weatherKind);
                 }
             }
         }
@@ -5767,7 +5774,8 @@ namespace MGE::GeometryCache {
             for (size_t i = 0; i < count; ++i) {
                 NI::AVObject* c = worldRoot->children.at(i).get();
                 if (!c || c == g_objRoot || c == g_pickRoot || c == g_landRoot) continue;
-                registerSubtreeTextureNames(c);
+                registerSubtreeTextureNames(c, c == MGE::WorldControllerView::sgSnowRoot() ? 1
+                                             : c == MGE::WorldControllerView::sgStormRoot() ? 2 : 0);
             }
         }
 
@@ -7883,6 +7891,13 @@ namespace MGE::GeometryCache {
         std::lock_guard<std::mutex> lk(g_texNameMx);
         auto it = g_textureNameMap.find(tex);
         return (it != g_textureNameMap.end()) ? it->second : nullptr;
+    }
+
+    int weatherTextureKind(const char* name) {
+        if (!name) { return 0; }
+        std::lock_guard<std::mutex> lk(g_texNameMx);
+        auto it = g_weatherTexKind.find(name);
+        return (it != g_weatherTexKind.end()) ? it->second : 0;
     }
 
     // FIRST-SIGHT KEYS MUST OUTLIVE THE BUILD THAT READS THEM (AutoZip stress, 2026-09-30: AV at

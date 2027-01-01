@@ -16894,6 +16894,26 @@ namespace RenderProcess {
         rec.cullFlags = (rs->cullMode == D3DCULL_NONE) ? IPC::kAlphaCullTwoSided
                       : (rs->cullMode == D3DCULL_CCW)  ? IPC::kAlphaCullMirrored : 0u;
         if (vfxLit) rec.cullFlags |= IPC::kAlphaFfpFolded;
+        // FALLING SNOW HAS NO LIGHT OF ITS OWN (user 01-01: "we kill the glow"). Morrowind's flakes are emissive 1, a blizzard's 0.3:
+        // white at any hour. The storm node also holds the ash and blight clouds, which stay as they are.
+        if (rs->destBlend == D3DBLEND_INVSRCALPHA && !vfxLit) {
+            const int kind = MGE::GeometryCache::weatherTextureKind(MGE::GeometryCache::resolveTextureName(rs->texture));
+            bool snow = kind == 1;
+            if (kind == 2) {
+                MWBridge::WeatherState ws;
+                snow = MWBridge::get()->getWeatherState(ws) && (ws.curWeather >= 8 || ws.nextWeather >= 8);
+            }
+            if (snow) {
+                rec.cullFlags |= IPC::kAlphaSnow;
+                // A flake's quad is a few units wide, a drifting sheet's is some hundred.
+                const IPC::GeomVertexWire& v0 = g_capInVerts[vBase + g_capInIdx[iBase]];
+                const IPC::GeomVertexWire& v1 = g_capInVerts[vBase + g_capInIdx[iBase + 1]];
+                const float ex = v1.px - v0.px, ey = v1.py - v0.py, ez = v1.pz - v0.pz;
+                const float s2 = w._11 * w._11 + w._12 * w._12 + w._13 * w._13;
+                if ((ex * ex + ey * ey + ez * ez) * s2 > 60.0f * 60.0f) { rec.cullFlags |= IPC::kAlphaSnowSheet; }
+                for (int c = 0; c < 3; ++c) { rec.matEmissive[c] = 0.0f; rec.matDiffuse[c] = rec.matAmbient[c] = 1.0f; }
+            }
+        }
         g_capInRecs.push_back(rec);
     }
 
