@@ -1197,6 +1197,12 @@ namespace {
     // a frame after it was built: reading them at fire time handed the host the NEXT frame's cells
     // with THIS frame's draw list — on a grid shift, DL cut for a whole cell row the fired near set
     // did not carry yet.
+    // Outside, or in an interior that behaves like it: Mournhold, many mods' towns. Those get the sun, the sky and the
+    // weather, and are drawn to the end like the outside; the rest of an interior stops where Morrowind stops it.
+    bool underTheSky() {
+        return MWBridge::get()->IsExterior() || MWBridge::get()->IntLikeExterior();
+    }
+
     struct NearCellsSnap {
         std::int32_t  x = 0, y = 0;
         std::uint32_t mask = 0;
@@ -7801,7 +7807,7 @@ namespace {
         // fixed area"): probe GI, its captures and the probe oracle light what the camera does not see,
         // and a frustum-culled list left them with the 14-16 lights in view of a guild that has many
         // more. The main view's froxel binning keeps an off-screen light off every pixel. The cap holds.
-        const bool interior = !MWBridge::get()->IsExterior();
+        const bool interior = !underTheSky();
         std::uint32_t wouldCull = 0;
         // [npc-torch-diag] (2026-12-07, uncommitted probe): an NPC's carried torch makes the room's shadows jitter
         // while the NPC's own stays steady. Track ONE actor-owned light (the first seen, by source) and log per
@@ -9109,7 +9115,7 @@ namespace {
         g_pgiEmitScratch.clear();
         g_pgiEmitMMScratch.clear();
         if (!pgiEmitOn() || !g_pgiEmitVec || !g_pgiEmitMMVec) { return; }
-        if (!MWBridge::get()->IsExterior()) { buildPgiInterior(); return; }
+        if (!underTheSky()) { buildPgiInterior(); return; }
 
         const auto& cacheMap = MGE::GeometryCache::cache();
         const auto cacheFrame = MGE::GeometryCache::currentFrame();
@@ -11882,15 +11888,14 @@ namespace RenderProcess {
         // its near plane (zn = -_43/_33 for a standard D3D perspective) and re-edit only z.
         //
         // EXTERIORS ONLY — the far extension exists solely for host-owned DL, which is itself
-        // gated on isExterior (lighting[27]). In ANY interior (weather or not: showcase mod
-        // interiors fly a full sky) MW hardware-clips at its own far plane (~view distance):
+        // gated on isExterior (lighting[27]). In a closed interior MW hardware-clips at its own far plane (~view distance):
         // giant meshes spanning the cell get most of their triangles clipped for free, and
         // everything past the fog wall is simply absent. Extending the far plane there made the
         // host rasterize + shade ALL of it — huge fill cost, and the beyond-fog geometry shades
         // to solid fogColNear (black in dark interiors), walling the view where MW shows
         // nothing. Keeping mwProj untouched clips exactly where MW clips; interior sky geometry
         // is walked from MW's own skyRoot, which MW renders inside mwProj by construction.
-        const bool isExterior = MWBridge::get()->IsExterior();
+        const bool isExterior = underTheSky();
         D3DXMATRIX farProj = DistantLand::mwProj;
         // S3.6: the far plane is at INFINITY, not at the draw distance. The land still stops at
         // DrawDist (the host's terrain and statics culls own that), but the sea does not: the water
@@ -12440,7 +12445,8 @@ namespace RenderProcess {
             // resident DL by -this eye — it must match the payload's relative space, so on a
             // mode-3 park fire this is the BUILD-time eye, not the current one; serial paths
             // pass bakeEye == eyePos) + isExterior gate (1 = feed host-owned DL).
-            (float)bakeEye[0],         (float)bakeEye[1],         (float)bakeEye[2],         isExterior ? 1.0f : 0.0f,
+            (float)bakeEye[0],         (float)bakeEye[1],         (float)bakeEye[2],
+            !isExterior ? 0.0f : MWBridge::get()->IsExterior() ? 1.0f : 2.0f,   // 2 = a place of its own under the sky
             // C2 skyZenith (float4 28..31): zenith sky colour for the host dome gradient. Host reads
             // it into FrameData.skyZenith; only sky.frag (dome branch) consumes it.
             // [31] = skyZenith.w, which the dome never used: the enchanted-item glow's caustic

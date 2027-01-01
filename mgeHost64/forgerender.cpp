@@ -8352,7 +8352,7 @@ namespace {
         double         slotBorn[kPgiN] = {};  // TRACE (pgiTrace): when each slot was last cleared, s
         bool           ballMode = false;      // pgiBalls latched for this frame
         // The SPACE the pool lives in (pgiSchedule's reset): exterior or interior, and the last eye in it.
-        bool           spaceSeen = false, spaceExt = true;
+        bool           spaceSeen = false, spaceExt = true, spaceOwn = false;
         float          spaceEye[3] = {};
         uint32_t       spaceResets = 0;       // heartbeat
         int            capBall = -1;
@@ -23977,6 +23977,10 @@ namespace {
     // block — reports `g_terrainReady && g_drawTerrain` to the client as terrainOwned, and that is
     // what decides whether MW may stop drawing its own near land.
     bool     g_terrainReady       = false;
+    // A PLACE OF ITS OWN UNDER THE SKY: an interior that behaves like the outside (all of Mournhold, many mods' towns).
+    // Sun, sky, weather and exposure are those of the outside, but its coordinates have nothing to do with the island's.
+    // While there, the island's land, distant objects and lamps count as not loaded; what was loaded is kept here.
+    struct OwnPlace { bool on = false, statics = false, terrain = false, lamps = false; } g_ownPlace;
     // DIAGNOSTIC ONLY — this does not touch ownership. It was built as a safety valve for T3's
     // asymmetric risk (if the host lacks the LAND record under the camera, suppressing MW's land
     // turns a quality difference into a HOLE IN THE WORLD) and it does not work, because the test it
@@ -42034,7 +42038,7 @@ void destroyHostWindow(Renderer* R);
     // Phase 1a/1b LIVE distant land — defined below (with the DL globals), forward-declared so
     // renderScene (earlier in the file) can drive them. dlSetFrameEye/dlLogHeartbeat wrap the DL
     // global state renderScene touches so those globals can stay next to their definitions.
-    void dlSetFrameEye(float x, float y, float z, bool exterior);
+    void dlSetFrameEye(float x, float y, float z, bool exterior, bool ownPlace);
     float dlPackSlabRotation(const float* rzViewProj);   // defined with dlNearOwnRefresh
     // ...and the flag it latches. renderScene needs it well before the DL globals are declared: the
     // SH1 sky-ambient publish is gated on exterior-ness, and it happens up with the per-frame camera
@@ -51809,7 +51813,7 @@ void destroyHostWindow(Renderer* R);
             // Phase 1a/1b: lighting[24..27] = realEye.xyz + isExterior (appended by the client; the
             // scene-probe passes 0s). The near scene is camera-relative (eyePos=0); resident DL is in
             // ABSOLUTE coords, so the live DL cull/build shifts it by -realEye. lodEye -> gFrameData[56..59].
-            dlSetFrameEye(lighting[24], lighting[25], lighting[26], lighting[27] != 0.0f);
+            dlSetFrameEye(lighting[24], lighting[25], lighting[26], lighting[27] != 0.0f, lighting[27] == 2.0f);
             exposureDoorPredict(lighting[27] != 0.0f);   // P3: the door's adaptation, from this frame on
             exposureVista();
             // lodEye = the ABSOLUTE camera eye, consumed EVERY frame by water/reflection/Hi-Z/AO
@@ -52641,7 +52645,7 @@ void destroyHostWindow(Renderer* R);
                 // light would stop on a hard line; marked, it fades out over the same band instead.
                 // A light WITH a twin keeps full strength — the twin takes over at the same level.
                 // Flag = the layer lane made negative: e.x = -(layer+1) - 1 (gobosample.h.fsl).
-                if (lightBlob && lighting[27] != 0.0f) {
+                if (lightBlob && lighting[27] == 1.0f) {
                     const float* lw = (const float*)lightBlob;
                     uint32_t fixTwin = 0, fixLone = 0, dynLone = 0;   // log only
                     haveLone = true;
@@ -52731,7 +52735,7 @@ void destroyHostWindow(Renderer* R);
             {
             }
             g_lastLightCount = nL;
-            dlNearBakedPairDiag((const float*)lightBlob, goboSide, nL, lighting + 24, lighting[27] != 0.0f);
+            dlNearBakedPairDiag((const float*)lightBlob, goboSide, nL, lighting + 24, lighting[27] == 1.0f);
             // SCENE EXPORT: once, at its frame, with the lights exactly as just uploaded.
             if (g_sceneExport && !g_sceneExportDone && g_sceneExportAt > 0.0f && viewProj && lighting
                 && (float)g_renderFrame >= g_sceneExportAt) {
@@ -65366,7 +65370,7 @@ void destroyHostWindow(Renderer* R);
         // two producers, z-fight. Nothing host-side separates "no land here" from "we failed to load
         // the land here" — both are slotAt() < 0 — so the tripwire stays a diagnostic and keeps its
         // hands off ownership. See the note on g_terrainEyeCellMissing for the guard that can work.
-        out.terrainOwned   = (g_terrainReady && g_drawTerrain) ? 1.0f : 0.0f;
+        out.terrainOwned   = ((g_terrainReady || g_ownPlace.terrain) && g_drawTerrain) ? 1.0f : 0.0f;
         out.frameKept      = g_frameKept ? (g_frameKeptUi ? 2.0f : 1.0f) : 0.0f;
         out.gpuIdleQpcMod  = (g_paceIdleQpc > 0.0 && g_paceGpuEmaMs > 0.0) ? (float)std::fmod(g_paceIdleQpc, 65536.0) : -1.0f;
         out.gpuFrameEmaMs  = (float)g_paceGpuEmaMs;
@@ -74633,7 +74637,7 @@ void destroyHostWindow(Renderer* R);
             // LIVE DL: per-frame frustum + tier cull of the WHOLE world (land + statics), filling the
             // shared rings + gFrameData DL fields — the exact in-game path. Runs BEFORE command
             // recording (it can lazily create resources; here it just culls since we pre-loaded).
-            dlSetFrameEye(eye[0], eye[1], eye[2], /*exterior*/true);
+            dlSetFrameEye(eye[0], eye[1], eye[2], /*exterior*/true, false);
             dlLiveCullAndBuild(R, vp);
 
             uint32_t idx = 0;
@@ -74765,9 +74769,24 @@ void destroyHostWindow(Renderer* R);
 
     // Latch this frame's realEye + exterior gate (called from renderScene's lighting block, which
     // sits earlier in the file than the DL globals).
-    void dlSetFrameEye(float x, float y, float z, bool exterior) {
+    bool dlResidentInit(Renderer* R);
+    void dlSetFrameEye(float x, float y, float z, bool exterior, bool ownPlace) {
         g_dlEye[0] = x; g_dlEye[1] = y; g_dlEye[2] = z;
         g_dlExterior = exterior;
+        OwnPlace& P = g_ownPlace;
+        // Loading comes first: it decides what is there (a save that starts in such a place).
+        if (ownPlace && !g_dlLiveInit && g_live.pRenderer) { dlResidentInit(g_live.pRenderer); }
+        if (ownPlace == P.on) { return; }
+        P.on = ownPlace;
+        if (ownPlace) {
+            P.statics = g_staticsLiveOk; P.terrain = g_terrainReady; P.lamps = g_dlBakedLightsLoaded;
+            g_staticsLiveOk = g_terrainReady = g_dlBakedLightsLoaded = false;
+            g_liveLastSubsets = g_liveLastSubsetsRefl = 0;
+        } else {
+            g_staticsLiveOk = P.statics; g_terrainReady = P.terrain; g_dlBakedLightsLoaded = P.lamps;
+        }
+        g_skyHeightValid = g_sunOccValid = false;   // maps of the island round the eye: none there, new ones on return
+        LOG::logline(">> [dl] %s", ownPlace ? "a place of its own under the sky: no distant land" : "back from a place of its own");
     }
 
     // Per-frame GPU-spike log (from renderScene), reads the DL draw counts living below it.
@@ -77653,7 +77672,7 @@ void destroyHostWindow(Renderer* R);
         // disagree: the baked-light stream below DELETES fixtures wholly inside it, and terrain.frag
         // switches light lists at it. A mismatch is a ring of unlit ground exactly the width of the
         // difference. Viewer/no-near-cut paths leave g_dlNearViewRange 0 → 0 → neither ever fires.
-        const float nearOwn = (g_dlLightNearDedup && !g_dlNoStaticsNearCut)
+        const float nearOwn = (g_dlLightNearDedup && !g_dlNoStaticsNearCut && !g_ownPlace.on)
                             ? std::max(g_dlNearViewRange - 1152.0f, 0.0f) : 0.0f;
 
         // DL frame constants into gFrameData (mirrors the probe's fd[48..59] block). PRIMARY only —
@@ -80698,7 +80717,7 @@ namespace ForgeRender {
     }
 
     void rebuildSkyHeightMap() {
-        if (!g_live.skyHeightReady || !g_dlExterior) { return; }
+        if (!g_live.skyHeightReady || !g_dlExterior || g_ownPlace.on) { return; }
         if (!g_live.pFrameCbv || !fbr(g_live.pFrameCbv)) { return; }
         if (!g_live.pSkyHeightParamsCbv || !fbr(g_live.pSkyHeightParamsCbv)) { return; }
 
@@ -85350,11 +85369,12 @@ namespace ForgeRender {
             static uint32_t s_epoch = 0xFFFFFFFFu;
             const bool epochMoved = s_epoch != 0xFFFFFFFFu && g_shadowCellEpoch != s_epoch;
             s_epoch = g_shadowCellEpoch;
-            newSpace = g_pgi.spaceSeen && (g_dlExterior != g_pgi.spaceExt
-                                           || (!g_dlExterior && (epochMoved || dx * dx + dy * dy + dz * dz > 2048.0f * 2048.0f)));
+            newSpace = g_pgi.spaceSeen && (g_dlExterior != g_pgi.spaceExt || g_ownPlace.on != g_pgi.spaceOwn
+                                           || ((!g_dlExterior || g_ownPlace.on) && (epochMoved || dx * dx + dy * dy + dz * dz > 2048.0f * 2048.0f)));
             if (g_pgiResetPend) { newSpace = g_pgi.spaceSeen; g_pgiResetPend = false; }   // the panel's RESET button
             g_pgi.spaceSeen = true;
             g_pgi.spaceExt  = g_dlExterior;
+            g_pgi.spaceOwn  = g_ownPlace.on;
             g_pgi.spaceEye[0] = fcbvR[56]; g_pgi.spaceEye[1] = fcbvR[57]; g_pgi.spaceEye[2] = fcbvR[58];
             if (newSpace) { ++g_pgi.spaceResets; }
         }
@@ -92317,7 +92337,7 @@ namespace ForgeRender {
         g_live.cullInstCount = 0; g_live.cullSubsetCount = 0;
         g_live.gpuStaticsReady = false; g_live.gpuArgsInDrawState = false;
         g_liveGrid.clear(); g_liveGridIndex.clear();
-        g_dlLiveInit = false; g_staticsLiveOk = false; g_dlExterior = false;
+        g_dlLiveInit = false; g_staticsLiveOk = false; g_dlExterior = false; g_ownPlace = OwnPlace{};
         g_liveLastInst = g_liveLastSubsets = 0;
         g_liveLastSubsetsRefl = g_liveLastInstRefl = 0;
         // Phase 3 Hi-Z prologue (fence already waited at the top of shutdown).
