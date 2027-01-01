@@ -16856,7 +16856,9 @@ namespace RenderProcess {
             rec.matAmbient[0]  = frs->material.ambient.r;  rec.matAmbient[1]  = frs->material.ambient.g;  rec.matAmbient[2]  = frs->material.ambient.b;
             rec.matEmissive[0] = frs->material.emissive.r; rec.matEmissive[1] = frs->material.emissive.g; rec.matEmissive[2] = frs->material.emissive.b;
         }
-        rec.matAlpha = frs->material.diffuse.a;
+        // D3D takes the alpha from where it takes the diffuse: from the vertex colour when that is the source, the material's own is
+        // ignored then. Both multiplied made a shock spell's sparks (material alpha 0.15) six times too faint.
+        rec.matAlpha = (vColSource == 2u && rs->colorVertex) ? 1.0f : frs->material.diffuse.a;
         rec.stageCount = capStageCount;
         rec.stages[0] = capStages[0]; rec.stages[1] = capStages[1]; rec.stages[2] = capStages[2];
         // The cull mode MW rasterized this DIP with: NONE = two-sided; CW = MW's ORDINARY

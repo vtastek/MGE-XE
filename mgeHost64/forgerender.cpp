@@ -23252,6 +23252,12 @@ namespace {
         const float k = 1.0f - (float)std::exp(-dt / (skyTurns() ? std::max(0.05, 1.5 * (double)g_flyEyes) : 1.0));   // tau 1 s
         for (int i = 0; i < 3; ++i) { g_wbGain[i] += (std::clamp(t[i] * n, 1.0f / gMax, gMax) - g_wbGain[i]) * k; }   // the cap AFTER the luminance norm: it is the residual's guarantee
     }
+    // An authored (display) channel such that the gain hands it back: for what must show MW's own colour.
+    float wbUndone(float v, int c) {
+        if (g_wbAuto <= 0.0f || !(v > 0.0f)) { return v; }
+        const float l = (v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f)) / std::max(g_wbGain[c], 0.05f);
+        return l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
+    }
     double    g_aplPctAccum[3] = { 0.0, 0.0, 0.0 };     // S3a: p10 / p50 / p90 display levels
     double    g_aplCoverAccum  = 0.0;                   // counted / lattice, i.e. 1 - sky fraction
     unsigned  g_aplN        = 0;
@@ -61474,6 +61480,11 @@ void destroyHostWindow(Renderer* R);
                 finst[idx * kStaticInstU32 + 8]  = it.matEmissive[0];
                 finst[idx * kStaticInstU32 + 9]  = it.matEmissive[1];
                 finst[idx * kStaticInstU32 + 10] = it.matEmissive[2];
+                // A SPELL EFFECT IS PINNED TO MW'S OWN COLOUR, and the white balance multiplies it again: among warm lamps
+                // (0.72, 1.2, 2.0) orange sparks came out white and purple shock blue. Taken out here, in light.
+                if (ffpCeil) {
+                    for (int c = 0; c < 3; ++c) { finst[idx * kStaticInstU32 + 8 + c] = wbUndone(it.matEmissive[c], c); }
+                }
                 finst[idx * kStaticInstU32 + 12] = it.emissiveGain[0];   // ratio lane — see opaque.vert
                 finst[idx * kStaticInstU32 + 13] = it.emissiveGain[1];
                 finst[idx * kStaticInstU32 + 14] = it.emissiveGain[2];
@@ -61485,10 +61496,10 @@ void destroyHostWindow(Renderer* R);
                 if (colourAdd) { inst[idx * kStaticInstU32 + 15] |= (1u << 28); }
                 // Bit 29: an EMISSIVE-1 OVER layer, drawn through the group's display-pinned over twin
                 // (AddGroupTwin::pin; alpha.frag). Same emissive test as the lean pick above; MW-lit VFX
-                // (ffpCeil) keep their own pin, debug views keep the plain path.
-                if (!additive && !ffpCeil && !g_alphaDebugNoDepth && g_debugMode == 0u && !g_alphaHighlight
-                    && (vcs == 0u || vcs == 2u) && it.matEmissive[0] >= 1.0f && it.matEmissive[1] >= 1.0f
-                    && it.matEmissive[2] >= 1.0f) {
+                // (ffpCeil) always: blended as light, a fire spell's glow was a pale ball. Debug views keep the plain path.
+                if (!additive && !g_alphaDebugNoDepth && g_debugMode == 0u && !g_alphaHighlight
+                    && (ffpCeil || ((vcs == 0u || vcs == 2u) && it.matEmissive[0] >= 1.0f && it.matEmissive[1] >= 1.0f
+                                    && it.matEmissive[2] >= 1.0f))) {
                     if (Pipeline* pin = addGroupPinFor(want)) {
                         want = pin;
                         inst[idx * kStaticInstU32 + 15] |= (1u << 29);

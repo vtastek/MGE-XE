@@ -8008,7 +8008,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= encG;
     c *= gFrameData.dbgScales.w;
-#line 580 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

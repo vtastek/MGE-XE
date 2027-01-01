@@ -552,7 +552,8 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     cGrp *= encG * gFrameData.dbgScales.w;
     // THE LAYER AS MW PUT IT ON ITS FRAME (alphaout.h.fsl). Lit: the exposed value, clipped and encoded —
     // for an emissive-1 layer (m x E = 1 into the curve) that is the texel itself. Display-pinned MW VFX:
-    // the authored texture x emissive directly (vfxGain was a stand-in for exactly this stacking and drops
+    // the authored texture x emissive, encoded back: both arrive decoded, and the group holds display values (without it
+    // the stars of a healing spell were dark blue). (vfxGain was a stand-in for exactly this stacking and drops
     // out). Fogged by the ramp's transmittance (mwFogRamp: 1 = UNFOGGED, applyFog's lerp(sky, lit, fog)): an
     // additive layer fades into the distance, it does not add the fog colour. Used only by the additive twin; an over twin reads just the coverage.
     // The layer is exposed at the REFERENCE exposure 1/m (m = sunny16.y, what "1 MW unit" is in scene units),
@@ -562,7 +563,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // At 1/m an emissive-1 layer is the texel itself (cGrp carries the authored emissive, see above).
     {
         const float  Eref = 1.0f / max(gShadowParams.sunny16.y, 1.0e-4f);
-        const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? saturate(albedo.rgb * In.MatEmissive)
+        const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? linearToSrgb(saturate(albedo.rgb * In.MatEmissive))
                                                           : linearToSrgb(saturate(cGrp * Eref));
         ALPHA_GROUP_SET(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
     }
@@ -571,9 +572,13 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // 8-bit frame, so that is the group value; the scene keeps only the coverage (colour 0 through SRCALPHA /
     // INVSRCALPHA dims what is behind by 1 - a), and addgroup.frag adds the layer back through the curve.
     // Ghostfence (notmatch save 12-17): at one scene unit the night exposure drew it ~1.7x MW's value.
-    if ((In.ParamIndex & (1u << 29u)) != 0u && (In.ClampMode & 16u) == 0u)
+    // A spell effect on it keeps the value set above (texel x its folded light).
+    if ((In.ParamIndex & (1u << 29u)) != 0u)
     {
-        ALPHA_GROUP_SET(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
+        if ((In.ClampMode & 16u) == 0u)
+        {
+            ALPHA_GROUP_SET(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz)), outA);
+        }
         ALPHA_RETURN(float4(0.0f, 0.0f, 0.0f, outA));
     }
 #endif

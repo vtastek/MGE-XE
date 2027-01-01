@@ -836,10 +836,10 @@ namespace IPC {
     // the host registers it as a cutout SHADOW CASTER only (LIVE, so the per-frame dynamic tile, same frame as
     // the body). Appended after the sorted list, so it never moves another item's draw order.
     constexpr std::uint32_t kAlphaCullOffView  = 4u;
-    // bit2 (captured DIPs only, not a cull bit — it rides the same flags word): MW drew this under
+    // bit7 (captured DIPs only, not a cull bit — it rides the same flags word): MW drew this under
     // its VFX lighting (white device ambient), and the client already folded MW's fixed-function
     // result into matEmissive. The host shades it from that emissive alone, no scene light/ambient.
-    constexpr std::uint32_t kAlphaFfpFolded    = 4u;
+    constexpr std::uint32_t kAlphaFfpFolded    = 128u;   // was 4, OffView's own bit: every spell effect was skipped (12-07..01-01)
     // bit3: HERO PROTO (tasks/forge-hero-statics.md Phase 6). A blended shape of a `_herodist` model's MW master,
     // shipped at the HEAD of the list every frame and never drawn as itself: world = the shape in NIF-root space,
     // vertexBase = the DL static ordinal (nifmap.txt line - 1). The host places one copy per far DL instance.
@@ -850,6 +850,8 @@ namespace IPC {
     constexpr std::uint32_t kAlphaHeroFarClip  = 32u;
     // bit6: a proto whose shape hangs under a camera-facing NiBillboardNode (Phase 7, see heroProtoPack).
     constexpr std::uint32_t kAlphaHeroBillboard = 64u;
+    static_assert((kAlphaCullTwoSided ^ kAlphaCullMirrored ^ kAlphaCullOffView ^ kAlphaFfpFolded ^ kAlphaHeroProto
+                   ^ kAlphaHeroFar ^ kAlphaHeroFarClip ^ kAlphaHeroBillboard) == 255u, "AlphaDrawWire::cullFlags: a bit is used twice");
 
     // LIVE HERO MODELS (tasks/forge-hero-statics.md Phase 7). A `_herodist` model whose NIF animates its
     // transforms (NiKeyframeController) or faces the camera (NiBillboardNode) is drawn past the handover

@@ -8036,19 +8036,10 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
     c *= gFrameData.dbgScales.w;
 
     cGrp *= encG * gFrameData.dbgScales.w;
-
-
-
-
-
-
-
-
-
-
+#line 564 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     {
         const float Eref = 1.0f / max(gShadowParams.sunny16.y, 1.0e-4f);
-        const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? saturate(albedo.rgb * In.MatEmissive)
+        const float3 dGrp = ((In.ClampMode & 16u) != 0u) ? linearToSrgb(saturate(albedo.rgb * In.MatEmissive))
                                                           : linearToSrgb(saturate(cGrp * Eref));
         alphaGroupVal = float4(saturate(dGrp * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
     }
@@ -8057,9 +8048,13 @@ AlphaGroupOut  PS_MAIN( VSOutput In )
 
 
 
-    if ((In.ParamIndex & (1u << 29u)) != 0u && (In.ClampMode & 16u) == 0u)
+
+    if ((In.ParamIndex & (1u << 29u)) != 0u)
     {
-        alphaGroupVal = float4(saturate(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
+        if ((In.ClampMode & 16u) == 0u)
+        {
+            alphaGroupVal = float4(saturate(linearToSrgb(saturate(albedo.rgb)) * mwFogRamp(length(In.WorldPos - gFrameData.eyePos.xyz))), (outA)) ;
+        }
         { AlphaGroupOut alphaOut_; alphaOut_.scene = (float4(0.0f, 0.0f, 0.0f, outA)); alphaOut_.group = alphaGroupVal; RETURN(alphaOut_); } ;
     }
 
