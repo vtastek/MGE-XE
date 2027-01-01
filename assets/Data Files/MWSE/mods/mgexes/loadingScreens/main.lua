@@ -62,6 +62,7 @@ event.register(tes3.event.initialized, function()
 end, { priority = -1000 })   -- after every other mod's own
 event.register(tes3.event.load, function(e)
 	if e.block then return end
+	interop.asks(false)
 	local known, killed, place
 	if not e.newGame and e.filename then known, killed, place = require("mgexes.loadingScreens.savefile").people("Saves\\" .. e.filename .. ".ess") end
 	flyby.start(place)
@@ -72,6 +73,7 @@ event.register(tes3.event.load, function(e)
 	interop.refreshForLoad()
 	met.of(nil)
 end, { priority = -1000 })
+event.register(tes3.event.uiActivated, function() interop.asks(true) end, { filter = "MenuMessage" })
 event.register(tes3.event.loaded, interop.refresh, { priority = -1000 })
 event.register(tes3.event.save, function(e) if not e.block then interop.saving(true) end end, { priority = -1000 })
 event.register(tes3.event.saved, function() interop.saving(false) end)

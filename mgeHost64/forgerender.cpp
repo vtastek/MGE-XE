@@ -6221,6 +6221,10 @@ namespace {
     float              g_waterFogZ       = 0.0f;    // ABSOLUTE world Z of the surface
     bool               g_waterFogOn      = false;   // cell has water AND the knob is on
     bool               g_waterFogUnder   = false;   // camera is below the surface
+    // knob uwLift: the light Morrowind adds to a dive, on what is under water only (skyamb.h.fsl eyeLift). Its tint (Morrowind.ini
+    // UnderwaterColor by its weight) goes on the ambient, 1, and on the sun, 0.5 for a surface turned any way.
+    float              g_uwLift          = 1.5f;
+    float              g_nightEye        = 0.0f;    // lighting[15]: Night Eye, what Morrowind adds to its ambient (magnitude / 100)
     float              g_waterFogHour    = 12.0f;   // MW's GameHour, off waterParams[11]
     // R2 actor ripples (xy world, z age 0..1, w MW decal scale), nearest-first off the wire.
     // MW spawns one per ~14.2 units an actor travels through water, so a moving actor arrives as
@@ -8178,6 +8182,11 @@ namespace {
     float g_pgiWorldEvery = 10.0f;    // knob pgiWorldEvery: and re-shot in place every N s (cells stream in; its sky is every probe's)
     float g_pgiWorldSkyStops = 0.5f;  // knob pgiWorldSkyStops: and re-shot once the sky's illuminance moved this many stops (0 = off)
     float g_pgiResetStops = 1.0f;     // knob pgiResetStops: a LIGHT EVENT = the frame's light this many stops off its lagged self (0 = off)
+    // THE AIR'S FOG AS THE PROBES TAKE IT (start, end), held while the eye is under water. Morrowind's water fog starts far behind
+    // the eye, so every hit of every probe was two thirds fog colour: the probes filled with it during a dive and gave it back to the
+    // dry rooms for seconds after. Under water that light is a lift of its own (skyamb.h.fsl eyeLift; knob uwLift, 0 = none).
+    float g_pgiAirFog[2] = { 0.0f, 1.0f };
+    bool  g_pgiAirFogExt = false, g_pgiAirFogHeld = false;
     float g_pgiFog = 1.0f;            // knob pgiFog: the relight fogs each hit by the probe's distance (energy only; 0 = off)
     // knob pgiSplit: a G-buffer block whose depths spread past this ratio (max / min) is kept as TWO
     // surfaces, near and far, each relit at its own hit (gPgiGBuf2). 0 = off: one hit per block. A block
@@ -31059,6 +31068,7 @@ namespace {
             { "pgiWorldSkyStops",    &g_pgiWorldSkyStops    },
             { "pgiResetStops",       &g_pgiResetStops       },
             { "pgiFog",              &g_pgiFog              },
+            { "uwLift",              &g_uwLift              },
             { "pgiSplit",            &g_pgiSplit            },
             { "pgiTrace",            &g_pgiTrace            },
             { "pgiBounceGain",       &g_pgiBounceGain       },
@@ -51743,6 +51753,7 @@ void destroyHostWindow(Renderer* R);
                     g_mwSunCodeRef = refWired ? lighting[38] : g_mwSunCode;
                     g_mwAmbCodeRef = refWired ? lighting[39] : g_mwAmbCode;
                 }
+                g_nightEye = std::clamp(lighting[15], 0.0f, 2.0f);
                 unblendUnderwaterTint(fdc, lighting, uwNow, g_uwMwTinted);
                 fdc[23] = 0.0f;
                 decodeAuthoredRGB(fdc + 20);   // sunCol
@@ -66879,6 +66890,10 @@ void destroyHostWindow(Renderer* R);
     };
     constexpr uint16_t kNoFixture = 0xFFFFu;
     std::vector<DlBakedLight> g_dlBakedLights;
+    // THE LIGHT REACH MOD enlarges the game's lamps in memory; the baked ones come from the plugins and lit smaller pools than
+    // the near ones of the same town. The pools only: the glow and the sky over a town keep the authored radius.
+    float g_lampReachK = 1.0f, g_lampReachAdd = 0.0f;
+    float dlPoolRadius(const DlBakedLight& L) { return L.radius > 16.0f ? L.radius * g_lampReachK + g_lampReachAdd : L.radius; }
     bool  g_dlBakedLightsLoaded = false;
     uint32_t g_dlBakedLightsVersion = 0;   // lights.data version (3 = AttachLight positions + fixtures)
     // Fixture gobos (tasks/forge-light-gobo.md): one entry per unique LIGH model, index = gobo layer.
@@ -77770,6 +77785,7 @@ void destroyHostWindow(Renderer* R);
             float    nearestD2 = 3.4e38f;  // closest streamed light — read against nearOwn, it says at a
                                            // glance whether a 0-drop funnel means "gate broken" or
                                            // "nothing is in the near field" (hilltop: nearest=35652).
+            if (!LoadScreen::lampReach(g_lampReachK, g_lampReachAdd)) { g_lampReachK = 1.0f; g_lampReachAdd = 0.0f; }
             for (uint32_t i = 0; i < (uint32_t)g_dlBakedLights.size(); ++i) {
                 const DlBakedLight& L = g_dlBakedLights[i];
                 if (!dlVisEnabled(L.visIndex)) { continue; }   // fixture's vis group is hidden
@@ -77778,7 +77794,7 @@ void destroyHostWindow(Renderer* R);
                 if (d2 > sr2) { continue; }
                 ++inRadius;
                 if (d2 < nearestD2) { nearestD2 = d2; }
-                const float reach = L.radius * reachK;
+                const float reach = dlPoolRadius(L) * reachK;
                 if (nearOwn > 0.0f && reach < nearOwn) {
                     const float lim = nearOwn - reach;   // reach sphere entirely inside the near ball
                     if (d2 <= lim * lim) { ++nearOwned; continue; }
@@ -77795,7 +77811,7 @@ void destroyHostWindow(Renderer* R);
                     if (L.z < 0.0f) {
                         if (g_dlUnderwaterR > 0.0f && d2 >= g_dlUnderwaterR * g_dlUnderwaterR) { ++cutMeshless; continue; }
                     } else if (g_dlMeshlessCutK > 0.0f) {
-                        const float lim = g_dlMeshlessCutK * L.radius;
+                        const float lim = g_dlMeshlessCutK * dlPoolRadius(L);
                         if (d2 > lim * lim) { ++cutMeshless; continue; }
                     }
                 }
@@ -77865,7 +77881,7 @@ void destroyHostWindow(Renderer* R);
                     for (uint32_t k = 0; k < nUp; ++k) {
                         const DlBakedLight& L = g_dlBakedLights[s_cand[k].second];
                         g_dlInListFrame[s_cand[k].second] = g_renderFrame;
-                        const float R = L.radius;
+                        const float R = dlPoolRadius(L);
                         const float q = kMWLightQuadratic / std::max(R * R, 1.0f);   // ini QuadraticValue / R²
                         float* e = lc + 4 + k * 12;
                         e[0] = L.x - eye[0]; e[1] = L.y - eye[1]; e[2] = L.z - eye[2]; e[3] = R;   // posRad (cam-rel)
@@ -77969,7 +77985,7 @@ void destroyHostWindow(Renderer* R);
                     sph[k * 4 + 0] = L.x - eye[0];
                     sph[k * 4 + 1] = L.y - eye[1];
                     sph[k * 4 + 2] = L.z - eye[2];
-                    sph[k * 4 + 3] = L.radius * reachK;                            // reach = shader's posR.w * reachK
+                    sph[k * 4 + 3] = dlPoolRadius(L) * reachK;                            // reach = shader's posR.w * reachK
                 }
                 for (uint32_t k = 0; k < (uint32_t)s_dyn.size(); ++k) {         // G4b: after the baked, as uploaded
                     const DlDynLight& D = *s_dyn[k];
@@ -88028,7 +88044,13 @@ namespace ForgeRender {
             P->grid   = float4(g_pgi.spacing, (float)kPgiG, (float)g_pgi.phase, (float)R);
             // y = a transition's blend toward its new value; z = MULTI-BOUNCE on (knob pgiBounce)
             // FOG, energy only (knob pgiFog): MW's ramp over the probe's distance to each hit, toward fogColNear.
-            P->fog    = float4(fcbvR[32], fcbvR[33], g_pgiFog > 0.5f ? 1.0f : 0.0f, pgiSplitLane());
+            // The AIR's, always (g_pgiAirFog). A game loaded under water has none yet: then a ramp from the probe on. (The colour has MW's water taken out already.)
+            const bool uwEye = g_waterFogOn && g_waterFogUnder;
+            if (!uwEye || !g_pgiAirFogHeld || g_pgiAirFogExt != g_dlExterior) {
+                g_pgiAirFog[0] = std::max(0.0f, fcbvR[32]); g_pgiAirFog[1] = fcbvR[33];
+                g_pgiAirFogExt = g_dlExterior; g_pgiAirFogHeld = true;
+            }
+            P->fog    = float4(g_pgiAirFog[0], g_pgiAirFog[1], g_pgiFog > 0.5f ? 1.0f : 0.0f, pgiSplitLane());
             P->fogCol = float4(g_fogNearScene[0], g_fogNearScene[1], g_fogNearScene[2], g_pgiMoonAmbFrac);   // w = the moon's ambient the drawn sky lacks
             P->capMisc = float4(g_pgiLiveSky > 0.5f ? 1.0f : 0.0f, alpha, (g_pgiBounce > 0.5f && !reset) ? std::max(0.0f, g_pgiBounceGain) : 0.0f, ((int)g_pgiDebug & 64) ? 1.0f : (g_pgi.litRb ? 2.0f : 0.0f));   // x = live sky, w = lit preview (2: the oracle's split)
             P->place   = float4(std::floor(g_pgiFillOld + 0.5f), std::max(0.0f, g_pgiSunGain),   // x = pgi.comp's fill mode (test: 2 = missing faces only, 3 = hits only)
@@ -89330,6 +89352,13 @@ namespace ForgeRender {
     }
 
     // `on` = the sun map was drawn this frame (sunVP / texel: its cascades). Records, then publishes.
+    // NIGHT EYE as light: Morrowind adds it to an ambient in display values, so what it is worth depends on the ambient under it.
+    float nightEyeLift() {
+        if (g_nightEye <= 0.0f) { return 0.0f; }
+        float with[3] = { g_mwAmbCodeRef, 0.0f, 0.0f }, without[3] = { std::max(0.0f, g_mwAmbCodeRef - g_nightEye), 0.0f, 0.0f };
+        decodeAuthoredRGB(with); decodeAuthoredRGB(without);
+        return std::max(0.0f, with[0] - without[0]) * g_sunnyFogK;
+    }
     void giSunFrame(bool on, const float* sunVP, const float* texel, const float* xa, const float* ya, const float* za) {
         GiSunState& S = g_giSun;
         const bool can = on && g_live.pGiSunDepth && g_pSvmStaticsPipeline && g_live.skyCullReady && g_live.pPerFrameSetSkyHeight
@@ -89432,7 +89461,7 @@ namespace ForgeRender {
                 const float slab = 4.0f * std::max(C.ext, 1.0f);
                 o[2] = 2.0f / 65535.0f;
                 o[3] = C.ok ? (float)kSunShadowRes : 0.0f;
-                o[4] = slab / (4.0f * std::max(g_sunShadowRange, 1.0f)); o[5] = std::max(0.0f, g_sunFartherOff); o[6] = o[7] = 0.0f;
+                o[4] = slab / (4.0f * std::max(g_sunShadowRange, 1.0f)); o[5] = std::max(0.0f, g_sunFartherOff); o[6] = (g_waterFogOn && g_waterFogUnder) ? std::max(0.0f, g_uwLift) : 0.0f; o[7] = nightEyeLift();
             }
         }
     }

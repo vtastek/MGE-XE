@@ -126,14 +126,15 @@ end
 
 local function connect()
 	local ffi = require("ffi")
-	ffi.cdef("typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days, int next, float ofNext); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
+	ffi.cdef("void MGELoadAsks(int on); typedef struct { float x, y, z, nx, ny, nz, u, v; unsigned int color; } MGEFlyVertex; void MGEFlyShipPart(const float* v, int vertices, const unsigned short* index, int indices, const char* texture, float alphaRef, int coloured); void MGENewGame(); int MGEFlyVoyage(float stern, float high); int MGEFlyVoyageStep(int skip, int* strikes); void MGEFlyVoyageWords(const char* text); void MGEFlyVoyageSound(const char* id, float moons, float storm, float hit, float faster); int MGELoadingScreens(const char* document); int MGEMenuVistas(const char* folders); int MGEMenuVistaClick(); int MGELoadingScreensWait(int ms); void MGELoadingScreensSaving(int on); int MGELoadingScreensHold(int on); int MGEFlyTo(float x, float y, float z, float yaw); void MGEFlyLight(float hour, int weather, float days, int next, float ofNext); int MGEFlyState(float* out); int MGEFlyAim(float x, float y, float z, float yaw, float pitch, const float* open, float* out);")
 	local lib = ffi.load("mgexes")
 	local ok, wait = pcall(function() return lib.MGELoadingScreensWait end)   -- (not in the first versions)
 	local able, saving = pcall(function() return lib.MGELoadingScreensSaving end)
+	local hears, asks = pcall(function() return lib.MGELoadAsks end)
 	local holds, hold = pcall(function() return lib.MGELoadingScreensHold end)
 	local flies, fly = pcall(function() return lib.MGEFlyAim and lib.MGEFlyLight and lib.MGEFlyTo end)
 	local sails = pcall(function() return lib.MGENewGame and lib.MGEFlyShipPart and lib.MGEFlyVoyage and lib.MGEFlyVoyageStep and lib.MGEFlyVoyageSound and lib.MGEFlyVoyageWords end)
-	return { sails = sails and { part = lib.MGEFlyShipPart, start = lib.MGEFlyVoyage, step = lib.MGEFlyVoyageStep, sound = lib.MGEFlyVoyageSound, words = lib.MGEFlyVoyageWords, begin = lib.MGENewGame, struck = ffi.new("int[1]") }, fly = flies and fly or nil, light = flies and lib.MGEFlyLight or nil, flight = flies and lib.MGEFlyState or nil, aim = flies and lib.MGEFlyAim or nil, flightOut = ffi.new("float[7]"), room = ffi.new("float[6]"), hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
+	return { asks = hears and asks or nil, sails = sails and { part = lib.MGEFlyShipPart, start = lib.MGEFlyVoyage, step = lib.MGEFlyVoyageStep, sound = lib.MGEFlyVoyageSound, words = lib.MGEFlyVoyageWords, begin = lib.MGENewGame, struck = ffi.new("int[1]") }, fly = flies and fly or nil, light = flies and lib.MGEFlyLight or nil, flight = flies and lib.MGEFlyState or nil, aim = flies and lib.MGEFlyAim or nil, flightOut = ffi.new("float[7]"), room = ffi.new("float[6]"), hold = holds and hold or function() return 0 end, wait = ok and wait or function() end, saving = able and saving or function() end, screens = lib.MGELoadingScreens, vistas = lib.MGEMenuVistas, click = lib.MGEMenuVistaClick }
 end
 
 local function sendVistas()
@@ -213,6 +214,12 @@ end
 --- @param on boolean
 function interop.saving(on)
 	if mgexe then mgexe.saving(on and 1 or 0) end
+end
+
+--- Morrowind asks the player something (true): during a load that has to be seen. false = a load begins.
+--- @param on boolean
+function interop.asks(on)
+	if mgexe and mgexe.asks then mgexe.asks(on and 1 or 0) end
 end
 
 --- What the screens say when they wait for the player; nil = they do not.

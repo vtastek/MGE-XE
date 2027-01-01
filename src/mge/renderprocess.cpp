@@ -9253,7 +9253,8 @@ namespace RenderProcess {
         if (g_loadHoldSettle && !busy && LoadPicture::up() && !flyCovers()) {   // (a flight notes its own)
             auto* mw = MWBridge::get();
             const float* at = mw && mw->IsLoaded() && mw->IsExterior() ? reinterpret_cast<const float*>(mw->PlayerPositionPointer()) : nullptr;
-            if (at && !flyNotesLate()) { LoadTimes::note(at, (float)(LoadPicture::sinceMs() * 0.001), false); }
+            // (A load that waited for an answer says nothing about how long one takes.)
+            if (at && !LoadPicture::asks() && !flyNotesLate()) { LoadTimes::note(at, (float)(LoadPicture::sinceMs() * 0.001), false); }
         }
         if (busy) { LOG::logline("   [load-hold] still queued %zu, in flight %zu, last frame %.1f ms", queued, flight, dt); }
         g_loadHoldT0 = 0;
@@ -12031,6 +12032,20 @@ namespace RenderProcess {
                 }
             }
         }
+        // NIGHT EYE: Morrowind adds its magnitude / 100 to the ambient. The host lifts what the eye sees by it (lighting[15], skyamb.h.fsl
+        // eyeLift), so it comes off the ambient here, which the water and the fog are lit by. The reference keeps it: the exposure is to
+        // aim at the brighter picture Morrowind shows. Both by 0.6 of it: whole, a dark cave came out at 72 where Morrowind shows 42.
+        const float nightAdds = LoadPicture::nightEye(), nightEye = 0.6f * nightAdds;
+        if (nightAdds > 0.0f) {
+            const float off = DistantLand::lightAmbMult * nightAdds;
+            const float less = nightAdds - nightEye;
+            ambColRef.r = std::max(0.0f, ambColRef.r - less);
+            ambColRef.g = std::max(0.0f, ambColRef.g - less);
+            ambColRef.b = std::max(0.0f, ambColRef.b - less);
+            ambColEff.r = std::max(0.0f, ambColEff.r - off);
+            ambColEff.g = std::max(0.0f, ambColEff.g - off);
+            ambColEff.b = std::max(0.0f, ambColEff.b - off);
+        }
         // UNDERWATER IN A WEATHERLESS INTERIOR, MW TINTS sgSunlight TOO (user 2026-11-15: "lighting is
         // green when camera is underwater, it affects probes too then light pop when I emerge"). Measured
         // in a cell with zero sun and ambient: diving set BOTH to exactly UnderwaterColor x 0.85 =
@@ -12056,7 +12071,7 @@ namespace RenderProcess {
                 sunColEff = DistantLand::lightSunMult * cellSun;
                 sunColRef = cellSun;
                 ambColEff = DistantLand::lightAmbMult * cellAmb;
-                ambColRef = cellAmb;
+                ambColRef = RGBVECTOR(cellAmb.r + nightEye, cellAmb.g + nightEye, cellAmb.b + nightEye);
             }
         }
         // ─── THE SUN THAT SETS (tasks/forge-physical-sky.md P2) ──────────────────────────────────
@@ -12431,7 +12446,7 @@ namespace RenderProcess {
             // whole direction exactly. Two ANGLES rather than two COMPONENTS because the sign of z
             // is the day/night bit and components would leave it underdetermined.
             ambColEff.r,               ambColEff.g,               ambColEff.b,               sunDiscAz,
-            fogColShip.r,              fogColShip.g,              fogColShip.b,              0.0f,
+            fogColShip.r,              fogColShip.g,              fogColShip.b,              nightEye,
             // [18] RETIRED (was the smoothed wind MAGNITUDE — G1 moved the wind to [36..37] as a
             // vector and the host derives |wind| from it); [19] = cell epoch. Both land in
             // fogParams.zw, which no shader reads — the host consumes them CPU-side (epoch change →
@@ -15955,6 +15970,11 @@ namespace RenderProcess {
         Flight& f = g_fly;
         if (!f.on.load() || f.sails.load()) { return; }
         const double t0 = nowMs();
+        if (LoadPicture::asks()) {   // the box is in the world: it must be seen, and Morrowind's camera stands until it is answered
+            FlyLock l;
+            flyToScreen("Morrowind has something to say");
+            return;
+        }
         if (f.state.load() == 1) {
             f.state.store(2);
             const double load = (t0 - f.t0) * 0.001;
@@ -16074,7 +16094,8 @@ namespace RenderProcess {
         static double s_noBar = 0.0, s_flight = 0.0;
         auto* mwb = MWBridge::get();
         if (s_flight != g_fly.t0 || (mwb && mwb->IsLoaded() && mwb->isLoadingBar())) { s_flight = g_fly.t0; s_noBar = nowMs(); }
-        if (nowMs() - s_noBar > 700.0 && !g_uiReady.empty()) {
+        // (A warning in the middle of the load keeps its bar up: the mod tells of that one.)
+        if ((nowMs() - s_noBar > 700.0 || LoadPicture::asks()) && !g_uiReady.empty()) {
             FlyLock l;
             flyToScreen("Morrowind has something to say");
         }

@@ -1727,6 +1727,13 @@ namespace LoadScreen {
     }
 
     // ---- in the game ---------------------------------------------------------------------------------------------------
+    static std::atomic<LoadScreenLink::Block*> s_line{ nullptr };
+    bool lampReach(float& scale, float& add) {
+        const LoadScreenLink::Block* b = s_line.load();
+        if (!b || b->reachK <= 0) { return false; }
+        scale = (float)b->reachK * 0.001f; add = (float)b->reachAdd;
+        return true;
+    }
     namespace {
         void serveThread(HANDLE client, void* (*device)()) {
             using namespace LoadScreenLink;
@@ -1739,6 +1746,7 @@ namespace LoadScreen {
             HANDLE evWork = CreateEventA(nullptr, FALSE, FALSE, work), evDone = CreateEventA(nullptr, FALSE, FALSE, done);
             if (!b || !evWork || !evDone) { LOG::logline("!! [loadscreen] no shared memory (error %lu)", GetLastError()); return; }
             b->version = kVersion;
+            s_line = b;
 
             ID3D12Device* dev = nullptr;
             while (!(dev = (ID3D12Device*)device())) { Sleep(20); }

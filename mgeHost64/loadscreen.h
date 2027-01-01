@@ -26,6 +26,8 @@ namespace LoadScreen {
     // asked until it gives the renderer's ID3D12Device. What is on them comes from the MWSE mod
     // "MGE XE Loading Screens"; without it Morrowind's own are shown. Off with MGE_LOADSCREEN=0.
     void serve(void* clientProcess, void* (*device)());
+    // What the lightReach mod did to the lamps' radii (false = nothing).
+    bool lampReach(float& scale, float& add);
 
     // mgexesHost64.exe --loadscreen <game dir> <shader> <layout file> <screen> <out.tga> [width height] [key=value ...]
     // One picture without the game; the keys override every figure's own (front=0.2 time=1.5 ...).

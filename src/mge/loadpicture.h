@@ -13,6 +13,8 @@ namespace LoadPicture {
     bool waits();    // it stays until the player presses a key
     bool ripe();     // the world is ready to be shown: false = the player has not said so yet (the prompt is up from here on)
     bool saving();   // the game is writing a save: the bar on screen is no load
+    float nightEye();   // the magnitude of Night Eye on the player / 100 (the nightEye mod)
+    bool asks();     // Morrowind put up a box that wants an answer since this load began
     void noteWorldFrame();
     void end(const char* why);                // the last loading picture is out when this returns; nothing of ours follows it
     const LoadScreenLink::Block* places();    // the host's block once it has the places for the menu vistas, else null

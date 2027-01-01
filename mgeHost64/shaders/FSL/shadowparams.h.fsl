@@ -1290,6 +1290,8 @@ STRUCT(ShadowMaskParams)
     // Appended last.
     // [2] = THE FARTHER MAP, four cells round the eye, of the picture alone (msmrecv.h.fsl sunBeyondOcclusion). Its depth slab is its
     // own: giSunMore.x = that slab over the shared one, .y = its normal offset in texels.
+    // .zw are not the sun's: WHAT LIFTS THE EYE (skyamb.h.fsl eyeLift). z = under water: how much of waterFogCol a surface below the plane
+    // takes as ambient while the eye is under too, 0 above. w = Night Eye: the ambient every surface takes.
     DATA(float4x4, giSunVP[3],       None);
     DATA(float4,   giSunInfo[3],     None);
     DATA(float4,   giSunMore,        None);

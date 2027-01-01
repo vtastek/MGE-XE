@@ -23,6 +23,8 @@ namespace {
     std::mutex&       s_presentMx = *new std::mutex;   // held from "still up?" through the present (never destroyed: the thread is detached)
     std::atomic<bool> s_up{ false };
     std::atomic<bool> s_saving{ false };
+    std::atomic<float> s_nightEye{ 0.0f };
+    std::atomic<bool> s_asks{ false };      // Morrowind asked the player something during this load
     double            s_savingMs = 0.0;
     std::atomic<bool> s_wait{ false };      // the player says when the world is shown
     HWND              s_window = nullptr;
@@ -40,6 +42,11 @@ namespace {
 
     std::string& s_document = *new std::string;   // what the mod sent last; waits here until the host is up
     bool         s_documentDue = false;
+
+    std::atomic<long> s_reachK{ 0 }, s_reachAdd{ 0 };   // what the lightReach mod did to the lamps, for the distant ones
+    void sendReach() {
+        if (s_block) { s_block->reachAdd = s_reachAdd.load(); s_block->reachK = s_reachK.load(); }
+    }
 
     void sendDocument() {
         if (!s_block || !s_documentDue) { return; }
@@ -71,6 +78,7 @@ namespace {
             return false;
         }
         s_block = b;
+        sendReach();
         LOG::logline(">> [loadscreen] line to the host open");
         return true;
     }
@@ -148,6 +156,8 @@ bool ripe() {
     return false;
 }
 bool saving() { return s_saving.load(); }
+bool asks() { return s_asks.load(); }
+float nightEye() { return s_nightEye.load(); }
 void noteWorldFrame() {
     // A save that failed never says it is over. (Not at once: Morrowind draws the world once more for the save's own little picture.)
     if (s_saving.load() && nowMs() - s_savingMs > 3000.0) { s_saving.store(false); }
@@ -215,6 +225,19 @@ extern "C" int __cdecl MGELoadingScreensHold(int on) {
     if (on >= 0) { LoadPicture::s_wait.store(on > 0 && LoadPicture::up() && !s_nobody); }
     return LoadPicture::waits() ? 1 : 0;
 }
+
+// The lightReach mod made every lamp's radius x scale + add: the lamps of the distant land, read from the plugins, follow.
+extern "C" void __cdecl MGELampReach(float scale, float add) {
+    LoadPicture::s_reachK = std::clamp((long)(scale * 1000.0f + 0.5f), 0L, 10000L);
+    LoadPicture::s_reachAdd = std::clamp((long)add, 0L, 10000L);
+    LoadPicture::sendReach();
+}
+
+// Night Eye on the player, its magnitude (0 = none).
+extern "C" void __cdecl MGENightEye(float magnitude) { LoadPicture::s_nightEye = std::clamp(magnitude * 0.01f, 0.0f, 2.0f); }
+
+// 1 = Morrowind put up a box that wants an answer, 0 = a save begins to load.
+extern "C" void __cdecl MGELoadAsks(int on) { LoadPicture::s_asks = on != 0; }
 
 // 1 = the game is about to save: the bar that comes up now is no load and stays Morrowind's own. 0 = it has saved.
 extern "C" void __cdecl MGELoadingScreensSaving(int on) {

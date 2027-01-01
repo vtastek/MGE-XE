@@ -2580,7 +2580,7 @@ float3 pgiCapSpec(float3 R, float rough)
 #endif
 
 // The pre-probe ambient factor (sky SH x sky AO + the GI field / floor). skyAmbFactorAOp below wraps it.
-float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
+float3 skyAmbFactorAOpCore(float3 N, float ao, float3 worldPosRel)
 {
 #ifndef PGI_COMPUTE
     // OPEN GROUND READS 1 IN THE OLD MODEL (knob pgiOldGate = the ratio that counts as open, pgiFine1.y; 0 = off).
@@ -2646,6 +2646,27 @@ float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
     // mushrooms"). The floor is removed only where it was added.
     const float under = gShadowParams.skyAOGround.z * max(ao - aoPos, 0.0f);
     return f + (bounce * ((1.0f - ao) + under) - f3(fl) * (1.0f - ao)) * (w * open);
+}
+// WHAT LIFTS THE EYE: light Morrowind adds to all it draws so that one can see, and that is in no room. It goes on where a surface is
+// shaded and nowhere else: the probes must not store it (they gave a dive's light back to the dry rooms for seconds).
+//   UNDER WATER it belongs to the water: the surfaces below the plane, while the eye is under it too (giSunMore.z, 0 above). Morrowind.ini's:
+//   light under water = light x (1 - w) + UnderwaterColor x w, the same for sun, ambient and fog (waterFogCol holds it).
+//   NIGHT EYE (giSunMore.w) lifts everything.
+float3 eyeLift(float3 worldPosRel)
+{
+#ifdef PGI_COMPUTE
+    return f3(0.0f);
+#else
+    float3 L = f3(gShadowParams.giSunMore.w);
+#ifndef AIR_ONLY
+    L += gShadowParams.waterFogCol.rgb * (gShadowParams.giSunMore.z * saturate((waterPlaneRelZ() - worldPosRel.z) / kWaterSurfaceBlend));
+#endif
+    return L;
+#endif
+}
+float3 skyAmbFactorAOpOld(float3 N, float ao, float3 worldPosRel)
+{
+    return skyAmbFactorAOpCore(N, ao, worldPosRel) + eyeLift(worldPosRel) / max(gFrameData.ambCol.rgb, f3(1.0e-4f));
 }
 
 // The ambient factor: the PROBE FIELD where it is built (it replaces the sky SH, the sky AO and the GI
@@ -2814,14 +2835,14 @@ float3 skyAmbientAOpW(float3 N, float ao, float3 worldPosRel, float3 bw, float h
         // INDOORS (flag 32768, knob pgiNoFieldDark) no probe here means nothing known lights it, as the fog: MW's ambient at the
         // field's exposure (~100x MW's) painted the spaces past the unfitted start-up window white.
         if (wF < 0.999f) {
-            const float3 old = ((pgiFl & 32768u) != 0u) ? f3(0.0f) : gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
+            const float3 old = ((pgiFl & 32768u) != 0u) ? f3(0.0f) : gFrameData.ambCol.rgb * skyAmbFactorAOpCore(N, ao, worldPosRel);
             E  = lerp(old, E, wF);
             Ei = lerp(old, Ei, wF);
         }
         // After the gates: the cube takes the energy the gated volume measured, not the probe's. Past the volume
         // too: without it a mirror went matte at the window's edge. ONE call: this inlines whole, per site.
         if (hiRough >= 0.0f && FZ(pgiParams2, w) > 0.5f) { E = pgiHiSpec(N, hiRough, E, Ei, worldPosRel + gFrameData.lodEye.xyz); }
-        return E;
+        return E + eyeLift(worldPosRel);
     }
 #endif
     return gFrameData.ambCol.rgb * skyAmbFactorAOpOld(N, ao, worldPosRel);
@@ -2865,11 +2886,11 @@ float3 skyAmbientPair(float3 N, float3 R, float rough, bool on, float ao, float3
     E2 *= gShadowParams.pgiParams0.x;
     I2 *= gShadowParams.pgiParams0.x;
     if (wF < 0.999f) {
-        const float3 old = ((pgiFl & 32768u) != 0u) ? f3(0.0f) : gFrameData.ambCol.rgb * skyAmbFactorAOpOld(R, ao, worldPosRel);
+        const float3 old = ((pgiFl & 32768u) != 0u) ? f3(0.0f) : gFrameData.ambCol.rgb * skyAmbFactorAOpCore(R, ao, worldPosRel);
         E2 = lerp(old, E2, wF);
         I2 = lerp(old, I2, wF);
     }
-    spec = pgiHiSpec(R, rough, E2, I2, worldPosRel + gFrameData.lodEye.xyz);
+    spec = pgiHiSpec(R, rough, E2, I2, worldPosRel + gFrameData.lodEye.xyz) + eyeLift(worldPosRel);
     return E;
 }
 #endif
