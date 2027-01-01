@@ -1789,6 +1789,8 @@ void initOnLoad() {
 
     if (RenderProcess::started()) {
         if (!built) { shadersBuilt(true); }
+        // The renderer draws the sun and its glow. Morrowind's own glare sprite would be added over it and comes out black.
+        mwBridge->disableSunglare();
     } else {
         // There is no second renderer: Morrowind draws as it came. Say so once, in words a player can use.
         LOG::logline("!! [startup] the renderer did not start: Morrowind draws by itself");

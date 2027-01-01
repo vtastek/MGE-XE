@@ -319,8 +319,8 @@ namespace MGEgui {
             lDistState = Wide(t, Head("lDistState", ""));
             Wide(t, Do("bDistMake", "Make distant land", (s, e) => MakeDistantLand(true)),
                 "Uses the mods that are switched on in Morrowind, and those you ticked under \"Choose the mods\".");
-            Wide(t, Do("bDistChoose", "Choose the mods and details...", (s, e) => MakeDistantLand(false)),
-                "For grass mods and others that are not switched on in the game, and for making only a part again.");
+            Wide(t, Do("bDistChoose", "Choose the mods...", (s, e) => MakeDistantLand(false)),
+                "For grass mods and others that are not switched on in the game, and for the size of the distant textures.");
             Wide(t, Note("lDistNote", "This takes seconds for the plain game and some minutes with many mods. The files go to Data Files\\distantland_xes; "
                 + "an MGE XE in the same game keeps its own."));
         }
@@ -728,6 +728,7 @@ namespace MGEgui {
                 }
                 all.Save(file);
             }
+            using (var f = new DistantLand.DistantLandForm(true, false)) { f.Shoot(System.IO.Path.ChangeExtension(file, null) + "_mods.png"); }
             Close();
         }
     }

@@ -16,19 +16,9 @@ namespace MGEgui.DistantLand {
         public DistantLandForm(bool exists, bool automatic) {
             this.automatic = automatic;
             InitializeComponent();
-            // The host reads the land itself (T4 below): these two pages have nothing to do any more.
-            tabControl.TabPages.Remove(tabTex);
-            tabControl.TabPages.Remove(tabMesh);
             Statics.Localizations.Apply(this);
-            Statics.Localizations.ApplyDialogs(this, new string[] { "saveStaticListDialog" });
-
-            this.saveStaticListDialog.InitialDirectory = Path.Combine(Statics.runDir, Statics.fn_dlOverridesPath);
-            Exists = exists;
-            if (Exists) {
-                StaticsExist = File.Exists(Statics.fn_usagedata);
-            }
+            StaticsExist = exists && File.Exists(Statics.fn_usagedata);
             LoadSettings();
-            Directory.CreateDirectory(Statics.fn_dl);
 
             statusText.Text = strings["LoadBSAInit"];
             statusProgress.Style = ProgressBarStyle.Marquee;
@@ -38,7 +28,6 @@ namespace MGEgui.DistantLand {
             statusWarnings.Enabled = false;
             allWarnings = new List<string>();
             lastFileProcessed = "";
-            lTexDesc.Text += DXMain.mCaps.MaxTexSize.ToString();
             DXMain.CreateDevice(this);
             LTEX.ReleaseCache();
             backgroundWorker.RunWorkerAsync();
@@ -48,16 +37,7 @@ namespace MGEgui.DistantLand {
 
         #region tooltip_messages
         public Dictionary<string, string[]> tooltip_messages = new Dictionary<string, string[]> {
-            { "StaticMinSize", new string [] { "lStatMinSize", "cmbStatMinSize" } },
-            { "StaticGrassDensity", new string [] { "lStatGrassDensity", "cmbStatGrassDensity" } },
-            { "StaticSkipMips", new string [] { "lStatSkipMipLevels", "cmbStatSkipMipLevels" } },
-            { "IncludeLargeInt", new string [] { "cbStatLargeInt" } },
-            { "IncludeIntExt", new string [] { "cbStatIntExt" } },
-            { "IncludeIntWater", new string [] { "cbStatIntWater" } },
-            { "IncludeActivators", new string [] { "cbStatActivators" } },
-            { "IncludeMisc", new string [] { "cbStatIncludeMisc" } },
-            { "EditOverrideList", new string [] { "bStatOverrideList" } },
-            { "ExportOverrideList", new string [] { "bStatExportStatics" } },
+            { "StaticSkipMips", new string [] { "lStatSkipMipLevels", "cmbStatSkipMipLevels" } }
         };
         #endregion
 
@@ -75,7 +55,7 @@ namespace MGEgui.DistantLand {
         /* Common properties */
 
         private bool ChangingPage;
-        private bool Exists;
+        private bool started;           // files are being made
         private bool StaticsExist;
         private string[] files;
         private List<string> warnings;
@@ -87,11 +67,21 @@ namespace MGEgui.DistantLand {
 
         private static LTEX DefaultTex;
 
-        /* Common handlers */
-
-        private void IgnoreKeyPress(object sender, KeyPressEventArgs e) {
-            e.Handled = true;
+        /// <summary>Development: draws the page with the mods into a PNG without showing the window.</summary>
+        public void Shoot(string file) {
+            StartPosition = FormStartPosition.Manual;
+            Location = new System.Drawing.Point(-20000, 0);
+            ShowInTaskbar = false;
+            Show();
+            while (backgroundWorker.IsBusy || !bPlugsRun.Enabled) { Application.DoEvents(); }
+            using (var one = new System.Drawing.Bitmap(Width, Height)) {
+                DrawToBitmap(one, new System.Drawing.Rectangle(0, 0, Width, Height));
+                one.Save(file);
+            }
+            Close();
         }
+
+        /* Common handlers */
 
         private void statusWarnings_ButtonClick(object sender, EventArgs e) {
             (new WarningsForm(warnings)).ShowDialog();
@@ -117,22 +107,11 @@ namespace MGEgui.DistantLand {
                 if (backgroundWorker.IsBusy) {
                     e.Cancel = true;
                     MessageBox.Show(strings["PleaseWait"], Statics.strings["Error"]);
-                } else {
+                } else if (started) {
                     if (MessageBox.Show(strings["ConfirmExit"], Statics.strings["Warning"], MessageBoxButtons.YesNo) != DialogResult.Yes) {
                         e.Cancel = true;
                     }
                 }
-            }
-        }
-
-        // Used for override ListBox items
-        public class OverrideListItem {
-            public string FileName { get; set; }
-            public string ShortName { get; set; }
-
-            public OverrideListItem(string s) {
-                FileName = s;
-                ShortName = Path.GetFileName(s);
             }
         }
 
@@ -165,32 +144,8 @@ namespace MGEgui.DistantLand {
             { "Load order", 2 }
         };
 
-        private static Dictionary<string, double> texRes = new Dictionary<string, double> {
-            { "128", 0 },
-            { "256", 1 },
-            { "512", 2 },
-            { "1024", 3 },
-            { "2048", 4 },
-            { "4096", 5 },
-            { "8192", 6 }
-        };
 
-        private static Dictionary<string, double> wMeshDet = new Dictionary<string, double> {
-            { "Auto", -1 },
-            { "Ultra High", 0 },
-            { "Very High", 1 },
-            { "High", 2 },
-            { "Medium", 3 },
-            { "Low", 4 }
-        };
 
-        private static Dictionary<string, double> sMeshDet = new Dictionary<string, double> {
-            { "Full", 0 },
-            { "90%", 1 },
-            { "75%", 2 },
-            { "50%", 3 },
-            { "25%", 4 }
-        };
 
         // INI sections
         private const string iniDLWizardSets = "DLWizard Settings";
@@ -199,49 +154,21 @@ namespace MGEgui.DistantLand {
         private const string iniDLWizardExtraPlugs = "DLWizard Extra Plugins";   // ticked here, not switched on in the game
         private const string iniDLWizardStatOvr = "DLWizard Static Overrides";
 
+        // What used to be choices on a page of its own: the renderer is made for these.
+        private const int minStaticSize = 150;      // in the game's units; smaller things are not drawn in the distance
+        private int skipMips = 1;                   // the one choice: how many of the largest mipmaps to leave out
+
         // INI key definitions
         private static INIFile.INIVariableDef iniPlugSort = new INIFile.INIVariableDef("PlugSort", iniDLWizardSets, "Plugins view sort order", INIFile.INIVariableType.Dictionary, "Load order", sortOrder);
-        private static INIFile.INIVariableDef iniTexRes = new INIFile.INIVariableDef("TexRes", iniDLWizardSets, "World texture resolution", INIFile.INIVariableType.Dictionary, "2048", texRes);
-        private static INIFile.INIVariableDef iniNormRes = new INIFile.INIVariableDef("NormRes", iniDLWizardSets, "World normalmap resolution", INIFile.INIVariableType.Dictionary, "1024", texRes);
-        private static INIFile.INIVariableDef iniTex2Step = new INIFile.INIVariableDef("Tex2Step", iniDLWizardSets, "Create world texture in two steps", INIFile.INIBoolType.Text, "False");
-        private static INIFile.INIVariableDef iniWorldMesh = new INIFile.INIVariableDef("WorldMesh", iniDLWizardSets, "World mesh detail", INIFile.INIVariableType.Dictionary, "Auto", wMeshDet);
         private static INIFile.INIVariableDef iniMinStat = new INIFile.INIVariableDef("MinStat", iniDLWizardSets, "Minimum static size", INIFile.INIVariableType.UInt16, "150", 0, 9999);
-        private static INIFile.INIVariableDef iniGrassDens = new INIFile.INIVariableDef("GrassDens", iniDLWizardSets, "Grass density", INIFile.INIVariableType.Byte, "100", 0, 100);
-        private static INIFile.INIVariableDef iniStatMesh = new INIFile.INIVariableDef("StatMesh", iniDLWizardSets, "Mesh detail", INIFile.INIVariableType.Dictionary, "Full", sMeshDet);
         private static INIFile.INIVariableDef iniSkipMip = new INIFile.INIVariableDef("SkipMip", iniDLWizardSets, "Skip mipmap levels", INIFile.INIVariableType.Byte, "1", 0, 3);
-        private static INIFile.INIVariableDef iniStatLargeInt = new INIFile.INIVariableDef("StatLargeInt", iniDLWizardSets, "Statics for large interiors", INIFile.INIBoolType.OnOff, "On");
-        private static INIFile.INIVariableDef iniStatIntExt = new INIFile.INIVariableDef("StatIntExt", iniDLWizardSets, "Statics for behave like exterior cells", INIFile.INIBoolType.OnOff, "On");
-        private static INIFile.INIVariableDef iniStatIntWater = new INIFile.INIVariableDef("StatIntWater", iniDLWizardSets, "Statics for interiors with water", INIFile.INIBoolType.OnOff, "Off");
-        private static INIFile.INIVariableDef iniActivators = new INIFile.INIVariableDef("Activators", iniDLWizardSets, "Include activators", INIFile.INIBoolType.Text, "True");
-        private static INIFile.INIVariableDef iniMiscObj = new INIFile.INIVariableDef("MiscObj", iniDLWizardSets, "Include misc objects", INIFile.INIBoolType.Text, "True");
-        private static INIFile.INIVariableDef iniUseStatOvr = new INIFile.INIVariableDef("UseStatOvr", iniDLWizardSets, "Use static overrides", INIFile.INIBoolType.Text, "True");
-        private static INIFile.INIVariableDef iniFixMips = new INIFile.INIVariableDef("FixMips", iniDLWizardSets, "Change my texture files: complete their mipmaps", INIFile.INIBoolType.OnOff, "Off");
-        // Procedural grass: keep grass MESHES in the library but leave their PLACEMENTS out of
-        // usage.data, because mgeBake64 --grass (bakeGrass below) reduces them to a per-cell density
-        // field (Data Files\distantland_xes\statics\grass.bin), which is what the host draws.
-        // See tasks/dl-gen-ownership.md.
-        private static INIFile.INIVariableDef iniProcGrass = new INIFile.INIVariableDef("ProcGrass", iniDLWizardSets, "Procedural grass", INIFile.INIBoolType.OnOff, "On");
 
         // set of keys to read at form creation
         private static INIFile.INIVariableDef[] iniDLWizardVars = {
             INIFile.iniDefEmpty,
             iniPlugSort,
-            iniTexRes,
-            iniNormRes,
-            iniTex2Step,
-            iniWorldMesh,
             iniMinStat,
-            iniGrassDens, 
-            iniStatMesh, 
-            iniSkipMip,
-            iniStatLargeInt,
-            iniStatIntExt,
-            iniStatIntWater,
-            iniActivators, 
-            iniMiscObj, 
-            iniUseStatOvr,
-            iniFixMips,
-            iniProcGrass
+            iniSkipMip
         };
 
         // set of keys to write after plugin selection
@@ -250,61 +177,19 @@ namespace MGEgui.DistantLand {
             iniPlugSort
         };
 
-        // set of keys to write after land texture created
-        private static INIFile.INIVariableDef[] iniTexTab = {
-            INIFile.iniDefEmpty,
-            iniTexRes,
-            iniNormRes,
-            iniTex2Step
-        };
-
-        // set of keys to write after land mesh created
-        private static INIFile.INIVariableDef[] iniMeshTab = {
-            INIFile.iniDefEmpty,
-            iniWorldMesh
-        };
-
         // set of keys to write after statics created
         private static INIFile.INIVariableDef[] iniStatTab = {
             INIFile.iniDefEmpty,
             iniMinStat,
-            iniGrassDens,
-            iniStatMesh,
-            iniSkipMip,
-            iniStatLargeInt,
-            iniStatIntExt,
-            iniStatIntWater,
-            iniActivators, 
-            iniMiscObj, 
-            iniUseStatOvr,
-            iniFixMips,
-            iniProcGrass
+            iniSkipMip
         };
-
-        // configuration of setup steps
-        private Dictionary<string, bool> SetupFlags = new Dictionary<string, bool>() {
-            { "RunSetup", false },
-            { "AutoRun", false },
-            { "Debug", false },
-            { "ChkLandTex", true },
-            { "ChkLandMesh", true },
-            { "ChkLandAuto", true },
-            { "ChkStatics", true },
-            { "EnaLandTex", true },
-            { "EnaLandMesh", true },
-            { "EnaLandAuto", true },
-            { "EnaStatics", true },
-        };
-
-        private bool configure;
 
         /* Configuration methods */
 
         // loading all settings
         private void LoadSettings() {
             var iniFile = new INIFile(Statics.fn_inifile, iniDLWizardVars, true);
-            configure = !iniFile.hasSection(iniDLWizardSets);
-            if (configure) {
+            if (!iniFile.hasSection(iniDLWizardSets)) {
                 iniFile.initialize();
                 iniFile.save();
             }
@@ -335,31 +220,9 @@ namespace MGEgui.DistantLand {
                     break;
             }
             pluginsSort(null, null);
-            preselectedPlugins = iniFile.getSectList(iniDLWizardPlugs);
-            SelectPlugins(preselectedPlugins);
+            SelectPlugins(iniFile.getSectList(iniDLWizardPlugs));
 
-            cmbTexWorldResolution.SelectedIndex = (int)iniFile.getKeyValue("TexRes");
-            cmbTexWorldNormalRes.SelectedIndex = (int)iniFile.getKeyValue("NormRes");
-            cmbMeshWorldDetail.SelectedIndex = (int)iniFile.getKeyValue("WorldMesh");
-            udStatMinSize.Value = (int)iniFile.getKeyValue("MinStat");
-            udStatGrassDensity.Value = (int)iniFile.getKeyValue("GrassDens");
             cmbStatSkipMipLevels.SelectedIndex = (int)iniFile.getKeyValue("SkipMip");
-            cbStatLargeInt.Checked = (iniFile.getKeyValue("StatLargeInt") == 1);
-            cbStatIntExt.Checked = (iniFile.getKeyValue("StatIntExt") == 1);
-            cbStatIntWater.Checked = (iniFile.getKeyValue("StatIntWater") == 1);
-            cbStatActivators.Checked = (iniFile.getKeyValue("Activators") == 1);
-            cbStatIncludeMisc.Checked = (iniFile.getKeyValue("MiscObj") == 1);
-            cbStatOverrideList.Checked = (iniFile.getKeyValue("UseStatOvr") == 1);
-            cbStatFixMips.Checked = (iniFile.getKeyValue("FixMips") == 1);
-            cbStatProcGrass.Checked = (iniFile.getKeyValue("ProcGrass") == 1);
-
-            lbStatOverrideList.Items.Clear();
-            lbStatOverrideList.BeginUpdate();
-            foreach (string overrideFile in iniFile.getSectList(iniDLWizardStatOvr)) {
-                lbStatOverrideList.Items.Add(new OverrideListItem(overrideFile));
-            }
-            lbStatOverrideList.EndUpdate();
-            lStatOverrideList.Enabled = (lbStatOverrideList.Items.Count == 0);
         }
 
         // saving settings after plugin selection
@@ -388,42 +251,30 @@ namespace MGEgui.DistantLand {
             iniFile.save();
         }
 
-        // saving settings after land texture creation
-        private void SaveTexSettings() {
-            var iniFile = new INIFile(Statics.fn_inifile, iniTexTab, true);
-            iniFile.setKey("TexRes", cmbTexWorldResolution.SelectedIndex);
-            iniFile.setKey("NormRes", cmbTexWorldNormalRes.SelectedIndex);
-            iniFile.save();
-        }
-
-        // saving settings after land mesh creation
-        private void SaveMeshSettings() {
-            var iniFile = new INIFile(Statics.fn_inifile, iniMeshTab, true);
-            iniFile.setKey("WorldMesh", (cmbMeshWorldDetail_auto ? -1 : (double)cmbMeshWorldDetail.SelectedIndex));
-            iniFile.save();
-        }
-
         // saving settings after statics creation
         private void SaveStatSettings() {
             var iniFile = new INIFile(Statics.fn_inifile, iniStatTab, true);
-            iniFile.setKey("MinStat", (double)udStatMinSize.Value);
-            iniFile.setKey("GrassDens", (double)udStatGrassDensity.Value);
-            iniFile.setKey("SkipMip", cmbStatSkipMipLevels.SelectedIndex);
-            iniFile.setKey("StatLargeInt", cbStatLargeInt.Checked);
-            iniFile.setKey("StatIntExt", cbStatIntExt.Checked);
-            iniFile.setKey("StatIntWater", cbStatIntWater.Checked);
-            iniFile.setKey("Activators", cbStatActivators.Checked);
-            iniFile.setKey("MiscObj", cbStatIncludeMisc.Checked);
-            iniFile.setKey("UseStatOvr", cbStatOverrideList.Checked);
-            iniFile.setKey("FixMips", cbStatFixMips.Checked);
-            iniFile.setKey("ProcGrass", cbStatProcGrass.Checked);
-
-            var tempList = new List<string>();
-            foreach (OverrideListItem item in lbStatOverrideList.Items) {
-                tempList.Add(item.FileName);
-            }
-            iniFile.setSectOrderedList(iniDLWizardStatOvr, tempList.ToArray());
+            iniFile.setKey("MinStat", minStaticSize);   // the renderer reads it
+            iniFile.setKey("SkipMip", skipMips);
             iniFile.save();
+        }
+
+        // Lists of exceptions (.ovr) a player named in the settings file, or in an older MGE XE as long as ours has no such
+        // section. Our own list always comes first.
+        private static List<string> OverrideFiles() {
+            var files = new List<string> { Statics.fn_dlDefaultOverride };
+            string ini = Statics.fn_inifile;
+            if (!HasSection(ini, iniDLWizardStatOvr)) { ini = SettingsForm.fn_oldIni; }
+            if (File.Exists(ini)) {
+                foreach (string f in new INIFile(ini, iniPlugsTab, true).getSectList(iniDLWizardStatOvr)) {
+                    if (!f.EndsWith("Default Statics Classifiers.ovr", StringComparison.OrdinalIgnoreCase) && File.Exists(f)) { files.Add(f); }
+                }
+            }
+            return files;
+        }
+
+        private static bool HasSection(string ini, string section) {
+            return File.Exists(ini) && File.ReadAllText(ini).Contains("[" + section + "]");
         }
 
         /* Background workers */
@@ -448,10 +299,6 @@ namespace MGEgui.DistantLand {
                 warnings = (List<string>)e.Result;
                 allWarnings.AddRange(warnings);
                 saveWarnings("BSAs");
-                if (!SetupFlags["AutoRun"]) {
-                    statusWarnings.Text = warnings.Count + " " + strings["WarningCount"];
-                    statusWarnings.Enabled = true;
-                }
             }
             statusText.Text = strings["LoadBSAStatus"];
             statusProgress.Style = ProgressBarStyle.Continuous;
@@ -473,10 +320,6 @@ namespace MGEgui.DistantLand {
                 throw new ApplicationException("Failed to load default ground texture (" + ex.Message + ")", ex);
             }
 
-            // Every land texture the LTEX records name, for the mip repair below.
-            var landTexPaths = new List<string>();
-
-            const int invalidCellCoord = -99999;
             int progress = 0;
             var warnings = new List<string>();
 
@@ -511,37 +354,11 @@ namespace MGEgui.DistantLand {
                             tex.tex = DefaultTex.tex;
                         }
                         Textures.Add(tex.index, tex);
-                        landTexPaths.Add(tex.FilePath);
                     }
                 }
                 br.Close();
                 backgroundWorker.ReportProgress(++progress);
             }
-            // Complete truncated mip chains on the LOOSE land textures. Append-only, authored mips
-            // kept byte-for-byte, originals backed up under distantland_xes\\mipfix_backup, BSA-packed
-            // vanilla assets never touched. The Forge host renders terrain from these directly
-            // (tasks/forge-terrain.md) and buckets them into Texture2DArrays, where ONE short source
-            // caps the mip chain of every texture sharing its bucket. This is the only point where
-            // the whole land-texture set is known. `_land_default.tga` is added explicitly: it is
-            // constructed outside the LTEX branch and is the most-drawn land texture there is.
-            landTexPaths.Add(DefaultTex.FilePath);
-            MGEgui.DirectX.LandMipFixer.Reset();
-            if (cbStatFixMips.Checked) {   // it rewrites the user's own texture files: only when they asked for it
-                MGEgui.DirectX.LandMipFixer.Run(landTexPaths);
-            }
-            if (MGEgui.DirectX.LandMipFixer.Fixed > 0 || MGEgui.DirectX.LandMipFixer.SkippedBsa > 0) {
-                warnings.Add("Land texture mipmaps: completed " + MGEgui.DirectX.LandMipFixer.Fixed
-                    + " incomplete chain(s) (originals backed up to "
-                    + MGEgui.DirectX.StaticTexCreator.MipFixBackupDir + "), skipped "
-                    + MGEgui.DirectX.LandMipFixer.SkippedBsa + " BSA-packed.");
-                foreach (string mp in MGEgui.DirectX.LandMipFixer.FixedPaths) {
-                    warnings.Add("  mip-fixed land texture: " + mp);
-                }
-                foreach (string mp in MGEgui.DirectX.LandMipFixer.BsaSkippedPaths) {
-                    warnings.Add("  incomplete mips, BSA-packed (not modified): " + mp);
-                }
-            }
-
             if (warnings.Count > 0) {
                 e.Result = warnings;
             }
@@ -560,10 +377,6 @@ namespace MGEgui.DistantLand {
                 warnings = (List<string>)e.Result;
                 allWarnings.AddRange(warnings);
                 saveWarnings("Plugins");
-                if (!SetupFlags["AutoRun"]) {
-                    statusWarnings.Text = warnings.Count + " " + strings["WarningCount"];
-                    statusWarnings.Enabled = true;
-                }
             }
             if (DEBUG) {
                 allWarnings.Add("Plugin land data loaded");
@@ -577,36 +390,14 @@ namespace MGEgui.DistantLand {
             // nothing left here to bake - and the OOM that used to end this wizard was 32-bit address
             // space in exactly those two stages. Plugins now hand straight to statics.
             LTEX.ReleaseCache();
-            if (SetupFlags["AutoRun"]) {
-                setFinishDesc(3);
-                if (SetupFlags["ChkStatics"]) {
-                    bStatRun_Click(null, null);
-                } else {
-                    bStatSkip_Click(null, null);
-                }
-            } else {
-                if (lbStatOverrideList.Items.Count == 0) {
-                    lStatOverrideList.Visible = true;
-                }
-                ChangingPage = true;
-                tabControl.SelectedTab = tabStat;
-                statusWarnings.Text = strings["NoWarnings"];
-                statusWarnings.Enabled = false;
-                bStatExportStatics.Enabled = true;
-                bStatRun.Enabled = true;
-                bStatSkip.Enabled = true;
-            }
+            setFinishDesc(3);
+            CreateDistantStatics();
         }
 
         private struct CreateStaticsArgs {
             public float MinSize;
             public int MipSkip;
             public List<string> OverrideFiles;
-            public bool UseOverrideList;
-            public bool Activators;
-            public bool Misc;
-            public bool FixMips;
-            public bool ProcGrass;
         }
 
         private void GrassDensityThreshold(float GrassDensity, KeyValuePair<string, Dictionary<string, StaticReference>> cellStatics, KeyValuePair<string, StaticReference> pair, Random rnd, List<StaticToRemove> UsedStaticsToRemove) {
@@ -778,7 +569,7 @@ namespace MGEgui.DistantLand {
             GrassModelsUsed.Clear();
             grassRefsDiverted = 0;
 
-            if (args.UseOverrideList && args.OverrideFiles.Count > 0) {
+            if (args.OverrideFiles.Count > 0) {
                 ParseOverrideFiles(args.OverrideFiles, overrideList, namedObjectDisables, interiorEnables, dynamicVisDataSet, staticsWarnings);
             }
 
@@ -789,7 +580,7 @@ namespace MGEgui.DistantLand {
                 }
                 var br = new BinaryReader(File.OpenRead(file), Statics.ESPEncoding);
                 try {
-                    ParseFileForStatics(br, overrideList, args.Activators, args.Misc, namedObjectDisables, null, dynamicVisDataSet);
+                    ParseFileForStatics(br, overrideList, true, true, namedObjectDisables, null, dynamicVisDataSet);
                 } catch (Exception ex) {
                     staticsWarnings.Add("Parse statics failed on \"" + file + "\"\n\n" + ex.ToString());
                 }
@@ -811,28 +602,26 @@ namespace MGEgui.DistantLand {
             // grass\ is grass unless an override says otherwise, and an override naming any other
             // explicit type is the modder's opt-out for grass that must sit exactly where it was
             // placed.
-            if (args.ProcGrass) {
-                foreach (var pair in StaticsList) {
-                    string model = pair.Value.Model;
-                    bool isGrass;
-                    StaticOverride so;
-                    if (overrideList.TryGetValue(model, out so)) {
-                        if (so.Ignore) {
-                            continue;   // dropped by the NIF pass anyway; leave it on the old path
-                        }
-                        if (so.Type == StaticType.Grass) {
-                            isGrass = true;
-                        } else if (so.Type != StaticType.Auto) {
-                            isGrass = false;    // precision placement opt-out
-                        } else {
-                            isGrass = model.StartsWith("grass\\");
-                        }
+            foreach (var pair in StaticsList) {
+                string model = pair.Value.Model;
+                bool isGrass;
+                StaticOverride so;
+                if (overrideList.TryGetValue(model, out so)) {
+                    if (so.Ignore) {
+                        continue;   // dropped by the NIF pass anyway; leave it on the old path
+                    }
+                    if (so.Type == StaticType.Grass) {
+                        isGrass = true;
+                    } else if (so.Type != StaticType.Auto) {
+                        isGrass = false;    // precision placement opt-out
                     } else {
                         isGrass = model.StartsWith("grass\\");
                     }
-                    if (isGrass) {
-                        GrassObjectIds.Add(pair.Key);
-                    }
+                } else {
+                    isGrass = model.StartsWith("grass\\");
+                }
+                if (isGrass) {
+                    GrassObjectIds.Add(pair.Key);
                 }
             }
 
@@ -1005,7 +794,7 @@ namespace MGEgui.DistantLand {
 
             // Determine floating point grass density
             var UsedStaticsToRemove = new List<StaticToRemove>();
-            float GrassDensity = (float)udStatGrassDensity.Value / 100.0f;
+            const float GrassDensity = 1.0f;
 
             foreach (var cellStatics in UsedStaticsList) {
                 foreach (var pair in cellStatics.Value) {
@@ -1069,7 +858,7 @@ namespace MGEgui.DistantLand {
 
                 // Write terminator
                 bw.Write((int)0);
-                bw.Write((float)Convert.ToSingle(udStatMinSize.Value));
+                bw.Write((float)minStaticSize);
             }
 
             // Baked static point lights for the Forge deferred distant lightmap. Main worldspace
@@ -1101,7 +890,6 @@ namespace MGEgui.DistantLand {
             dlLightsBaked = mainLights.Count;
             dlLightsMeshless = lightsMeshless;
             dlLightsSkipped = lightsSkippedFlagged;
-            dlProcGrass = args.ProcGrass;
             dlGrassDiverted = grassRefsDiverted;
             dlGrassModels = GrassModelsUsed.Count;
 
@@ -1120,7 +908,7 @@ namespace MGEgui.DistantLand {
                 int renderWidth = Statics.pictureWidth;
                 float pixelsPerWorld = renderWidth / (2.0f * switchDist * (float)System.Math.Tan(hFov * 0.5));
 
-                var stc = new StaticTexCreator(pixelsPerWorld, 64, args.FixMips);
+                var stc = new StaticTexCreator(pixelsPerWorld, 64);
                 int vert_size = NativeMethods.GetCompressedVertSize(), face_size = 6;
 
                 // Per-NIF LARGEST INSTANCE SCALE. The node radius below is the BASE MESH's, so a rock
@@ -1222,17 +1010,11 @@ namespace MGEgui.DistantLand {
                 dlParamMaps = stc.ParamMaps;
                 dlMagentaPaths = stc.MagentaPaths;
                 dlResampledPaths = stc.ResampledPaths;
-                dlMipFixed = stc.MipFixed;
-                dlMipFixSkippedBsa = stc.MipFixSkippedBsa;
-                dlMipFixedPaths = stc.MipFixedPaths;
-                dlBsaSkippedPaths = stc.BsaSkippedPaths;
 
                 stc.Dispose();
             }
 
-            if (args.ProcGrass) {
-                BakeGrass(args, staticsWarnings);
-            }
+            BakeGrass(args, staticsWarnings);
 
             if (staticsWarnings.Count > 0) {
                 e.Result = staticsWarnings;
@@ -1242,10 +1024,8 @@ namespace MGEgui.DistantLand {
         // The grass field: mgeBake64 reads the ticked plugins from our ini (saved when the plugins were chosen).
         private void BakeGrass(CreateStaticsArgs args, List<string> warnings) {
             string cmd = "--grass --mw . --no-ini-ovr";
-            if (args.UseOverrideList) {
-                foreach (string f in args.OverrideFiles) {
-                    cmd += " --ovr \"" + f + "\"";
-                }
+            foreach (string f in args.OverrideFiles) {
+                cmd += " --ovr \"" + f + "\"";
             }
             try {
                 var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Statics.dir, "mgeBake64.exe"), cmd) {
@@ -1269,12 +1049,9 @@ namespace MGEgui.DistantLand {
         private int dlSliced, dlResampled, dlMagenta, dlParamMaps;
         private List<string> dlMagentaPaths;
         private List<string> dlResampledPaths;
-        private int dlMipFixed, dlMipFixSkippedBsa;
-        private List<string> dlMipFixedPaths;
-        private List<string> dlBsaSkippedPaths;
         private int dlLightsBaked, dlLightsMeshless, dlLightsSkipped;
         private int dlFixtures, dlLightsAttached, dlLightsFixture;
-        private long dlGrassDiverted; private int dlGrassModels; private bool dlProcGrass;
+        private long dlGrassDiverted; private int dlGrassModels;
         private int dlLtbdModded; private bool dlLtbdActive; private float dlLtbdScale;
 
         void workerFCreateStatics(object sender, System.ComponentModel.RunWorkerCompletedEventArgs e) {
@@ -1291,10 +1068,6 @@ namespace MGEgui.DistantLand {
                     warnings = (List<string>)e.Result;
                     allWarnings.AddRange(warnings);
                     saveWarnings("Statics");
-                    if (!SetupFlags["AutoRun"]) {
-                        statusWarnings.Text = warnings.Count + " " + strings["WarningCount"];
-                        statusWarnings.Enabled = true;
-                    }
                 }
                 if (DEBUG) {
                     allWarnings.Add("Distant statics created");
@@ -1304,7 +1077,7 @@ namespace MGEgui.DistantLand {
                 backgroundWorker.RunWorkerCompleted -= workerFCreateStatics;
                 SaveStatSettings();
             }
-            if (!DEBUG && SetupFlags["AutoRun"] && allWarnings.Count > 0) {
+            if (!DEBUG && allWarnings.Count > 0) {
                 warnings.Clear();
                 warnings.AddRange(allWarnings);
                 statusWarnings.Text = warnings.Count + " " + strings["WarningCount"];
@@ -1347,18 +1120,16 @@ namespace MGEgui.DistantLand {
                              + strings["TotalSize"] + (fileSize / (1024 * 1024)) + " MB";/* + "\r\n"
                 + "Total processed cells: " + cells + "\r\n"
                 + "Total unique statics: " + (statics - 2);*/
-            summary += "\r\n\r\nDistant statics textures: " + dlSliced + " sliced, " + dlResampled + " resampled, " + dlMagenta + " magenta (non-DDS), " + dlMipFixed + " mip-fixed"
+            summary += "\r\n\r\nDistant statics textures: " + dlSliced + " sliced, " + dlResampled + " resampled, " + dlMagenta + " magenta (non-DDS)"
                      + "\r\n  of those, " + dlParamMaps + " PBR companion maps (_paramh)"
                      + "\r\nDistant textures stage: " + dlStaticsTexMs + " ms";
             summary += "\r\nBaked distant lights: " + dlLightsBaked + " (" + dlLightsMeshless + " meshless, " + dlLightsSkipped + " skipped negative/off-by-default)";
             summary += "\r\nLight fixtures: " + dlFixtures + " meshes, " + dlLightsAttached + " lights moved to AttachLight, " + dlLightsFixture + " with a gobo";
-            if (dlProcGrass) {
-                // This count must equal mgeBake64 --grass's blade total for the same plugin list;
-                // if it does not, the two halves disagree about what grass is and the field will
-                // not line up with the library.
-                summary += "\r\nProcedural grass: " + dlGrassDiverted + " placements diverted to grass.bin, "
-                         + dlGrassModels + " meshes kept in the library";
-            }
+            // This count must equal mgeBake64 --grass's blade total for the same plugin list;
+            // if it does not, the two halves disagree about what grass is and the field will
+            // not line up with the library.
+            summary += "\r\nProcedural grass: " + dlGrassDiverted + " placements diverted to grass.bin, "
+                     + dlGrassModels + " meshes kept in the library";
             if (dlLtbdActive) {
                 summary += "\r\nLetThereBeDarkness: " + dlLtbdModded + " light types adjusted (radius scale " + dlLtbdScale + "%)";
             }
@@ -1377,27 +1148,11 @@ namespace MGEgui.DistantLand {
                     detail += "\r\n  " + rp;
                 }
             }
-            if (dlMipFixed > 0 && dlMipFixedPaths != null) {
-                detail += "\r\nSource mipmaps completed (originals backed up in " + StaticTexCreator.MipFixBackupDir + "):";
-                foreach (string fp in dlMipFixedPaths) {
-                    detail += "\r\n  " + fp;
-                }
-            }
-            if (dlMipFixSkippedBsa > 0 && dlBsaSkippedPaths != null) {
-                detail += "\r\nIncomplete mips in BSA (left untouched -- cannot fix packed vanilla assets):";
-                foreach (string bp in dlBsaSkippedPaths) {
-                    detail += "\r\n  " + bp;
-                }
-            }
             if (detail.Length != summary.Length) {
                 summary += "\r\n\r\nClick 'View report' for the full per-texture list.";
             }
-            if (SetupFlags["AutoRun"]) {
-                setFinishDesc(5);
-                lFinishDesc.Text += "________________________________________\r\n" + summary;
-            } else {
-                lFinishDesc.Text = summary;
-            }
+            setFinishDesc(5);
+            lFinishDesc.Text += "________________________________________\r\n" + summary;
             try {
                 File.AppendAllText(Statics.fn_dlLog, "########################################\r\n" + detail);
             } catch {
@@ -1409,199 +1164,11 @@ namespace MGEgui.DistantLand {
             }
         }
 
-        private struct ExportStaticsArgs {
-            public string Filename;
-            public float MinSize;
-            public bool Activators;
-            public bool Misc;
-        }
-
-        void workerExportStatics(object sender, System.ComponentModel.DoWorkEventArgs e) {
-            var args = (ExportStaticsArgs)e.Argument;
-            var interiorEnables = new Dictionary<string, bool>();
-            var noScriptList = new Dictionary<string, string>();
-
-            StaticsList.Clear();
-            UsedStaticsList.Clear();
-            StaticMap.Clear();
-
-            foreach (string file in files) {
-                lastFileProcessed = file;
-                var br = new BinaryReader(File.OpenRead(file), Statics.ESPEncoding);
-                ParseFileForStatics(br, null, args.Activators, args.Misc, null, noScriptList, null);
-                br.BaseStream.Position = 0;
-                ParseFileForInteriors(br, interiorEnables);
-                br.Close();
-            }
-            unsafe {
-                NativeMethods.BeginStaticCreation((IntPtr)DXMain.device.ComPointer, null);
-            }
-            var refsToRemove = new List<string>();
-            foreach (var pair in StaticsList) {
-                byte[] data;
-                try {
-                    data = BSA.GetNif(pair.Value.Model);
-                } catch {
-                    data = null;
-                }
-                if (data == null) {
-                    refsToRemove.Add(pair.Key);
-                } else {
-                    try {
-                        float size = NativeMethods.ProcessNif(data, data.Length, 1, 1, 1);
-                        if (size < 0) {
-                            refsToRemove.Add(pair.Key);
-                        } else {
-                            pair.Value.Size = size;
-                        }
-                    } catch (Exception) {
-                        refsToRemove.Add(pair.Key);
-                    }
-                }
-            }
-            foreach (string s in refsToRemove) {
-                StaticsList.Remove(s);
-            }
-            foreach (string file in files) {
-                var br = new BinaryReader(File.OpenRead(file));
-                try {
-                    ParseFileForCellsExport(br, interiorEnables, noScriptList);
-                } catch {
-                }
-                br.Close();
-            }
-            var sw = new StreamWriter(args.Filename, false);
-            sw.WriteLine(": MGE distant statics list (for MGE 3.8.1 SVN rev.120 or later)\r\n"
-            + "\r\n"
-            + ": Syntax is <nif file name>=<keywords>\r\n"
-            + ": Use 'ignore', 'auto', 'near', 'far' or 'very_far', to override the normal cutoff rules\r\n"
-            + ": Use 'grass', 'grass_xxx' or 'tree' to force a mesh to render using the grass shader.  Meshes marked 'grass' and 'grass_xxx' will only render close by, and meshes marked with 'grass_xxx', where xxx is percentage of grass density, will be created with forced density, overriding global setting for this mesh during statics creation.  Note this will not keep Morrowind from drawing the mesh.  To do so, you will need to disable plugin using this grass or tree mesh in Morrowind Launcher.\r\n"
-            + ": Use 'building' to cause a mesh to be treated as being twice as large as it really is for the purpose of classifying it as a near, far, or very far static, and determining whether it meets the minimum size criteria to be generated.\r\n"
-            + ": Use 'no_script' to cause the disable script of objects using this mesh to be ignored\r\n"
-            + ": Use 'use_old_reduction' to use the old mesh simplification algorithm\r\n"
-            + ": Use 'reduction_xx' where xx is the desired percentage to override static simplification amount\r\n"
-            + ": e.g. 'x\\ex_vivec_ps_01.nif=very_far reduction_50' will cause the mesh 'x\\ex_vivec_ps_01.nif' to always be visible and be reduced by 50%\r\n"
-            + "\r\n"
-            + ": Colon character (':') is treated as an inline comment. It can be used on any position of line and is delimited by the end of line\r\n"
-            + ": Using old comment character '#' at the beginning of line is deprecated. Parser will try to process those lines, and eventually give warnings about deprecated use of comment\r\n"
-            + ": All comments and blank lines will be completely ignored by MGE\r\n"
-            + "\r\n"
-            + ": If the same mesh is specified multiple times, the entry closest towards the end of this file will be used\r\n"
-            + ": If a mesh is not specified at all, that static will obey the normal cutoff rules\r\n"
-            + "\r\n"
-            + ": Where multiple objects share the same mesh, individual objects can be enabled or disabled by adding the [names] section, followed by a list of edid's, one per line\r\n"
-            + ":     <object edid>[=<keyword>]\r\n"
-            + ": Use 'enable' to make distant static of this object rendered even if its mesh is set to be ignored or it has disable script attached\r\n"
-            + ": You may use 'disable' keyword or leave only the object edid alone (without '=') in line to disable creation of its distant static\r\n"
-            + "\r\n"
-            + ": There is possibility of adding (or removing) distant statics to interiors through exception list\r\n"
-            + ": To do it you need to add only cell name (for enabling) or cell name followed by keyword to [interiors] section\r\n"
-            + ":     <cell name>[=<keyword>]\r\n"
-            + ": Where keyword can be either 'enable' for enabling generation of distant statics for specified interior, or 'disable' for disabling generation of distant statics for previously enabled interior (also behaving like exterior)\r\n"
-            + "\r\n"
-            + ": Distant land can support dynamic visibility of distant objects by matching either a journal index, script id or persistent unique object edid\r\n"
-            + ": Visibility is updated on cell change\r\n"
-            + ": See the file mgexes/MGE XES Default Statics Classifiers for examples\r\n"
-            + ": In the [dynamic_vis] section you can use these for dynamic visibility of scripted objects:\r\n"
-            + ": All objects with the script id will have dynamic visibility. Ranges indicate when the object is visible. For ranges, the end value is not included in the range. Note that journal entries can have multiple end states >= 100.\r\n"
-            + ":     <script id> = journal <journal id> start1(-end1)? [ start2(-end2)? .... start8(-end8)? ]\r\n"
-            + ":     <script id> = global <global var> start1(-end1)? [ start2(-end2)? .... start8(-end8)? ]\r\n"
-            + ": For dynamic visibility of unique objects with refs persist, the order is different. The unique persistent object goes first, and the dynamic visibility is read from its reference\r\n"
-            + ": The right side optionally adds other objects that inherit that visibility.\r\n"
-            + ":     <unique object edid> = unique_object [ 0 - 8 additional object edids ]\r\n"
-            + "\r\n"
-            + ": The '\\' (backslash) character is treated specially. A character directly following it will have no special meaning, and won't be converted by MGE distant statics list parser\r\n"
-            + ": To use a ':' (colon) character as a part of object edid, and not a comment, you must precede it by '\\'. Then to use also a '\\' character in edid, you must precede it by another '\\' (this only applies to other than main sections)\r\n"
-            + "\r\n"
-            + ": NOTE: This file needs UTF-8 character encoding for non-ASCII characters that can be used in name of file or entity or interior\r\n"
-            + ": If you don't see here '«»' something like '<<>>' then your text editor's current character encoding is not set to UTF-8\r\n");
-            sw.Write(": This list was generated with 'min. static size' = ");
-            sw.WriteLine(args.MinSize);
-            sw.WriteLine();
-
-            // Filter statics in use, merge duplicates and sort NIF paths
-            var meshList = new SortedDictionary<string, Static>();
-            foreach (var pair in StaticsList) {
-                if (StaticMap.ContainsKey(pair.Key)) {
-                    meshList[pair.Value.Model] = pair.Value;
-                }
-            }
-            foreach (var pair in meshList) {
-                sw.Write(pair.Key);
-                if (pair.Key.StartsWith("grass\\")) {
-                    sw.Write("=grass\t\t: size: ");
-                } else if (pair.Key.StartsWith("trees\\")) {
-                    sw.Write("=tree\t\t: size: ");
-                } else if (pair.Key.StartsWith("x\\")) {
-                    if (pair.Value.Size * 2.0f >= args.MinSize) {
-                        sw.Write("=building\t\t: size: ");
-                    } else {
-                        sw.Write("=ignore\t\t: size: ");
-                    }
-                } else {
-                    if (pair.Value.Size >= args.MinSize) {
-                        if (pair.Key == "f\\active_blight_large.nif") {
-                            sw.Write("=ignore\t\t: exception, size: ");
-                        } else {
-                            sw.Write("=auto\t\t: size: ");
-                        }
-                    } else {
-                        sw.Write("=ignore\t\t: size: ");
-                    }
-                }
-                sw.WriteLine(pair.Value.Size);
-            }
-
-            // Filter no-script statics in use, merge duplicates and sort NIF paths
-            var noScriptLines = new SortedSet<string>();
-            foreach (var pair in noScriptList) {
-                if (StaticMap.ContainsKey(pair.Key)) {
-                    noScriptLines.Add(pair.Value);
-                }
-            }
-            foreach (var key in noScriptLines) {
-                sw.WriteLine(":" + key + "=no_script\t\t: script contains disable, uncomment to ignore script");
-            }
-
-            sw.WriteLine("\r\n[names]\r\nchargen boat\r\nchargen_plank");
-
-            sw.WriteLine("\r\n[interiors]");
-            foreach (var interior in interiorEnables) {
-                // Escape comment character
-                sw.WriteLine(interior.Key.Replace(":", "\\:"));
-            }
-
-            sw.Close();
-        }
-
-        void workerFExportStatics(object sender, System.ComponentModel.RunWorkerCompletedEventArgs e) {
-            if (e.Error != null) {
-                DumpError(e.Error);
-                MessageBox.Show(strings["ExportListError"] + "\n<" + lastFileProcessed + ">\n\n" + e.Error.ToString());
-            }
-            statusProgress.Value = 0;
-            statusProgress.Style = ProgressBarStyle.Continuous;
-            if (e.Result != null) {
-                warnings = (List<string>)e.Result;
-                saveWarnings("Export Statics");
-                statusWarnings.Text = warnings.Count + " " + strings["WarningCount"];
-                statusWarnings.Enabled = true;
-            }
-            statusText.Text = strings["ExportListStatus"];
-            backgroundWorker.DoWork -= workerExportStatics;
-            backgroundWorker.RunWorkerCompleted -= workerFExportStatics;
-            bStatExportStatics.Enabled = true;
-            bStatRun.Enabled = true;
-            bStatSkip.Enabled = true;
-        }
-
         /* Plugins tab properties */
 
         private static string datafiles;
         private List<string> pluginDirs;
         private MWPlugins pluginList;
-        private string[] preselectedPlugins;
-        private bool pluginListChanged = false;
 
         /* Plugins tab definitions */
 
@@ -1833,8 +1400,7 @@ namespace MGEgui.DistantLand {
         // are not switched on in the game).
         private void RunAutomatic() {
             var plugins = ActivePlugins();
-            bool chosen = File.Exists(Statics.fn_inifile) && File.ReadAllText(Statics.fn_inifile).Contains("[" + iniDLWizardExtraPlugs + "]");
-            if (chosen || !File.Exists(SettingsForm.fn_oldIni)) {
+            if (HasSection(Statics.fn_inifile, iniDLWizardExtraPlugs) || !File.Exists(SettingsForm.fn_oldIni)) {
                 plugins.AddRange(new INIFile(Statics.fn_inifile, iniPlugsTab, true).getSectList(iniDLWizardExtraPlugs));
             } else {
                 // Nothing chosen in this program yet: the grass mods and others that were ticked in an older MGE XE.
@@ -1843,10 +1409,6 @@ namespace MGEgui.DistantLand {
             }
             bPlugsClear_Click(null, null);
             SelectPlugins(plugins.ToArray());
-            preselectedPlugins = new string[0];
-            foreach (string step in new[] { "ChkLandTex", "ChkLandMesh", "ChkLandAuto", "ChkStatics", "AutoRun", "RunSetup" }) {
-                SetupFlags[step] = true;
-            }
             bPlugsRun_Click(null, null);
         }
 
@@ -1859,20 +1421,6 @@ namespace MGEgui.DistantLand {
 
             // Create list of files
             files = new string[clbPlugsModList.CheckedItems.Count];
-            if (files.Length != preselectedPlugins.Length) {
-                pluginListChanged = true;
-            } else {
-                var tmp1 = new List<string>(pluginList.getSelected());
-                var tmp2 = new List<string>(preselectedPlugins);
-                tmp1.Sort();
-                tmp2.Sort();
-                for (int i = 0; i < tmp1.Count; i++) {
-                    if (!string.Equals(tmp1[i], tmp2[i], StringComparison.OrdinalIgnoreCase)) {
-                        pluginListChanged = true;
-                        break;
-                    }
-                }
-            }
 
             KeyValuePair<string, MWPlugin>[] list = pluginList.ByLoadOrder;
             int j = 0;
@@ -1953,11 +1501,11 @@ namespace MGEgui.DistantLand {
 
         private void startSetup() {
             ChangingPage = true;
-            if (SetupFlags["AutoRun"]) {
-                setFinishDesc(0);
-                tabControl.SelectedTab = tabFinish;
-            } else {
-            }
+            started = true;
+            Directory.CreateDirectory(Statics.fn_dl);
+            skipMips = cmbStatSkipMipLevels.SelectedIndex;
+            setFinishDesc(0);
+            tabControl.SelectedTab = tabFinish;
             if (DEBUG) {
                 allWarnings.Add("Loading plugin land data");
             }
@@ -1969,125 +1517,6 @@ namespace MGEgui.DistantLand {
             statusWarnings.Text = strings["NoWarnings"]; 
             statusWarnings.Enabled = false;
             backgroundWorker.RunWorkerAsync();
-        }
-
-        /* Land texture tab handlers */
-
-        private void bTexSkip_Click(object sender, EventArgs e) {
-            if (!Exists) {
-                MessageBox.Show(strings["CantSkipLand"], Statics.strings["Error"]);
-                return;
-            }
-            if (cmbMeshWorldDetail.SelectedIndex == -1) {
-                cmbMeshWorldDetail_auto = true;
-                cmbMeshWorldDetail.SelectedIndex = 2;
-                cmbMeshWorldDetail.SelectedIndexChanged += new EventHandler(cmbMeshWorldDetail_SelectedIndexChanged);
-                lMeshAutoInfo.Visible = true;
-                if (DEBUG) {
-                    allWarnings.Add("World mesh auto-set to " + cmbMeshWorldDetail.Text);
-                }
-            } else {
-                lMeshAutoInfo.Visible = false;
-            }
-            LTEX.ReleaseCache();
-            statusText.Text = strings["LandTextureSkip"];
-            statusWarnings.Text = strings["NoWarnings"];
-            statusWarnings.Enabled = false;
-            if (SetupFlags["AutoRun"]) {
-                setFinishDesc(2);
-                if (SetupFlags["ChkLandMesh"]) {
-                    bMeshRun_Click(null, null);
-                } else {
-                    bMeshSkip_Click(null, null);
-                }
-            } else {
-                ChangingPage = true;
-                bMeshRun.Enabled = true;
-                bMeshSkip.Enabled = true;
-            }
-        }
-
-        // T4: the world texture/mesh pages are bypassed (workerFLoadPlugins goes straight to
-        // statics), so these two Run handlers can no longer be reached from the wizard. They stay as
-        // methods only because the designer wires the buttons to them; if one is somehow clicked, do
-        // the one sane thing and move on to statics rather than silently no-op.
-        private void bTexRun_Click(object sender, EventArgs e) {
-            bTexSkip_Click(sender, e);
-        }
-
-        /* Land mesh tab properties */
-
-        private bool cmbMeshWorldDetail_auto = false;
-
-        /* Land mesh tab handlers */
-
-        private void cmbMeshWorldDetail_SelectedIndexChanged(object sender, EventArgs e) {
-            cmbMeshWorldDetail_auto = false;
-            cmbMeshWorldDetail.SelectedIndexChanged -= cmbMeshWorldDetail_SelectedIndexChanged;
-        }
-
-        private void bMeshRun_Click(object sender, EventArgs e) {
-            bMeshSkip_Click(sender, e);
-        }
-
-        private void bMeshSkip_Click(object sender, EventArgs e) {
-            if (!Exists) {
-                MessageBox.Show(strings["CantSkipMesh"], Statics.strings["Error"]);
-                return;
-            }
-            LTEX.ReleaseCache();
-            statusText.Text = strings["LandMeshSkip"];
-            if (SetupFlags["AutoRun"]) {
-                setFinishDesc(3);
-                if (SetupFlags["ChkStatics"]) {
-                    bStatRun_Click(null, null);
-                } else {
-                    bStatSkip_Click(null, null);
-                }
-            } else {
-                if (lbStatOverrideList.Items.Count == 0) {
-                    lStatOverrideList.Visible = true;
-                }
-                ChangingPage = true;
-                tabControl.SelectedTab = tabStat;
-                statusWarnings.Text = strings["NoWarnings"];
-                statusWarnings.Enabled = false;
-                bStatExportStatics.Enabled = true;
-                bStatRun.Enabled = true;
-                bStatSkip.Enabled = true;
-            }
-        }
-
-        private static void GenerateMesh(LAND land, string path) {
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            var bw = new BinaryWriter(File.Create(path));
-
-            for (int x = 0; x < 65; x++) {
-                for (int y = 0; y < 65; y++) {
-                    bw.Write((float)(x * 128));
-                    bw.Write((float)(y * 128));
-                    bw.Write((float)(land.Heights[x, y] * 8));
-                    bw.Write(land.Normals[x, y].X);
-                    bw.Write(land.Normals[x, y].Y);
-                    bw.Write(land.Normals[x, y].Z);
-                    // Need to offset the border texcoords slightly to avoid lines between meshes
-                    if (x == 0) {
-                        bw.Write(0.005f);
-                    } else if (x == 64) {
-                        bw.Write(0.997f);
-                    } else {
-                        bw.Write((float)x / 64.0f);
-                    }
-                    if (y == 0) {
-                        bw.Write(0.005f);
-                    } else if (y == 64) {
-                        bw.Write(0.997f);
-                    } else {
-                        bw.Write((float)y / 64.0f);
-                    }
-                }
-            }
-            bw.Close();
         }
 
         /* Statics tab properties */
@@ -2744,43 +2173,7 @@ namespace MGEgui.DistantLand {
 
         /* Statics tab handlers */
 
-        private void bStatExportStatics_Click(object sender, EventArgs e) {
-            if (saveStaticListDialog.ShowDialog() != DialogResult.OK) {
-                return;
-            }
-            bStatExportStatics.Enabled = false;
-            bStatSkip.Enabled = false;
-            bStatRun.Enabled = false;
-
-            var args = new ExportStaticsArgs();
-            args.Filename = saveStaticListDialog.FileName;
-            args.Activators = cbStatActivators.Checked;
-            args.Misc = cbStatIncludeMisc.Checked;
-            args.MinSize = (ushort)udStatMinSize.Value;
-
-            statusText.Text = "Exporting list of statics";
-            statusProgress.Style = ProgressBarStyle.Marquee;
-            backgroundWorker.WorkerReportsProgress = false;
-            backgroundWorker.DoWork += workerExportStatics;
-            backgroundWorker.RunWorkerCompleted += workerFExportStatics;
-            backgroundWorker.RunWorkerAsync(args);
-        }
-
-        private void bStatSkip_Click(object sender, EventArgs e) {
-            if (!SetupFlags["AutoRun"]) {
-                if (!StaticsExist && MessageBox.Show(strings["ConfirmSkipStatics"], Statics.strings["Warning"], MessageBoxButtons.YesNo) != DialogResult.Yes) {
-                    return;
-                }
-                ChangingPage = true;
-                tabControl.SelectedTab = tabFinish;
-            }
-            statusText.Text = strings["StaticsSkip"];
-            statusWarnings.Text = strings["NoWarnings"];
-            statusWarnings.Enabled = false;
-            workerFCreateStatics(null, null);
-        }
-
-        private void bStatRun_Click(object sender, EventArgs e) {
+        private void CreateDistantStatics() {
             if (StaticsExist) {
                 // !! Everything in this folder is ours EXCEPT grass.bin, which mgeBake64 --grass
                 // writes. A recursive delete took it with it, and the failure was silent: the bake
@@ -2796,24 +2189,10 @@ namespace MGEgui.DistantLand {
                     Directory.Delete(d, true);
                 }
             }
-            ushort temp = (ushort)udStatMinSize.Value;
             var csa = new CreateStaticsArgs();
-            csa.MinSize = temp;
-            csa.MipSkip = cmbStatSkipMipLevels.SelectedIndex;
-            csa.Activators = cbStatActivators.Checked;
-            csa.Misc = cbStatIncludeMisc.Checked;
-            csa.UseOverrideList = cbStatOverrideList.Checked;
-            csa.FixMips = cbStatFixMips.Checked;
-            csa.ProcGrass = cbStatProcGrass.Checked;
-            csa.OverrideFiles = new List<string>();
-            csa.OverrideFiles.Add(Statics.fn_dlDefaultOverride);
-            foreach (OverrideListItem item in lbStatOverrideList.Items) {
-                csa.OverrideFiles.Add(item.FileName);
-            }
-            if (!SetupFlags["AutoRun"]) {
-                ChangingPage = true;
-                tabControl.SelectedTab = tabFinish;
-            }
+            csa.MinSize = minStaticSize;
+            csa.MipSkip = skipMips;
+            csa.OverrideFiles = OverrideFiles();
             if (DEBUG) {
                 allWarnings.Add("Parsing plugins for possible statics");
             }
@@ -2826,10 +2205,6 @@ namespace MGEgui.DistantLand {
             statusWarnings.Text = strings["NoWarnings"];
             statusWarnings.Enabled = false;
             backgroundWorker.RunWorkerAsync(csa);
-        }
-
-        private void bStatOverrideList_Click(object sender, EventArgs e) {
-            (new OverrideListForm(lbStatOverrideList, lStatOverrideList)).ShowDialog();
         }
 
         /* Statics tab methods */
@@ -3114,9 +2489,8 @@ namespace MGEgui.DistantLand {
                                         }
                                         uint flags = br.ReadUInt32();
                                         bool isInteriorExterior = (flags & 0x81) == 0x81;
-                                        bool isInteriorWater = (flags & 0x83) == 0x03;
                                         isInterior = (flags & 0x1) == 0x1;
-                                        if (!isInterior || (cbStatIntExt.Checked && isInteriorExterior) || (cbStatIntWater.Checked && isInteriorWater)) {
+                                        if (!isInterior || isInteriorExterior) {
                                             isValidCell = true;
                                         }
                                         if (isInterior && interiorEnables.ContainsKey(cellName.ToLower(Statics.Culture))) {
@@ -3258,48 +2632,6 @@ namespace MGEgui.DistantLand {
             }
         }
 
-        private void ParseFileForCellsExport(BinaryReader br, Dictionary<string, bool> interiorEnables, Dictionary<string, string> noScriptList) {
-            var rr = new RecordReader(br);
-            while (rr.NextRecord()) {
-                if (rr.Tag == "CELL") {
-                    string cellName = "";
-                    bool isValidCell = false;
-                    bool isInterior = false;
-                    bool inReference = false;
-                    bool readData = false;
-
-                    while (rr.NextSubrecord()) {
-                        switch (rr.SubTag) {
-                            case "DATA":
-                                if (!inReference && !readData) {
-                                    uint flags = br.ReadUInt32();
-                                    isInterior = (flags & 0x1) == 0x1;
-                                    readData = true;
-                                }
-                                break;
-                            case "FRMR":
-                                isValidCell = !isInterior || interiorEnables.ContainsKey(cellName.ToLower(Statics.Culture));
-                                inReference = true;
-                                break;
-                            case "NAME":
-                                if (inReference) {
-                                    string sname = rr.ReadCString().ToLower(Statics.Culture);
-                                    if (StaticsList.ContainsKey(sname) || noScriptList.ContainsKey(sname)) {
-                                        StaticMap[sname] = 1;
-                                    }
-                                } else {
-                                    cellName = rr.ReadSubrecordString();
-                                }
-                                break;
-                        }
-                        if (inReference && !isValidCell) {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
         private void ParseFileForInteriors(BinaryReader br, Dictionary<string, bool> interiorEnables) {
             var rr = new RecordReader(br);
             while (rr.NextRecord()) {
@@ -3349,14 +2681,11 @@ namespace MGEgui.DistantLand {
                     if (isInterior) {
                         const float largeCellSpan = 10000.0f;
                         bool isInteriorExterior = (cellFlags & 0x81) == 0x81;
-                        bool isInteriorWater = (cellFlags & 0x83) == 0x03;
                         float span = cellMaxX - cellMinX;
                         span = Math.Max(span, cellMaxY - cellMinY);
                         span = Math.Max(span, cellMaxZ - cellMinZ);
 
-                        if ((cbStatIntExt.Checked && isInteriorExterior)
-                            || (cbStatIntWater.Checked && isInteriorWater)
-                            || (cbStatLargeInt.Checked && span >= largeCellSpan)) {
+                        if (isInteriorExterior || span >= largeCellSpan) {
                             interiorEnables[cellName.ToLower(Statics.Culture)] = true;
                         }
                     }
@@ -3388,36 +2717,11 @@ namespace MGEgui.DistantLand {
             const string mark = "» ";
             var text = new StringBuilder();
 
-            if (SetupFlags["ChkStatics"]) {
-                text.AppendLine((stage == 3 ? mark : spc) + (stage > 3 ? strings["SummaryStage3Complete"] : strings["SummaryStage3Working"]));
-            } else {
-                text.AppendLine((stage == 3 ? mark : spc) + strings["SummaryStage3Skip"]);
-            }
-
-            if (SetupFlags["ChkStatics"]) {
-                text.AppendLine((stage == 4 ? mark : spc) + (stage > 4 ? strings["SummaryStage4Complete"] : strings["SummaryStage4Working"]));
-            } else {
-                text.AppendLine((stage == 4 ? mark : spc) + strings["SummaryStage4Skip"]);
-            }
+            text.AppendLine((stage == 3 ? mark : spc) + (stage > 3 ? strings["SummaryStage3Complete"] : strings["SummaryStage3Working"]));
+            text.AppendLine((stage == 4 ? mark : spc) + (stage > 4 ? strings["SummaryStage4Complete"] : strings["SummaryStage4Working"]));
 
             Action update = () => lFinishDesc.Text = text.ToString();
             lFinishDesc.BeginInvoke(update);
-        }
-
-        void cmbTexWorldResolution_SelectedIndexChanged(object sender, EventArgs e) {
-            // Calcuate usage for DXT1 texture with mip-maps
-            Int64 extent = 128 << cmbTexWorldResolution.SelectedIndex;
-            extent = (extent * extent * 1333 / 1000 + 1048576) / 2097152;
-
-            lTexWorldMemUse.Text = strings["VideoMemUse"] + extent.ToString() + "MB";
-        }
-
-        void cmbTexWorldNormalRes_SelectedIndexChanged(object sender, EventArgs e) {
-            // Calcuate usage for uncompressed texture with mip-maps
-            Int64 extent = 128 << cmbTexWorldNormalRes.SelectedIndex;
-            extent = (extent * extent * 1333 / 1000 + 131072) / 262144;
-
-            lTexNormalMemUse.Text = strings["VideoMemUse"] + extent.ToString() + "MB";
         }
     }
 }

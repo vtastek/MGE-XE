@@ -46,70 +46,18 @@ namespace MGEgui.DistantLand {
             this.rbPlugsType = new System.Windows.Forms.RadioButton();
             this.rbPlugsLoad = new System.Windows.Forms.RadioButton();
             this.bPlugsRun = new System.Windows.Forms.Button();
-            this.tabTex = new System.Windows.Forms.TabPage();
-            this.lTexNormalMemUse = new System.Windows.Forms.Label();
-            this.lTexWorldMemUse = new System.Windows.Forms.Label();
-            this.lTexDesc = new System.Windows.Forms.Label();
-            this.cmbTexWorldResolution = new System.Windows.Forms.ComboBox();
-            this.lTexWorldResolution = new System.Windows.Forms.Label();
-            this.cmbTexWorldNormalRes = new System.Windows.Forms.ComboBox();
-            this.lTexWorldNormalRes = new System.Windows.Forms.Label();
-            this.bTexSkip = new System.Windows.Forms.Button();
-            this.bTexRun = new System.Windows.Forms.Button();
-            this.tabMesh = new System.Windows.Forms.TabPage();
-            this.panelDPIScalingLimiter1 = new System.Windows.Forms.Panel();
-            this.lMeshAutoInfo = new System.Windows.Forms.Label();
-            this.lMeshDesc = new System.Windows.Forms.Label();
-            this.cmbMeshWorldDetail = new System.Windows.Forms.ComboBox();
-            this.lMeshWorldDetail = new System.Windows.Forms.Label();
-            this.bMeshSkip = new System.Windows.Forms.Button();
-            this.bMeshRun = new System.Windows.Forms.Button();
-            this.tabStat = new System.Windows.Forms.TabPage();
-            this.tableLayoutStaticsOptions = new System.Windows.Forms.TableLayoutPanel();
-            this.udStatMinSize = new System.Windows.Forms.NumericUpDown();
-            this.lStatSkipMipDesc = new System.Windows.Forms.Label();
-            this.udStatGrassDensity = new System.Windows.Forms.NumericUpDown();
             this.cmbStatSkipMipLevels = new System.Windows.Forms.ComboBox();
-            this.lStatMinSize = new System.Windows.Forms.Label();
             this.lStatSkipMipLevels = new System.Windows.Forms.Label();
-            this.lStatGrassDensity = new System.Windows.Forms.Label();
-            this.panelDPIScalingLimiter2 = new System.Windows.Forms.Panel();
-            this.lStatOverrideList = new System.Windows.Forms.Label();
-            this.lbStatOverrideList = new System.Windows.Forms.ListBox();
-            this.flowLayoutStaticsOptions = new System.Windows.Forms.FlowLayoutPanel();
-            this.cbStatLargeInt = new System.Windows.Forms.CheckBox();
-            this.cbStatIntExt = new System.Windows.Forms.CheckBox();
-            this.cbStatIntWater = new System.Windows.Forms.CheckBox();
-            this.cbStatActivators = new System.Windows.Forms.CheckBox();
-            this.cbStatIncludeMisc = new System.Windows.Forms.CheckBox();
-            this.cbStatFixMips = new System.Windows.Forms.CheckBox();
-            this.cbStatProcGrass = new System.Windows.Forms.CheckBox();
-            this.lStatDesc = new System.Windows.Forms.Label();
-            this.bStatOverrideList = new System.Windows.Forms.Button();
-            this.bStatExportStatics = new System.Windows.Forms.Button();
-            this.bStatSkip = new System.Windows.Forms.Button();
-            this.bStatRun = new System.Windows.Forms.Button();
-            this.cbStatOverrideList = new System.Windows.Forms.CheckBox();
             this.tabFinish = new System.Windows.Forms.TabPage();
             this.lFinishDesc = new System.Windows.Forms.Label();
             this.bFinish = new System.Windows.Forms.Button();
             this.bStatReport = new System.Windows.Forms.Button();
-            this.saveStaticListDialog = new System.Windows.Forms.SaveFileDialog();
             this.toolTip = new System.Windows.Forms.ToolTip(this.components);
             this.statusBar.SuspendLayout();
             this.tabControl.SuspendLayout();
             this.tabPlugs.SuspendLayout();
             this.tableLayoutPlugins.SuspendLayout();
             this.gbPlugsSort.SuspendLayout();
-            this.tabTex.SuspendLayout();
-            this.tabMesh.SuspendLayout();
-            this.panelDPIScalingLimiter1.SuspendLayout();
-            this.tabStat.SuspendLayout();
-            this.tableLayoutStaticsOptions.SuspendLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.udStatMinSize)).BeginInit();
-            ((System.ComponentModel.ISupportInitialize)(this.udStatGrassDensity)).BeginInit();
-            this.panelDPIScalingLimiter2.SuspendLayout();
-            this.flowLayoutStaticsOptions.SuspendLayout();
             this.tabFinish.SuspendLayout();
             this.SuspendLayout();
             // 
@@ -159,10 +107,9 @@ namespace MGEgui.DistantLand {
             // tabControl
             // 
             this.tabControl.Appearance = System.Windows.Forms.TabAppearance.FlatButtons;
+            this.tabControl.ItemSize = new System.Drawing.Size(0, 1);
+            this.tabControl.SizeMode = System.Windows.Forms.TabSizeMode.Fixed;
             this.tabControl.Controls.Add(this.tabPlugs);
-            this.tabControl.Controls.Add(this.tabTex);
-            this.tabControl.Controls.Add(this.tabMesh);
-            this.tabControl.Controls.Add(this.tabStat);
             this.tabControl.Controls.Add(this.tabFinish);
             this.tabControl.Dock = System.Windows.Forms.DockStyle.Fill;
             this.tabControl.Location = new System.Drawing.Point(0, 0);
@@ -182,6 +129,8 @@ namespace MGEgui.DistantLand {
             this.tabPlugs.Controls.Add(this.bPlugsDirs);
             this.tabPlugs.Controls.Add(this.gbPlugsSort);
             this.tabPlugs.Controls.Add(this.bPlugsRun);
+            this.tabPlugs.Controls.Add(this.lStatSkipMipLevels);
+            this.tabPlugs.Controls.Add(this.cmbStatSkipMipLevels);
             this.tabPlugs.Location = new System.Drawing.Point(4, 27);
             this.tabPlugs.Name = "tabPlugs";
             this.tabPlugs.Padding = new System.Windows.Forms.Padding(3);
@@ -232,7 +181,7 @@ namespace MGEgui.DistantLand {
             this.lInstructions.Name = "lInstructions";
             this.lInstructions.Size = new System.Drawing.Size(339, 15);
             this.lInstructions.TabIndex = 7;
-            this.lInstructions.Text = "Standard usage: Click \"Use current load order\" then \"Continue\"";
+            this.lInstructions.Text = "Besides the mods of the game, tick your grass mods.";
             // 
             // lPlugsModList
             // 
@@ -241,23 +190,23 @@ namespace MGEgui.DistantLand {
             this.lPlugsModList.Name = "lPlugsModList";
             this.lPlugsModList.Size = new System.Drawing.Size(225, 15);
             this.lPlugsModList.TabIndex = 0;
-            this.lPlugsModList.Text = "Select plugins to use in distant land setup";
+            this.lPlugsModList.Text = "Mods to take into the distant land";
             // 
             // bPlugsFromINI
             // 
-            this.bPlugsFromINI.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.bPlugsFromINI.Location = new System.Drawing.Point(430, 311);
+            this.bPlugsFromINI.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.bPlugsFromINI.Location = new System.Drawing.Point(430, 25);
             this.bPlugsFromINI.Name = "bPlugsFromINI";
             this.bPlugsFromINI.Size = new System.Drawing.Size(148, 25);
             this.bPlugsFromINI.TabIndex = 1;
-            this.bPlugsFromINI.Text = "Use current load order";
+            this.bPlugsFromINI.Text = "As in the game";
             this.bPlugsFromINI.UseVisualStyleBackColor = true;
             this.bPlugsFromINI.Click += new System.EventHandler(this.bPlugsFromINI_Click);
             // 
             // bPlugsAll
             // 
             this.bPlugsAll.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bPlugsAll.Location = new System.Drawing.Point(430, 25);
+            this.bPlugsAll.Location = new System.Drawing.Point(430, 56);
             this.bPlugsAll.Name = "bPlugsAll";
             this.bPlugsAll.Size = new System.Drawing.Size(148, 25);
             this.bPlugsAll.TabIndex = 2;
@@ -268,7 +217,7 @@ namespace MGEgui.DistantLand {
             // bPlugsClear
             // 
             this.bPlugsClear.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bPlugsClear.Location = new System.Drawing.Point(430, 56);
+            this.bPlugsClear.Location = new System.Drawing.Point(430, 87);
             this.bPlugsClear.Name = "bPlugsClear";
             this.bPlugsClear.Size = new System.Drawing.Size(148, 23);
             this.bPlugsClear.TabIndex = 3;
@@ -279,7 +228,7 @@ namespace MGEgui.DistantLand {
             // bPlugsDirs
             // 
             this.bPlugsDirs.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bPlugsDirs.Location = new System.Drawing.Point(430, 85);
+            this.bPlugsDirs.Location = new System.Drawing.Point(430, 118);
             this.bPlugsDirs.Name = "bPlugsDirs";
             this.bPlugsDirs.Size = new System.Drawing.Size(148, 25);
             this.bPlugsDirs.TabIndex = 4;
@@ -293,7 +242,7 @@ namespace MGEgui.DistantLand {
             this.gbPlugsSort.Controls.Add(this.rbPlugsName);
             this.gbPlugsSort.Controls.Add(this.rbPlugsType);
             this.gbPlugsSort.Controls.Add(this.rbPlugsLoad);
-            this.gbPlugsSort.Location = new System.Drawing.Point(430, 125);
+            this.gbPlugsSort.Location = new System.Drawing.Point(430, 155);
             this.gbPlugsSort.Name = "gbPlugsSort";
             this.gbPlugsSort.Size = new System.Drawing.Size(148, 94);
             this.gbPlugsSort.TabIndex = 5;
@@ -341,569 +290,32 @@ namespace MGEgui.DistantLand {
             this.bPlugsRun.Location = new System.Drawing.Point(430, 342);
             this.bPlugsRun.Name = "bPlugsRun";
             this.bPlugsRun.Size = new System.Drawing.Size(148, 25);
-            this.bPlugsRun.TabIndex = 6;
-            this.bPlugsRun.Text = "Continue";
+            this.bPlugsRun.TabIndex = 7;
+            this.bPlugsRun.Text = "Make distant land";
             this.bPlugsRun.UseVisualStyleBackColor = true;
             this.bPlugsRun.Click += new System.EventHandler(this.bPlugsRun_Click);
             // 
-            // tabTex
-            // 
-            this.tabTex.Controls.Add(this.lTexNormalMemUse);
-            this.tabTex.Controls.Add(this.lTexWorldMemUse);
-            this.tabTex.Controls.Add(this.lTexDesc);
-            this.tabTex.Controls.Add(this.cmbTexWorldResolution);
-            this.tabTex.Controls.Add(this.lTexWorldResolution);
-            this.tabTex.Controls.Add(this.cmbTexWorldNormalRes);
-            this.tabTex.Controls.Add(this.lTexWorldNormalRes);
-            this.tabTex.Controls.Add(this.bTexSkip);
-            this.tabTex.Controls.Add(this.bTexRun);
-            this.tabTex.Location = new System.Drawing.Point(4, 27);
-            this.tabTex.Name = "tabTex";
-            this.tabTex.Padding = new System.Windows.Forms.Padding(3);
-            this.tabTex.Size = new System.Drawing.Size(586, 368);
-            this.tabTex.TabIndex = 1;
-            this.tabTex.Text = "Land Textures";
-            this.tabTex.UseVisualStyleBackColor = true;
-            // 
-            // lTexNormalMemUse
-            // 
-            this.lTexNormalMemUse.AutoSize = true;
-            this.lTexNormalMemUse.Location = new System.Drawing.Point(333, 101);
-            this.lTexNormalMemUse.Name = "lTexNormalMemUse";
-            this.lTexNormalMemUse.Size = new System.Drawing.Size(77, 15);
-            this.lTexNormalMemUse.TabIndex = 6;
-            this.lTexNormalMemUse.Text = "VRAM usage:";
-            // 
-            // lTexWorldMemUse
-            // 
-            this.lTexWorldMemUse.AutoSize = true;
-            this.lTexWorldMemUse.Location = new System.Drawing.Point(333, 65);
-            this.lTexWorldMemUse.Name = "lTexWorldMemUse";
-            this.lTexWorldMemUse.Size = new System.Drawing.Size(77, 15);
-            this.lTexWorldMemUse.TabIndex = 5;
-            this.lTexWorldMemUse.Text = "VRAM usage:";
-            // 
-            // lTexDesc
-            // 
-            this.lTexDesc.AutoSize = true;
-            this.lTexDesc.Location = new System.Drawing.Point(11, 8);
-            this.lTexDesc.Name = "lTexDesc";
-            this.lTexDesc.Size = new System.Drawing.Size(344, 30);
-            this.lTexDesc.TabIndex = 0;
-            this.lTexDesc.Text = "Higher resolutions look better at the expense of a greater fps hit.\r\nMaximum text" +
-            "ure size:  ";
-            // 
-            // cmbTexWorldResolution
-            // 
-            this.cmbTexWorldResolution.ContextMenuStrip = this.DudMenu;
-            this.cmbTexWorldResolution.FormattingEnabled = true;
-            this.cmbTexWorldResolution.Items.AddRange(new object[] {
-                                    "128",
-                                    "256",
-                                    "512",
-                                    "1024",
-                                    "2048",
-                                    "4096",
-                                    "8192"});
-            this.cmbTexWorldResolution.Location = new System.Drawing.Point(11, 62);
-            this.cmbTexWorldResolution.Name = "cmbTexWorldResolution";
-            this.cmbTexWorldResolution.Size = new System.Drawing.Size(100, 23);
-            this.cmbTexWorldResolution.TabIndex = 0;
-            this.cmbTexWorldResolution.SelectedIndexChanged += new System.EventHandler(this.cmbTexWorldResolution_SelectedIndexChanged);
-            this.cmbTexWorldResolution.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.IgnoreKeyPress);
-            // 
-            // lTexWorldResolution
-            // 
-            this.lTexWorldResolution.AutoSize = true;
-            this.lTexWorldResolution.Location = new System.Drawing.Point(117, 65);
-            this.lTexWorldResolution.Name = "lTexWorldResolution";
-            this.lTexWorldResolution.Size = new System.Drawing.Size(134, 15);
-            this.lTexWorldResolution.TabIndex = 0;
-            this.lTexWorldResolution.Text = "World texture resolution";
-            // 
-            // cmbTexWorldNormalRes
-            // 
-            this.cmbTexWorldNormalRes.ContextMenuStrip = this.DudMenu;
-            this.cmbTexWorldNormalRes.FormattingEnabled = true;
-            this.cmbTexWorldNormalRes.Items.AddRange(new object[] {
-                                    "128",
-                                    "256",
-                                    "512",
-                                    "1024",
-                                    "2048",
-                                    "4096",
-                                    "8192"});
-            this.cmbTexWorldNormalRes.Location = new System.Drawing.Point(11, 98);
-            this.cmbTexWorldNormalRes.Name = "cmbTexWorldNormalRes";
-            this.cmbTexWorldNormalRes.Size = new System.Drawing.Size(100, 23);
-            this.cmbTexWorldNormalRes.TabIndex = 1;
-            this.cmbTexWorldNormalRes.SelectedIndexChanged += new System.EventHandler(this.cmbTexWorldNormalRes_SelectedIndexChanged);
-            this.cmbTexWorldNormalRes.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.IgnoreKeyPress);
-            // 
-            // lTexWorldNormalRes
-            // 
-            this.lTexWorldNormalRes.AutoSize = true;
-            this.lTexWorldNormalRes.Location = new System.Drawing.Point(117, 101);
-            this.lTexWorldNormalRes.Name = "lTexWorldNormalRes";
-            this.lTexWorldNormalRes.Size = new System.Drawing.Size(160, 15);
-            this.lTexWorldNormalRes.TabIndex = 0;
-            this.lTexWorldNormalRes.Text = "World normalmap resolution";
-            // 
-            // bTexSkip
-            // 
-            this.bTexSkip.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bTexSkip.Enabled = false;
-            this.bTexSkip.Location = new System.Drawing.Point(398, 279);
-            this.bTexSkip.Name = "bTexSkip";
-            this.bTexSkip.Size = new System.Drawing.Size(180, 25);
-            this.bTexSkip.TabIndex = 3;
-            this.bTexSkip.Text = "Skip Texture Creation";
-            this.bTexSkip.UseVisualStyleBackColor = true;
-            this.bTexSkip.Click += new System.EventHandler(this.bTexSkip_Click);
-            // 
-            // bTexRun
-            // 
-            this.bTexRun.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bTexRun.Enabled = false;
-            this.bTexRun.Location = new System.Drawing.Point(398, 310);
-            this.bTexRun.Name = "bTexRun";
-            this.bTexRun.Size = new System.Drawing.Size(180, 25);
-            this.bTexRun.TabIndex = 4;
-            this.bTexRun.Text = "Create Land Textures";
-            this.bTexRun.UseVisualStyleBackColor = true;
-            this.bTexRun.Click += new System.EventHandler(this.bTexRun_Click);
-            // 
-            // tabMesh
-            // 
-            this.tabMesh.Controls.Add(this.panelDPIScalingLimiter1);
-            this.tabMesh.Controls.Add(this.lMeshDesc);
-            this.tabMesh.Controls.Add(this.cmbMeshWorldDetail);
-            this.tabMesh.Controls.Add(this.lMeshWorldDetail);
-            this.tabMesh.Controls.Add(this.bMeshSkip);
-            this.tabMesh.Controls.Add(this.bMeshRun);
-            this.tabMesh.Location = new System.Drawing.Point(4, 27);
-            this.tabMesh.Name = "tabMesh";
-            this.tabMesh.Size = new System.Drawing.Size(586, 368);
-            this.tabMesh.TabIndex = 2;
-            this.tabMesh.Text = "Land Meshes";
-            this.tabMesh.UseVisualStyleBackColor = true;
-            // 
-            // panelDPIScalingLimiter1
-            // 
-            this.panelDPIScalingLimiter1.Controls.Add(this.lMeshAutoInfo);
-            this.panelDPIScalingLimiter1.Location = new System.Drawing.Point(11, 106);
-            this.panelDPIScalingLimiter1.Name = "panelDPIScalingLimiter1";
-            this.panelDPIScalingLimiter1.Size = new System.Drawing.Size(400, 100);
-            this.panelDPIScalingLimiter1.TabIndex = 3;
-            // 
-            // lMeshAutoInfo
-            // 
-            this.lMeshAutoInfo.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lMeshAutoInfo.Location = new System.Drawing.Point(0, 0);
-            this.lMeshAutoInfo.Name = "lMeshAutoInfo";
-            this.lMeshAutoInfo.Size = new System.Drawing.Size(400, 100);
-            this.lMeshAutoInfo.TabIndex = 0;
-            this.lMeshAutoInfo.Text = resources.GetString("lMeshAutoInfo.Text");
-            // 
-            // lMeshDesc
-            // 
-            this.lMeshDesc.AutoSize = true;
-            this.lMeshDesc.Location = new System.Drawing.Point(11, 8);
-            this.lMeshDesc.Name = "lMeshDesc";
-            this.lMeshDesc.Size = new System.Drawing.Size(320, 15);
-            this.lMeshDesc.TabIndex = 0;
-            this.lMeshDesc.Text = "Higher detail looks better at the expense of a greater fps hit.";
-            // 
-            // cmbMeshWorldDetail
-            // 
-            this.cmbMeshWorldDetail.ContextMenuStrip = this.DudMenu;
-            this.cmbMeshWorldDetail.FormattingEnabled = true;
-            this.cmbMeshWorldDetail.Items.AddRange(new object[] {
-                                    "Ultra High",
-                                    "Very High",
-                                    "High",
-                                    "Medium",
-                                    "Low"});
-            this.cmbMeshWorldDetail.Location = new System.Drawing.Point(11, 54);
-            this.cmbMeshWorldDetail.Name = "cmbMeshWorldDetail";
-            this.cmbMeshWorldDetail.Size = new System.Drawing.Size(150, 23);
-            this.cmbMeshWorldDetail.TabIndex = 0;
-            this.cmbMeshWorldDetail.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.IgnoreKeyPress);
-            // 
-            // lMeshWorldDetail
-            // 
-            this.lMeshWorldDetail.AutoSize = true;
-            this.lMeshWorldDetail.Location = new System.Drawing.Point(167, 57);
-            this.lMeshWorldDetail.Name = "lMeshWorldDetail";
-            this.lMeshWorldDetail.Size = new System.Drawing.Size(103, 15);
-            this.lMeshWorldDetail.TabIndex = 0;
-            this.lMeshWorldDetail.Text = "World mesh detail";
-            // 
-            // bMeshSkip
-            // 
-            this.bMeshSkip.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bMeshSkip.Enabled = false;
-            this.bMeshSkip.Location = new System.Drawing.Point(398, 279);
-            this.bMeshSkip.Name = "bMeshSkip";
-            this.bMeshSkip.Size = new System.Drawing.Size(180, 25);
-            this.bMeshSkip.TabIndex = 1;
-            this.bMeshSkip.Text = "Skip Mesh Creation";
-            this.bMeshSkip.UseVisualStyleBackColor = true;
-            this.bMeshSkip.Click += new System.EventHandler(this.bMeshSkip_Click);
-            // 
-            // bMeshRun
-            // 
-            this.bMeshRun.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.bMeshRun.Enabled = false;
-            this.bMeshRun.Location = new System.Drawing.Point(398, 310);
-            this.bMeshRun.Name = "bMeshRun";
-            this.bMeshRun.Size = new System.Drawing.Size(180, 25);
-            this.bMeshRun.TabIndex = 2;
-            this.bMeshRun.Text = "Create Land Meshes";
-            this.bMeshRun.UseVisualStyleBackColor = true;
-            this.bMeshRun.Click += new System.EventHandler(this.bMeshRun_Click);
-            // 
-            // tabStat
-            // 
-            this.tabStat.Controls.Add(this.tableLayoutStaticsOptions);
-            this.tabStat.Controls.Add(this.panelDPIScalingLimiter2);
-            this.tabStat.Controls.Add(this.flowLayoutStaticsOptions);
-            this.tabStat.Controls.Add(this.lStatDesc);
-            this.tabStat.Controls.Add(this.bStatOverrideList);
-            this.tabStat.Controls.Add(this.bStatExportStatics);
-            this.tabStat.Controls.Add(this.bStatSkip);
-            this.tabStat.Controls.Add(this.bStatRun);
-            this.tabStat.Controls.Add(this.cbStatOverrideList);
-            this.tabStat.Location = new System.Drawing.Point(4, 27);
-            this.tabStat.Name = "tabStat";
-            this.tabStat.Size = new System.Drawing.Size(586, 368);
-            this.tabStat.TabIndex = 3;
-            this.tabStat.Text = "Statics";
-            this.tabStat.UseVisualStyleBackColor = true;
-            // 
-            // tableLayoutStaticsOptions
-            // 
-            this.tableLayoutStaticsOptions.ColumnCount = 2;
-            this.tableLayoutStaticsOptions.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle());
-            this.tableLayoutStaticsOptions.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this.tableLayoutStaticsOptions.Controls.Add(this.udStatMinSize, 0, 0);
-            this.tableLayoutStaticsOptions.Controls.Add(this.lStatSkipMipDesc, 0, 3);
-            this.tableLayoutStaticsOptions.Controls.Add(this.udStatGrassDensity, 0, 1);
-            this.tableLayoutStaticsOptions.Controls.Add(this.cmbStatSkipMipLevels, 0, 2);
-            this.tableLayoutStaticsOptions.Controls.Add(this.lStatMinSize, 1, 0);
-            this.tableLayoutStaticsOptions.Controls.Add(this.lStatSkipMipLevels, 1, 2);
-            this.tableLayoutStaticsOptions.Controls.Add(this.lStatGrassDensity, 1, 1);
-            this.tableLayoutStaticsOptions.Location = new System.Drawing.Point(11, 50);
-            this.tableLayoutStaticsOptions.Name = "tableLayoutStaticsOptions";
-            this.tableLayoutStaticsOptions.RowCount = 4;
-            this.tableLayoutStaticsOptions.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 27F));
-            this.tableLayoutStaticsOptions.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 27F));
-            this.tableLayoutStaticsOptions.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 27F));
-            this.tableLayoutStaticsOptions.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 100F));
-            this.tableLayoutStaticsOptions.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 20F));
-            this.tableLayoutStaticsOptions.Size = new System.Drawing.Size(279, 163);
-            this.tableLayoutStaticsOptions.TabIndex = 18;
-            // 
-            // udStatMinSize
-            // 
-            this.udStatMinSize.Increment = new decimal(new int[] {
-                                    10,
-                                    0,
-                                    0,
-                                    0});
-            this.udStatMinSize.Location = new System.Drawing.Point(0, 0);
-            this.udStatMinSize.Margin = new System.Windows.Forms.Padding(0, 0, 0, 4);
-            this.udStatMinSize.Maximum = new decimal(new int[] {
-                                    9999,
-                                    0,
-                                    0,
-                                    0});
-            this.udStatMinSize.Name = "udStatMinSize";
-            this.udStatMinSize.Size = new System.Drawing.Size(52, 23);
-            this.udStatMinSize.TabIndex = 1;
-            this.udStatMinSize.TextAlign = System.Windows.Forms.HorizontalAlignment.Right;
-            this.udStatMinSize.Value = new decimal(new int[] {
-                                    150,
-                                    0,
-                                    0,
-                                    0});
-            // 
-            // lStatSkipMipDesc
-            // 
-            this.lStatSkipMipDesc.AutoSize = true;
-            this.tableLayoutStaticsOptions.SetColumnSpan(this.lStatSkipMipDesc, 2);
-            this.lStatSkipMipDesc.Location = new System.Drawing.Point(3, 81);
-            this.lStatSkipMipDesc.Name = "lStatSkipMipDesc";
-            this.lStatSkipMipDesc.Size = new System.Drawing.Size(177, 30);
-            this.lStatSkipMipDesc.TabIndex = 0;
-            this.lStatSkipMipDesc.Text = "Skipping mipmap levels reduces\r\nthe required vram in-game";
-            // 
-            // udStatGrassDensity
-            // 
-            this.udStatGrassDensity.Increment = new decimal(new int[] {
-                                    5,
-                                    0,
-                                    0,
-                                    0});
-            this.udStatGrassDensity.Location = new System.Drawing.Point(0, 27);
-            this.udStatGrassDensity.Margin = new System.Windows.Forms.Padding(0, 0, 0, 4);
-            this.udStatGrassDensity.Name = "udStatGrassDensity";
-            this.udStatGrassDensity.Size = new System.Drawing.Size(52, 23);
-            this.udStatGrassDensity.TabIndex = 2;
-            this.udStatGrassDensity.TextAlign = System.Windows.Forms.HorizontalAlignment.Right;
-            this.udStatGrassDensity.Value = new decimal(new int[] {
-                                    100,
-                                    0,
-                                    0,
-                                    0});
-            // 
             // cmbStatSkipMipLevels
             // 
-            this.cmbStatSkipMipLevels.ContextMenuStrip = this.DudMenu;
-            this.cmbStatSkipMipLevels.FormattingEnabled = true;
+            this.cmbStatSkipMipLevels.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.cmbStatSkipMipLevels.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
             this.cmbStatSkipMipLevels.Items.AddRange(new object[] {
-                                    "0",
-                                    "1",
-                                    "2",
-                                    "3"});
-            this.cmbStatSkipMipLevels.Location = new System.Drawing.Point(0, 54);
-            this.cmbStatSkipMipLevels.Margin = new System.Windows.Forms.Padding(0, 0, 0, 4);
+                                    "Full size",
+                                    "Half (recommended)",
+                                    "Quarter",
+                                    "Eighth"});
+            this.cmbStatSkipMipLevels.Location = new System.Drawing.Point(430, 281);
             this.cmbStatSkipMipLevels.Name = "cmbStatSkipMipLevels";
-            this.cmbStatSkipMipLevels.Size = new System.Drawing.Size(52, 23);
-            this.cmbStatSkipMipLevels.TabIndex = 4;
-            this.cmbStatSkipMipLevels.Text = "1";
-            this.cmbStatSkipMipLevels.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.IgnoreKeyPress);
-            // 
-            // lStatMinSize
-            // 
-            this.lStatMinSize.AutoSize = true;
-            this.lStatMinSize.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lStatMinSize.Location = new System.Drawing.Point(55, 0);
-            this.lStatMinSize.Margin = new System.Windows.Forms.Padding(3, 0, 3, 4);
-            this.lStatMinSize.Name = "lStatMinSize";
-            this.lStatMinSize.Size = new System.Drawing.Size(221, 23);
-            this.lStatMinSize.TabIndex = 0;
-            this.lStatMinSize.Text = "Minimum static size";
-            this.lStatMinSize.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
+            this.cmbStatSkipMipLevels.Size = new System.Drawing.Size(148, 23);
+            this.cmbStatSkipMipLevels.TabIndex = 6;
             // 
             // lStatSkipMipLevels
             // 
-            this.lStatSkipMipLevels.AutoSize = true;
-            this.lStatSkipMipLevels.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lStatSkipMipLevels.Location = new System.Drawing.Point(55, 54);
-            this.lStatSkipMipLevels.Margin = new System.Windows.Forms.Padding(3, 0, 3, 4);
+            this.lStatSkipMipLevels.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
+            this.lStatSkipMipLevels.Location = new System.Drawing.Point(427, 260);
             this.lStatSkipMipLevels.Name = "lStatSkipMipLevels";
-            this.lStatSkipMipLevels.Size = new System.Drawing.Size(221, 23);
-            this.lStatSkipMipLevels.TabIndex = 0;
-            this.lStatSkipMipLevels.Text = "Mipmap levels to skip";
-            this.lStatSkipMipLevels.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            // 
-            // lStatGrassDensity
-            // 
-            this.lStatGrassDensity.AutoSize = true;
-            this.lStatGrassDensity.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lStatGrassDensity.Location = new System.Drawing.Point(55, 27);
-            this.lStatGrassDensity.Margin = new System.Windows.Forms.Padding(3, 0, 3, 4);
-            this.lStatGrassDensity.Name = "lStatGrassDensity";
-            this.lStatGrassDensity.Size = new System.Drawing.Size(221, 23);
-            this.lStatGrassDensity.TabIndex = 0;
-            this.lStatGrassDensity.Text = "Grass density percent";
-            this.lStatGrassDensity.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
-            // 
-            // panelDPIScalingLimiter2
-            // 
-            this.panelDPIScalingLimiter2.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left) 
-                                    | System.Windows.Forms.AnchorStyles.Right)));
-            this.panelDPIScalingLimiter2.Controls.Add(this.lStatOverrideList);
-            this.panelDPIScalingLimiter2.Controls.Add(this.lbStatOverrideList);
-            this.panelDPIScalingLimiter2.Location = new System.Drawing.Point(71, 274);
-            this.panelDPIScalingLimiter2.Name = "panelDPIScalingLimiter2";
-            this.panelDPIScalingLimiter2.Size = new System.Drawing.Size(353, 94);
-            this.panelDPIScalingLimiter2.TabIndex = 17;
-            // 
-            // lStatOverrideList
-            // 
-            this.lStatOverrideList.Anchor = ((System.Windows.Forms.AnchorStyles)((((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Bottom) 
-                                    | System.Windows.Forms.AnchorStyles.Left) 
-                                    | System.Windows.Forms.AnchorStyles.Right)));
-            this.lStatOverrideList.Location = new System.Drawing.Point(4, 4);
-            this.lStatOverrideList.Name = "lStatOverrideList";
-            this.lStatOverrideList.Size = new System.Drawing.Size(345, 86);
-            this.lStatOverrideList.TabIndex = 0;
-            this.lStatOverrideList.Text = "NO STATIC OVERRIDES PRESENT";
-            this.lStatOverrideList.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
-            this.lStatOverrideList.Visible = false;
-            // 
-            // lbStatOverrideList
-            // 
-            this.lbStatOverrideList.BackColor = System.Drawing.SystemColors.Control;
-            this.lbStatOverrideList.DisplayMember = "ShortName";
-            this.lbStatOverrideList.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lbStatOverrideList.FormattingEnabled = true;
-            this.lbStatOverrideList.HorizontalScrollbar = true;
-            this.lbStatOverrideList.IntegralHeight = false;
-            this.lbStatOverrideList.ItemHeight = 15;
-            this.lbStatOverrideList.Location = new System.Drawing.Point(0, 0);
-            this.lbStatOverrideList.Margin = new System.Windows.Forms.Padding(0);
-            this.lbStatOverrideList.Name = "lbStatOverrideList";
-            this.lbStatOverrideList.SelectionMode = System.Windows.Forms.SelectionMode.None;
-            this.lbStatOverrideList.Size = new System.Drawing.Size(353, 94);
-            this.lbStatOverrideList.TabIndex = 11;
-            // 
-            // flowLayoutStaticsOptions
-            // 
-            this.flowLayoutStaticsOptions.AutoSize = true;
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatLargeInt);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatIntExt);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatIntWater);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatActivators);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatIncludeMisc);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatFixMips);
-            this.flowLayoutStaticsOptions.Controls.Add(this.cbStatProcGrass);
-            this.flowLayoutStaticsOptions.FlowDirection = System.Windows.Forms.FlowDirection.TopDown;
-            this.flowLayoutStaticsOptions.Location = new System.Drawing.Point(296, 50);
-            this.flowLayoutStaticsOptions.Name = "flowLayoutStaticsOptions";
-            this.flowLayoutStaticsOptions.Size = new System.Drawing.Size(282, 140);
-            this.flowLayoutStaticsOptions.TabIndex = 15;
-            this.flowLayoutStaticsOptions.WrapContents = false;
-            // 
-            // cbStatLargeInt
-            // 
-            this.cbStatLargeInt.AutoSize = true;
-            this.cbStatLargeInt.Location = new System.Drawing.Point(3, 3);
-            this.cbStatLargeInt.Name = "cbStatLargeInt";
-            this.cbStatLargeInt.Size = new System.Drawing.Size(140, 19);
-            this.cbStatLargeInt.TabIndex = 5;
-            this.cbStatLargeInt.Text = "Include large interiors";
-            this.cbStatLargeInt.UseVisualStyleBackColor = true;
-            // 
-            // cbStatIntExt
-            // 
-            this.cbStatIntExt.AutoSize = true;
-            this.cbStatIntExt.Location = new System.Drawing.Point(3, 28);
-            this.cbStatIntExt.Name = "cbStatIntExt";
-            this.cbStatIntExt.Size = new System.Drawing.Size(226, 19);
-            this.cbStatIntExt.TabIndex = 6;
-            this.cbStatIntExt.Text = "Include interiors behaving like exterior";
-            this.cbStatIntExt.UseVisualStyleBackColor = true;
-            // 
-            // cbStatIntWater
-            // 
-            this.cbStatIntWater.AutoSize = true;
-            this.cbStatIntWater.Location = new System.Drawing.Point(3, 53);
-            this.cbStatIntWater.Name = "cbStatIntWater";
-            this.cbStatIntWater.Size = new System.Drawing.Size(207, 34);
-            this.cbStatIntWater.TabIndex = 7;
-            this.cbStatIntWater.Text = "Include reflective water in interiors\r\n(increases load time)";
-            this.cbStatIntWater.UseVisualStyleBackColor = true;
-            // 
-            // cbStatActivators
-            // 
-            this.cbStatActivators.AutoSize = true;
-            this.cbStatActivators.Location = new System.Drawing.Point(3, 93);
-            this.cbStatActivators.Name = "cbStatActivators";
-            this.cbStatActivators.Size = new System.Drawing.Size(119, 19);
-            this.cbStatActivators.TabIndex = 8;
-            this.cbStatActivators.Text = "Include activators";
-            this.cbStatActivators.UseVisualStyleBackColor = true;
-            // 
-            // cbStatIncludeMisc
-            // 
-            this.cbStatIncludeMisc.AutoSize = true;
-            this.cbStatIncludeMisc.Location = new System.Drawing.Point(3, 118);
-            this.cbStatIncludeMisc.Name = "cbStatIncludeMisc";
-            this.cbStatIncludeMisc.Size = new System.Drawing.Size(134, 19);
-            this.cbStatIncludeMisc.TabIndex = 9;
-            this.cbStatIncludeMisc.Text = "Include misc objects";
-            this.cbStatIncludeMisc.UseVisualStyleBackColor = true;
-            //
-            // cbStatFixMips
-            //
-            this.cbStatFixMips.AutoSize = true;
-            this.cbStatFixMips.Location = new System.Drawing.Point(3, 143);
-            this.cbStatFixMips.Name = "cbStatFixMips";
-            this.cbStatFixMips.Size = new System.Drawing.Size(180, 19);
-            this.cbStatFixMips.TabIndex = 10;
-            this.cbStatFixMips.Text = "Complete the mipmaps of my own texture files (changes them, keeps copies)";
-            this.cbStatFixMips.UseVisualStyleBackColor = true;
-            //
-            // cbStatProcGrass
-            //
-            this.cbStatProcGrass.AutoSize = true;
-            this.cbStatProcGrass.Location = new System.Drawing.Point(3, 168);
-            this.cbStatProcGrass.Name = "cbStatProcGrass";
-            this.cbStatProcGrass.Size = new System.Drawing.Size(180, 19);
-            this.cbStatProcGrass.TabIndex = 11;
-            this.cbStatProcGrass.Text = "Procedural grass (density field)";
-            this.cbStatProcGrass.UseVisualStyleBackColor = true;
-            //
-            // lStatDesc
-            // 
-            this.lStatDesc.AutoSize = true;
-            this.lStatDesc.Location = new System.Drawing.Point(11, 8);
-            this.lStatDesc.Name = "lStatDesc";
-            this.lStatDesc.Size = new System.Drawing.Size(440, 30);
-            this.lStatDesc.TabIndex = 0;
-            this.lStatDesc.Text = "The static size represents the minimum size of a mesh in ingame Morrowind units.\r" +
-            "\nSmaller numbers increase the number of statics drawn.";
-            // 
-            // bStatOverrideList
-            // 
-            this.bStatOverrideList.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-            this.bStatOverrideList.Location = new System.Drawing.Point(11, 274);
-            this.bStatOverrideList.Name = "bStatOverrideList";
-            this.bStatOverrideList.Size = new System.Drawing.Size(56, 94);
-            this.bStatOverrideList.TabIndex = 11;
-            this.bStatOverrideList.Text = "Edit\r\nlist";
-            this.bStatOverrideList.UseVisualStyleBackColor = true;
-            this.bStatOverrideList.Click += new System.EventHandler(this.bStatOverrideList_Click);
-            // 
-            // bStatExportStatics
-            // 
-            this.bStatExportStatics.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.bStatExportStatics.Enabled = false;
-            this.bStatExportStatics.Location = new System.Drawing.Point(430, 278);
-            this.bStatExportStatics.Name = "bStatExportStatics";
-            this.bStatExportStatics.Size = new System.Drawing.Size(148, 25);
-            this.bStatExportStatics.TabIndex = 12;
-            this.bStatExportStatics.Text = "Export list of statics";
-            this.bStatExportStatics.UseVisualStyleBackColor = true;
-            this.bStatExportStatics.Click += new System.EventHandler(this.bStatExportStatics_Click);
-            // 
-            // bStatSkip
-            // 
-            this.bStatSkip.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.bStatSkip.Enabled = false;
-            this.bStatSkip.Location = new System.Drawing.Point(430, 309);
-            this.bStatSkip.Name = "bStatSkip";
-            this.bStatSkip.Size = new System.Drawing.Size(148, 25);
-            this.bStatSkip.TabIndex = 13;
-            this.bStatSkip.Text = "Skip Static Creation";
-            this.bStatSkip.UseVisualStyleBackColor = true;
-            this.bStatSkip.Click += new System.EventHandler(this.bStatSkip_Click);
-            // 
-            // bStatRun
-            // 
-            this.bStatRun.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.bStatRun.Enabled = false;
-            this.bStatRun.Location = new System.Drawing.Point(430, 340);
-            this.bStatRun.Name = "bStatRun";
-            this.bStatRun.Size = new System.Drawing.Size(148, 25);
-            this.bStatRun.TabIndex = 14;
-            this.bStatRun.Text = "Create Statics";
-            this.bStatRun.UseVisualStyleBackColor = true;
-            this.bStatRun.Click += new System.EventHandler(this.bStatRun_Click);
-            // 
-            // cbStatOverrideList
-            // 
-            this.cbStatOverrideList.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-            this.cbStatOverrideList.AutoSize = true;
-            this.cbStatOverrideList.Location = new System.Drawing.Point(11, 252);
-            this.cbStatOverrideList.Name = "cbStatOverrideList";
-            this.cbStatOverrideList.Size = new System.Drawing.Size(290, 19);
-            this.cbStatOverrideList.TabIndex = 10;
-            this.cbStatOverrideList.Text = "Use lists of statics overriding parameters set above";
-            this.cbStatOverrideList.UseVisualStyleBackColor = true;
+            this.lStatSkipMipLevels.Size = new System.Drawing.Size(154, 18);
+            this.lStatSkipMipLevels.Text = "Distant textures (mipmap)";
             // 
             // tabFinish
             // 
@@ -950,12 +362,6 @@ namespace MGEgui.DistantLand {
             this.bStatReport.UseVisualStyleBackColor = true;
             this.bStatReport.Click += new System.EventHandler(this.bStatReport_Click);
             // 
-            // saveStaticListDialog
-            // 
-            this.saveStaticListDialog.DefaultExt = "ovr";
-            this.saveStaticListDialog.Filter = "Static overrides (*.ovr)|*.ovr|Text files (*.txt)|*.txt|All files|*.*";
-            this.saveStaticListDialog.RestoreDirectory = true;
-            // 
             // DistantLandForm
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(96F, 96F);
@@ -968,7 +374,7 @@ namespace MGEgui.DistantLand {
             this.MinimumSize = new System.Drawing.Size(610, 460);
             this.Name = "DistantLandForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterParent;
-            this.Text = "Distant Land Setup Wizard";
+            this.Text = "Distant land";
             this.FormClosing += new System.Windows.Forms.FormClosingEventHandler(this.DistantLandForm_FormClosing);
             this.statusBar.ResumeLayout(false);
             this.statusBar.PerformLayout();
@@ -979,35 +385,15 @@ namespace MGEgui.DistantLand {
             this.tableLayoutPlugins.PerformLayout();
             this.gbPlugsSort.ResumeLayout(false);
             this.gbPlugsSort.PerformLayout();
-            this.tabTex.ResumeLayout(false);
-            this.tabTex.PerformLayout();
-            this.tabMesh.ResumeLayout(false);
-            this.tabMesh.PerformLayout();
-            this.panelDPIScalingLimiter1.ResumeLayout(false);
-            this.tabStat.ResumeLayout(false);
-            this.tabStat.PerformLayout();
-            this.tableLayoutStaticsOptions.ResumeLayout(false);
-            this.tableLayoutStaticsOptions.PerformLayout();
-            ((System.ComponentModel.ISupportInitialize)(this.udStatMinSize)).EndInit();
-            ((System.ComponentModel.ISupportInitialize)(this.udStatGrassDensity)).EndInit();
-            this.panelDPIScalingLimiter2.ResumeLayout(false);
-            this.flowLayoutStaticsOptions.ResumeLayout(false);
-            this.flowLayoutStaticsOptions.PerformLayout();
             this.tabFinish.ResumeLayout(false);
             this.tabFinish.PerformLayout();
             this.ResumeLayout(false);
             this.PerformLayout();
+
         }
-        private System.Windows.Forms.CheckBox cbStatLargeInt;
-        private System.Windows.Forms.TableLayoutPanel tableLayoutStaticsOptions;
-        private System.Windows.Forms.Panel panelDPIScalingLimiter1;
-        private System.Windows.Forms.Panel panelDPIScalingLimiter2;
-        private System.Windows.Forms.FlowLayoutPanel flowLayoutStaticsOptions;
         private System.Windows.Forms.TableLayoutPanel tableLayoutPlugins;
         public System.Windows.Forms.ToolTip toolTip;
         private System.Windows.Forms.Label lInstructions;
-        private System.Windows.Forms.Label lTexWorldMemUse;
-        private System.Windows.Forms.Label lTexNormalMemUse;
 
         #endregion
 
@@ -1019,9 +405,6 @@ namespace MGEgui.DistantLand {
         private System.Windows.Forms.ContextMenuStrip DudMenu;
         private System.Windows.Forms.TabControl tabControl;
         private System.Windows.Forms.TabPage tabPlugs;
-        private System.Windows.Forms.TabPage tabTex;
-        private System.Windows.Forms.TabPage tabMesh;
-        private System.Windows.Forms.TabPage tabStat;
         private System.Windows.Forms.TabPage tabFinish;
         private System.Windows.Forms.Label lPlugsModList;
         private MGEgui.DistantLand.BetterCheckedListBox clbPlugsModList;
@@ -1034,43 +417,10 @@ namespace MGEgui.DistantLand {
         private System.Windows.Forms.RadioButton rbPlugsType;
         private System.Windows.Forms.RadioButton rbPlugsLoad;
         private System.Windows.Forms.Button bPlugsRun;
-        private System.Windows.Forms.Label lTexDesc;
-        private System.Windows.Forms.ComboBox cmbTexWorldResolution;
-        private System.Windows.Forms.Label lTexWorldResolution;
-        private System.Windows.Forms.ComboBox cmbTexWorldNormalRes;
-        private System.Windows.Forms.Label lTexWorldNormalRes;
-        private System.Windows.Forms.Button bTexSkip;
-        private System.Windows.Forms.Button bTexRun;
-        private System.Windows.Forms.Label lMeshDesc;
-        private System.Windows.Forms.ComboBox cmbMeshWorldDetail;
-        private System.Windows.Forms.Label lMeshWorldDetail;
-        private System.Windows.Forms.Label lMeshAutoInfo;
-        private System.Windows.Forms.Button bMeshSkip;
-        private System.Windows.Forms.Button bMeshRun;
-        private System.Windows.Forms.Label lStatDesc;
-        private System.Windows.Forms.NumericUpDown udStatMinSize;
-        private System.Windows.Forms.Label lStatMinSize;
-        private System.Windows.Forms.NumericUpDown udStatGrassDensity;
-        private System.Windows.Forms.Label lStatGrassDensity;
         private System.Windows.Forms.ComboBox cmbStatSkipMipLevels;
         private System.Windows.Forms.Label lStatSkipMipLevels;
-        private System.Windows.Forms.Label lStatSkipMipDesc;
-        private System.Windows.Forms.CheckBox cbStatActivators;
-        private System.Windows.Forms.CheckBox cbStatIncludeMisc;
-        private System.Windows.Forms.CheckBox cbStatFixMips;
-        private System.Windows.Forms.CheckBox cbStatProcGrass;
-        private System.Windows.Forms.CheckBox cbStatIntWater;
-        private System.Windows.Forms.CheckBox cbStatOverrideList;
-        private System.Windows.Forms.Button bStatOverrideList;
-        private System.Windows.Forms.Label lStatOverrideList;
-        private System.Windows.Forms.ListBox lbStatOverrideList;
-        private System.Windows.Forms.CheckBox cbStatIntExt;
-        private System.Windows.Forms.Button bStatExportStatics;
-        private System.Windows.Forms.Button bStatSkip;
-        private System.Windows.Forms.Button bStatRun;
         private System.Windows.Forms.Label lFinishDesc;
         private System.Windows.Forms.Button bFinish;
         private System.Windows.Forms.Button bStatReport;
-        public System.Windows.Forms.SaveFileDialog saveStaticListDialog;
     }
 }
