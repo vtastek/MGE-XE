@@ -385,8 +385,9 @@ namespace MGEgui {
                 MessageBox.Show(strings["NotMWDir"], strings["Error"]);
                 return;
             }
-            if (!File.Exists("./mgexes/mgexes.dll") || !File.Exists("./mgexes/MGEfuncs.dll") || !File.Exists("./d3d8.dll") || !File.Exists("./dinput8.dll")) {
-                MessageBox.Show(strings["MGEMissing"], strings["Error"]);
+            string[] missing = Array.FindAll(new[] { "mgexes\\mgexes.dll", "mgexes\\MGEfuncs.dll", "d3d8.dll", "dinput8.dll" }, f => !File.Exists(f));
+            if (missing.Length > 0) {
+                MessageBox.Show(strings["MGEMissing"] + "\n\n" + string.Join("\n", missing), strings["Error"]);
                 return;
             }
             // Morrowind version info

@@ -29,7 +29,7 @@ namespace MGEgui {
         public static void Run() {
             // Offscreen D3D9 device on a hidden form (BeginStaticCreation needs a live device).
             Form host = new Form();
-            host.Text = "MGE XE - Baking sky meshes...";
+            host.Text = "MGE XES - Baking sky meshes...";
             host.ShowInTaskbar = false;
             host.FormBorderStyle = FormBorderStyle.FixedToolWindow;
             host.StartPosition = FormStartPosition.CenterScreen;
@@ -66,7 +66,7 @@ namespace MGEgui {
                 MessageBox.Show("Sky bake complete:\n\n" + Path.GetFullPath(meshOut) + "\n" +
                                 Path.GetFullPath(Path.Combine(texDir, "tx_sky_clear.dds")) + "\n" +
                                 Path.GetFullPath(Path.Combine(texDir, "tx_sun_05.dds")),
-                                "MGE XE - Bake Sky");
+                                "MGE XES - Bake Sky");
             } finally {
                 try { BSA.CloseFiles(); } catch { }
                 try { DXMain.CloseDevice(); } catch { }

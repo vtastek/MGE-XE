@@ -1786,10 +1786,10 @@ namespace MGEgui {
         public bool[] Active = new bool[Statics.MACROS];
         public ArrayList ConsoleCommand = new ArrayList();
 
+        // Not listed: what only the old DirectX 9 renderer did (5 transparency, 13 shaders, 21/22 view distance, 36-40 distant land, shadows,
+        // grass, blending, lighting).
         private List<byte> macroOrdering = new List<byte> {
-            0, 13, 14, 27, 7, 10, 8, 9, 11, 12, 21, 22, 28, 29, 36, 37, 38,
-            39, 40, 5, 41, 42, 30, 43, 31, 44, 32, 33, 45, 34, 46, 35, 48,
-            49, 50, 51, 52, 53
+            0, 14, 27, 7, 10, 8, 9, 11, 12, 28, 29, 41, 42, 30, 43, 31, 44, 32, 33, 45, 34, 46, 35, 48, 49, 50, 51, 52, 53
         };
         private List<MacroFunc> macroFuncData = new List<MacroFunc>();
         public static Dictionary<string, string> strings = new Dictionary<string, string>();

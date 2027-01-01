@@ -1833,7 +1833,14 @@ namespace MGEgui.DistantLand {
         // are not switched on in the game).
         private void RunAutomatic() {
             var plugins = ActivePlugins();
-            plugins.AddRange(new INIFile(Statics.fn_inifile, iniPlugsTab, true).getSectList(iniDLWizardExtraPlugs));
+            bool chosen = File.Exists(Statics.fn_inifile) && File.ReadAllText(Statics.fn_inifile).Contains("[" + iniDLWizardExtraPlugs + "]");
+            if (chosen || !File.Exists(SettingsForm.fn_oldIni)) {
+                plugins.AddRange(new INIFile(Statics.fn_inifile, iniPlugsTab, true).getSectList(iniDLWizardExtraPlugs));
+            } else {
+                // Nothing chosen in this program yet: the grass mods and others that were ticked in an older MGE XE.
+                var old = new List<string>(new INIFile(SettingsForm.fn_oldIni, iniPlugsTab, true).getSectList(iniDLWizardPlugs));
+                plugins.AddRange(old.FindAll(s => !plugins.Contains(s.ToLower(Statics.Culture))));
+            }
             bPlugsClear_Click(null, null);
             SelectPlugins(plugins.ToArray());
             preselectedPlugins = new string[0];

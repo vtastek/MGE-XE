@@ -52,7 +52,7 @@ namespace MGEgui {
             "Daggerfall Combat Controls", "Customize 3rd Person Camera", "Initial 3rd Person Camera X",
             "Initial 3rd Person Camera Y", "Initial 3rd Person Camera Z", "Language", "AutoLang"
         };
-        private const string fn_oldIni = @"mge3\MGE.ini";
+        public const string fn_oldIni = @"mge3\MGE.ini";
 
         /// <summary>The first start: writes MGEXES.ini, with the player's choices from an older MGE XE if there is one.</summary>
         public static void FirstRun() {
@@ -125,15 +125,23 @@ namespace MGEgui {
         }
 
         // One line: words on the left, control(s) on the right, one explanation for all of them.
+        // [SettingsForm.Strings] "<name>.tip" of a language file takes the place of an explanation.
+        private readonly List<KeyValuePair<string, Control>> tipped = new List<KeyValuePair<string, Control>>();
+
+        private void Tip(string name, Control c, string tip) {
+            toolTip.SetToolTip(c, tip);
+            tipped.Add(new KeyValuePair<string, Control>(name + ".tip", c));
+        }
+
         private void Row(TableLayoutPanel t, string name, string text, string tip, params Control[] right) {
             var l = new Label { Name = name, Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) };
             var f = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0) };
             foreach (Control c in right) {
                 c.Margin = c is CheckBox ? new Padding(6, 6, 6, 3) : new Padding(3, 3, 6, 3);
                 f.Controls.Add(c);
-                toolTip.SetToolTip(c, tip);
+                Tip(name, c, tip);
             }
-            toolTip.SetToolTip(l, tip);
+            Tip(name, l, tip);
             t.Controls.Add(l);
             t.Controls.Add(f);
         }
@@ -142,7 +150,7 @@ namespace MGEgui {
         private T Wide<T>(TableLayoutPanel t, T c, string tip = null) where T : Control {
             t.Controls.Add(c);
             t.SetColumnSpan(c, 2);
-            if (tip != null) { toolTip.SetToolTip(c, tip); }
+            if (tip != null) { Tip(c.Name, c, tip); }
             return c;
         }
 
@@ -218,6 +226,10 @@ namespace MGEgui {
             ResumeLayout(true);
 
             Statics.Localizations.Apply(this);
+            foreach (var x in tipped) {
+                string tip;
+                if (strings.TryGetValue(x.Key, out tip)) { toolTip.SetToolTip(x.Value, tip); }
+            }
             LoadSettings();
             loading = false;
             UpdateAutomatic();

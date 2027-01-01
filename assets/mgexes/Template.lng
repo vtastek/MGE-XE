@@ -1,5 +1,5 @@
 ;;
-;; Language file template for MGEXEgui user interface translation.
+;; Language file template for MGEXESgui user interface translation.
 ;; File needs to be saved with UTF-8 encoding, either with or without BOM.
 ;;
 
@@ -8,7 +8,7 @@
 ;Translator = Translator's Name
 
 ;; Use the following naming scheme for default translations (you may uncomment one,
-;; to try if it's displayed on the list of translations in MGEXEgui):
+;; to try if it's displayed on the list of translations in MGEXESgui):
 ;Name = Český (Czech)
 ;Name = Danske (Danish)
 ;Name = Deutsch (German)
@@ -73,14 +73,14 @@ Warning = "Warning"
 Message = "Message"
 Default = "Default"
 Close = "&Close"
-MGEguiRunning = "MGEXEgui is already running."
-MGEMissing = "One or more of MGE XE's files appear to be missing. Please reinstall."
-MWCorrupt = "Morrowind.exe appears to be corrupt.\nMGE XE is unable to determine Morrowind's version."
-MWIncompat = "Your version of Morrowind is not compatible with MGE XE.\nMGE XE requires a fully patched copy of Bloodmoon (i.e. Morrowind version 1.6.1820)."
+MGEguiRunning = "MGEXESgui is already running."
+MGEMissing = "One or more of MGE XES's files appear to be missing. Please reinstall."
+MWCorrupt = "Morrowind.exe appears to be corrupt.\nMGE XES is unable to determine Morrowind's version."
+MWIncompat = "Your version of Morrowind is not compatible with MGE XES.\nMGE XES requires a fully patched copy of Bloodmoon (i.e. Morrowind version 1.6.1820)."
 MWRegistry = "Unable to find Morrowind registry keys. Please run the game as administrator before installing MGE."
-UnableToWriteReg = "Could not write Morrowind registry key. MGEXEgui needs to be launched as Administrator."
-MWRunning = "Morrowind appears to be currently running.\nPlease quit the game before running MGEXEgui."
-NotMWDir = "MGE XE must be installed to the Morrowind directory."
+UnableToWriteReg = "Could not write Morrowind registry key. MGEXESgui needs to be launched as Administrator."
+MWRunning = "Morrowind appears to be currently running.\nPlease quit the game before running MGEXESgui."
+NotMWDir = "MGE XES must be installed to the Morrowind directory."
 MWAdapterNotPresent = "Morrowind is configured to use a monitor or video output that is no longer present. The adapter selection will be reset to default."
 ;; Replace English with your language
 Translation = "English translation"
