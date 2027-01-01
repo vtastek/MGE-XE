@@ -6278,6 +6278,9 @@ namespace MGE::GeometryCache {
                 }
                 s_rippleForcedCull = want;
             }
+            // Raindrops and snowflakes go into the same pool (Morrowind.ini, Rain Ripples=1), where the host cannot tell them
+            // from a wader: every drop made a wader's wide ring among the small ones the host draws for the rain itself.
+            MWBridge::get()->holdPrecipitationRipples(want);
         }
 
         // MW-ONLY-UI: force MW's world roots appCulled so the ENGINE never traverses them.

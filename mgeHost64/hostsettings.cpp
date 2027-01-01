@@ -60,6 +60,8 @@ void HostSettings::load() {
     nearStaticsEnd = number(kDistantLand, "Near Statics End", standard.nearStaticsEnd, 2.0f, 299.8f);
     farStaticsEnd = number(kDistantLand, "Far Statics End", standard.farStaticsEnd, 2.1f, 299.9f);
     veryFarStaticsEnd = number(kDistantLand, "Very Far Statics End", standard.veryFarStaticsEnd, 2.2f, 300.0f);
+    // The three ends are for a view of 16 cells and move with it: a farther land has its buildings too.
+    for (float* end : { &nearStaticsEnd, &farStaticsEnd, &veryFarStaticsEnd }) { *end *= drawDistance / standard.drawDistance; }
     farStaticMinSize = number(kDistantLand, "Far Static Min Size", standard.farStaticMinSize, 0.0f, 9999.0f);
     veryFarStaticMinSize = number(kDistantLand, "Very Far Static Min Size", standard.veryFarStaticMinSize, 0.0f, 9999.0f);
     minStaticSize = (int)number("DLWizard Settings", "Minimum static size", (float)standard.minStaticSize, 0.0f, 9999.0f);

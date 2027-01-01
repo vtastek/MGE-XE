@@ -6224,7 +6224,7 @@ namespace {
     // knob uwLift: the light Morrowind adds to a dive, on what is under water only (skyamb.h.fsl eyeLift). Its tint (Morrowind.ini
     // UnderwaterColor by its weight) goes on the ambient, 1, and on the sun, 0.5 for a surface turned any way.
     float              g_uwLift          = 1.5f;
-    float              g_uwEyeUsed       = 0.0f;    // 0..1: how far the eye has got used to being under water (the lift comes and goes with it)
+    float              g_uwEyeUsed       = 0.0f;    // 0..1: how far the eye has got used to being under water (the lift comes with it, and ends at once above)
     float              g_uwEyeSecs       = 1.5f;    // knob uwEyeSecs: how long that takes
     float              g_nightEye        = 0.0f;    // lighting[15]: Night Eye, what Morrowind adds to its ambient (magnitude / 100)
     float              g_waterFogHour    = 12.0f;   // MW's GameHour, off waterParams[11]
@@ -31590,6 +31590,7 @@ namespace {
             { "lampDay",             &g_lampDay             },   // lamps in open daylight are off
             { "nearLightsOff",       &g_nearLightsOff       },   // test: no near point lights
             { "froxelRefl",          &g_useFroxelRefl       },   // mirror froxel grid A/B (0 = brute loop)
+            { "waterRoughView",      &g_waterRoughView      },   // debug view: reflection LOD, roughness
             { "waterReflOnly",       &g_waterReflOnly       },   // debug view: the raw mirror RT on the water
             { "seaSkyTab",           &g_seaSkyTab           },   // the sea sky table A/B (0 = per-pixel sky)
             { "rainShelter",         &g_rainShelter         },
@@ -51604,9 +51605,9 @@ void destroyHostWindow(Renderer* R);
                         : 0.0;   // first frame: no interval yet
             g_lastFrameStampMs = nowMs;
         }
-        {   // THE EYE GETS USED TO THE WATER, and out of it again. A cell without water: at once (nothing there to fade).
-            const float to = (g_waterFogOn && g_waterFogUnder) ? 1.0f : 0.0f, step = (float)(g_frameDtMs * 0.001) / std::max(0.01f, g_uwEyeSecs);
-            g_uwEyeUsed = !g_waterFogOn ? 0.0f : std::clamp(to, g_uwEyeUsed - step, g_uwEyeUsed + step);
+        {   // THE EYE GETS USED TO THE WATER over uwEyeSecs. Out of it: at once.
+            const float step = (float)(g_frameDtMs * 0.001) / std::max(0.01f, g_uwEyeSecs);
+            g_uwEyeUsed = (g_waterFogOn && g_waterFogUnder) ? std::min(1.0f, g_uwEyeUsed + step) : 0.0f;
         }
         g_uvAnimCount = 0; // fresh gUVAnim table this frame (memoized ids re-assign on demand)
         g_uvAnimNarrowCount = 0;

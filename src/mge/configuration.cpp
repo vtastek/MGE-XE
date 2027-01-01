@@ -174,6 +174,11 @@ bool ConfigurationStruct::LoadSettings() {
         }
     }
     MatchScreen();
+    // These are for a view of 16 cells and move with it (the renderer does the same, hostsettings.cpp).
+    for (float* d : { &DL.NearStaticEnd, &DL.FarStaticEnd, &DL.VeryFarStaticEnd, &DL.AboveWaterFogStart, &DL.AboveWaterFogEnd }) {
+        *d *= DL.DrawDist / 16.0f;
+    }
+
     return true;
 }
 

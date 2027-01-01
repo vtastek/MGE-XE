@@ -143,7 +143,11 @@ float waterGlitterD(float2 wxy, float2 need, float alpha, float4 fpEll, float ti
     const float l0    = floor(lod);
     // The split grows with alpha: at kGlintAlpha the facet IS the smooth lobe (slope 0, full width), so the glitter has no edge.
     const float own   = smoothstep(kGlintAlpha, 4.0f * kGlintAlpha, alpha);
-    const float g2    = lerp(alpha * alpha, kGlintFacet * kGlintFacet, own);
+    // A PIXEL FAR OUT HIDES MANY FACETS (four per square unit), and their sum has the less grain the more they are: each of the four
+    // taps stands for its share of them, so its lobe is that much wider, up to the smooth lobe itself. With one facet per tap at every
+    // distance the far sea showed single white dots, and dashes where a cell was wider than the pixel (01-01, user: "sparking in far").
+    const float many  = 1.0f + major * minor;
+    const float g2    = min(lerp(alpha * alpha, kGlintFacet * kGlintFacet * many, own), alpha * alpha);
     const float as    = sqrt(max(alpha * alpha - g2, 0.0f));
     float2 sum = float2(0.0f, 0.0f);
     for (int k = 0; k < 8; ++k)
@@ -427,11 +431,12 @@ float4 sampleReflectSmear(float2 uv, float lod, float2 stepUV, uint taps)
 //   and off, and every outline in the mirror came back as stair-stepped copies, one per tap (user 2026-12-25).
 //   WHAT STANDS CLOSE COVERS WHAT IS BEHIND IT: the close share of the lobe is laid over the rest. Weighed together, the sky beside
 //   a rock's image washed out the rock's own reflection at its foot.
+//   `least` = the level a wave's squeeze of the picture asks for (neighbouring pixels land far apart in it).
 // Returns premultiplied, like the mirror; what falls off the image's top / bottom goes to the hole fill.
 #define kLobeSide  7
 #define kLobeLodMax 7.0f   // the mirror's levels: kReflectMipCount - 1
 float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, float dist, float alpha,
-                   float uvPerRad, float reflSize, bool blank)
+                   float uvPerRad, float reflSize, bool blank, float least)
 {
     const float g     = asin(saturate(-EyeVec.z));
     const float cosI  = saturate(-EyeVec.z);
@@ -460,7 +465,7 @@ float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, floa
         const float2 uv   = (i == 0) ? base + wave : float2(n.x * 0.5f + 0.5f, 0.5f - n.y * 0.5f) + wave;
         const float2 uvc  = saturate(front ? uv : base + wave);
         const float devZ  = SampleLvlTex2D(gReflectDepth, gSamplerTrilinearClamp, uvc,
-                                           clamp(log2(max(cell / texel, 1.0f)), 0.0f, kLobeLodMax)).r;
+                                           clamp(log2(max(cell / texel, 1.0f)), least, kLobeLodMax)).r;
         const float D     = (devZ > 0.0f) ? length(reconstructWorld(invVP, uvc, devZ)) : 1.0e9f;
         const float h     = saturate(1.0f - dist / max(D, dist + 1.0e-3f));
         // Never narrower than the cell it stands for: a tap cannot carry more than all of what it shows.
@@ -468,7 +473,7 @@ float4 reflectLobe(float4x4 invVP, float3 EyeVec, float2 base, float2 wave, floa
         const float share = 0.39894228f * cell / s * exp(-0.5f * th * th / (s * s));   // of the lobe: they add up to 1
         const float w     = share * facet * fresnelDielectric(saturate(facet), eta);
         const float wide  = max(cell, std2 * h * cosI);                      // across the plane the lobe is cosI narrower
-        const float lod   = clamp(log2(max(wide / texel, 1.0f)), 0.0f, kLobeLodMax);
+        const float lod   = clamp(log2(max(wide / texel, 1.0f)), least, kLobeLodMax);
         const float edge  = front ? saturate(min(uv.y, 1.0f - uv.y) * reflSize / exp2(lod)) : 0.0f;
         const float4 raw  = SampleLvlTex2D(gReflectMips, gSamplerTrilinearClamp, uvc, lod);
         const float4 seen = edge * raw;
@@ -2510,18 +2515,41 @@ float4 PS_MAIN( VSOutput In )
     // directions entirely ((-2.1x, |y|) against (y, x)), so one fetch cannot answer for both and
     // reusing the other one would guard the wrong pixels.
     float2 reflBase = In.Position.xy * invScreen;
-    float2 reflOff  = shoreCancel * float2(-2.1f * reffactor.x, abs(reffactor.y)) * invScreen;
+    // WHERE THIS WAVE'S MIRRORED RAY LANDS (01-01, user: "water, rough in close"). The mirror holds what is seen along (r.x, r.y, -r.z)
+    // for a reflected ray r, so the offset is that direction's place on the screen less the pixel's own. Until now it was MGE's
+    // -2.1 x / |y|: a quarter of the angle, always to one side, and along the map's axes instead of the eye's, so the waves hardly bent
+    // what they mirror and were seen by their Fresnel alone: a dull, brushed sheet.
+    // What stands close moves less: by the share of the way that lies behind the surface (hitFrac's rule, read where the ray lands).
+    float2 reflOff = f2(0.0f);
+    {
+        const float3 up = reflect(EyeVec, normal);
+        const float4 c  = mul(gFrameData.viewProj, float4(up.xy, -abs(up.z), 0.0f));
+        if (c.w > 1.0e-4f) {
+            float2 to = float2(c.x, -c.y) / c.w * 0.5f + 0.5f;
+            to = 1.0f - abs(1.0f - abs(clamp(to, f2(-0.9f), f2(1.9f))));   // past the picture's edge: back in from it (it is sky there, mostly)
+            const float2 whole = shoreCancel * (to - reflBase);
+            float h = 1.0f;
+            for (int k = 0; k < 2; ++k) {
+                const float2 at = saturate(reflBase + h * whole);
+                const float  z  = SampleLvlTex2D(gReflectDepth, gSamplerTrilinearClamp, at, 3.0f).r;
+                h = (z > 0.0f) ? saturate(1.0f - dist / max(length(reconstructWorld(invVP, at, z)), dist + 1.0e-3f)) : 1.0f;
+            }
+            reflOff = h * whole;
+        }
+    }
     float  reflOccl = sceneOcclusionAt(invVP, reflBase + reflOff, texToVp, dist,
                                        gFrameData.lodParams.w);
     float2 reflUV   = reflBase + (1.0f - reflOccl) * reflOff;
+    const float2 squeezeX = ddx(reflUV), squeezeY = ddy(reflUV);
+    const float  reflLeast = clamp(0.5f * log2(max(max(dot(squeezeX, squeezeX), dot(squeezeY, squeezeY)) * reflSize * reflSize, 1.0f)), 0.0f, 5.0f);
     const bool oneLobe = (waterFlags & 4194304u) != 0u && EyeVec.z < 0.0f && alpha > 1.0e-3f;   // knob waterLobe
     float4 reflSample = f4(0.0f);
     if (oneLobe) {
         reflSample = reflectLobe(invVP, EyeVec, reflBase, reflUV - reflBase, dist, alpha,
-                                 length(smearPx * invScreen), reflSize, (waterFlags & 8388608u) != 0u);
+                                 length(smearPx * invScreen), reflSize, (waterFlags & 8388608u) != 0u, reflLeast);
         reflSkyMix = 0.0f;   // the lobe already reaches what it stands for
     } else {
-        reflSample = sampleReflectSmear(reflUV, reflLod, smearUV, smearN);
+        reflSample = sampleReflectSmear(reflUV, max(reflLod, reflLeast), smearUV, smearN);
     }
     // Bit 21: WHERE does a NaN in the reflection come from. Point-samples each mip at reflUV and colours
     // the FIRST level holding a NaN (red 0, orange 1, yellow 2, green 3); magenta = the smeared sample
@@ -2628,6 +2656,16 @@ float4 PS_MAIN( VSOutput In )
         const float4 tab = seaTabView ? SampleLvlTex2D(gSeaSkyRefl, gSamplerBilinearClamp, seaTabCoord, 0) : f4(0.0f);
         if (tab.a > 0.0f) { reflHole = tab.rgb; reflHoleF = tab.a; }
         else              { reflHole = seaFacetReflect(EyeVec, reflHoleF); }
+        // UP CLOSE THE WAVE ITSELF SHOWS ITS PIECE OF THE SKY (01-01, user: "water, rough in close"). The table is the far sea's: a flat
+        // plane with all the wind's slopes in every pixel, a function of the view direction alone. Near the eye the waves are seen one by
+        // one, and with the table they turned no sky at all: a dull sheet. So the sky comes from where this wave mirrors it, and gives
+        // way to the table as the slope a pixel hides (alpha) nears the whole sea's.
+        const float farShare = smoothstep(0.2f, 1.0f, alpha / max(seaSlopeAlpha(), 1.0e-3f));
+        if (farShare < 1.0f) {
+            const float3 up = reflect(EyeVec, normal);
+            const float  e  = max(asin(clamp(up.z, -1.0f, 1.0f)), 0.01f);   // (lower than that it meets the next wave)
+            reflHole = lerp(seaSkyAtElev(up.xy * rsqrt(max(dot(up.xy, up.xy), 1.0e-12f)), e), reflHole, farShare);
+        }
     } else {
         reflHole = fogSkyColor(In.Position.xy);
     }

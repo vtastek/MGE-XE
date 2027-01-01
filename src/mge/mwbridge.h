@@ -114,6 +114,8 @@ public:
         void*     triCloudsCurrent;               // sgTriCloudsCurrent   0x80
     };
     bool getWeatherState(WeatherState& out);
+    // Rain and snow put no ripples into MW's pool while held; its own two switches come back on release.
+    void holdPrecipitationRipples(bool hold);
     // MOONLIGHT P1: the TES3::Moon objects (WeatherController +0x44 moonSecunda, +0x48 moonMasser,
     // MWSE TES3WeatherController.h). which 0 = Secunda, 1 = Masser. Null when not loaded.
     void* moonObject(int which);

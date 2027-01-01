@@ -14,7 +14,7 @@ namespace MGEgui {
     /// Texts: a language file may have a [SettingsForm.Text] section, one line per control Name.
     /// </summary>
     public partial class SettingsForm : Form {
-        private const string sMain = "Main", sGraph = "Global Graphics", sRend = "Render State", sMisc = "Misc";
+        private const string sMain = "Main", sGraph = "Global Graphics", sRend = "Render State", sMisc = "Misc", sDist = "Distant Land";
 
         private static INIFile.INIVariableDef Def(string section, string key, string def) {
             return new INIFile.INIVariableDef(key, section, key, INIFile.INIVariableType.String, def);
@@ -30,6 +30,7 @@ namespace MGEgui {
             iniLanguage, iniAutoLang,
             Def(sGraph, "Screen Width", "0"), Def(sGraph, "Screen Height", "0"),
             Def(sGraph, "Antialiasing Level", "4x"), Def(sGraph, "Upscaler", "Off"), Def(sGraph, "FPS Limit", "0"),
+            Def(sDist, "Draw Distance", "16"),
             Def(sRend, "Anisotropic Filtering Level", "8x"),
             Def(sRend, "Match FOV To Aspect Ratio", "True"), Def(sRend, "Horizontal Screen FOV", "75"),
             Def(sRend, "Match UI Scaling To Resolution", "True"), Def(sRend, "UI Scaling", "1"),
@@ -110,7 +111,7 @@ namespace MGEgui {
         private ComboBox cmbSize, cmbLanguage;
         private Choice edges, sharp, alignX, alignY, shotFormat, shotSuffix;
         private CheckBox cbFov, cbMenu, cbFps, cbIntro, cbCross, cbCombat, cbCam, cbAutoLang;
-        private NumericUpDown udFov, udMenu, udLimit, udCamX, udCamY, udCamZ;
+        private NumericUpDown udFov, udMenu, udLimit, udDist, udCamX, udCamY, udCamZ;
         private TextBox tbShotName, tbShotDir;
         private Label lDistState;
 
@@ -316,11 +317,13 @@ namespace MGEgui {
             Wide(t, Note("lDistWhat", "Morrowind only knows the land close to you. Everything beyond it is drawn from files that are made here once, "
                 + "from the game and the mods you have switched on. Make them before you play, and again after you change mods that add "
                 + "land, buildings or plants."));
+            udDist = Number(4, 100, 0, 1);
+            Row(t, "lDist", "Distance in cells (16 is good)", "How far land and buildings are drawn. Farther takes more of the graphics card and its memory. Nothing has to be made again.", udDist);
             lDistState = Wide(t, Head("lDistState", ""));
             Wide(t, Do("bDistMake", "Make distant land", (s, e) => MakeDistantLand(true)),
                 "Uses the mods that are switched on in Morrowind, and those you ticked under \"Choose the mods\".");
             Wide(t, Do("bDistChoose", "Choose the mods...", (s, e) => MakeDistantLand(false)),
-                "For grass mods and others that are not switched on in the game, and for the size of the distant textures.");
+                "For grass mods and others that are not switched on in the game.");
             Wide(t, Note("lDistNote", "This takes seconds for the plain game and some minutes with many mods. The files go to Data Files\\distantland_xes; "
                 + "an MGE XE in the same game keeps its own."));
         }
@@ -446,6 +449,7 @@ namespace MGEgui {
             Set(udMenu, ini.getKeyString("UI Scaling"));
             cbMenu.Checked = IsOn(ini.getKeyString("Match UI Scaling To Resolution"));
             Set(udLimit, ini.getKeyString("FPS Limit"));
+            Set(udDist, ini.getKeyString("Draw Distance"));
             cbFps.Checked = IsOn(ini.getKeyString("MGE FPS Counter"));
             shotFormat.Value = ini.getKeyString("Screenshot Format");
             shotSuffix.Value = ini.getKeyString("Screenshot Name Suffix");
@@ -484,6 +488,7 @@ namespace MGEgui {
             ini.setKey("Match UI Scaling To Resolution", on(cbMenu));
             ini.setKey("UI Scaling", Get(udMenu));
             ini.setKey("FPS Limit", Get(udLimit));
+            ini.setKey("Draw Distance", Get(udDist));
             ini.setKey("MGE FPS Counter", on(cbFps));
             ini.setKey("Screenshot Format", shotFormat.Value);
             ini.setKey("Screenshot Name Suffix", shotSuffix.Value);

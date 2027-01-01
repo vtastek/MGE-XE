@@ -11044,11 +11044,13 @@ namespace RenderProcess {
         if (g_ka.frames++ == 0) { g_ka.firstMs = now; }
 
         // Past kBarAfterMs it is a long load: our loading screen takes over from here, this frame stays the last one and nothing is
-        // left in flight behind it. Only while the player looks at the game: a stop in the background is no load.
+        // left in flight behind it. Only time the player looks at the game counts: in the background Morrowind stands
+        // still, and its first moment back is no long load.
+        DWORD front = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &front);
+        if (front != GetCurrentProcessId() && kBarAfterMs == 1500.0) { g_ka.armMs = now; }
         if (now - g_ka.armMs > kBarAfterMs && !LoadPicture::up()) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-            if ((pid == GetCurrentProcessId() || kBarAfterMs != 1500.0) && LoadPicture::begin(g_devHwnd, g_bbW, g_bbH)) {
+            if (LoadPicture::begin(g_devHwnd, g_bbW, g_bbH)) {
                 g_kick.rpcPending = false;
                 g_client->closeFrameWindow();
                 g_ka.armed.store(false);

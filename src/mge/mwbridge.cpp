@@ -2,6 +2,7 @@
 // Memory layout originally worked out by Alexander Stasenko
 
 #include "mwbridge.h"
+#include "support/log.h"
 #include "assert.h"
 
 // Ripple activity is read off the decal's own APP_CULLED flag (see getRippleState). Done with
@@ -436,6 +437,22 @@ void* MWBridge::moonObject(int which) {
     if (!m_loaded || which < 0 || which > 1) { return nullptr; }
     const DWORD wc = eWthrArray - 0x14;
     return reinterpret_cast<void*>(read_dword(wc + (which == 0 ? 0x44 : 0x48)));
+}
+
+void MWBridge::holdPrecipitationRipples(bool hold) {
+    static bool s_held = false;
+    static bool s_rain = false, s_snow = false;
+    if (!m_loaded || (!hold && !s_held)) { return; }
+    // TES3::WeatherController::rainRipples / snowRipples (MWSE TES3WeatherController.h)
+    bool* const rain = reinterpret_cast<bool*>(eWthrArray - 0x14 + 0x19a);
+    bool* const snow = reinterpret_cast<bool*>(eWthrArray - 0x14 + 0x19b);
+    if (hold) {
+        if (!s_held) { s_rain = *rain; s_snow = *snow; LOG::logline(">> [ripples] Morrowind's own for rain %d, snow %d: held, the host draws them", (int)s_rain, (int)s_snow); }
+        *rain = *snow = false;
+    } else {
+        *rain = s_rain; *snow = s_snow;
+    }
+    s_held = hold;
 }
 
 bool MWBridge::getWeatherState(WeatherState& out) {
