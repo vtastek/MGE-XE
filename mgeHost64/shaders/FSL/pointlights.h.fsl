@@ -112,7 +112,8 @@ float3 evalPointLightDiffuse(float3 worldPosRel, float3 N, float2 screenXY)
 // (grass_eq.frag, G1f) wrote its depth before the mask was built, so the mask is the blade's own: a lamp
 // behind a wall or a rock no longer spills across the grass while the ground under it stays dark
 // (iboseydaneenbright2, user 2026-10-23). maskPx: shadowMaskPixel's texel (it takes derivatives).
-float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2 maskPx, bool maskOk)
+// thin: a blade or leaf takes a lamp on either face, so what stands behind it shows its shadow through.
+float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2 maskPx, bool maskOk, bool thin)
 {
     if (length(worldPosRel) >= gFrameData.lodParams.x)
     {
@@ -177,7 +178,8 @@ float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2
             {
                 att *= fixtureGoboNear(gLightsNear.goboNear[i >> 1u], i, toL);
             }
-            float lambert = saturate(dot(N, toL) * invD);
+            const float ndl = dot(N, toL) * invD;
+            float lambert = saturate(thin ? abs(ndl) : ndl);
             pointDiffuse += lambert * att * lcol;
         }
     }

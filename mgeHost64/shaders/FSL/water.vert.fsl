@@ -144,7 +144,7 @@ VSOutput VS_MAIN( VSInput In )
             A *= lerp(SWQ[3].z, 1.0f, SampleLvlTex2D(gWaterFlow, gSamplerBilinearClamp, buv, 0.0f).a);
         }
         const float4 sm = gShadowParams.skyAOMap;
-        if (sm.z > 0.0f)
+        if (sm.z > 0.0f && SWQ[3].w < 0.5f)   // (w = indoors: the map is the land's)
         {
             const float bed = SampleLvlTex2D(gSkyHeight, gSamplerBilinearClamp, (wAbs - sm.xy) * sm.z, 0.0f).r;
             A *= saturate((worldPos.z + gFrameData.lodEye.z - bed) / 160.0f);

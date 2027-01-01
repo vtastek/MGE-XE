@@ -644,8 +644,11 @@ float4 PS_MAIN( VSOutput In )
                     }
                 }
 
-                float  lambert = saturate(dot(Nd, toLight) * invDist);
-                if (pbrOn) { lambert *= saturate(8.0f * dot(pbrNg, toLight) * invDist + 1.0f); }   // geom_vis
+                // A THIN SHEET (ClampMode bit 2: blended in the NIF, drawn as a cutout, forgerender cutoutPromote) takes a lamp on either
+                // face, as alpha.frag does: what stands behind it shows its shadow through. Any other cutout may be solid.
+                const float side = ((In.ClampMode & 4u) != 0u && dot(Nd, toLight) < 0.0f) ? -1.0f : 1.0f;
+                float  lambert = saturate(side * dot(Nd, toLight) * invDist);
+                if (pbrOn) { lambert *= saturate(8.0f * side * dot(pbrNg, toLight) * invDist + 1.0f); }   // geom_vis
                 // W32 — the mirror gobo. A mean-1 MULTIPLIER on the direct term, never a second
                 // light: the reflected flux is extra energy, and adding it would move the frame's
                 // level and put the exposure servo to work.
@@ -662,7 +665,7 @@ float4 PS_MAIN( VSOutput In )
                 if (pbrSigma > 0.0f)
                 {
                     const float3 Ld  = toLight * invDist;
-                    const float  nlb = saturate(dot(pbrNb, Ld));
+                    const float  nlb = saturate(side * dot(pbrNb, Ld));
                     pbrDiffMs += lightAdd * eonMsWeight(nlb);
                     // lightAdd carries `lambert` (bent N) — that, not nlb, bounds s/t.
                     lightAdd  *= eonSingle(pbrEonAB, nlb, pbrNoV, dot(Ld, pbrV), lambert);
@@ -671,7 +674,7 @@ float4 PS_MAIN( VSOutput In )
                 // Point-light specular (PBR draws). Every light, not pbr.hlsl's light 0 only — that was
                 // a ps_3_0 budget, and this loop is already walking them. (The submerged-lamp caustic
                 // gobo above shapes the diffuse only.)
-                if (pbrOn)
+                if (pbrOn && side > 0.0f)
                 {
                     const float2 st = pbrSpecTerms(pbrNb, toLight * invDist, pbrV, lambert, pbrNoV, pbrAlpha2);
                     const float3 w  = lightCol * (att * lambert);

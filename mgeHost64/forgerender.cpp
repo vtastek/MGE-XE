@@ -11412,6 +11412,7 @@ namespace {
     float    g_water3D         = 1.0f;
     float    g_water3DCalm     = 0.35f;     // share of the height on a windless day; the weather's wind (0..1) adds to it
     float    g_water3DShelter  = 0.35f;     // share kept in enclosed water (harbours, coves)
+    float    g_water3DInside   = 0.15f;     // share of the height in an interior: no wind, a slow rise and fall (user 01-01)
     float    g_swVertGain      = 1.0f;      // display: vertical displacement x
     float    g_swHorizGain     = 1.0f;      // display: horizontal displacement x
     float    g_swNormalGain    = 1.0f;      // display: sim slope into the normal x
@@ -11614,6 +11615,9 @@ namespace {
     bool     g_lampDayLog    = false;    // knob lampDayLog: list every lamp with its numbers
     inline uint32_t vcsUse(uint32_t vColSource) { return (g_vcolDrop && (vColSource & 0x3u) == 2u) ? 0u : vColSource; }
 
+    // Host-only bit in an opaque item's clampMode: a THIN SHEET (cutoutPromote), lit by lamps on either face (opaque.frag, ClampMode bit 2).
+    constexpr uint32_t kClampThin = 1u << 16;
+
     inline uint32_t packTexAlpha(uint32_t texIndex, float alphaRef, uint32_t vColSource = 0u,
                                  uint32_t clampMode = 3u, bool twoSided = false) {
         vColSource = vcsUse(vColSource);
@@ -11649,7 +11653,7 @@ namespace {
         // This packer owns 0-29 on every path. A path that needs a bit of its own OR-s it in after
         // the call and must take it from the TOP (30, then 31) — never from a gap in the middle.
         return tex | (aref << 16) | ((vColSource & 0x3u) << 24) | ((clampMode & 0x3u) << 26)
-             | (twoSided ? (1u << 28) : 0u)
+             | ((twoSided || (clampMode & kClampThin)) ? (1u << 28) : 0u)
              | ((clampMode & IPC::kTexFlagEnchantGlow) ? (1u << 29) : 0u);
     }
 
@@ -31027,6 +31031,7 @@ namespace {
             { "water3D",             &g_water3D             },   // the little 3D waves' height (0 = flat)
             { "water3DCalm",         &g_water3DCalm         },
             { "water3DShelter",      &g_water3DShelter      },
+            { "water3DInside",       &g_water3DInside       },
             { "swShelterDamp",       &g_swShelterDamp       },
             { "swGust",              &g_swGust              },
             { "swGustScale",         &g_swGustScale         },
@@ -38135,9 +38140,10 @@ namespace {
         q[9]  = underwater ? -kWaterMeshSnap : kWaterMeshSnap;
         q[10] = g_waterSnapNear;
         q[11] = std::max(g_waterSnapFar, g_waterSnapNear + 1.0f);
-        q[12] = exterior ? std::max(g_water3D, 0.0f) * (g_water3DCalm + std::clamp(g_skyPhysLastRow.mwWindSpeed, 0.0f, 1.0f)) : 0.0f;
+        q[12] = std::max(g_water3D, 0.0f) * (exterior ? g_water3DCalm + std::clamp(g_skyPhysLastRow.mwWindSpeed, 0.0f, 1.0f) : g_water3DInside);
         q[13] = q[2];
         q[14] = std::clamp(g_water3DShelter, 0.0f, 1.0f);
+        q[15] = exterior ? 0.0f : 1.0f;
         std::memcpy(wbuf + 17 * 64, q, 64);
     }
 
@@ -46657,7 +46663,7 @@ void destroyHostWindow(Renderer* R);
             // BEHIND flat water, so a crest raised over a far rock was shaded at the far rate — dark
             // 2x2-rate tiles along every silhouette the waves crossed (swsim, 3x amplitude A/B).
             // Only the two rings the sim displaces (levels 0-1) lose it; the far rings keep their 2x2.
-            const bool swShown = (g_waterSim || g_water3D > 0.0f) && g_dlExterior;   // sim, its far-field train or the little waves displace
+            const bool swShown = g_water3D > 0.0f || (g_waterSim && g_dlExterior);   // sim, its far-field train or the little waves displace
             const bool vrsW = g_vrsWater && g_live.vrsBuilt && !underwater && !waterDebugBitsSet();
             g_vrsMaskCur |= 16u | (underwater ? 32u : 0u) | (waterDebugBitsSet() ? 64u : 0u);
             bool vrsOn = false;
@@ -51365,7 +51371,7 @@ void destroyHostWindow(Renderer* R);
             std::memcpy(d.emissiveGain, it.emissiveGain, sizeof(d.emissiveGain));
             d.vColSource = it.vColSource;
             d.casterFlags = it.casterFlags;
-            d.clampMode = it.clampMode;
+            d.clampMode = it.clampMode | (texAlphaHard(it.texIndex) ? 0u : kClampThin);   // leaves, hangings; a hard cutout may be a roof
             d.paramTexIndex = it.paramTexIndex;
             d.refKey = it.refKey;
             s_opq.push_back(d);

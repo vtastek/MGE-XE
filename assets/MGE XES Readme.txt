@@ -77,7 +77,8 @@ The small mods (they need MWSE; each can be left out in the installer)
 - Settings inside the game
 - Loading screens and main menu
 - Your body in first person: your shadow and reflection move as your arms do
-- Free camera
+- Free camera: type tfc in the console and close it; the same again brings you back. A key can be set in the mod
+  settings; none is set at first.
 - Doors without the fade
 - Doors on the small map
 - Tamriel Data repairs: a crash after a new game, and long stops when it snows. The repair is made in memory; no file of Tamriel

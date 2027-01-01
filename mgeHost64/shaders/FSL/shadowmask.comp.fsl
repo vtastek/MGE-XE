@@ -808,7 +808,11 @@ void CS_MAIN( SV_DispatchThreadID(uint3) DispatchThreadID )
             float  uvScale = flick.z;
             uvScale = (uvScale > 0.01f) ? uvScale : 1.0f;      // stale/zero lane ⇒ exactly 90°
             float  texelW = 2.0f * ma0 / max(tile.z * uvScale, 1.0f);
-            float3 Poff  = P + N * (normalOffsetK * sinT * texelW);
+            // A lamp BEHIND the surface lights only a thin sheet (leaf, blade, cloth): the push goes to the lamp's side, or the sheet
+            // stands behind its own depth and shadows itself. Well past the terminator only: there a coarse round mesh is still lit by
+            // its smooth normals.
+            const float  toLamp = 1.0f - 2.0f * smoothstep(0.15f, 0.35f, -ndotl);
+            float3 Poff  = P + N * (toLamp * normalOffsetK * sinT * texelW);
 
             // GRID GATE. The question "will the texel grid be visible here?" is really "how big is one
             // atlas texel ON SCREEN?", and that is texelW (its world size at this receiver, already

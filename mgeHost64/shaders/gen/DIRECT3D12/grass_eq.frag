@@ -7378,8 +7378,8 @@ float3 evalPointLightDiffuse(float3 worldPosRel, float3 N, float2 screenXY)
     }
     return pointDiffuse;
 }
-#line 115 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pointlights.h.fsl"
-float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2 maskPx, bool maskOk)
+#line 116 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/pointlights.h.fsl"
+float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2 maskPx, bool maskOk, bool thin)
 {
     if (length(worldPosRel) >= gFrameData.lodParams.x)
     {
@@ -7444,7 +7444,8 @@ float3 evalPointLightNearFar(float3 worldPosRel, float3 N, float2 screenXY, int2
             {
                 att *= fixtureGoboNear(gLightsNear.goboNear[i >> 1u], i, toL);
             }
-            float lambert = saturate(dot(N, toL) * invD);
+            const float ndl = dot(N, toL) * invD;
+            float lambert = saturate(thin ? abs(ndl) : ndl);
             pointDiffuse += lambert * att * lcol;
         }
     }
@@ -7535,7 +7536,7 @@ PSOut PS_MAIN( VSOutput In )
     const int2 maskPx = maskOk ? shadowMaskPixel(In.Position) : int2(In.Position.xy);
 #line 268 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/grass.frag.fsl"
     if (gShadowParams.grassParams5.z > 0.5f) {
-        const float3 pt = evalPointLightNearFar(In.WorldPos, nFace, In.Position.xy, maskPx, maskOk);
+        const float3 pt = evalPointLightNearFar(In.WorldPos, nFace, In.Position.xy, maskPx, maskOk, true);
         result += tex.rgb * pt;
         litTerm += pt;
     }

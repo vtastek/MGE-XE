@@ -266,7 +266,7 @@ PSOut PS_MAIN( VSOutput In )
     const int2 maskPx = int2(In.Position.xy);
 #endif
     if (gShadowParams.grassParams5.z > 0.5f) {
-        const float3 pt = evalPointLightNearFar(In.WorldPos, nFace, In.Position.xy, maskPx, maskOk);
+        const float3 pt = evalPointLightNearFar(In.WorldPos, nFace, In.Position.xy, maskPx, maskOk, true);
         result  += tex.rgb * pt;
         litTerm += pt;
     }
