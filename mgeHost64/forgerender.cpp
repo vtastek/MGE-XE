@@ -4464,8 +4464,8 @@ namespace {
         // driven by the FP frame's alphaShadowParams.y flag + gShadowParams/gShadowAtlas bound in
         // pPerFrameSetFP. No FP-specific mask/depth/PSO resources — the earlier screen-space scratch-mask
         // (arm invViewProj reconstruction) mangled isolated near-plane arm pixels and is gone.
-        Buffer*        pAlphaWorldsBuf = nullptr;          // gBatch: one 64KB world window (kMaxAlphaDraws x 64B)
-        DescriptorSet* pPerBatchSetAlpha = nullptr;        // gBatch bound to pAlphaWorldsBuf, 1 instance
+        Buffer*        pAlphaWorldsBuf[IPC::kMaxAlphaDraws / 1024u] = {};   // gBatch: one 64KB world window per 1024 alpha draws
+        DescriptorSet* pPerBatchSetAlpha = nullptr;        // gBatch: instance b = pAlphaWorldsBuf[b]
         Buffer*        pAlphaInstanceBuf = nullptr;        // per-draw instance VB (kStaticInstU32 slots), CPU-mapped
         // AT3 multi-stage: gAlphaStages — the per-draw FFE stages BEYOND the base map (dark/detail/
         // glow that MW folded into one captured DIP), uint4[kMaxAlphaDraws] indexed by the draw's
@@ -5615,9 +5615,12 @@ namespace {
     // the full sky subtree is ~15 shapes (SK2). One 64KB world window (< 1024 matrices) holds them.
     constexpr uint32_t kMaxSkyDraws = 64;
 
-    // AT1 sorted alpha: per-frame alpha draw cap (must match IPC::kMaxAlphaDraws). Exactly one
-    // 64KB world window (1024 x 64B matrices) — dense cities run a few hundred blended shapes.
-    constexpr uint32_t kMaxAlphaDraws = 1024;
+    // AT1 sorted alpha: per-frame alpha draw cap. The worlds lie in windows of 1024 (64 KB, a CBV's most), and
+    // consecutive draws change window only every 1024, so the list may be long: a forest of the plain game's trees,
+    // whose leaves are all blended, ships 1300-1900 pieces. opaque.vert takes the index modulo the window.
+    constexpr uint32_t kMaxAlphaDraws  = IPC::kMaxAlphaDraws;
+    constexpr uint32_t kAlphaWindows   = kMaxAlphaDraws / 1024u;
+    static_assert(kMaxAlphaDraws % 1024u == 0u && kMaxAlphaDraws <= 65536u, "the draw index is 16 bits of DrawIndex");
 
     // WT1 Forge water: the geo-clipmap (port of MGE initWaterLodMesh, distantinit.cpp:1047) — 6 LOD
     // levels, finest cell 128u, 64 cells/side, T-junction stitch + 4 trim variants/level. The host
@@ -17607,7 +17610,7 @@ namespace {
                 return false;
             }
 
-            // One 64KB world window (kMaxAlphaDraws x 64B exactly) + per-draw instance VB.
+            // One 64KB world window per 1024 draws + per-draw instance VB.
             BufferLoadDesc awb = {};
             awb.mDesc.mDescriptors = DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             awb.mDesc.mMemoryUsage = RESOURCE_MEMORY_USAGE_CPU_TO_GPU;
@@ -17615,8 +17618,10 @@ namespace {
             awb.mDesc.mSize = kBatchBytes;
             awb.mDesc.pName = "alphaWorldsCbv";
             awb.pData = nullptr;
-            awb.ppBuffer = &g_live.pAlphaWorldsBuf;
-            addFrameBuf(&awb);
+            for (uint32_t w = 0; w < kAlphaWindows; ++w) {
+                awb.ppBuffer = &g_live.pAlphaWorldsBuf[w];
+                if (!addFrameBuf(&awb)) { return false; }
+            }
 
             BufferLoadDesc aib = {};
             aib.mDesc.mDescriptors = DESCRIPTOR_TYPE_VERTEX_BUFFER;
@@ -17653,21 +17658,23 @@ namespace {
             addFrameBuf(&cib);
 
             waitForAllResourceLoads();
-            if (!g_live.pAlphaWorldsBuf || !g_live.pAlphaInstanceBuf
+            if (!g_live.pAlphaInstanceBuf
                 || !g_live.pCapAlphaVB || !g_live.pCapAlphaIB) {
                 return false;
             }
 
-            // Alpha PerBatch set (1 instance): gBatch = the single alpha world window.
-            DescriptorSetDesc abDesc = SRT_SET_DESC(SrtData, PerBatch, 1, 0);
+            // Alpha PerBatch set: instance b = the world window of draws b*1024 ...
+            DescriptorSetDesc abDesc = SRT_SET_DESC(SrtData, PerBatch, kAlphaWindows, 0);
             addDescriptorSet(R, &abDesc, &g_live.pPerBatchSetAlpha);
             if (!g_live.pPerBatchSetAlpha) {
                 return false;
             }
-            DescriptorData abp = {};
-            abp.mIndex = SRT_RES_IDX(SrtData, PerBatch, gBatch);
-            abp.ppBuffers = &g_live.pAlphaWorldsBuf;
-            updateDescriptorSet(R, 0, g_live.pPerBatchSetAlpha, 1, &abp);
+            for (uint32_t w = 0; w < kAlphaWindows; ++w) {
+                DescriptorData abp = {};
+                abp.mIndex = SRT_RES_IDX(SrtData, PerBatch, gBatch);
+                abp.ppBuffers = &g_live.pAlphaWorldsBuf[w];
+                updateDescriptorSet(R, w, g_live.pPerBatchSetAlpha, 1, &abp);
+            }
         }
 
         // --- WT1: Forge water (host-generated geo-clipmap surface) ------------------------------
@@ -61146,7 +61153,7 @@ void destroyHostWindow(Renderer* R);
             }
         }
 
-        if (alphaBlob && alphaCount && alphaBytes && g_live.pAlphaPipeline && g_live.pAlphaWorldsBuf) {
+        if (alphaBlob && alphaCount && alphaBytes && g_live.pAlphaPipeline && g_live.pAlphaWorldsBuf[0]) {
             const uint32_t haveAlpha = alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire);
             uint32_t nAlpha = (alphaCount < haveAlpha) ? alphaCount : haveAlpha;
             // Phase 6: the client's hero protos come out, their far copies go in (heroFarMerge budgets the
@@ -61432,8 +61439,8 @@ void destroyHostWindow(Renderer* R);
                                                      : g_live.pAlphaPrepassPipelineBack);
                 }
 
-                uint8_t* dst = (uint8_t*)fbwRange(g_live.pAlphaWorldsBuf, (uint64_t)idx * 64, 64);
-                std::memcpy(dst + (size_t)idx * 64, it.world, 64);
+                uint8_t* dst = (uint8_t*)fbwRange(g_live.pAlphaWorldsBuf[idx >> 10], (uint64_t)(idx & 1023u) * 64, 64);
+                std::memcpy(dst + (size_t)(idx & 1023u) * 64, it.world, 64);
 
                 uint32_t* inst = (uint32_t*)fbwRange(g_live.pAlphaInstanceBuf, (uint64_t)idx * kStaticInstU32 * 4, kStaticInstU32 * 4);
                 // NiUVController takeover: cached alpha-BLENDED meshes (waterfalls, scrolling
@@ -61574,9 +61581,11 @@ void destroyHostWindow(Renderer* R);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetAlpha);
                 Pipeline* curPre = g_live.pAlphaPrepassPipeline;
+                uint32_t  curWin = 0;
 
                 for (const AlphaCmd& c : s_alphaCmds) {
                     if (!c.depthPipe) { continue; }
+                    if ((c.idx >> 10) != curWin) { curWin = c.idx >> 10; cmdBindDescriptorSet(g_live.pCmd, curWin, g_live.pPerBatchSetAlpha); }
                     if (c.depthPipe != curPre) {
                         cmdBindPipeline(g_live.pCmd, c.depthPipe);
                         curPre = c.depthPipe;
@@ -61616,8 +61625,10 @@ void destroyHostWindow(Renderer* R);
             cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetAlpha);
             Pipeline* curAlphaPipe = g_live.pAlphaPipeline;
             D3D12_SHADING_RATE curRate = D3D12_SHADING_RATE_1X1;
+            uint32_t curWin = 0;
 
             for (const AlphaCmd& c : s_alphaCmds) {
+                if ((c.idx >> 10) != curWin) { curWin = c.idx >> 10; cmdBindDescriptorSet(g_live.pCmd, curWin, g_live.pPerBatchSetAlpha); }
                 if (c.rate != curRate) { vrsBaseRate(c.rate); curRate = c.rate; }
                 if (c.colorPipe != curAlphaPipe) {
                     cmdBindPipeline(g_live.pCmd, c.colorPipe);
@@ -62062,7 +62073,7 @@ void destroyHostWindow(Renderer* R);
             // viewProj, shadow-neutralized lights). No depth prepass and no caster records:
             // arms cast nothing, and the flame is additive glow, not an occluder.
             if (fp->alphaBlob && fp->alphaCount && fp->alphaBytes
-                && g_live.pAlphaPipeline && g_live.pAlphaWorldsBuf) {
+                && g_live.pAlphaPipeline && g_live.pAlphaWorldsBuf[0]) {
                 const uint32_t haveFPA = fp->alphaBytes / (uint32_t)sizeof(IPC::AlphaDrawWire);
                 uint32_t nFPA = (fp->alphaCount < haveFPA) ? fp->alphaCount : haveFPA;
                 const IPC::AlphaDrawWire* fpaItems = (const IPC::AlphaDrawWire*)fp->alphaBlob;
@@ -62073,6 +62084,7 @@ void destroyHostWindow(Renderer* R);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPersistentSet);
                 cmdBindDescriptorSet(g_live.pCmd, 0, g_live.pPerBatchSetAlpha);
                 Pipeline* curFPAlphaPipe = g_live.pAlphaPipeline;
+                uint32_t  curWin = 0;
 
                 for (uint32_t k = 0; k < nFPA; ++k) {
                     const IPC::AlphaDrawWire& it = fpaItems[k];
@@ -62118,8 +62130,8 @@ void destroyHostWindow(Renderer* R);
                         want = g_live.pAlphaPipeline;
                     }
 
-                    uint8_t* wdst = (uint8_t*)fbwRange(g_live.pAlphaWorldsBuf, (uint64_t)idx * 64, 64);
-                    std::memcpy(wdst + (size_t)idx * 64, it.world, 64);
+                    uint8_t* wdst = (uint8_t*)fbwRange(g_live.pAlphaWorldsBuf[idx >> 10], (uint64_t)(idx & 1023u) * 64, 64);
+                    std::memcpy(wdst + (size_t)(idx & 1023u) * 64, it.world, 64);
                     uint32_t* inst = (uint32_t*)fbwRange(g_live.pAlphaInstanceBuf, (uint64_t)idx * kStaticInstU32 * 4, kStaticInstU32 * 4);
                     inst[idx * kStaticInstU32 + 0] = idx;   // DrawIndex → gBatch.worlds[idx]
                     inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, it.vColSource, it.clampMode)
@@ -62153,6 +62165,7 @@ void destroyHostWindow(Renderer* R);
                         cmdBindPipeline(g_live.pCmd, want);
                         curFPAlphaPipe = want;
                     }
+                    if ((idx >> 10) != curWin) { curWin = idx >> 10; cmdBindDescriptorSet(g_live.pCmd, curWin, g_live.pPerBatchSetAlpha); }
                     Buffer*  vbs[2]     = { meshVb, g_live.pAlphaInstanceBuf };
                     uint32_t strides[2] = { vStride, iStride };
                     cmdBindVertexBuffer(g_live.pCmd, 2, vbs, strides, nullptr);
@@ -77539,7 +77552,7 @@ void destroyHostWindow(Renderer* R);
                 s_merged.push_back(it);
             }
         }
-        // Budget: the near items always fit the 1024-draw window; the FARTHEST copies (the front) go first.
+        // Budget: the near items always fit the list; the FARTHEST copies (the front) go first.
         const uint32_t budget = (kMaxAlphaDraws > nNear) ? kMaxAlphaDraws - nNear : 0u;
         const uint32_t skip = (s_merged.size() > budget) ? (uint32_t)s_merged.size() - budget : 0u;
         if (skip > 0u) { s_merged.erase(s_merged.begin(), s_merged.begin() + skip); }
@@ -92103,7 +92116,7 @@ namespace ForgeRender {
         if (g_live.pVolFogShader)           { removeShader(R, g_live.pVolFogShader); g_live.pVolFogShader = nullptr; }
         if (g_live.pWaterFillShader)        { removeShader(R, g_live.pWaterFillShader); g_live.pWaterFillShader = nullptr; }
         if (g_live.pPerBatchSetAlpha)       { removeDescriptorSet(R, g_live.pPerBatchSetAlpha); }
-        if (g_live.pAlphaWorldsBuf)         { removeFrameBuf(g_live.pAlphaWorldsBuf); }
+        for (Buffer*& w : g_live.pAlphaWorldsBuf) { if (w) { removeFrameBuf(w); w = nullptr; } }
         if (g_live.pAlphaInstanceBuf)       { removeFrameBuf(g_live.pAlphaInstanceBuf); }
         if (g_live.pAlphaStagesBuf)         { removeFrameBuf(g_live.pAlphaStagesBuf); }
         if (g_live.pCapAlphaVB)             { removeFrameBuf(g_live.pCapAlphaVB); }

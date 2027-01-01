@@ -3705,7 +3705,7 @@ namespace {
             g_skyVec.emplace(std::move(*kv));
         }
 
-        // Sorted-alpha draw list (AT1) rides its own 1-chunk vec — kMaxAlphaDraws * 128B = 128KB,
+        // Sorted-alpha draw list (AT1) rides its own 1-chunk vec — kMaxAlphaDraws * 128B = 512KB,
         // well under 1MB. AlphaDrawWire[] back-to-front sorted, rebuilt each frame from the
         // blendEnable cache entries the opaque lists skip.
         auto av = g_client->allocVecBlocking<IPC::GeomChunk>(1, 1, 1);
@@ -7505,7 +7505,7 @@ namespace {
             std::sort(alphaCands.begin(), alphaCands.end(),
                       [](const AlphaCand& a, const AlphaCand& b) { return a.depth > b.depth; });
             std::size_t first = 0;
-            const std::size_t alphaCap = IPC::kMaxAlphaDraws - heroProtoCount;
+            const std::size_t alphaCap = IPC::kMaxAlphaDraws - IPC::kAlphaDrawsKeptForFP - heroProtoCount;
             if (alphaCands.size() > alphaCap) {
                 // Over cap: drop the FARTHEST (sorted front) — the near draws matter most.
                 first = alphaCands.size() - alphaCap;

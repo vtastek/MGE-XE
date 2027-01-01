@@ -95,7 +95,7 @@ VSOutput VS_MAIN( VSInput In )
     // 0, so the mask is a no-op there.
     uint drawIndex = In.DrawIndex & 0xFFFFu;
     uint uvAnimId  = In.DrawIndex >> 16u;
-    float4x4 world = gBatch.worlds[drawIndex];
+    float4x4 world = gBatch.worlds[drawIndex & 1023u];   // the alpha list counts on past one window (gAlphaStages reads the whole index)
     // Cbuffer matrices are column-major (DXC default), so mul(M, v) with the D3DX bytes
     // uploaded as-is == D3DX v*M. viewProj likewise.
     float4 worldPos = mul(world, float4(In.Position, 1.0f));

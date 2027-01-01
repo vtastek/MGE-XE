@@ -7353,7 +7353,7 @@ VSOutput VS_MAIN( VSInput In )
 
     uint drawIndex = In.DrawIndex & 0xFFFFu;
     uint uvAnimId = In.DrawIndex >> 16u;
-    float4x4 world = gBatch.worlds[drawIndex];
+    float4x4 world = gBatch.worlds[drawIndex & 1023u];
 
 
     float4 worldPos = mul(world, float4(In.Position, 1.0f));

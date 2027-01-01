@@ -919,10 +919,12 @@ namespace IPC {
     // cached mesh slot. Chosen 0xFFFFFFFF so it can never collide with a real dense slot.
     constexpr std::uint32_t kAlphaSlotCaptured = 0xFFFFFFFFu;
 
-    // Per-frame alpha draw cap. Dense cities run a few hundred blended shapes; 1024 gives 4x
-    // headroom while keeping the world window at exactly 64KB (1024 x 64B, one CBV window).
-    // MUST match the host kMaxAlphaDraws (forgerender.cpp).
-    constexpr std::uint32_t kMaxAlphaDraws = 1024;
+    // Per-frame alpha draw cap (the host draws it in world windows of 1024). It was 1024, and the farthest were
+    // dropped: the plain game's leaves are all blended, one shape each, and the woods round Pelagiad ship 1300-1900
+    // of them, so trees stood bare between the last leaf that fitted (~6000 u) and the distant land (7168 u).
+    constexpr std::uint32_t kMaxAlphaDraws = 4096;
+    // Of those, kept free for the first-person scene's own (a held torch's flame), which the host appends last.
+    constexpr std::uint32_t kAlphaDrawsKeptForFP = 64;
 
     // AT3 captured-alpha caps (within the shared kMaxAlphaDraws sort). The captured VB/IB are
     // single-buffered persistent-mapped host resources filled per frame from the client's copy;
