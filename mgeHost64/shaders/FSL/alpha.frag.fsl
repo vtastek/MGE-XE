@@ -445,6 +445,14 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // Alpha test (some blended shapes ALSO alpha-test). Same GREATEREQUAL approximation.
     if (albedo.a < In.AlphaRef) { discard; }
 
+    // PHYSICAL ALBEDO (skyamb.h), as every other surface has it, multimap_alpha and the distant twin (statics.frag) included. It was
+    // missing here alone, so a tree's leaves, one-map blended shapes, were 2-3x darker near than past the handover (trees save, 01-01,
+    // user: "leaves shadows are different in after near"). Surfaces only (ParamIndex bit 27, set by the host: laid over, a mesh of the
+    // scene) and no emitter.
+#if !defined(ALPHA_NO_PIXEL_LIGHT)
+    if ((In.ParamIndex & (1u << 27u)) != 0u && !unlitMat && (In.VColSource == 0u || In.VColSource == 2u) && all(In.MatEmissive <= f3(0.0f)))
+    { albedo.rgb = physAlbedo(albedo.rgb); }
+#endif
     albedo.rgb *= gFrameData.dbgScales.z;
 
     // AT3 multi-stage: the dark/detail/glow maps MW folded into this same DIP. A CAPTURED blended

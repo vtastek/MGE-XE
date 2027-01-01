@@ -24060,6 +24060,7 @@ namespace {
     int32_t  g_nearCellX    = 0;
     int32_t  g_nearCellY    = 0;
     uint32_t g_nearCellMask = 0;      // bit (dy+1)*3 + (dx+1); centre bit (4) doubles as "valid"
+    float    g_handoverTest  = 0.0f;  // TEST (handoverReach): > 0 pulls the near/far plane in, so one still camera shows a thing by either path
     float    g_nearCellReach = 0.0f;  // MW view distance — the radius its cull reaches
     // Gate armed only with the player's own cell confirmed loaded: without it there is nothing to
     // trust and the fixed near-cut distance stays in charge (today's behaviour).
@@ -31161,6 +31162,7 @@ namespace {
             { "pgiFlowThr",          &g_pgiFlowThr          },
             { "pgiFlowFill",         &g_pgiFlowFill         },
             { "pgiFlowSlab",         &g_pgiFlowSlab         },
+            { "handoverReach",       &g_handoverTest        },   // TEST: near/far plane, world units (0 = MW's own reach)
             { "pgiFlowReach",        &g_pgiFlowReach        },
             { "pgiFlowView",         &g_pgiFlowView         },
             { "pgiFlowScale",        &g_pgiFlowScale        },
@@ -41743,6 +41745,7 @@ void destroyHostWindow(Renderer* R);
         g_nearCellY     = (int32_t)centreY;
         g_nearCellMask  = (uint32_t)loadedMask & 0x1FFu;
         g_nearCellReach = (reach > 0.0f) ? reach : 0.0f;
+        if (g_handoverTest > 0.0f) { g_nearCellReach = std::min(g_nearCellReach, g_handoverTest); }
         if (g_nearRefsPendingSet && (int32_t)(nearRefsVersion - g_nearRefsPendingVersion) >= 0) {
             g_nearRefs.swap(g_nearRefsPending);
             g_nearRefsPending.clear();
@@ -61520,6 +61523,9 @@ void destroyHostWindow(Renderer* R);
                 inst[idx * kStaticInstU32 + 15] = (it.cullFlags & IPC::kAlphaHeroFar)
                     ? ((1u << 31) | ((it.cullFlags & IPC::kAlphaHeroFarClip) ? (1u << 30) : 0u)) : 0u;
                 if (colourAdd) { inst[idx * kStaticInstU32 + 15] |= (1u << 28); }
+                // Bit 27: a SURFACE laid over (leaves, cloth, glass), no light and no captured effect: alpha.frag gives its texture the
+                // physical albedo every opaque surface and the distant twin have. The frag cannot tell the blend by itself.
+                if (it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == 6u /* INVSRCALPHA */ && !isCaptured) { inst[idx * kStaticInstU32 + 15] |= (1u << 27); }
                 // Bit 29: an EMISSIVE-1 OVER layer, drawn through the group's display-pinned over twin
                 // (AddGroupTwin::pin; alpha.frag). Same emissive test as the lean pick above; MW-lit VFX
                 // (ffpCeil) always: blended as light, a fire spell's glow was a pale ball. Debug views keep the plain path.
@@ -62149,7 +62155,8 @@ void destroyHostWindow(Renderer* R);
                     finst[idx * kStaticInstU32 + 12] = it.emissiveGain[0];   // ratio lane — see opaque.vert
                     finst[idx * kStaticInstU32 + 13] = it.emissiveGain[1];
                     finst[idx * kStaticInstU32 + 14] = it.emissiveGain[2];
-                    inst[idx * kStaticInstU32 + 15] = colourAdd ? (1u << 28) : 0u;   // [15] ParamIndex: bit 28 alone (coverage 1) — kept explicit, not stale
+                    inst[idx * kStaticInstU32 + 15] = (colourAdd ? (1u << 28) : 0u)   // [15] ParamIndex: bit 28 (coverage 1), bit 27 (a surface: the main alpha loop)
+                                                    | ((it.srcBlend == kD3DBLEND_SRCALPHA && it.destBlend == 6u && slot != IPC::kAlphaSlotCaptured) ? (1u << 27) : 0u);
                     finst[idx * kStaticInstU32 + 11] = it.matAlpha;      // alpha.frag asfloat's it back
                     // AT3 multi-stage — same table, tail indices (see the main alpha loop).
                     if (g_live.pAlphaStagesBuf) {

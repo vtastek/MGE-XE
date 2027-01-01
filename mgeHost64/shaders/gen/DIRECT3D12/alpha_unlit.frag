@@ -7986,9 +7986,9 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
     if (albedo.a < In.AlphaRef) { discard; }
-
+#line 456 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 465 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 473 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -8017,12 +8017,12 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     float matAlpha = asfloat(In.OverlayIndex);
     float outA = albedo.a * vcolA * matAlpha;
     if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }
-#line 504 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 512 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const float flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
     const float flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
     const float3 emisX = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
     float3 c = albedo.rgb * (lit - emis + emisX * flameA);
-#line 528 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 536 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if ((In.ClampMode & 16u) != 0u)
     {
 
@@ -8046,14 +8046,14 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= encG;
     c *= gFrameData.dbgScales.w;
-#line 585 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 593 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 
 
 
     const uint dbg = 0u;
-#line 594 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 602 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (dbg == 3u || dbg == 4u) {
 
 
