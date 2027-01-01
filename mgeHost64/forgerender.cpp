@@ -40870,6 +40870,13 @@ void destroyHostWindow(Renderer* R);
         // Unsupported ⇒ log loudly and fall back to single-sample (the agreed policy — no
         // silent substitution of a different count). Counts are 1/2/4/8 (D3DMULTISAMPLE).
         uint32_t reqSamples = sampleCount < 1 ? 1u : sampleCount;
+#ifdef MGE_NO_DLSS
+        if (upscaleMode >= 1u && upscaleMode <= 5u) {   // a settings file from a build with DLSS: the client sent one sample for it
+            LOG::logline("!! [upscale] this build has no DLSS: 4x antialiasing instead");
+            upscaleMode = 0u;
+            reqSamples = 4u;
+        }
+#endif
         if (reqSamples > 1) {
             D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS msq = {};
             // Queried against the DELIVERY format, while the MSAA target the answer authorises is

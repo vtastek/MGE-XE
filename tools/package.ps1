@@ -8,7 +8,10 @@ $pkg = 'bin\MSVC-Packaged-Release'; $own = "$pkg\mgexes"
 $tp  = '3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource'
 if (-not (Test-Path "$own\mgexes.dll")) { throw "no package at $pkg - build the solution first" }
 
-Copy-Item bin\MSVC-Release-Fast\mgexesHost64.exe $own -Force                       # without D3D12 validation
+$hostExe = 'bin\MSVC-Release-Fast-NoDlss\mgexesHost64.exe'                              # without D3D12 validation and without NVIDIA's code
+if (-not (Test-Path $hostExe)) { throw "no $hostExe - build mgeHost64.vcxproj with /p:Configuration=Release-Fast /p:NoDlss=1" }
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\$hostExe")).Contains('NVSDK_NGX')) { throw "$hostExe holds NVIDIA's DLSS library" }
+Copy-Item $hostExe $own -Force
 Copy-Item bin\MSVC-Release\mgeBake64.exe $own -Force
 Copy-Item "$tp\Direct3d12Agility\bin\x64\D3D12Core.dll"        $own -Force          # beside the exe (D3D12SDKPath = "")
 Copy-Item "$tp\DirectXShaderCompiler\bin\x64\dxcompiler.dll"   $own -Force
@@ -22,10 +25,11 @@ Copy-Item mgeHost64\shaders\bin\DIRECT3D12\* "$own\DIRECT3D12" -Force
 Copy-Item mgeHost64\fonts\* "$own\fonts" -Force
 Copy-Item mgeHost64\shaders\loadscreen.hlsl "$own\loadscreens" -Force
 Copy-Item license.txt "$own\license.txt" -Force
+Copy-Item THIRD-PARTY-NOTICES.md "$own\third-party-notices.txt" -Force
 
 $need = 'd3d8.dll', 'dinput8.dll', 'MGEXESgui.exe', 'MGE XES Readme.txt', 'mgexes\mgexes.dll', 'mgexes\mgexesHost64.exe', 'mgexes\mgeBake64.exe',
         'mgexes\MGEfuncs.dll', 'mgexes\SlimDX.dll', 'mgexes\d3d9_dxvk.dll', 'mgexes\compat\MGEXEgui.exe', 'mgexes\compat\MWSE-Update.exe',
-        'mgexes\compat\Newtonsoft.Json.dll', 'mgexes\English.lng', 'mgexes\DIRECT3D12\opaque.frag', 'mgexes\DIRECT3D12\bolt.vert',
+        'mgexes\compat\Newtonsoft.Json.dll', 'mgexes\English.lng', 'mgexes\license.txt', 'mgexes\third-party-notices.txt', 'mgexes\DIRECT3D12\opaque.frag', 'mgexes\DIRECT3D12\bolt.vert',
         'mgexes\fonts\ComicRelief.ttf', 'mgexes\shaders\core', 'mgexes\loadscreens\pen.txt', 'mgexes\loadscreens\loadscreen.hlsl', 'Data Files\MWSE\mods\mgexes\options\main.lua'
 $missing = $need | Where-Object { -not (Test-Path "$pkg\$_") }
 if ($missing) { throw "missing: $($missing -join ', ')" }

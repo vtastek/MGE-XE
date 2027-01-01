@@ -39,6 +39,14 @@
     <WindowsTargetPlatformVersion>10.0.22621.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <!-- /p:NoDlss=1 = the build that is given to players: NVIDIA's licences do not allow its libraries (NGX, NVAPI) in a GPL program,
+       and DLSS is not shipped. Own folders, so the two builds never mix (tools/package.ps1 takes this one). -->
+  <PropertyGroup>
+    <NgxLib Condition="'$(NoDlss)'!='1'">nvsdk_ngx_d.lib;</NgxLib>
+    <NvApiLib Condition="'$(NoDlss)'!='1'">nvapi64.lib;</NvApiLib>
+    <NgxDir Condition="'$(NoDlss)'=='1'">-NoDlss</NgxDir>
+    <NgxDefine Condition="'$(NoDlss)'=='1'">MGE_NO_DLSS;FORGE_NO_NVAPI;</NgxDefine>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
@@ -96,22 +104,22 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <IncludePath>$(ProjectDir);$(SolutionDir)src;$(SolutionDir)3rdparty\msoc;$(SolutionDir)3rdparty\The-Forge\Common_3;$(SolutionDir)3rdparty\DLSS\include;$(VULKAN_SDK)\Include;$(IncludePath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\include</IncludePath>
     <LibraryPath>$(VULKAN_SDK)\Lib;$(LibraryPath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\Lib\x64</LibraryPath>
-    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64\</IntDir>
+    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\</OutDir>
+    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\mgeHost64\</IntDir>
     <TargetName>mgexesHost64</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <LibraryPath>$(VULKAN_SDK)\Lib;$(LibraryPath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\Lib\x64</LibraryPath>
     <IncludePath>$(ProjectDir);$(SolutionDir)src;$(SolutionDir)3rdparty\msoc;$(SolutionDir)3rdparty\The-Forge\Common_3;$(SolutionDir)3rdparty\DLSS\include;$(VULKAN_SDK)\Include;$(IncludePath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\include</IncludePath>
-    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64\</IntDir>
+    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\</OutDir>
+    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\mgeHost64\</IntDir>
     <TargetName>mgexesHost64</TargetName>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release-Fast|x64'">
     <LibraryPath>$(VULKAN_SDK)\Lib;$(LibraryPath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\Lib\x64</LibraryPath>
     <IncludePath>$(ProjectDir);$(SolutionDir)src;$(SolutionDir)3rdparty\msoc;$(SolutionDir)3rdparty\The-Forge\Common_3;$(SolutionDir)3rdparty\DLSS\include;$(VULKAN_SDK)\Include;$(IncludePath);C:\Program Files (x86)\Microsoft DirectX SDK (June 2010)\include</IncludePath>
-    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)\mgeHost64\</IntDir>
+    <OutDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\</OutDir>
+    <IntDir>$(SolutionDir)bin\MSVC-$(Configuration)$(NgxDir)\mgeHost64\</IntDir>
     <TargetName>mgexesHost64</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -160,7 +168,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;nvapi64.lib;dxcompiler.lib;WinPixEventRuntime.lib;nvsdk_ngx_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
@@ -187,7 +195,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;nvapi64.lib;dxcompiler.lib;WinPixEventRuntime.lib;nvsdk_ngx_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
@@ -202,7 +210,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_CONSOLE;MGE64_HOST;NOMINMAX;_ALLOW_MSC_VER_MISMATCH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>$(NgxDefine)_CONSOLE;MGE64_HOST;NOMINMAX;_ALLOW_MSC_VER_MISMATCH;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -214,7 +222,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;nvapi64.lib;dxcompiler.lib;WinPixEventRuntime.lib;nvsdk_ngx_d.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>

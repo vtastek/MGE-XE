@@ -640,7 +640,7 @@ bool DistantLand::initDistantStaticsClient(bool hostKept) {
         LOG::flush();
         // A new player who has not made distant land yet still gets the renderer: the world is drawn as far as Morrowind loads it.
         if (Configuration.UseRenderProcess) {
-            StatusOverlay::setStatus("MGE XES: no distant land yet. Close the game and make it with MGEXESgui.exe.", StatusOverlay::PriorityWarning);
+            StatusOverlay::setStatus("MGE XES: distant land is not made yet, so far land and sun shadows are missing. Make it with MGEXESgui.exe.", StatusOverlay::PriorityWarning);
             return true;
         }
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);

@@ -54,6 +54,10 @@
 
 #include "upscale.h"
 
+#ifdef MGE_NO_DLSS   // the build for players (mgeHost64.vcxproj, NoDlss): the caller takes null for "no such backend"
+IUpscaler* createNgxUpscaler() { return nullptr; }
+#else
+
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -1229,3 +1233,4 @@ IUpscaler* createNgxUpscaler()
     // TU and the object has to come off the allocator destroyUpscaler() gives it back to.
     return tf_new(NgxUpscaler);
 }
+#endif

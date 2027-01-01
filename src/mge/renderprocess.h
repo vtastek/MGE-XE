@@ -201,6 +201,10 @@ namespace RenderProcess {
     // MGE_D3D11_PRESENT=1: Morrowind's process presents the host's frame, d3d11present.h). True while the host owns the frame
     // and MW's UI draws are captured instead of drawn: the device's DIP hands them to captureUiDraw.
     bool hostUiActive();
+    // MGE's own text (statusoverlay.cpp): one picture rectangle over the captured UI. px = left, top, right, bottom in back-buffer
+    // pixels, uv the same way in the texture (a lockable one).
+    void addUiQuad(IDirect3DTexture9* tex, const float px[4], const float uv[4], std::uint32_t argb);
+    bool uiScreen(unsigned& w, unsigned& h);
     // The host's dev panel (F9) is up. It is drawn by the host and fed (cursor, clicks) by the frame
     // kick, so a menu's low-rate world refresh would run it at 1/8 rate: the choppy panel mouse.
     bool devUiVisible();

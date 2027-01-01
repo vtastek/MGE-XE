@@ -2,7 +2,7 @@ name: Release
 
 # Builds the MGE XES package (tools/package.ps1 completes and checks it; the installer is built by hand, installer/build.sh):
 #   - d3d8.dll + dinput8.dll + MGEXESgui.exe (.NET 4.8) in the game folder
-#   - mgexes\: mgexes.dll (x86), mgexesHost64.exe (Release-Fast|x64, no D3D12 validation) + Forge runtime, shaders, fonts
+#   - mgexes\: mgexes.dll (x86), mgexesHost64.exe (Release-Fast|x64, no D3D12 validation, no DLSS) + Forge runtime, shaders, fonts
 #   - Data Files\: our MWSE mods, in folders called mgexes
 #
 # Triggers: push a v* tag (creates a DRAFT GitHub release), or run manually.
@@ -103,7 +103,7 @@ jobs:
       # .sln mapping so build the vcxproj directly.
       - name: Build mgeHost64 (Release-Fast x64)
         working-directory: mgexe/MGE-XE
-        run: msbuild mgeHost64\mgeHost64.vcxproj /m /p:Configuration=Release-Fast /p:Platform=x64 "/p:SolutionDir=$((Get-Location).Path)\"
+        run: msbuild mgeHost64\mgeHost64.vcxproj /m /p:Configuration=Release-Fast /p:Platform=x64 /p:NoDlss=1 "/p:SolutionDir=$((Get-Location).Path)\"
 
       - name: Compile Forge shaders (FSL)
         working-directory: mgexe/MGE-XE/mgeHost64/shaders

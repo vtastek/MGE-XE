@@ -14049,7 +14049,7 @@ namespace RenderProcess {
             static const bool s_dumpTex = [] { char v[4] = {}; return GetEnvironmentVariableA("MGE_HOSTUI_DUMPTEX", v, sizeof(v)) > 0 && v[0] == '1'; }();
             if (s_dumpTex && slot && !dds.empty()) {   // diagnostic: the exact DDS the host was given
                 char path[160];
-                std::snprintf(path, sizeof(path), "C:\\mgem\\agentscratch\\uitex\\%u_%ux%u.dds", slot, d.Width, d.Height);
+                std::snprintf(path, sizeof(path), XES_DIR "uitex_%u_%ux%u.dds", slot, d.Width, d.Height);
                 if (FILE* f = std::fopen(path, "wb")) { std::fwrite(dds.data(), 1, dds.size(), f); std::fclose(f); }
             }
             if (s_texDiag++ < 400) {
@@ -14399,6 +14399,24 @@ namespace RenderProcess {
             g_uiInIdx.push_back((std::uint16_t)abs);
         }
         if (bad) { g_uiIn.resize(vBase); g_uiInIdx.resize(iBase); reject("index range"); }
+    }
+
+    bool uiScreen(unsigned& w, unsigned& h) { w = g_bbW; h = g_bbH; return w && h; }
+    void addUiQuad(IDirect3DTexture9* tex, const float px[4], const float uv[4], std::uint32_t argb) {
+        const std::uint32_t slot = uiTextureSlot(tex);
+        if (!slot || !g_bbW || !g_bbH || g_uiIn.size() + 4 > IPC::kMaxUiVerts || g_uiIn.size() + 4 > 0xFFFFu
+            || g_uiInIdx.size() + 6 > IPC::kMaxUiIndices) { return; }
+        const std::uint16_t base = (std::uint16_t)g_uiIn.size();
+        for (int i = 0; i < 4; ++i) {
+            const int cx = (i & 1) ? 2 : 0, cy = (i & 2) ? 3 : 1;
+            IPC::UiVertexWire o = {};
+            o.x = px[cx] * 2.0f / (float)g_bbW - 1.0f; o.y = 1.0f - px[cy] * 2.0f / (float)g_bbH; o.w = 1.0f;
+            o.u = o.u1 = uv[cx]; o.v = o.v1 = uv[cy];
+            o.color = argb;
+            o.texMode = (slot & 0xFFFFu) | IPC::kUiClamp;
+            g_uiIn.push_back(o);
+        }
+        for (int k : { 0, 1, 2, 2, 1, 3 }) { g_uiInIdx.push_back((std::uint16_t)(base + k)); }
     }
 
     void captureUiDraw(const RenderedState* rs, const FragmentState* frs, const LightState* lrs,
