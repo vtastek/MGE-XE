@@ -46,8 +46,6 @@ namespace MGEgui.DistantLand {
             this.rbPlugsType = new System.Windows.Forms.RadioButton();
             this.rbPlugsLoad = new System.Windows.Forms.RadioButton();
             this.bPlugsRun = new System.Windows.Forms.Button();
-            this.cmbStatSkipMipLevels = new System.Windows.Forms.ComboBox();
-            this.lStatSkipMipLevels = new System.Windows.Forms.Label();
             this.tabFinish = new System.Windows.Forms.TabPage();
             this.lFinishDesc = new System.Windows.Forms.Label();
             this.bFinish = new System.Windows.Forms.Button();
@@ -129,8 +127,6 @@ namespace MGEgui.DistantLand {
             this.tabPlugs.Controls.Add(this.bPlugsDirs);
             this.tabPlugs.Controls.Add(this.gbPlugsSort);
             this.tabPlugs.Controls.Add(this.bPlugsRun);
-            this.tabPlugs.Controls.Add(this.lStatSkipMipLevels);
-            this.tabPlugs.Controls.Add(this.cmbStatSkipMipLevels);
             this.tabPlugs.Location = new System.Drawing.Point(4, 27);
             this.tabPlugs.Name = "tabPlugs";
             this.tabPlugs.Padding = new System.Windows.Forms.Padding(3);
@@ -295,28 +291,6 @@ namespace MGEgui.DistantLand {
             this.bPlugsRun.UseVisualStyleBackColor = true;
             this.bPlugsRun.Click += new System.EventHandler(this.bPlugsRun_Click);
             // 
-            // cmbStatSkipMipLevels
-            // 
-            this.cmbStatSkipMipLevels.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.cmbStatSkipMipLevels.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
-            this.cmbStatSkipMipLevels.Items.AddRange(new object[] {
-                                    "Full size",
-                                    "Half (recommended)",
-                                    "Quarter",
-                                    "Eighth"});
-            this.cmbStatSkipMipLevels.Location = new System.Drawing.Point(430, 281);
-            this.cmbStatSkipMipLevels.Name = "cmbStatSkipMipLevels";
-            this.cmbStatSkipMipLevels.Size = new System.Drawing.Size(148, 23);
-            this.cmbStatSkipMipLevels.TabIndex = 6;
-            // 
-            // lStatSkipMipLevels
-            // 
-            this.lStatSkipMipLevels.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.lStatSkipMipLevels.Location = new System.Drawing.Point(427, 260);
-            this.lStatSkipMipLevels.Name = "lStatSkipMipLevels";
-            this.lStatSkipMipLevels.Size = new System.Drawing.Size(154, 18);
-            this.lStatSkipMipLevels.Text = "Distant textures (mipmap)";
-            // 
             // tabFinish
             // 
             this.tabFinish.Controls.Add(this.lFinishDesc);
@@ -417,8 +391,6 @@ namespace MGEgui.DistantLand {
         private System.Windows.Forms.RadioButton rbPlugsType;
         private System.Windows.Forms.RadioButton rbPlugsLoad;
         private System.Windows.Forms.Button bPlugsRun;
-        private System.Windows.Forms.ComboBox cmbStatSkipMipLevels;
-        private System.Windows.Forms.Label lStatSkipMipLevels;
         private System.Windows.Forms.Label lFinishDesc;
         private System.Windows.Forms.Button bFinish;
         private System.Windows.Forms.Button bStatReport;

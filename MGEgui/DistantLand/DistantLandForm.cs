@@ -37,7 +37,6 @@ namespace MGEgui.DistantLand {
 
         #region tooltip_messages
         public Dictionary<string, string[]> tooltip_messages = new Dictionary<string, string[]> {
-            { "StaticSkipMips", new string [] { "lStatSkipMipLevels", "cmbStatSkipMipLevels" } }
         };
         #endregion
 
@@ -156,19 +155,16 @@ namespace MGEgui.DistantLand {
 
         // What used to be choices on a page of its own: the renderer is made for these.
         private const int minStaticSize = 150;      // in the game's units; smaller things are not drawn in the distance
-        private int skipMips = 1;                   // the one choice: how many of the largest mipmaps to leave out
 
         // INI key definitions
         private static INIFile.INIVariableDef iniPlugSort = new INIFile.INIVariableDef("PlugSort", iniDLWizardSets, "Plugins view sort order", INIFile.INIVariableType.Dictionary, "Load order", sortOrder);
         private static INIFile.INIVariableDef iniMinStat = new INIFile.INIVariableDef("MinStat", iniDLWizardSets, "Minimum static size", INIFile.INIVariableType.UInt16, "150", 0, 9999);
-        private static INIFile.INIVariableDef iniSkipMip = new INIFile.INIVariableDef("SkipMip", iniDLWizardSets, "Skip mipmap levels", INIFile.INIVariableType.Byte, "1", 0, 3);
 
         // set of keys to read at form creation
         private static INIFile.INIVariableDef[] iniDLWizardVars = {
             INIFile.iniDefEmpty,
             iniPlugSort,
-            iniMinStat,
-            iniSkipMip
+            iniMinStat
         };
 
         // set of keys to write after plugin selection
@@ -180,8 +176,7 @@ namespace MGEgui.DistantLand {
         // set of keys to write after statics created
         private static INIFile.INIVariableDef[] iniStatTab = {
             INIFile.iniDefEmpty,
-            iniMinStat,
-            iniSkipMip
+            iniMinStat
         };
 
         /* Configuration methods */
@@ -222,7 +217,6 @@ namespace MGEgui.DistantLand {
             pluginsSort(null, null);
             SelectPlugins(iniFile.getSectList(iniDLWizardPlugs));
 
-            cmbStatSkipMipLevels.SelectedIndex = (int)iniFile.getKeyValue("SkipMip");
         }
 
         // saving settings after plugin selection
@@ -255,7 +249,6 @@ namespace MGEgui.DistantLand {
         private void SaveStatSettings() {
             var iniFile = new INIFile(Statics.fn_inifile, iniStatTab, true);
             iniFile.setKey("MinStat", minStaticSize);   // the renderer reads it
-            iniFile.setKey("SkipMip", skipMips);
             iniFile.save();
         }
 
@@ -396,7 +389,6 @@ namespace MGEgui.DistantLand {
 
         private struct CreateStaticsArgs {
             public float MinSize;
-            public int MipSkip;
             public List<string> OverrideFiles;
         }
 
@@ -1503,7 +1495,6 @@ namespace MGEgui.DistantLand {
             ChangingPage = true;
             started = true;
             Directory.CreateDirectory(Statics.fn_dl);
-            skipMips = cmbStatSkipMipLevels.SelectedIndex;
             setFinishDesc(0);
             tabControl.SelectedTab = tabFinish;
             if (DEBUG) {
@@ -2191,7 +2182,6 @@ namespace MGEgui.DistantLand {
             }
             var csa = new CreateStaticsArgs();
             csa.MinSize = minStaticSize;
-            csa.MipSkip = skipMips;
             csa.OverrideFiles = OverrideFiles();
             if (DEBUG) {
                 allWarnings.Add("Parsing plugins for possible statics");

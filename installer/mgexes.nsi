@@ -26,7 +26,8 @@ SetCompressor /SOLID lzma
 Name "MGE XES ${VERSION}"
 OutFile "${OUTFILE}"
 BrandingText "MGE XES ${VERSION}"
-InstallDir "$PROGRAMFILES32\Steam\steamapps\common\Morrowind"
+; (The backslash at the end: without it "Morrowind" is added to the folder somebody picks with Browse.)
+InstallDir "$PROGRAMFILES32\Steam\steamapps\common\Morrowind\"
 
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MGE XES"
 !define OTHER_URL "https://www.nexusmods.com/morrowind/mods/41102"
@@ -297,6 +298,10 @@ SectionGroup /e "Mods (they need MWSE)" GrpMods
     File /r "${PKGDIR}\Data Files\Fonts\mgexes\loadingScreens\*.*"
     !insertmacro META "Loading Screens"
   SectionEnd
+  Section "Light of lamps, Night Eye" SecLight
+    !insertmacro MOD_FILES "lightReach"
+    !insertmacro MOD_FILES "nightEye"
+  SectionEnd
   Section "Your body in first person" SecBody
     !insertmacro MOD_FILES "bodyPose"
   SectionEnd
@@ -327,6 +332,9 @@ Section "-Mods not wanted"
     RMDir /r "$INSTDIR\Data Files\Textures\mgexes\loadingScreens"
     RMDir /r "$INSTDIR\Data Files\Fonts\mgexes\loadingScreens"
     Delete "$INSTDIR\Data Files\MGE XES Loading Screens-metadata.toml"
+  ${EndIf}
+  !insertmacro TAKE_OUT ${SecLight} "lightReach"
+    RMDir /r "$INSTDIR\Data Files\MWSE\mods\mgexes\nightEye"
   ${EndIf}
   !insertmacro TAKE_OUT ${SecBody} "bodyPose"
   ${EndIf}
@@ -390,6 +398,7 @@ FunctionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${GrpMods}    "Small mods made for MGE XES, in a folder of their own."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecOptions} "Change the graphics while you look at them: Options, Mod Config, MGE XES."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecScreens} "Drawn creatures and hints while the game loads, and views of the land behind the main menu."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecLight}   "Lamps and candles light more of a room, as the renderer needs, and the Night Eye spell works. Without it, rooms are dark."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecBody}    "Your shadow and your reflection move as your arms do in first person."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCamera}  "Leave your body and fly the camera anywhere."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFader}   "Morrowind fades out for a second at every door after some loads. This stops it."

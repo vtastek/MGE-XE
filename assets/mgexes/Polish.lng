@@ -72,8 +72,6 @@ rbPlugsType = "typu"
 rbPlugsLoad = "kolejności ładowania"
 bPlugsRun = "Utwórz"
 
-lStatSkipMipLevels = "Odległe tekstury"
-cmbStatSkipMipLevels = "Pełny rozmiar;Połowa (zalecane);Ćwierć;Jedna ósma"
 
 tabFinish = "Ukończono"
 lFinishDesc = "Oczekiwanie na ukończenie generowania obiektów statycznych"

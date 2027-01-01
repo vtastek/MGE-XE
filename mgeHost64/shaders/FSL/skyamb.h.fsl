@@ -2649,7 +2649,7 @@ float3 skyAmbFactorAOpCore(float3 N, float ao, float3 worldPosRel)
 }
 // WHAT LIFTS THE EYE: light Morrowind adds to all it draws so that one can see, and that is in no room. It goes on where a surface is
 // shaded and nowhere else: the probes must not store it (they gave a dive's light back to the dry rooms for seconds).
-//   UNDER WATER it belongs to the water: the surfaces below the plane, while the eye is under it too (giSunMore.z, 0 above). Morrowind.ini's:
+//   UNDER WATER it belongs to the water: the surfaces below the plane, while the eye is under it too (giSunMore.z; it comes and goes over uwEyeSecs). Morrowind.ini's:
 //   light under water = light x (1 - w) + UnderwaterColor x w, the same for sun, ambient and fog (waterFogCol holds it).
 //   NIGHT EYE (giSunMore.w) lifts everything.
 float3 eyeLift(float3 worldPosRel)

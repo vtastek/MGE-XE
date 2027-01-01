@@ -6224,6 +6224,8 @@ namespace {
     // knob uwLift: the light Morrowind adds to a dive, on what is under water only (skyamb.h.fsl eyeLift). Its tint (Morrowind.ini
     // UnderwaterColor by its weight) goes on the ambient, 1, and on the sun, 0.5 for a surface turned any way.
     float              g_uwLift          = 1.5f;
+    float              g_uwEyeUsed       = 0.0f;    // 0..1: how far the eye has got used to being under water (the lift comes and goes with it)
+    float              g_uwEyeSecs       = 1.5f;    // knob uwEyeSecs: how long that takes
     float              g_nightEye        = 0.0f;    // lighting[15]: Night Eye, what Morrowind adds to its ambient (magnitude / 100)
     float              g_waterFogHour    = 12.0f;   // MW's GameHour, off waterParams[11]
     // R2 actor ripples (xy world, z age 0..1, w MW decal scale), nearest-first off the wire.
@@ -31069,6 +31071,7 @@ namespace {
             { "pgiResetStops",       &g_pgiResetStops       },
             { "pgiFog",              &g_pgiFog              },
             { "uwLift",              &g_uwLift              },
+            { "uwEyeSecs",           &g_uwEyeSecs           },
             { "pgiSplit",            &g_pgiSplit            },
             { "pgiTrace",            &g_pgiTrace            },
             { "pgiBounceGain",       &g_pgiBounceGain       },
@@ -51600,6 +51603,10 @@ void destroyHostWindow(Renderer* R);
                         ? std::min(std::max(nowMs - g_lastFrameStampMs, 0.5), 250.0)
                         : 0.0;   // first frame: no interval yet
             g_lastFrameStampMs = nowMs;
+        }
+        {   // THE EYE GETS USED TO THE WATER, and out of it again. A cell without water: at once (nothing there to fade).
+            const float to = (g_waterFogOn && g_waterFogUnder) ? 1.0f : 0.0f, step = (float)(g_frameDtMs * 0.001) / std::max(0.01f, g_uwEyeSecs);
+            g_uwEyeUsed = !g_waterFogOn ? 0.0f : std::clamp(to, g_uwEyeUsed - step, g_uwEyeUsed + step);
         }
         g_uvAnimCount = 0; // fresh gUVAnim table this frame (memoized ids re-assign on demand)
         g_uvAnimNarrowCount = 0;
@@ -89461,7 +89468,7 @@ namespace ForgeRender {
                 const float slab = 4.0f * std::max(C.ext, 1.0f);
                 o[2] = 2.0f / 65535.0f;
                 o[3] = C.ok ? (float)kSunShadowRes : 0.0f;
-                o[4] = slab / (4.0f * std::max(g_sunShadowRange, 1.0f)); o[5] = std::max(0.0f, g_sunFartherOff); o[6] = (g_waterFogOn && g_waterFogUnder) ? std::max(0.0f, g_uwLift) : 0.0f; o[7] = nightEyeLift();
+                o[4] = slab / (4.0f * std::max(g_sunShadowRange, 1.0f)); o[5] = std::max(0.0f, g_sunFartherOff); o[6] = std::max(0.0f, g_uwLift) * g_uwEyeUsed * g_uwEyeUsed * (3.0f - 2.0f * g_uwEyeUsed); o[7] = nightEyeLift();
             }
         }
     }

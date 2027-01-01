@@ -18,6 +18,7 @@ run "$X" /S "/D=$W"; echo "  installer said $?"
 c=$(sums ! -name 'd3d8.dll' ! -name 'dinput8.dll' ! -name 'MGEXESgui.exe' ! -name 'MGE XES*' ! -path '*mgexes*')
 ok "$(echo "$a" | grep -v 'd3d8.dll\|dinput8.dll')" "$c" "no file of the player's changed"
 ok "old8 oldi" "$(cat "$T/mgexes/replaced/d3d8.dll" "$T/mgexes/replaced/dinput8.dll" | tr '\n' ' ' | sed 's/ $//')" "the two files moved aside"
+ok "$(cd "$R/bin/MSVC-Packaged-Release/Data Files/MWSE/mods/mgexes" && find . -type f | sort)" "$(cd "$T/Data Files/MWSE/mods/mgexes" && find . -type f | sort)" "every mod of the package is there"
 ok "$(md5sum < "$R/bin/MSVC-Packaged-Release/d3d8.dll")" "$(md5sum < "$T/d3d8.dll")" "ours in their place"
 run "$X" /S "/D=$W"; echo "  installed again: $?"
 ok "old8 oldi" "$(cat "$T/mgexes/replaced/"* | tr '\n' ' ' | sed 's/ $//')" "still theirs that is kept"

@@ -71,8 +71,6 @@ rbPlugsType = "by type"
 rbPlugsLoad = "by load order"
 bPlugsRun = "Make distant land"
 
-lStatSkipMipLevels = "Distant textures (mipmap)"
-cmbStatSkipMipLevels = "Full size;Half (recommended);Quarter;Eighth"
 
 tabFinish = "Finished"
 lFinishDesc = "Waiting for statics generation to complete"
@@ -83,7 +81,6 @@ bStatReport = "View report"
 
 [DistantLandForm.ToolTips]
 ; Statics tab
-StaticSkipMips = "Reduces the size of textures used for distant statics.\nAt least 1 level of reduction is recommended, as these textures require a lot of video memory."
 
 
 

@@ -32,6 +32,11 @@ mkdir -p "$WORK" "$OUT"
     done
 } > "$WORK/uninst_files.nsh"
 
+# The mods have a tick box each in the script: one that is in the package and not there would be left out without a word.
+for m in "$PKG/Data Files/MWSE/mods/mgexes/"*/; do
+    grep -q "MOD_FILES \"$(basename "$m")\"" "$REPO/installer/mgexes.nsi" || { echo "installer/mgexes.nsi does not install the mod $(basename "$m")"; exit 1; }
+done
+
 EXE="MGE XES $VER installer.exe"; ARGS=()
 [ "$TEST" = --test ] && { EXE=test.exe; ARGS=("-DTESTUSER"); }
 "$MAKENSIS" -V2 -INPUTCHARSET UTF8 "${ARGS[@]}" \

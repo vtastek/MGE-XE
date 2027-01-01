@@ -70,8 +70,6 @@ rbPlugsType = "по типу"
 rbPlugsLoad = "по порядку загрузки"
 bPlugsRun = "Создать"
 
-lStatSkipMipLevels = "Дальние текстуры"
-cmbStatSkipMipLevels = "Полный размер;Половина (совет);Четверть;Одна восьмая"
 
 tabFinish = "Готово"
 lFinishDesc = "Создаются объекты"
