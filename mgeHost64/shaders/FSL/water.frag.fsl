@@ -2142,6 +2142,21 @@ float4 PS_MAIN( VSOutput In )
     // is about the above-water specular.
     if (flatWater) { normal = float3(0.0f, 0.0f, 1.0f); }
 
+    // NO SLOPE IS SEEN FROM BEHIND (01-01, user: "moving forward and back, reflections become dark and bright"). The surface is a flat
+    // plane with the waves as normals alone, so the far side of a steep wave (a wader's own, mostly) was drawn although its crest hides
+    // it: n.V <= 0 is a perfect mirror, of the sky at the horizon or of nothing, white bars with black hearts up the wake. So a normal
+    // turning away is bent back towards the eye, smoothly, and never past a share of what the level water shows. Only where a pixel
+    // sees single waves; further out the lobe's visible facets (fresnelDielectricRoughVis) already say this.
+    {
+        const float3 toEye = -EyeVec;
+        const float  c = dot(normal, toEye);
+        const float  k = 0.8f * max(toEye.z, 0.02f);
+        if (c < k) {
+            const float seen = 0.5f * k * (1.0f + exp(2.0f * (c / k - 1.0f)));
+            normal = normalize(normal + (1.0f - bs0) * (seen - c) * toEye);
+        }
+    }
+
     // --- FRESNEL, EVALUATED HERE RATHER THAN AT THE COMPOSITE -------------------------------------
     // It used to live 250 lines further down, next to its one consumer. It moved because it has a
     // SECOND consumer now: the refraction distortion is weighted by TRANSMISSION, and transmission is
@@ -2521,12 +2536,16 @@ float4 PS_MAIN( VSOutput In )
     // what they mirror and were seen by their Fresnel alone: a dull, brushed sheet.
     // What stands close moves less: by the share of the way that lies behind the surface (hitFrac's rule, read where the ray lands).
     float2 reflOff = f2(0.0f);
+    float  reflMiss = 1.0f;   // the ray leaves the mirror's picture: overhead or behind the eye, where the sky is all we know
     {
         const float3 up = reflect(EyeVec, normal);
         const float4 c  = mul(gFrameData.viewProj, float4(up.xy, -abs(up.z), 0.0f));
         if (c.w > 1.0e-4f) {
             float2 to = float2(c.x, -c.y) / c.w * 0.5f + 0.5f;
-            to = 1.0f - abs(1.0f - abs(clamp(to, f2(-0.9f), f2(1.9f))));   // past the picture's edge: back in from it (it is sky there, mostly)
+            const float2 past = max(-to, to - 1.0f);
+            reflMiss = max(smoothstep(0.0f, 0.35f, past.y), smoothstep(0.3f, 0.9f, past.x));
+            to = 1.0f - abs(1.0f - abs(clamp(to, f2(-0.9f), f2(1.9f))));   // a little past the picture's side: back in from it
+            if (past.y > 0.0f) { to.y = (c.y < 0.0f) ? 1.0f : 0.0f; }   // (never back up over the horizon)
             const float2 whole = shoreCancel * (to - reflBase);
             float h = 1.0f;
             for (int k = 0; k < 2; ++k) {
@@ -2669,6 +2688,7 @@ float4 PS_MAIN( VSOutput In )
     } else {
         reflHole = fogSkyColor(In.Position.xy);
     }
+    reflSample *= 1.0f - reflMiss * (1.0f - reflOccl);
     float3 reflected = reflSample.rgb + reflHole * (1.0f - reflSample.a);
     // Roughness past what the chain can represent -> the sky (see reflSkyMix). Applied BEFORE the
     // fog melt below, and toward the SAME target, so the two compose instead of competing: a rough
