@@ -7537,6 +7537,15 @@ float3 enchantGlow(float3 N, float3 worldPos, bool glowing)
 #line 24 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
 #line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
+float3 fpPastOwnBody(float3 P, float3 L, float distToLight)
+{
+    return P + L * min( 48.0f , 0.9f * distToLight);
+}
+
+
+
+
+
 float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     tp = clamp(tp, tmin, tmax);
@@ -7827,7 +7836,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
-    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))  : In.WorldPos;
+    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))
+                      : isFP ? fpPastOwnBody(In.WorldPos, -gFrameData.sunDir.xyz, 1.0e6f) : In.WorldPos;
     float sunVis = 1.0f;
     if (ndl > 0.0f) { sunVis = sunShadowVisibility(sunP, normalize(In.Normal)); }
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
@@ -7842,7 +7852,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 223 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
+#line 224 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/multimap.frag.fsl"
     if ((aoFlags & 1u) != 0u) { a *= aoAmbientTermProxy(aoSample.a, aoFlags); }
     a *= gFrameData.dbgScales.x;
 
@@ -7931,7 +7941,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
                     if (gFrameData.alphaShadowParams.y > 0.5f)
                     {
-                        att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+                        att *= goboSlotFade(fpShadowVisibility(isFP ? fpPastOwnBody(In.WorldPos, normalize(toLight), dist) : In.WorldPos, normalize(In.Normal), slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);
                     }
                     else

@@ -187,7 +187,8 @@ float4 PS_MAIN( VSOutput In )
 
     // --- BEGIN lit block (DUPLICATED from opaque.frag — keep in lockstep) ---
     float  ndl = saturate(dot(Nd, -gFrameData.sunDir.xyz));
-    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos) : In.WorldPos;   // the player's own leant body
+    const float3 sunP = ((In.Stages.w >> 31u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos)   // the player's own leant body
+                      : isFP ? fpPastOwnBody(In.WorldPos, -gFrameData.sunDir.xyz, 1.0e6f) : In.WorldPos;
     float  sunVis = 1.0f;
     if (ndl > 0.0f) { sunVis = sunShadowVisibility(sunP, normalize(In.Normal)); }   // Phase B MSM sun shadow; facing away: nothing to shadow
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
@@ -308,7 +309,7 @@ float4 PS_MAIN( VSOutput In )
                     // shadow. This is what makes it receive shadows the way the arms holding it do.
                     if (gFrameData.alphaShadowParams.y > 0.5f)
                     {
-                        att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+                        att *= goboSlotFade(fpShadowVisibility(isFP ? fpPastOwnBody(In.WorldPos, normalize(toLight), dist) : In.WorldPos, normalize(In.Normal), slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
                     }
                     else

@@ -2950,6 +2950,15 @@ uint a2cCoverageMaskFaded(float alpha, float alphaRef, float coverScale)
 #line 52 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
 #line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
+float3 fpPastOwnBody(float3 P, float3 L, float distToLight)
+{
+    return P + L * min( 48.0f , 0.9f * distToLight);
+}
+
+
+
+
+
 float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     tp = clamp(tp, tmin, tmax);
@@ -8845,7 +8854,8 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
 
-    const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))  : In.WorldPos;
+    const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ?  ((In.WorldPos) + float3(gShadowParams.ownLean.xy * min((In.WorldPos).z - gShadowParams.ownLean.z, max(gShadowParams.ownLean.w - dot((In.WorldPos).xy, gShadowParams.ownLean.xy), 0.0f) / max(dot(gShadowParams.ownLean.xy, gShadowParams.ownLean.xy), 1.0e-6f)), 0.0f))
+                      : isFP ? fpPastOwnBody(In.WorldPos, -gFrameData.sunDir.xyz, 1.0e6f) : In.WorldPos;
     float sunVis = 1.0f;
     if (ndl > 0.0f) { sunVis = sunShadowVisibility(sunP, normalize(In.Normal)); }
 
@@ -8859,7 +8869,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float3 d = gFrameData.sunCol.rgb * ndl * sunVis;
-#line 474 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 475 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu) {
         const float4x4 oM = gBatch.worlds[In.DrawIdx];
         sPgiNearObj = float4(float3(oM[0][3], oM[1][3], oM[2][3]) + gFrameData.lodEye.xyz, 1.0f);
@@ -9019,7 +9029,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
                     if ( (gFrameData.alphaShadowParams.y > 0.5f) )
                     {
-                        att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+                        att *= goboSlotFade(fpShadowVisibility(isFP ? fpPastOwnBody(In.WorldPos, normalize(toLight), dist) : In.WorldPos, normalize(In.Normal), slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);
                     }
                     else
@@ -9071,10 +9081,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     }
     d *= gFrameData.dbgScales.y;
     const float3 svViewDirect = d;
-#line 699 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 700 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float3 emis = ((In.VColSource == 1u) ? In.Color.rgb : In.MatEmissive)
                 * gShadowParams.calParams.x;
-#line 725 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 726 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 albedo;
     if (paraLive) {
         albedo = sampleBaseGrad(In.TexIndex, In.ClampMode, pbrUv, pbrDUVdx, pbrDUVdy,
@@ -9085,11 +9095,11 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     mipFeedback(In.TexIndex, In.Uv);
     if (In.ParamIndex != 0u) { mipFeedback(paramSlot, In.Uv); }
     if (In.OverlayIndex != 0u) { mipFeedback(In.OverlayIndex, In.Uv); }
-#line 758 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 759 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     albedo.rgb = physAlbedo(albedo.rgb);
     weatherApply(albedo.rgb, normalize(In.Normal), In.WorldPos,
                  (In.AlphaRef > 0.0f) ? 0.3f : 1.0f);
-#line 773 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 774 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     float4 svLv = f4(0.0f);
     float3 svLp = f3(0.0f);
     float3 svDir = f3(0.0f);
@@ -9097,10 +9107,10 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     const bool svNear = (aoFlags & ( 256u  |  4096u )) == ( 256u  |  4096u ) && aoValid;
-#line 798 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 799 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if ((aoFlags & 1u) != 0u && !svNear) { a *= aoAmbientTerm(aoSample.a, albedo.rgb, aoFlags); }
     const float3 svViewAmb = a;
-#line 815 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 816 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (pbrSigma > 0.0f &&  gShadowParams.pbrShade.y  > 0.0f)
     {
         const float eAvg = eonEavg(pbrEonAB, pbrSigma);
@@ -9127,7 +9137,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
     const float vk = vcolSplitLift(In.VColSource, In.Color.rgb, In.MatAmbient.x, aoFlags);
     float3 lit = (In.VColSource == 2u) ? ((In.Color.rgb + vk) * d + (In.Color.rgb + vk * vcolAmbShare()) * a + emis)
                                        : (In.MatDiffuse * d + In.MatAmbient * a + emis);
-#line 855 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 856 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     if (a2cCoverageMask(albedo.a, In.AlphaRef) == 0u) { discard; }
 
     albedo.rgb *= gFrameData.dbgScales.z;
@@ -9158,7 +9168,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
         const float3 R = reflect(-pbrV, pbrNb);
         float3 env = envPair * pbrTAmb * gFrameData.dbgScales.x;
-#line 899 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 900 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
         float envOcc = 1.0f;
         if ((aoFlags & 64u) != 0u && aoValid && !svNear)
         {
@@ -9185,7 +9195,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
             dbgSpec += msAdd;
         }
     }
-#line 945 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 946 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     c += sampleBase(In.OverlayIndex & 0xFFFFu, (In.OverlayIndex >> 16u) & 0x3u, In.Uv, false).rgb
        * gShadowParams.sunny16.y;
 
@@ -9196,7 +9206,7 @@ float4 PS_MAIN( VSOutput In ): SV_TARGET
 
 
     c = applyFog(c, In.WorldPos, In.Position.xy);
-#line 1051 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
+#line 1052 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/opaque.frag.fsl"
     return (float4(c, 1.0f));
 }
 #line 47 "FSL/shaders.list"

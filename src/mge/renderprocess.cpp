@@ -7595,8 +7595,9 @@ namespace {
             constexpr float kArmsBack = 40.0f;   // a robe's sleeves: this much further, or the hands would show beside the hips
             // An arm with nothing in its hand is in no 1st-person picture (MW lets it hang under it), so it is in this one (user
             // 2026-12-29: "maybe we should draw them, so there is something"): the body's own, not leant back but swung out a little,
-            // further the lower, so the hands come out past the chest. MGE_FP_ARMS=<slope>, 0 = no arms.
-            static const float s_arms = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_ARMS", v, sizeof v) ? (float)std::atof(v) : 0.85f; }();
+            // further the lower, so the hands come out past the chest. By the legs' own slope: steeper (0.85) the arms reached ahead of a body
+            // at rest (user 2027-01-01). MGE_FP_ARMS=<slope>, 0 = no arms.
+            static const float s_arms = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_ARMS", v, sizeof v) ? (float)std::atof(v) : s_lean; }();
             constexpr float kShoulderBack = 20.0f;   // where the shoulder goes, behind the eye and out of the picture, however the body hunches
             const unsigned armsSeen = s_arms > 0.0f ? 3u & ~(MWBridge::get()->playerHandsUp() | (g_carriesLight ? 1u : 0u)) : 0u;
             float at[3], fwd[2], shoulder[2][3];

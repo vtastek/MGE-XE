@@ -445,7 +445,8 @@ float4 PS_MAIN( VSOutput In )
     // (a shadowed surface drops to ambient, exactly like the DX9 path and like MW itself).
     // The geometric normal (not the AO bent normal) drives the normal-offset bias.
     // The player's own leant body (ClampMode bit 4) is shadowed where it stands upright.
-    const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos) : In.WorldPos;
+    const float3 sunP = ((In.ClampMode & 0x10u) != 0u) ? OWN_UPRIGHT(gShadowParams, In.WorldPos)
+                      : isFP ? fpPastOwnBody(In.WorldPos, -gFrameData.sunDir.xyz, 1.0e6f) : In.WorldPos;
     float  sunVis = 1.0f;
     if (ndl > 0.0f) { sunVis = sunShadowVisibility(sunP, normalize(In.Normal)); }   // facing away: nothing to shadow
     // D5 — the height field's own shadow, multiplied into the SAME visibility the cascades write.
@@ -630,7 +631,7 @@ float4 PS_MAIN( VSOutput In )
                     // holds the WORLD behind the arm, not the arm. Everything else reads the mask.
                     if (OV_ATLAS)
                     {
-                        att *= goboSlotFade(fpShadowVisibility(In.WorldPos, normalize(In.Normal), slotP1 - 1u),
+                        att *= goboSlotFade(fpShadowVisibility(isFP ? fpPastOwnBody(In.WorldPos, normalize(toLight), dist) : In.WorldPos, normalize(In.Normal), slotP1 - 1u),
                                         gLights.goboNear[i >> 1u], i, toLight, In.WorldPos, gLights.lightParams.w);   // G4
                     }
                     else

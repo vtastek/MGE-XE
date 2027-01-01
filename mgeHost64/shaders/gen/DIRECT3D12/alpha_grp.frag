@@ -7406,6 +7406,15 @@ float3 enchantGlow(float3 N, float3 worldPos, bool glowing)
 #line 27 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
 #line 1 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
 #line 22 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/fpshadow.h.fsl"
+float3 fpPastOwnBody(float3 P, float3 L, float distToLight)
+{
+    return P + L * min( 48.0f , 0.9f * distToLight);
+}
+
+
+
+
+
 float fpShadowLitAt(int2 tp, int2 tmin, int2 tmax, float thresh, uint dynSlot, int2 dynOff)
 {
     tp = clamp(tp, tmin, tmax);

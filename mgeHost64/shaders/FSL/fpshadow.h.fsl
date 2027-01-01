@@ -15,6 +15,15 @@
 // set — so this must be included AFTER opaque.srt.h.
 #pragma once
 
+// The seen first-person arms are not what casts: the hidden body does, and its arms stand a hand's width off. Looked up where they
+// are, the seen arms wear the shadow of that second pair. So they look from this far toward the light (`L` = unit, to the light):
+// past the own body, while walls, roofs and trees beyond it still shade them. Never past a lamp.
+#define FP_OWN_BODY 48.0f
+float3 fpPastOwnBody(float3 P, float3 L, float distToLight)
+{
+    return P + L * min(FP_OWN_BODY, 0.9f * distToLight);
+}
+
 // One atlas texel, clamped inside the face sub-tile. Composite the static + (if valid) dynamic
 // tile — reverse-Z nearer wins. Returns 1 = lit, 0 = shadowed. Mirrors shadowmask.comp's
 // shadowLitAt so the arm shadow matches what the world receives from the same light.
