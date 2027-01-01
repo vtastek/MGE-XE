@@ -7598,7 +7598,8 @@ namespace {
             // further the lower, so the hands come out past the chest. By the legs' own slope: steeper (0.85) the arms reached ahead of a body
             // at rest (user 2027-01-01). MGE_FP_ARMS=<slope>, 0 = no arms.
             static const float s_arms = [] { char v[16] = {}; return GetEnvironmentVariableA("MGE_FP_ARMS", v, sizeof v) ? (float)std::atof(v) : s_lean; }();
-            constexpr float kShoulderBack = 20.0f;   // where the shoulder goes, behind the eye and out of the picture, however the body hunches
+            constexpr float kShoulderBack = 32.0f;   // where the shoulder goes, behind the eye and out of the picture, however the body hunches. At 20 the
+                                             // hands came to the toes and the arms looked too long (user 2027-01-01); now beside the thighs.
             const unsigned armsSeen = s_arms > 0.0f ? 3u & ~(MWBridge::get()->playerHandsUp() | (g_carriesLight ? 1u : 0u)) : 0u;
             float at[3], fwd[2], shoulder[2][3];
             const bool seen = s_lean > 0.0f && MGE::GeometryCache::offViewBodyFrame(at, fwd, shoulder);
