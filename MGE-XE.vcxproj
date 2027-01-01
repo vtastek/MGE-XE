@@ -173,8 +173,6 @@
   <ItemGroup>
     <ClCompile Include="src\ipc\bridge.cpp" />
     <ClCompile Include="src\ipc\client.cpp" />
-    <ClCompile Include="src\ipc\dlshare.cpp" />
-    <ClCompile Include="src\ipc\vecwrap.cpp" />
     <ClCompile Include="src\ipc\vecbase.cpp" />
     <ClCompile Include="src\ipc\view.cpp" />
     <ClCompile Include="src\main.cpp" />
@@ -185,7 +183,6 @@
     <ClCompile Include="src\mge\dlmath.cpp" />
     <ClCompile Include="src\mge\ffeshader.cpp" />
     <ClCompile Include="src\mge\macrofunctions.cpp" />
-    <ClCompile Include="src\mge\memorypool.cpp" />
     <ClCompile Include="src\mge\mged3d8device.cpp" />
     <ClCompile Include="src\mge\mwstall.cpp" />
     <ClCompile Include="src\mge\maptiles.cpp" />
@@ -197,7 +194,6 @@
     <ClCompile Include="src\mge\mwinitpatch.cpp" />
     <ClCompile Include="src\mge\phasetimers.cpp" />
     <ClCompile Include="src\mge\postshaders.cpp" />
-    <ClCompile Include="src\mge\quadtree.cpp" />
     <ClCompile Include="src\mge\enginecull.cpp" />
     <ClCompile Include="src\mge\exactpos.cpp" />
     <ClCompile Include="src\mge\renderdepth.cpp" />
@@ -247,8 +243,6 @@
     <ClInclude Include="src\ipc\bridge.h" />
     <ClInclude Include="src\ipc\client.h" />
     <ClInclude Include="src\ipc\weatherwire.h" />
-    <ClInclude Include="src\ipc\dlshare.h" />
-    <ClInclude Include="src\ipc\vecwrap.h" />
     <ClInclude Include="src\ipc\vecbase.h" />
     <ClInclude Include="src\ipc\view.h" />
     <ClInclude Include="src\mge\api.h" />
@@ -262,12 +256,10 @@
     <ClInclude Include="src\mge\configuration.h" />
     <ClInclude Include="src\mge\distantland.h" />
     <ClInclude Include="src\mge\distantshader.h" />
-    <ClInclude Include="src\mge\dlformat.h" />
     <ClInclude Include="src\mge\dlmath.h" />
     <ClInclude Include="src\mge\doublesurface.h" />
     <ClInclude Include="src\mge\ffeshader.h" />
     <ClInclude Include="src\mge\inidata.h" />
-    <ClInclude Include="src\mge\memorypool.h" />
     <ClInclude Include="src\mge\NIConfig.h" />
     <ClInclude Include="src\mge\NIRTTIDefines.h" />
     <ClInclude Include="src\mge\mged3d8device.h" />
@@ -283,7 +275,6 @@
     <ClInclude Include="src\mge\mwinitpatch.h" />
     <ClInclude Include="src\mge\phasetimers.h" />
     <ClInclude Include="src\mge\postshaders.h" />
-    <ClInclude Include="src\mge\quadtree.h" />
     <ClInclude Include="src\mge\scenegraph.h" />
     <ClInclude Include="src\mge\scenegraph_geometry_cache.h" />
     <ClInclude Include="src\mge\datahandler_view.h" />

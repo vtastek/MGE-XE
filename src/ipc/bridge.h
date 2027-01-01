@@ -1,7 +1,6 @@
 #pragma once
 
-#include "proxydx/d3d9header.h"
-#include "mge/dlmath.h"
+#include "support/winheader.h"
 #include "ipc/hostframetimings.h"   // IPC::HostFrameTimings (RenderFrameParameters OUT block)
 #include "ipc/weatherwire.h"       // IPC::WeatherWire (RenderFrameParameters IN block)
 #include "ipc/maptilewire.h"       // IPC::kMapTileSide
@@ -26,54 +25,8 @@ template<typename T> using ptr64 = std::uint64_t;
 // we will use __ptr32 here.
 typedef void* __ptr32 HANDLE32;
 
-constexpr DWORD VIS_NEAR =     0x01;
-constexpr DWORD VIS_FAR =      0x02;
-constexpr DWORD VIS_VERY_FAR = 0x04;
-constexpr DWORD VIS_GRASS =    0x08;
-constexpr DWORD VIS_LAND =     0x10;
-constexpr DWORD VIS_STATIC = VIS_NEAR | VIS_FAR | VIS_VERY_FAR;
-
 // ensure consistent layout between 32-bit and 64-bit processes
 #pragma pack(push, 4)
-struct RenderMesh {
-    bool enabled, hasAlpha, animateUV;
-
-    ptr32<IDirect3DTexture9> tex;
-    D3DXMATRIX transform;
-    int verts;
-    ptr32<IDirect3DVertexBuffer9> vBuffer;
-    int faces;
-    ptr32<IDirect3DIndexBuffer9> iBuffer;
-
-    // World-space bounding sphere (post-transform). Promoted from
-    // QuadTreeMesh so it survives the IPC wire copy — consumers need
-    // real per-mesh bounds for occlusion tests and anything else that
-    // can't rely on a conservative global radius. 16 bytes at pack(4).
-    BoundingSphere sphere;
-
-    // World-space oriented bounding box (post-transform). Promoted
-    // alongside sphere so the occlusion path can escalate to a tighter
-    // 12-triangle test for giants whose sphere is too loose to resolve
-    // as OCCLUDED. center + (vx, vy, vz) axis half-extents; 52 bytes.
-    BoundingBox box;
-};
-
-struct ViewFrustum {
-    D3DXPLANE frustum[6];
-    enum Containment { INSIDE, OUTSIDE, INTERSECTS };
-
-    ViewFrustum(const D3DXMATRIX* viewProj);
-
-    Containment ContainsSphere(const BoundingSphere& sphere) const;
-    Containment ContainsBox(const BoundingBox& box) const;
-};
-
-enum VisibleSetSort : std::uint8_t {
-    None,
-    ByState,
-    ByTexture,
-};
-
 namespace IPC {
     constexpr DWORD MaxWait = 60000;
 
@@ -134,18 +87,7 @@ namespace IPC {
         FreeVec,
         Exit,
         UpdateDynVis,
-        InitDistantStatics,
-        InitLandscape,
         SetWorldSpace,
-        GetVisibleMeshesCoarse,
-        GetVisibleMeshes,
-        SortVisibleSet,
-        // Batched variant of GetVisibleMeshes: runs all 3 distant-statics
-        // range queries (Near/Far/VeryFar) plus the sort in one RPC,
-        // collapsing 4 sequential client-server round trips into 1. Used
-        // by DistantLand::cullDistantStatics_kickoff to let the server-
-        // side quadtree work overlap with shadow / curtain rendering.
-        GetVisibleMeshesAllRanges,
 
         // --- Present-seam spike (out-of-process 64-bit renderer) ---
         // RenderInit: bring up the host-side Vulkan renderer for a fixed WxH
@@ -224,64 +166,10 @@ namespace IPC {
         IN VecId id;
     };
 
-    struct DistantStaticParameters {
-        IN VecId distantStatics;
-        IN VecId distantSubsets;
-    };
-
-    struct LandscapeBuffers {
-        ptr32<IDirect3DVertexBuffer9> vb;
-        ptr32<IDirect3DIndexBuffer9> ib;
-    };
-
-    struct InitLandscapeParameters {
-        IN VecId buffers;
-        IN ptr32<IDirect3DTexture9> texWorldColour;
-    };
-
     struct SetWorldSpaceParameters {
         IN char cellname[64];
 
         OUT bool cellFound;
-    };
-
-    struct GetMeshesParameters {
-        IN VecId visibleSet;
-        IN VisibleSetSort sort;
-        IN ViewFrustum viewFrustum;
-        IN DWORD setFlags;
-        IN D3DXVECTOR4 viewSphere;
-    };
-
-    // Batched 3-range variant. rangeCount selects how many entries of the
-    // arrays are live (1..3). Total size ≈ 3 × (96 + 16 + 4) + small =
-    // ~360 bytes, well under the union budget.
-    //
-    // Optionally piggybacks a 4th, independent reflection-statics query into
-    // the same RPC (reflFlags != 0). The reflection set writes a SEPARATE
-    // output vec (reflSet) with its own frustum/sphere/sort, so the reflection
-    // server-cull overlaps the kickoff→drain head-start window instead of
-    // being a sequential worker RPC. reflFlags == 0 ⇒ no reflection query.
-    // Adds ~124 B (VecId + ViewFrustum + D3DXVECTOR4 + DWORD + sort) → ~484 B,
-    // still well under the union budget.
-    struct GetMeshesAllRangesParameters {
-        IN VecId visibleSet;
-        IN VisibleSetSort sort;
-        IN std::uint8_t rangeCount;
-        IN ViewFrustum viewFrustum[3];
-        IN D3DXVECTOR4 viewSphere[3];
-        IN DWORD setFlags[3];
-
-        IN VecId reflSet;
-        IN DWORD reflFlags;          // 0 ⇒ no reflection query this RPC
-        IN ViewFrustum reflFrustum;
-        IN D3DXVECTOR4 reflSphere;
-        IN VisibleSetSort reflSort;
-
-        // (MSOC retirement D5: an IN VecId occlusionMask followed, carrying the
-        // shipped MOC mask blob the server culled distant statics against. No
-        // caller ever set it — the host's Hi-Z GPU cull owns occlusion — so the
-        // field and the whole server-side filter behind it are gone.)
     };
 
     // --- Present-seam spike params ---
@@ -864,11 +752,7 @@ namespace IPC {
             AllocVecParameters allocVecParams;
             FreeVecParameters freeVecParams;
             DynVisParameters dynVisParams;
-            DistantStaticParameters distantStaticParams;
-            InitLandscapeParameters initLandscapeParams;
             SetWorldSpaceParameters worldSpaceParams;
-            GetMeshesParameters meshParams;
-            GetMeshesAllRangesParameters meshAllRangesParams;
             RenderInitParameters renderInitParams;
             RenderFrameParameters renderFrameParams;
             GeomUploadParameters geomUploadParams;

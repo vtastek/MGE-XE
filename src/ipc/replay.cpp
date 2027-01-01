@@ -20,7 +20,6 @@
 
 #include "ipc/server.h"
 #include "ipc/ipcrecord.h"
-#include "ipc/dlshare.h"
 #include "support/winheader.h"
 #include "support/log.h"
 #include "forgerender.h"
@@ -210,12 +209,7 @@ namespace IPC {
 					}
 					break;
 				case Command::SetWorldSpace:
-					if (first) {
-						char name[65] = {};
-						std::memcpy(name, r.fixed, (std::min<std::uint32_t>)(r.fixedBytes, 64));
-						DistantLandShare::setCurrentWorldSpace(name);
-					}
-					break;
+					break;   // a question to the host; nothing drawn depends on it
 				case Command::UpdateDynVis: {
 					const auto* f = static_cast<const DynVisFlag*>(r.blobs[0].ptr);
 					const std::uint32_t n = r.blobs[0].bytes / sizeof(DynVisFlag);

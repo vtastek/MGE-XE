@@ -1,10 +1,13 @@
 #pragma once
 
-#define _CRT_SECURE_NO_WARNINGS
+// windows.h, small, and without its near and far.
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include <windows.h>
-
-// Remove annoying defines from windows.h
 #undef near
 #undef far
 #undef NEAR

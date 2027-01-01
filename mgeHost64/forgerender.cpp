@@ -27,7 +27,7 @@
 #include "ipc/maptilewire.h"
 #include "ipc/fogmapwire.h"          // IPC::FogMapWire (NIF fog-map overlays, setFogMaps)
 #include "ipc/frametrace.h"          // MGE_FRAME_TRACE=1 timeline spans (frametrace-html.py)
-#include "mge/configuration.h"   // Configuration.DL.* for the host-owned live distant-land cull
+#include "hostsettings.h"   // gHostSettings for the host-owned live distant-land cull
 #include "support/log.h"   // LOG::logline -> mgexesHost64.log (LOGF goes to uncaptured stdout)
 // The knob registry (tasks/forge-host-decomposition.md Phase 1). This file still DECLARES most of
 // the knobs, but it no longer has to be the only file that can: a knob is now an entry in a
@@ -13050,7 +13050,7 @@ namespace {
                 return false;
             }
         }
-        // The sample count is CLIENT-driven (Configuration.AALevel) and was never logged, so "is MSAA
+        // The sample count is CLIENT-driven (gHostSettings.antialiasing) and was never logged, so "is MSAA
         // even on?" could only be inferred from the ini. State it — and say which of M0's two reasons
         // put a scene target there, because "1x with a staging target" and "1x straight into pRT" are
         // now different pipelines and the log is the only place that distinction is visible.
@@ -24316,7 +24316,7 @@ namespace {
     // frozen bake copy again, and the opaque/multi-map protos are dropped unplaced (A/B).
     bool     g_heroFarLive  = true;
     // Phase 7 per-shape LOD floor: a far copy whose shape's world radius is below it is not drawn. < 0 = the bake's
-    // own "Minimum static size" (Configuration.DLMinStaticSize). Default 0 = every shape far (user 12-17: the
+    // own "Minimum static size" (gHostSettings.minStaticSize). Default 0 = every shape far (user 12-17: the
     // glowplanets statue's planets + halos cost ~0.05 ms GPU at 9000 u); the size TIERS still end them by range.
     float    g_heroFarMinSize = 0.0f;
     uint32_t g_heroFarLayer = 0;      // knob heroFarLayer: N = only the N-th proto shape of each model (0 = all)
@@ -33161,7 +33161,7 @@ namespace {
         // about 80 characters a line: the median 50-character label sits on one line, the tail wraps
         // to two, and nothing is ever clipped at any width the user drags it to.
         {
-            const float s = Configuration.UIScale;
+            const float s = gHostSettings.uiScale;
             g_panelScale = (s >= 0.5f && s <= 5.0f) ? s : 1.0f;
         }
         {
@@ -33174,7 +33174,7 @@ namespace {
         cd.mFontID   = g_uiFontId;
         cd.mFontSize = 16.0f * g_panelScale;
         LOG::logline(">> [devui] panel scale %.2f (MGE.ini UI Scaling %.2f) -> font %.1f px, %ux%u target",
-                     g_panelScale, Configuration.UIScale, cd.mFontSize, width, height);
+                     g_panelScale, gHostSettings.uiScale, cd.mFontSize, width, height);
         uiAddComponent("MGE Dev", &cd, &g_uiPanel);
         // ⚠⚠ BIND THE COMPONENT'S FONT TEXTURE. uiAddComponent rasterises a new atlas for this font
         // size, but Forge writes font-texture descriptors ONLY inside loadUserInterface (UI.cpp:3462),
@@ -48743,7 +48743,7 @@ void destroyHostWindow(Renderer* R);
     //
     // ⚠ `R` HERE IS `Renderer*`, NOT THE DRAW-DISTANCE FLOAT. renderScene aliases the renderer as
     // `Renderer* R` on its second line and a later nested block shadows the name with
-    // `const float R = Configuration.DL.DrawDist...`. An interface scan that ignores scope reports
+    // `const float R = gHostSettings.drawDistance...`. An interface scan that ignores scope reports
     // whichever declaration it saw last, which was the float — and the compiler then rejected
     // `getFenceStatus(float, ...)` four times over. Third correction the compiler has made to that
     // scan in this phase, and the third of a different kind: missed parameter, invented local, and
@@ -69362,7 +69362,7 @@ void destroyHostWindow(Renderer* R);
         // distance water.frag supplies the same sheet analytically). One uint per position — 269x173
         // at 40, ~186 KB; ~1.6 MB at 300.
         const int32_t kTerrainGridPad = std::max<int32_t>(
-            40, (int32_t)std::ceil(Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f) + 1);
+            40, (int32_t)std::ceil(gHostSettings.drawDistance > 0 ? (float)gHostSettings.drawDistance : 40.0f) + 1);
         int32_t eMinX = 0, eMinY = 0, eMaxX = 0, eMaxY = 0;
         Terrain::extent(eMinX, eMinY, eMaxX, eMaxY);
         g_terrainGridMinX = eMinX - kTerrainGridPad;
@@ -70370,7 +70370,7 @@ void destroyHostWindow(Renderer* R);
 
         V.visible.clear();
         ++V.cullFrame;
-        const float maxView = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f)
+        const float maxView = (gHostSettings.drawDistance > 0 ? (float)gHostSettings.drawDistance : 40.0f)
                             * Terrain::kCellSize;
         const float maxView2 = (maxView + Terrain::kCellSize) * (maxView + Terrain::kCellSize);
 
@@ -72845,8 +72845,8 @@ void destroyHostWindow(Renderer* R);
             texNeedD   = std::max(1.0f, g_dlNearViewRange);
             texNeedH   = (float)std::max(1u, std::max(g_live.outHeight, g_live.height));
             const float W = (float)std::max(1u, std::max(g_live.outWidth, g_live.width));
-            texNeedFov = (Configuration.ScreenFOV > 10.0f && Configuration.ScreenFOV < 170.0f)
-                       ? Configuration.ScreenFOV : 75.0f;
+            texNeedFov = (gHostSettings.horizontalFov > 10.0f && gHostSettings.horizontalFov < 170.0f)
+                       ? gHostSettings.horizontalFov : 75.0f;
             const float tv = std::tan(texNeedFov * 0.5f * 3.14159265f / 180.0f) / (W / texNeedH);
             texNeedPpw = texNeedH / (2.0f * texNeedD * tv);
             for (uint32_t di = 0; di < g_staticsDefs.size(); ++di) {
@@ -74335,20 +74335,18 @@ void destroyHostWindow(Renderer* R);
         if (!hwnd) { std::printf("[forge][view] CreateWindow FAILED\n"); return false; }
         ShowWindow(hwnd, SW_SHOW); s_viewerQuit = false; s_viewerSpeedMul = 1.0f;
 
-        // The live DL path reads Configuration.DL.* tier ranges (NearStaticEnd/FarStaticEnd/
-        // VeryFarStaticEnd). The headless host only loads settings on the IPC path, so load them
-        // here too — without it every static is range-rejected (ranges default to 0).
-        bool cfgOk = Configuration.LoadSettings();
-        std::printf("[forge][view] LoadSettings=%d  DL near/far/vfar = %.2f / %.2f / %.2f cells  drawDist=%.1f\n",
-                    (int)cfgOk, Configuration.DL.NearStaticEnd, Configuration.DL.FarStaticEnd,
-                    Configuration.DL.VeryFarStaticEnd, Configuration.DL.DrawDist);
+        // The IPC path loads the settings in main(); this viewer has to do it itself.
+        gHostSettings.load();
+        std::printf("[forge][view] DL near/far/vfar = %.2f / %.2f / %.2f cells  drawDist=%.1f\n",
+                    gHostSettings.nearStaticsEnd, gHostSettings.farStaticsEnd,
+                    gHostSettings.veryFarStaticsEnd, gHostSettings.drawDistance);
 
         // --- init renderer: MATCH the in-game AA/AF so the viewer reproduces what the seam shows.
         // The viewer was hardcoded single-sample, which made it useless for chasing aliasing (and
         // silently disagreed with the live path's MSAA colour RT + resolve). Same mapping the client
         // uses (renderprocess.cpp): AALevel is the D3DMULTISAMPLE value (0/2/4/8), 0 -> 1 sample.
-        const uint32_t viewSamples = Configuration.AALevel > 0 ? (uint32_t)Configuration.AALevel : 1u;
-        const uint32_t viewAniso   = (uint32_t)Configuration.AnisoLevel;
+        const uint32_t viewSamples = gHostSettings.antialiasing > 0 ? (uint32_t)gHostSettings.antialiasing : 1u;
+        const uint32_t viewAniso   = (uint32_t)gHostSettings.anisotropy;
         std::printf("[forge][view] AA=%ux  AF=%ux (from MGE.ini)\n", viewSamples, viewAniso);
         // The viewer stays LDR. It resolves the MSAA colour straight into its own BGRA8 swapchain
         // backbuffer with the hardware resolve, which cannot format-convert — the same constraint
@@ -74530,7 +74528,7 @@ void destroyHostWindow(Renderer* R);
         // fogColNear by the DL draw-distance edge — gives the depth cue the overhead view lacked ("too
         // high without fog, looks close"). The headless host normally fills fogParams from the client
         // weather; the viewer has no client, so synthesize it from the DL Draw Distance. ---
-        const float    kFogEnd    = Configuration.DL.DrawDist * 8192.0f;   // cells -> world: fully fogged here
+        const float    kFogEnd    = gHostSettings.drawDistance * 8192.0f;   // cells -> world: fully fogged here
         const float    kFogStart  = 0.35f * kFogEnd;                       // clear out to ~35% of draw distance
 
         // --- render loop ---
@@ -74852,9 +74850,9 @@ void destroyHostWindow(Renderer* R);
                          g_reflCullValid ? std::sqrt(g_reflCullRanges[0]) : 0.0f,
                          g_reflCullValid ? std::sqrt(g_reflCullRanges[1]) : 0.0f,
                          g_reflCullValid ? std::sqrt(g_reflCullRanges[2]) : 0.0f,
-                         Configuration.DL.NearStaticEnd    * 8192.0f,
-                         Configuration.DL.FarStaticEnd     * 8192.0f,
-                         Configuration.DL.VeryFarStaticEnd * 8192.0f,
+                         gHostSettings.nearStaticsEnd    * 8192.0f,
+                         gHostSettings.farStaticsEnd     * 8192.0f,
+                         gHostSettings.veryFarStaticsEnd * 8192.0f,
                          g_liveLastInstRefl, g_liveLastInst,
                          g_terrainRefl.cells, g_lastTerrainCells,
                          // ⚠ THE MIRROR'S OWN LOD HISTOGRAM, and it is the only DIRECT evidence
@@ -75096,8 +75094,8 @@ void destroyHostWindow(Renderer* R);
         // count, "the town is gone" is unfalsifiable — it could equally be a cull bug.
         g_visGatedInstances = 0;
         g_visGroupInstCount.assign((size_t)g_visGroupCount + 1, 0u);
-        const float gFarMin  = Configuration.DL.FarStaticMinSize;
-        const float gVfarMin = Configuration.DL.VeryFarStaticMinSize;
+        const float gFarMin  = gHostSettings.farStaticMinSize;
+        const float gVfarMin = gHostSettings.veryFarStaticMinSize;
         // Kept as a member (not a local) so the per-frame ownership tally can look up the <=9
         // resident MW cells straight away instead of scanning the world grid.
         std::unordered_map<uint64_t, uint32_t>& cellMap = g_liveGridIndex;
@@ -77274,10 +77272,10 @@ void destroyHostWindow(Renderer* R);
         const float r = m.localRadius * std::sqrt(std::max(s0, std::max(s1, s2)));
         // Too small to have been baked on its own (the bake's "Minimum static size", a radius like the one here):
         // MW's view distance is where an object that size ends, so its far copy is not drawn at all.
-        const float minSize = (g_heroFarMinSize >= 0.0f) ? g_heroFarMinSize : (float)Configuration.DLMinStaticSize;
+        const float minSize = (g_heroFarMinSize >= 0.0f) ? g_heroFarMinSize : (float)gHostSettings.minStaticSize;
         if (r < minSize) { return false; }
-        const float end = (r <= Configuration.DL.FarStaticMinSize)     ? g_heroRangeEnd[0]
-                        : (r <= Configuration.DL.VeryFarStaticMinSize) ? g_heroRangeEnd[1] : g_heroRangeEnd[2];
+        const float end = (r <= gHostSettings.farStaticMinSize)     ? g_heroRangeEnd[0]
+                        : (r <= gHostSettings.veryFarStaticMinSize) ? g_heroRangeEnd[1] : g_heroRangeEnd[2];
         return cx * cx + cy * cy <= end * end;   // camera-relative: the eye is the origin
     }
     // One proto at one survivor: a billboard whose group holds geometry follows that geometry; everything else
@@ -77373,9 +77371,9 @@ void destroyHostWindow(Renderer* R);
             dlExtractFrustum(rzViewProj, planes);
             const float eye[3] = { g_dlEye[0], g_dlEye[1], g_dlEye[2] };
             // dlLiveCullAndBuild's primary-view arguments (distScale 1), and dlCullAndBuild's slab / near cut.
-            const float nearEnd = Configuration.DL.NearStaticEnd     * 8192.0f;
-            const float farEnd  = Configuration.DL.FarStaticEnd      * 8192.0f;
-            const float vfarEnd = Configuration.DL.VeryFarStaticEnd  * 8192.0f;
+            const float nearEnd = gHostSettings.nearStaticsEnd     * 8192.0f;
+            const float farEnd  = gHostSettings.farStaticsEnd      * 8192.0f;
+            const float vfarEnd = gHostSettings.veryFarStaticsEnd  * 8192.0f;
             const bool  suppress = g_dlNoStaticsNearCut || g_dlOwnOff > 0.5f;
             const bool  cellOwn  = !suppress && dlCellOwnActive();
             const float ownReach = cellOwn ? g_nearCellReach : 0.0f;
@@ -77982,9 +77980,9 @@ void destroyHostWindow(Renderer* R);
         // changes (a per-tier scale would re-order which proxy a distance picks).
         const float distK   = (T.distScale > 0.0f) ? T.distScale : 1.0f;
         const float maxEnd  = (T.maxEnd > 0.0f) ? T.maxEnd : FLT_MAX;
-        const float nearEnd = std::min(maxEnd, Configuration.DL.NearStaticEnd     * 8192.0f * distK);   // cell -> world distance
-        const float farEnd  = std::min(maxEnd, Configuration.DL.FarStaticEnd      * 8192.0f * distK);
-        const float vfarEnd = std::min(maxEnd, Configuration.DL.VeryFarStaticEnd  * 8192.0f * distK);
+        const float nearEnd = std::min(maxEnd, gHostSettings.nearStaticsEnd     * 8192.0f * distK);   // cell -> world distance
+        const float farEnd  = std::min(maxEnd, gHostSettings.farStaticsEnd      * 8192.0f * distK);
+        const float vfarEnd = std::min(maxEnd, gHostSettings.veryFarStaticsEnd  * 8192.0f * distK);
         // (FarStaticMinSize/VeryFarStaticMinSize are now consumed at LOAD — tier is precomputed into
         //  g_cullInst.rangeEndIdx, so the per-frame hot loop no longer needs the MinSize thresholds.)
         // ---- Near/far OWNERSHIP -------------------------------------------------------------------
@@ -78527,7 +78525,7 @@ namespace ForgeRender {
         T.distScale   = pgiCap ? std::clamp(g_pgiCapReach, 0.01f, 1.0f)
                       : g_capFace.active ? 1.0f : reflDistScale();   // axis A
         if (!g_capFace.active) {
-            T.maxEnd = 8192.0f * ((g_reflStaticsEnd < 0.0f) ? Configuration.DL.NearStaticEnd : g_reflStaticsEnd);
+            T.maxEnd = 8192.0f * ((g_reflStaticsEnd < 0.0f) ? gHostSettings.nearStaticsEnd : g_reflStaticsEnd);
         }
         T.lodBias     = pgiCap ? kReflLodBiasMax : g_capFace.active ? 0u : reflLodBias();   // axis B
         // ...and what it sees must not depend on the CAMERA: its reach is measured from the probe, and
@@ -81457,7 +81455,7 @@ namespace ForgeRender {
                                    g_atmosSkySteps, 20.0f, g_atmosMsDirs, 0.0f, lutDims, pk);
             s_clearBeta = pk[1] + pk[9];
         }
-        const float draw  = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f);
+        const float draw  = (gHostSettings.drawDistance > 0 ? (float)gHostSettings.drawDistance : 40.0f);
         const float landD = draw * 8192.0f;                         // cells -> MW units: where the land ends
         const float betaG = (g_apBetaLiveG > 0.0f) ? g_apBetaLiveG : s_clearBeta;
         // MW's fog end for this weather, off this frame's cbuffer. Clamped: under water the client swaps
@@ -81506,7 +81504,7 @@ namespace ForgeRender {
             mp[kApFogFloat + 1] = cal.D;
             mp[kApFogFloat + 2] = cal.V;
             // apFog0.w = the sky dome's radius in MW units (0 = off), apFog1.w = its fade start (fraction).
-            const float drawCells = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f);
+            const float drawCells = (gHostSettings.drawDistance > 0 ? (float)gHostSettings.drawDistance : 40.0f);
             mp[kApFogFloat + 3] = std::max(0.0f, std::min(g_apDome, 16.0f)) * drawCells * 8192.0f;
             mp[kApFogFloat + 4] = (float)kApFroxW;
             mp[kApFogFloat + 5] = (float)kApFroxH;
@@ -89749,7 +89747,7 @@ namespace ForgeRender {
         // into the fog exactly where the world stops rendering — NOT out at the extended frustum far plane,
         // which would leave lamps floating past the fogged-out horizon. Smooth fade-out over the outer band
         // so they don't pop at the edge (matches the terrain fogging out at the same distance).
-        const float maxView   = (Configuration.DL.DrawDist > 0 ? (float)Configuration.DL.DrawDist : 40.0f) * 8192.0f;
+        const float maxView   = (gHostSettings.drawDistance > 0 ? (float)gHostSettings.drawDistance : 40.0f) * 8192.0f;
         const float farFadeS  = std::max(0.85f * maxView, fadeEnd + 1.0f);   // fade-out begins here → 0 at maxView
         // The CORE starts where the fixture mesh stops: MW's near set ends at the handover reach (view
         // depth, g_heroFarReach, set by heroFarPrepare this frame) and a lamp fixture is far below distant
@@ -90837,7 +90835,7 @@ namespace ForgeRender {
         float nz = 1.0f;
         float dw = -waterTrueLevel(waterLevelAbs);
         if (underwater) { nz = -nz; dw = -dw; }
-        if (Configuration.MGEFlags & DYNAMIC_RIPPLES) { dw += 0.5f * (float)Configuration.DL.WaterWaveHeight; }
+        if (gHostSettings.dynamicRipples) { dw += 0.5f * (float)gHostSettings.waterWaveHeight; }
         // IR4: move the cut off the water plane. Applied AFTER the underwater sign flip, so the sign
         // means the same thing on both sides: POSITIVE slackens (keeps geometry further past the
         // waterline), NEGATIVE tightens (cuts higher, above the water).

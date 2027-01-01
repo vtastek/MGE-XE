@@ -1,19 +1,15 @@
-
-#include "../support/xespaths.h"
-#include "winheader.h"
 #include "log.h"
+#include "winheader.h"
+#include "xespaths.h"
 
 #include <cstdarg>
-#include <cctype>
-#include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
-
 namespace LOG {
-
-    static HANDLE handle = INVALID_HANDLE_VALUE;
+    static HANDLE handle = INVALID_HANDLE_VALUE;    // the open log file
 
     // ── QUIET BY DEFAULT: a per-TAG line budget ──────────────────────────────────────────────────
     // Both mgecore (mgexes.log) and mgeHost64 (mgexesHost64.log) log through here, and both carry
@@ -165,6 +161,13 @@ namespace LOG {
         }
     }
 
+    // What Windows says about an error, without its line end.
+    static std::string errorText(DWORD code) {
+        char text[512];
+        DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, code, 0, text, sizeof(text), nullptr);
+        while (n > 0 && (text[n - 1] == '\r' || text[n - 1] == '\n')) { --n; }
+        return n > 0 ? std::string(text, n) : "error " + std::to_string(code);
+    }
 
     bool open(const char* filename) {
         close();
@@ -172,16 +175,17 @@ namespace LOG {
         for (auto& c : tagCount) { c = 0; }
         noticeWritten = 0;
         for (auto& t : tagLastMs) { t = 0; }
-        handle = CreateFile(filename, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
-        if (handle == INVALID_HANDLE_VALUE) {
-            char errormsg[512] = "\0";
-            FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, NULL, GetLastError(), 0, errormsg, sizeof(errormsg), NULL);
-            std::printf("LOG: cannot open log file %s: %s\n", filename, errormsg);
-            fflush(stdout);
+        // Others may read the file while the game runs.
+        const HANDLE file = CreateFileA(filename, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            std::printf("LOG: no log file %s: %s\n", filename, errorText(GetLastError()).c_str());
+            std::fflush(stdout);
+            return false;
         }
+        handle = file;
 
-        if (handle != INVALID_HANDLE_VALUE && !wake) {
+        if (!wake) {
             wake = CreateEventA(NULL, FALSE, FALSE, NULL);
             if (HANDLE t = wake ? CreateThread(NULL, 0, writer, NULL, 0, NULL) : NULL) {
                 CloseHandle(t);
@@ -191,8 +195,7 @@ namespace LOG {
                 wake = NULL;   // no thread: write() puts the lines in the file itself
             }
         }
-
-        return handle != INVALID_HANDLE_VALUE;
+        return true;
     }
 
     std::size_t write(const char* str) {
@@ -205,100 +208,33 @@ namespace LOG {
         return sz;
     }
 
-    std::size_t log(const char* fmt, ...) {
-        char buf[4096] = "\0";
-        std::size_t result = 0;
-
-        va_list args;
-        va_start(args, fmt);
-
-        if (fmt) {
-            result = std::vsnprintf(buf, sizeof(buf), fmt, args);
-        } else {
-            result = 4;
-            std::strcpy(buf, "LOG::log(null)\r\n");
-        }
-
-        LOG::write(buf);
-
-        va_end(args);
-        return result;
+    // A message of at most kLine characters with its line end; a longer one is cut. Returns its length.
+    static constexpr std::size_t kLine = 4096;
+    static std::size_t compose(char (&line)[kLine + 3], const char* fmt, va_list args) {
+        const int wanted = std::vsnprintf(line, kLine + 1, fmt ? fmt : "(no message)", args);
+        const std::size_t n = wanted < 0 ? 0 : ((std::size_t)wanted < kLine ? (std::size_t)wanted : kLine);
+        std::memcpy(line + n, "\r\n", 3);
+        return n + 2;
     }
 
     std::size_t logline(const char* fmt, ...) {
-        char buf[4096] = "\0";
-        std::size_t result = 0;
-
+        char line[kLine + 3];
         va_list args;
         va_start(args, fmt);
-
-        if (fmt) {
-            result = std::vsnprintf(buf, sizeof(buf) - 4, fmt, args);
-            std::strcat(buf + result, "\r\n");
-        } else {
-            result = 4;
-            std::strcpy(buf, "LOG::log(null)\r\n");
-        }
-
-        if (admit(buf)) { write(buf); }
-
+        const std::size_t n = compose(line, fmt, args);
         va_end(args);
-        return result;
+        if (admit(line)) { write(line); }
+        return n;
     }
 
     std::size_t winerror(const char* fmt, ...) {
-        char buf[4096] = "\0";
-        std::size_t result = 0;
-        auto errorCode = GetLastError();
-
+        const std::string why = errorText(GetLastError());   // first: anything below may change it
+        char line[kLine + 3];
         va_list args;
         va_start(args, fmt);
-
-        if (fmt) {
-            result = std::vsnprintf(buf, sizeof(buf) - 4, fmt, args);
-        } else {
-            result = 4;
-            std::strcpy(buf, "LOG::winerror(null)");
-        }
-
-        std::strcat(buf + std::strlen(buf), ": ");
-        auto bufUsed = std::strlen(buf);
-        FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM, 0, errorCode, 0, buf + bufUsed, static_cast<DWORD>(sizeof(buf) - (bufUsed + 2)), 0);
-        std::strcat(buf + std::strlen(buf), "\r\n");
-
-        write(buf);
-
+        const std::size_t n = compose(line, fmt, args);
         va_end(args);
-        return result;
-    }
-
-    std::size_t logbinary(void* addr, std::size_t sz) {
-        char buf[128];
-        BYTE* ptr = (BYTE*)addr;
-
-        for (std::size_t y = 0; y < sz; y += 16, ptr += 16) {
-            std::size_t n = (sz - y < 16) ? (sz - y) : 16;
-            char* s = buf;
-
-            s += std::sprintf(s, "  ");
-            for (std::size_t x = 0; x < n; ++x) {
-                s += std::sprintf(s, "%02X ", (unsigned int)ptr[n]);
-            }
-
-            s += std::sprintf(s, "    ");
-            for (std::size_t x = 0; x < n; ++x) {
-                if (std::isprint(ptr[n])) {
-                    *s++ = (char)ptr[n];
-                } else {
-                    *s++ = '.';
-                }
-            }
-
-            s += std::sprintf(s, "\r\n");
-            write(buf);
-        }
-
-        return sz;
+        return write((std::string(line, n - 2) + ": " + why + "\r\n").c_str());
     }
 
     void flush() {
@@ -321,11 +257,9 @@ namespace LOG {
     }
 
     void close() {
-        if (handle != INVALID_HANDLE_VALUE) {
-            drainAtExit();
-            CloseHandle(handle);
-        }
-
+        if (handle == INVALID_HANDLE_VALUE) { return; }
+        drainAtExit();
+        CloseHandle(handle);
         handle = INVALID_HANDLE_VALUE;
     }
 
@@ -339,5 +273,4 @@ namespace LOG {
         const ULONGLONG n = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
         return (double)(LONGLONG)(n - c) / 10000.0;   // 100 ns ticks -> ms
     }
-
 }

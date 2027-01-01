@@ -1,20 +1,15 @@
-#include "ipc/dlshare.h"
 #include "ipc/server.h"
 #include "ipc/geomwire.h"
 #include "ipc/ipcrecord.h"
 #include "support/log.h"
 #include "vkrender.h"
 #include "forgerender.h"
+#include "dlplaces.h"
 
 #include <cassert>
 #include <cstring>
 
 namespace {
-    // --- getVisibleMeshesAllRanges profiling instrumentation ---
-    // Breaks the AllRanges drain into per-range quadtree walks vs the final
-    // merged sort, so we know which half of the ~3.5ms client-side wait to
-    // attack. Rolling average logged to mgexesHost64.log every kInterval calls
-    // to avoid per-frame log spam.
     inline double msBetween(const LARGE_INTEGER& a, const LARGE_INTEGER& b) {
         static const double msPerTick = [] {
             LARGE_INTEGER f; QueryPerformanceFrequency(&f);
@@ -22,36 +17,6 @@ namespace {
         }();
         return static_cast<double>(b.QuadPart - a.QuadPart) * msPerTick;
     }
-
-    struct AllRangesStats {
-        static constexpr int kInterval = 256;
-        int samples = 0;
-        double sumRange[3] = {0, 0, 0};
-        double sumSort = 0;
-        double sumTotal = 0;
-        double maxTotal = 0;
-        unsigned long long sumMeshes = 0;
-
-        void record(const double range[3], double sortMs, double totalMs, unsigned meshes) {
-            for (int i = 0; i < 3; ++i) sumRange[i] += range[i];
-            sumSort += sortMs;
-            sumTotal += totalMs;
-            sumMeshes += meshes;
-            if (totalMs > maxTotal) maxTotal = totalMs;
-            if (++samples >= kInterval) {
-                const double n = static_cast<double>(samples);
-                LOG::logline("AllRanges avg/%d: r0=%.3f r1=%.3f r2=%.3f walk=%.3f sort=%.3f total=%.3f ms | maxTotal=%.3f | avgMeshes=%llu",
-                    samples, sumRange[0] / n, sumRange[1] / n, sumRange[2] / n,
-                    (sumRange[0] + sumRange[1] + sumRange[2]) / n, sumSort / n, sumTotal / n,
-                    maxTotal, sumMeshes / static_cast<unsigned long long>(samples));
-                samples = 0;
-                sumRange[0] = sumRange[1] = sumRange[2] = 0;
-                sumSort = sumTotal = maxTotal = 0;
-                sumMeshes = 0;
-            }
-        }
-    };
-    AllRangesStats g_allRangesStats;
 
     // --- Present-seam state ---
     // Target size of the Forge-owned shared render target (set at RenderInit), used
@@ -245,26 +210,8 @@ namespace IPC {
 			case Command::UpdateNearRefs:
 				updateNearRefs();
 				break;
-			case Command::InitDistantStatics:
-				initDistantStatics();
-				break;
-			case Command::InitLandscape:
-				initLandscape();
-				break;
 			case Command::SetWorldSpace:
 				setWorldSpace();
-				break;
-			case Command::GetVisibleMeshesCoarse:
-				getVisibleMeshesCoarse();
-				break;
-			case Command::GetVisibleMeshes:
-				getVisibleMeshes();
-				break;
-			case Command::GetVisibleMeshesAllRanges:
-				getVisibleMeshesAllRanges();
-				break;
-			case Command::SortVisibleSet:
-				sortVisibleSet();
 				break;
 			case Command::RenderInit:
 				renderInit();
@@ -372,15 +319,6 @@ namespace IPC {
 			// (unbuilt strongholds, Raven Rock colony stages) draws unconditionally as a ghost town,
 			// complete with sun shadows the sun cull casts from off-screen.
 			ForgeRender::setDistantVisGroup(update.groupIndex, update.enable);
-
-			// Legacy quadtree mesh list (the retired DX9 path). Bounds-checked: under the Forge
-			// takeover this vector is typically empty, and a client group index off the end is a
-			// straight CPU access violation.
-			if (update.groupIndex < DistantLandShare::dynamicVisGroupsServer.size()) {
-				for (auto mesh : DistantLandShare::dynamicVisGroupsServer[update.groupIndex]) {
-					mesh->enabled = update.enable;
-				}
-			}
 		}
 	}
 
@@ -401,85 +339,10 @@ namespace IPC {
 		ForgeRender::setNearRefs(refs.data(), (unsigned)refs.size(), params.version);
 	}
 
-	bool Server::initDistantStatics() {
-		auto& params = m_ipcParameters->params.distantStaticParams;
-		auto& distantStatics = getVec<DistantStatic>(params.distantStatics);
-		auto& distantSubsets = getVec<DistantSubset>(params.distantSubsets);
-		return DistantLandShare::initDistantStaticsServer(distantStatics, distantSubsets);
-	}
-
-	bool Server::initLandscape() {
-		auto& params = m_ipcParameters->params.initLandscapeParams;
-		return DistantLandShare::initLandscapeServer(getVec<LandscapeBuffers>(params.buffers), params.texWorldColour);
-	}
-
 	void Server::setWorldSpace() {
 		auto& params = m_ipcParameters->params.worldSpaceParams;
 		Rec::write(Command::SetWorldSpace, params.cellname, sizeof(params.cellname), nullptr, 0);
-		params.cellFound = DistantLandShare::setCurrentWorldSpace(params.cellname);
-	}
-
-	void Server::getVisibleMeshesCoarse() {
-		auto& params = m_ipcParameters->params.meshParams;
-		auto& vec = getVec<RenderMesh>(params.visibleSet);
-		DistantLandShare::getVisibleMeshesCoarse(vec, params.viewFrustum, params.sort, params.setFlags);
-	}
-
-	void Server::getVisibleMeshes() {
-		auto& params = m_ipcParameters->params.meshParams;
-		auto& vec = getVec<RenderMesh>(params.visibleSet);
-		DistantLandShare::getVisibleMeshes(vec, params.viewFrustum, params.viewSphere, params.sort, params.setFlags);
-	}
-
-	// Batched all-ranges variant. Runs each of the rangeCount range queries
-	// (Near/Far/VeryFar) into the same vec, then applies the requested sort
-	// once over the merged set. Saves 3 client-server round trips vs the
-	// per-range RPC sequence.
-	void Server::getVisibleMeshesAllRanges() {
-		auto& params = m_ipcParameters->params.meshAllRangesParams;
-		auto& vec = getVec<RenderMesh>(params.visibleSet);
-
-		// Sort runs once at the end across the merged set — pass None to
-		// the per-range fetches so they don't sort intermediate state.
-		LARGE_INTEGER t0, t;
-		double rangeMs[3] = {0, 0, 0};
-		QueryPerformanceCounter(&t0);
-		LARGE_INTEGER prev = t0;
-		for (std::uint8_t i = 0; i < params.rangeCount; ++i) {
-			DistantLandShare::getVisibleMeshes(
-				vec, params.viewFrustum[i], params.viewSphere[i],
-				VisibleSetSort::None, params.setFlags[i]);
-			QueryPerformanceCounter(&t);
-			if (i < 3) rangeMs[i] = msBetween(prev, t);
-			prev = t;  // prev now marks the end of the walks
-		}
-		const double walkMs = msBetween(t0, prev);
-		double sortMs = 0;
-		if (params.sort != VisibleSetSort::None) {
-			DistantLandShare::sortVisibleSet(vec, params.sort);
-			QueryPerformanceCounter(&t);
-			sortMs = msBetween(prev, t);
-		}
-
-		// Optional piggybacked reflection-statics query into a separate vec.
-		// Its server-cull overlaps the client's kickoff→drain head-start window
-		// (GeomCache walk + sky), so the reflection set is ready by the time the
-		// worker drains this single RPC. reflFlags==0 ⇒ no reflection this RPC.
-		if (params.reflFlags != 0) {
-			auto& rvec = getVec<RenderMesh>(params.reflSet);
-			DistantLandShare::getVisibleMeshes(
-				rvec, params.reflFrustum, params.reflSphere,
-				VisibleSetSort::None, params.reflFlags);
-			DistantLandShare::sortVisibleSet(rvec, params.reflSort);
-		}
-
-		g_allRangesStats.record(rangeMs, sortMs, walkMs + sortMs, vec.size());
-	}
-
-	void Server::sortVisibleSet() {
-		auto& params = m_ipcParameters->params.meshParams;
-		auto& vec = getVec<RenderMesh>(params.visibleSet);
-		DistantLandShare::sortVisibleSet(vec, params.sort);
+		params.cellFound = DlPlaces::has(params.cellname);
 	}
 
 	// --- Present seam (route 1: Forge D3D12 host renderer) ---

@@ -1,10 +1,9 @@
 #pragma once
 
-#include "quadtree.h"
+#include "dlmath.h"
 #include "ffeshader.h"
 #include "mwbridge.h"
 #include "ipc/client.h"
-#include "ipc/dlshare.h"
 
 #include <cstdint>
 #include <string>
@@ -35,11 +34,6 @@ public:
         const void *gameObject;
         std::string id;
         std::vector<Range> ranges;
-        std::vector<QuadTreeMesh*> references;
-
-        void push_back(QuadTreeMesh* mesh) {
-            references.push_back(mesh);
-        }
     };
 
     static constexpr float kCellSize = 8192.0f;
@@ -106,8 +100,6 @@ public:
     static IDirect3DDevice9* device;
     static ID3DXEffect* effect;
     static ID3DXEffectPool* effectPool;
-    static IDirect3DVertexDeclaration9* LandDecl;
-    static IDirect3DVertexDeclaration9* StaticDecl;
     // S5a: PosOnlyDecl (the position-only decl for the fullscreen quad) went with the
     // depth pre-pass's float-depth clear, its last user.
 
@@ -116,6 +108,7 @@ public:
     static std::vector<DynamicVisGroup> dynamicVisGroups;
     static void* lastDistantVisCell;
     static bool isDistantLandLoaded;
+    static bool hasCurrentWorldSpace;   // the place the player is in has distant land
 
     // S4b: visLand / visDistant / visDistantSurvivors and their IPC twins are gone with
     // MGE's distant-land renderer. The Forge host owns distant land and statics.
@@ -148,7 +141,6 @@ public:
     // went out with renderexterior.cpp in S4, leaving the map written and never read.
     // See tasks/msoc-retirement.md.)
 
-    static IDirect3DTexture9* texWorldColour, *texWorldNormals, *texWorldDetail;
     static IDirect3DTexture9* texMenuCache;
     // S3: texReflection / surfReflectionZ (water reflection RT), texWater (the animated
     // volume normal map), vbWater / ibWater (the radial water mesh) went with
@@ -209,14 +201,8 @@ public:
     static bool init();
     static bool initIpc();
     static bool initShader();
-    static bool initLandscapeClient();
-    static bool initLandscape();
     static bool initDistantStaticsClient(bool hostKept);
     static void loadVisGroupsClient(HANDLE h);
-    template<class T, class U>
-    static bool loadStaticMeshes(HANDLE h, T& distantStatics, U& distantSubsets);
-    template<class T, class U>
-    static bool loadDistantStaticsClient(T& distantStatics, U& distantSubsets);
     static bool reloadShaders();
     static void release();
 

@@ -77,13 +77,7 @@ namespace IPC {
 		bool freeVec();
 		void updateDynVis();
 		void updateNearRefs();
-		bool initDistantStatics();
-		bool initLandscape();
 		void setWorldSpace();
-		void getVisibleMeshesCoarse();
-		void getVisibleMeshes();
-		void getVisibleMeshesAllRanges();
-		void sortVisibleSet();
 		void renderInit();
 		void renderFrame();
 		void geomUpload();

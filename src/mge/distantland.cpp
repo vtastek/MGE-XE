@@ -1200,29 +1200,17 @@ bool DistantLand::selectDistantCell() {
             cellname = mwBridge->getInteriorName();
         }
 
-        if (Configuration.UseSharedMemory) {
-            DistantLandShare::hasCurrentWorldSpace = ipcClient.setWorldSpaceBlocking(cellname);
-            if (DistantLandShare::hasCurrentWorldSpace) {
-                return true;
-            }
-        } else {
-            const auto iWS = DistantLandShare::mapWorldSpaces.find(cellname);
-            if (iWS != DistantLandShare::mapWorldSpaces.end()) {
-                DistantLandShare::currentWorldSpace = &iWS->second;
-                DistantLandShare::hasCurrentWorldSpace = true;
-                return true;
-            }
-        }
+        hasCurrentWorldSpace = Configuration.UseSharedMemory && ipcClient.setWorldSpaceBlocking(cellname);
+        return hasCurrentWorldSpace;
     }
 
-    DistantLandShare::currentWorldSpace = nullptr;
-    DistantLandShare::hasCurrentWorldSpace = false;
+    hasCurrentWorldSpace = false;
     return false;
 }
 
 // isDistantCell - Check if there is distant land selected for this cell
 bool DistantLand::isDistantCell() {
-    return DistantLandShare::hasCurrentWorldSpace;
+    return hasCurrentWorldSpace;
 }
 
 // resolveDynamicVisGroups - Resolve pointers to game objects on load/reload
@@ -1305,10 +1293,6 @@ void DistantLand::scanDynamicVisGroups() {
             vis.enabled = enable;
             if (Configuration.UseSharedMemory) {
                 dynVisFlagsShared.push_back({ groupIndex, enable });
-            } else {
-                for (auto& m : vis.references) {
-                    m->enabled = enable;
-                }
             }
         }
     }

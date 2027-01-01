@@ -6,7 +6,6 @@
 #include "configuration.h"
 #include "distantland.h"
 #include "distantshader.h"
-#include "dlformat.h"
 #include "postshaders.h"
 #include "morrowindbsa.h"
 #include "enginecull.h"
@@ -15,7 +14,6 @@
 #include "scenegraph_geometry_cache.h"
 #include "statusoverlay.h"
 #include "renderprocess.h"
-#include "ipc/dlshare.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -56,14 +54,13 @@ int  DistantLand::debugOverlayCycle = 0;
 IDirect3DDevice9* DistantLand::device;
 ID3DXEffect* DistantLand::effect;
 ID3DXEffectPool* DistantLand::effectPool;
-IDirect3DVertexDeclaration9* DistantLand::LandDecl;
-IDirect3DVertexDeclaration9* DistantLand::StaticDecl;
 
 
 IPC::Client DistantLand::ipcClient;
 std::vector<DistantLand::DynamicVisGroup> DistantLand::dynamicVisGroups;
 void* DistantLand::lastDistantVisCell;
 bool DistantLand::isDistantLandLoaded = false;
+bool DistantLand::hasCurrentWorldSpace = false;
 
 
 IPC::VecView<IPC::DynVisFlag> DistantLand::dynVisFlagsShared;
@@ -75,7 +72,6 @@ std::uint32_t DistantLand::nearRefsVersion = 0;
 
 unsigned DistantLand::recordMWCount = 0;
 
-IDirect3DTexture9* DistantLand::texWorldColour, *DistantLand::texWorldNormals, *DistantLand::texWorldDetail;
 IDirect3DTexture9* DistantLand::texMenuCache;
 
 
@@ -146,36 +142,6 @@ std::function<void(IDirect3DSurface9*)> DistantLand::captureScreenHandler = null
 bool DistantLand::captureScreenWithUI;
 
 
-struct MeshResources {
-    IDirect3DVertexBuffer9* vb;
-    IDirect3DIndexBuffer9* ib;
-    IDirect3DTexture9* tex;
-
-    MeshResources(IDirect3DVertexBuffer9* _vb, IDirect3DIndexBuffer9* _ib, IDirect3DTexture9* _tex) : vb(_vb), ib(_ib), tex(_tex) {}
-};
-static vector<MeshResources> meshCollectionLand;
-static vector<MeshResources> meshCollectionStatics;
-
-
-// World mesh vertex declaration
-const D3DVERTEXELEMENT9 LandElem[] = {
-    {0, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-    {0, 12, D3DDECLTYPE_SHORT2N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
-    D3DDECL_END()
-};
-
-// Distant static vertex declaration
-const D3DVERTEXELEMENT9 StaticElem[] = {
-    {0, 0,  D3DDECLTYPE_FLOAT16_4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-    {0, 8,  D3DDECLTYPE_UBYTE4N,   D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL,   0},
-    {0, 12, D3DDECLTYPE_D3DCOLOR,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,    0},
-    {0, 16, D3DDECLTYPE_FLOAT16_2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
-    D3DDECL_END()
-};
-
-
-
-
 // The discovery sink. Fired by MGE's absorbed CullShow traversal (enginecull.cpp)
 // once it has the engine's current-frame drawn set and before any display() calls.
 // Stores it for buildFrustumVisibleSet to consume this frame.
@@ -231,11 +197,6 @@ bool DistantLand::init() {
         return false;
     }
     stage("post shaders");
-
-    if (!initLandscape()) {
-        return false;
-    }
-    stage("landscape");
 
     if (!initDistantStaticsClient(keepHost)) {
         return false;
@@ -629,12 +590,45 @@ bool DistantLand::initShader() {
 // only thing that ever sampled texDepthFrame, the DX9 post chain's SSAO/DOF, is skipped
 // whenever the Forge seam owns the frame (the host applies its own GTAO).
 
-bool DistantLand::initDistantStaticsClient(bool hostKept) {
-    if (FAILED(device->CreateVertexDeclaration(StaticElem, &StaticDecl))) {
-        LOG::logline("!! Failed to to create static vertex declaration");
-        return false;
+// The distant land files are complete and from this version: statics/usage.data, open at the visibility groups.
+static HANDLE openUsageData() {
+    const auto open = [](const char* path) {
+        HANDLE h = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+        if (h == INVALID_HANDLE_VALUE) {
+            LOG::logline("!! Distant land has to be made again: %s is missing", path);
+            LOG::flush();
+        }
+        return h;
+    };
+    DWORD unused;
+
+    HANDLE h = open(XES_DL "\\version");
+    if (h == INVALID_HANDLE_VALUE) {
+        return h;
+    }
+    BYTE version = 0;
+    ReadFile(h, &version, sizeof(version), &unused, 0);
+    CloseHandle(h);
+    if (version != MGE_DL_VERSION) {
+        LOG::logline("!! Distant land has to be made again: it is from an old version");
+        LOG::flush();
+        return INVALID_HANDLE_VALUE;
     }
 
+    h = open(XES_DL "\\statics\\static_meshes");
+    if (h == INVALID_HANDLE_VALUE) {
+        return h;
+    }
+    CloseHandle(h);
+
+    h = open(XES_DL "\\statics\\usage.data");
+    if (h != INVALID_HANDLE_VALUE) {
+        SetFilePointer(h, 4, NULL, FILE_CURRENT);   // the number of meshes
+    }
+    return h;
+}
+
+bool DistantLand::initDistantStaticsClient(bool hostKept) {
     if (GetFileAttributes(XES_DL "\\statics") == INVALID_FILE_ATTRIBUTES) {
         LOG::logline("!! Distant statics have not been generated");
         LOG::flush();
@@ -646,502 +640,55 @@ bool DistantLand::initDistantStaticsClient(bool hostKept) {
         return !(Configuration.MGEFlags & USE_DISTANT_LAND);
     }
 
-    if (Configuration.UseSharedMemory && hostKept) {
-        // The kept host has them; the client side under Forge is metadata only (loadStaticMeshes), and its vis
-        // groups (dynamicVisGroups) survive DistantLand::release.
-        LOG::logline("-- Distant statics: kept on the running host (device re-creation)");
-    } else if (Configuration.UseSharedMemory) {
-        auto staticsId = IPC::InvalidVector;
-        auto subsetsId = IPC::InvalidVector;
-        {
-            auto maybeStatics = ipcClient.allocVecBlocking<DistantStatic>(1, 500000, 1);
-            if (!maybeStatics.has_value()) {
-                return false;
-            }
-
-            auto maybeSubsets = ipcClient.allocVecBlocking<DistantSubset>(1, 500000, 1);
-            if (!maybeSubsets.has_value()) {
-                return false;
-            }
-
-            auto& statics = maybeStatics.value();
-            auto& subsets = maybeSubsets.value();
-            if (!loadDistantStaticsClient(statics, subsets)) {
-                return false;
-            }
-
-            staticsId = statics.id();
-            subsetsId = subsets.id();
-            if (!ipcClient.initDistantStatics(staticsId, subsetsId)) {
-                return false;
-            }
-
-            // our views are destroyed
-        }
-
-        // free on server
-        ipcClient.freeVecBlocking(staticsId);
-        ipcClient.freeVec(subsetsId);
-    } else {
-        vector<DistantStatic> distantStatics;
-        vector<DistantSubset> distantSubsets;
-        if (!loadDistantStaticsClient(distantStatics, distantSubsets)) {
+    // The host loads and draws distant land by itself. What is needed here is the list of objects that come and go with a
+    // quest or a script (scanDynamicVisGroups); on a new device the one already read stays.
+    if (!hostKept) {
+        HANDLE h = openUsageData();
+        if (h == INVALID_HANDLE_VALUE) {
             return false;
         }
+        loadVisGroupsClient(h);
+        CloseHandle(h);
     }
-
-    DistantLandShare::currentWorldSpace = nullptr;
-    DistantLandShare::hasCurrentWorldSpace = false;
     isDistantLandLoaded = true;
     return true;
 }
 
-template<class T, class U>
-bool DistantLand::loadStaticMeshes(HANDLE h, T& distantStatics, U& distantSubsets) {
-    DWORD unused;
-
-    size_t DistantStaticCount;
-    ReadFile(h, &DistantStaticCount, 4, &unused, 0);
-    distantStatics.reserve(DistantStaticCount);
-
-    // we don't actually know yet how many subsets there will be, but it'll probably be at least this many
-    distantSubsets.reserve(DistantStaticCount);
-    
-    HANDLE h2 = CreateFile(XES_DL "\\statics\\static_meshes", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
-    if (h2 == INVALID_HANDLE_VALUE) {
-        LOG::logline("!! Required distant statics files are missing, regeneration required - distantland_xes/statics/static_meshes");
-        LOG::flush();
-        return false;
-    }
-
-    // UNDER FORGE THIS IS METADATA ONLY. The host loads, culls and draws distant statics from the
-    // same files itself; since S4 nothing in this process draws them, so the per-subset VB/IB and the
-    // BSA textures were ~450 MB of Morrowind.exe's VRAM (267 MB geometry + 185 MB / 2008 textures,
-    // 2026-09-19) that nothing sampled — and Morrowind's VRAM is taken off the host's DXGI budget.
-    // What still matters is the parse: the statics/subsets ship to the host, whose world-space table
-    // answers setWorldSpace, i.e. isDistantCell(), which picks this client's frame shape and fog. So
-    // the records are built exactly as before with null GPU handles (the host only ever carried them
-    // as opaque 32-bit values), and the geometry bytes are skipped instead of uploaded.
-    const bool metadataOnly = Configuration.UseRenderProcess;
-
-    // Bright yellow error texture
-    IDirect3DTexture9* errorTexture = nullptr;
-    if (!metadataOnly) {
-        device->CreateTexture(1, 1, 1, g_spikeForceDefaultPool ? D3DUSAGE_DYNAMIC : 0, D3DFMT_A8R8G8B8, g_spikeForceDefaultPool ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED, &errorTexture, NULL);
-
-        D3DLOCKED_RECT yellow;
-        errorTexture->LockRect(0, &yellow, NULL, 0);
-        *(DWORD*)yellow.pBits = 0xffffff00;
-        errorTexture->UnlockRect(0);
-    }
-    std::uint64_t skippedGeomBytes = 0;
-    std::uint32_t skippedTextures = 0;
-
-    // Read entire file into one big memory buffer
-    DWORD file_size = GetFileSize(h2, NULL);
-    auto file_buffer = std::make_unique<char[]>(file_size);
-    ReadFile(h2, file_buffer.get(), file_size, &unused, NULL);
-    membuf_reader reader(file_buffer.get());
-    CloseHandle(h2);
-
-    for (DWORD distantStaticIndex = 0; distantStaticIndex < DistantStaticCount; distantStaticIndex++) {
-        DistantStatic i = {};
-        reader.read(&i.numSubsets, 4);
-        reader.read(&i.sphere.radius, 4);
-        reader.read(&i.sphere.center, 12);
-        reader.read(&i.type, 1);
-
-        i.aabbMin = D3DXVECTOR3(FLT_MAX, FLT_MAX, FLT_MAX);
-        i.aabbMax = D3DXVECTOR3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
-
-        i.firstSubsetIndex = distantSubsets.size();
-        for (size_t subsetIndex = 0; subsetIndex < i.numSubsets; subsetIndex++) {
-            DistantSubset subset = {};
-
-            // Get bounding sphere
-            reader.read(&subset.sphere.radius, 4);
-            reader.read(&subset.sphere.center, 12);
-
-            // Get AABB min and max
-            reader.read(&subset.aabbMin, 12);
-            reader.read(&subset.aabbMax, 12);
-
-            // Get vertex and face count
-            reader.read(&subset.verts, 4);
-            reader.read(&subset.faces, 4);
-
-            // Update parent AABB
-            i.aabbMin.x = std::min(i.aabbMin.x, subset.aabbMin.x);
-            i.aabbMin.y = std::min(i.aabbMin.y, subset.aabbMin.y);
-            i.aabbMin.z = std::min(i.aabbMin.z, subset.aabbMin.z);
-            i.aabbMax.x = std::max(i.aabbMax.x, subset.aabbMax.x);
-            i.aabbMax.y = std::max(i.aabbMax.y, subset.aabbMax.y);
-            i.aabbMax.z = std::max(i.aabbMax.z, subset.aabbMax.z);
-
-            // Load mesh data
-            IDirect3DVertexBuffer9* vb = nullptr;
-            IDirect3DIndexBuffer9* ib = nullptr;
-            void* lockdata;
-
-            if (metadataOnly) {
-                reader.advance(subset.verts * SIZEOFSTATICVERT);
-                reader.advance(subset.faces * 6);
-                skippedGeomBytes += (std::uint64_t)subset.verts * SIZEOFSTATICVERT + (std::uint64_t)subset.faces * 6;
-            } else {
-                device->CreateVertexBuffer(subset.verts * SIZEOFSTATICVERT, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &vb, 0);
-                vb->Lock(0, 0, &lockdata, 0);
-                reader.read(lockdata, subset.verts * SIZEOFSTATICVERT);
-                vb->Unlock();
-
-                device->CreateIndexBuffer(subset.faces * 6, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, 0);
-                ib->Lock(0, 0, &lockdata, 0);
-                reader.read(lockdata, subset.faces * 6); // Morrowind nifs don't support 32 bit indices?
-                ib->Unlock();
-            }
-
-            subset.vbuffer = vb;
-            subset.ibuffer = ib;
-
-            // Texturing flags
-            bool texturingFlags[2];
-            reader.read(&texturingFlags, 2);
-            subset.hasAlpha = texturingFlags[0];
-            subset.hasUVController = texturingFlags[1];
-
-            // Load referenced texture
-            unsigned short pathsize;
-            reader.read(&pathsize, 2);
-            const char* texname = reader.get();
-            reader.advance(pathsize);
-
-            IDirect3DTexture9* tex = nullptr;
-            if (metadataOnly) {
-                ++skippedTextures;
-            } else {
-                tex = BSA::loadTexture(device, texname);
-                if (!tex) {
-                    LOG::logline("Cannot load texture %s", texname);
-                    errorTexture->AddRef();
-                    tex = errorTexture;
-                }
-                // Keep resource pointers for deallocation
-                meshCollectionStatics.push_back(MeshResources(vb, ib, tex));
-            }
-            subset.tex = tex;
-
-            distantSubsets.push_back(subset);
-        }
-
-        distantStatics.push_back(i);
-    }
-    file_buffer.reset();
-    if (errorTexture) {
-        errorTexture->Release();
-    }
-
-    if (metadataOnly) {
-        LOG::logline("-- Distant statics: metadata only under Forge (%zu statics, %zu subsets) — the host"
-                     " draws them; %llu MB of geometry and %u texture loads NOT made in this process",
-                     (size_t)distantStatics.size(), (size_t)distantSubsets.size(),
-                     (unsigned long long)(skippedGeomBytes >> 20), skippedTextures);
-        LOG::flush();
-        return true;
-    }
-
-    // Texture memory reporting
-    int texturesLoaded, texMemUsage;
-    BSA::cacheStats(&texturesLoaded, &texMemUsage);
-
-    LOG::logline("-- Distant static geometry memory use: %d MB", file_size / (1 << 20));
-    LOG::logline("-- Distant textures loaded, %d textures", texturesLoaded);
-    LOG::logline("-- Distant texture memory use: %d MB", texMemUsage);
-    LOG::flush();
-
-    return true;
-}
-
 void DistantLand::loadVisGroupsClient(HANDLE h) {
-    DWORD unused;
+#pragma pack(push, 1)
+    struct Record {
+        std::uint8_t source;
+        char id[64];
+        std::uint8_t rangeCount;
+        DynamicVisGroup::Range ranges[8];
+    };
+#pragma pack(pop)
+    static_assert(sizeof(Record) == 130, "usage.data: one visibility group");
 
-    // Load dynamic vis groups
-    size_t dynamicVisGroupCount;
-    ReadFile(h, &dynamicVisGroupCount, 4, &unused, 0);
+    DWORD count = 0, got = 0;
     dynamicVisGroups.clear();
-
-    if (dynamicVisGroupCount > 0) {
-        const size_t visGroupRecordSize = 130;
-        size_t visDataSize = visGroupRecordSize * dynamicVisGroupCount;
-        auto visData = std::make_unique<char[]>(visDataSize);
-        ReadFile(h, visData.get(), visDataSize, &unused, 0);
-        membuf_reader visReader(visData.get());
-
-        // VisGroup indexes use a 1-based index, group 0 is reserved for testing
-        dynamicVisGroups.resize(dynamicVisGroupCount + 1);
-
-        for (size_t nVisGroup = 1; nVisGroup <= dynamicVisGroupCount; ++nVisGroup) {
-            DynamicVisGroup& dvg = dynamicVisGroups[nVisGroup];
-            visReader.read(&dvg.source, 1);
-            dvg.enabled = true;
-            dvg.gameObject = nullptr;
-
-            char id[64];
-            visReader.read(&id, sizeof(id));
-            dvg.id = id;
-
-            uint8_t rangeCount;
-            visReader.read(&rangeCount, sizeof(rangeCount));
-
-            DynamicVisGroup::Range ranges[8];
-            visReader.read(&ranges, sizeof(ranges));
-            dvg.ranges.assign(ranges, ranges + rangeCount);
-        }
-
-        visData.reset();
+    if (!ReadFile(h, &count, sizeof(count), &got, 0) || got != sizeof(count) || count == 0) {
+        return;
     }
-}
-
-template<class T, class U>
-bool DistantLand::loadDistantStaticsClient(T& distantStatics, U& distantSubsets) {
-    auto h = DistantLandShare::beginReadStatics();
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
+    std::vector<Record> records(count);
+    const DWORD size = count * sizeof(Record);
+    if (!ReadFile(h, records.data(), size, &got, 0) || got != size) {
+        LOG::logline("!! [dl] usage.data ends inside the visibility groups");
+        return;
     }
 
-    if (!loadStaticMeshes(h, distantStatics, distantSubsets)) {
-        CloseHandle(h);
-        return false;
+    // An object's group 0 means none, so the groups count from 1.
+    dynamicVisGroups.resize(count + 1);
+    for (DWORD i = 0; i < count; ++i) {
+        const Record& r = records[i];
+        DynamicVisGroup& group = dynamicVisGroups[i + 1];
+        group.source = static_cast<DynamicVisGroup::DataSource>(r.source);
+        group.enabled = true;
+        group.gameObject = nullptr;
+        group.id.assign(r.id, strnlen(r.id, sizeof(r.id)));
+        group.ranges.assign(r.ranges, r.ranges + std::min<int>(r.rangeCount, 8));
     }
-    loadVisGroupsClient(h);
-    
-    if (Configuration.UseSharedMemory) {
-        CloseHandle(h);
-        return true; // server will handle the rest of the logic
-    }
-
-    DistantLandShare::readDistantStatics(h, distantStatics, distantSubsets, dynamicVisGroups);
-    CloseHandle(h);
-    return true;
-}
-
-bool DistantLand::initLandscapeClient() {
-    HANDLE file = CreateFile(XES_DL "\\world", GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    DWORD file_size = GetFileSize(file, NULL);
-    DWORD mesh_count, unused;
-    ReadFile(file, &mesh_count, 4, &unused, 0);
-    if (mesh_count == 0) {
-        CloseHandle(file);
-        return true;
-    }
-
-    auto id = IPC::InvalidVector;
-    {
-        // allocVecBlocking returns the optional by value; bind via auto&& so the
-        // temporary's lifetime extends to this block (C++20 rejects auto& here).
-        auto&& maybeBuffers = ipcClient.allocVecBlocking<IPC::LandscapeBuffers>(1, 200000, mesh_count);
-        if (!maybeBuffers.has_value()) {
-            return false;
-        }
-
-        auto& buffers = maybeBuffers.value();
-        id = buffers.id();
-
-        // the server will read data as we populate it
-        if (!ipcClient.initLandscape(id)) {
-            ipcClient.freeVecBlocking(id);
-            return false;
-        }
-
-        buffers.start_write();
-        for (DWORD i = 0; i < mesh_count; i++) {
-            // skip info that will be handled by the server
-            SetFilePointer(file, 40, NULL, FILE_CURRENT);
-
-            DWORD verts = 0, faces = 0;
-            IDirect3DVertexBuffer9* vb;
-            IDirect3DIndexBuffer9* ib;
-            void* lockdata;
-
-            ReadFile(file, &verts, 4, &unused, 0);
-            ReadFile(file, &faces, 4, &unused, 0);
-            bool large = (verts > 0xFFFF || faces > 0xFFFF);
-
-            // Stage both VB and IB bytes into CPU-side buffers, then push
-            // to the GPU via memcpy. Reading WRITEONLY locked memory goes
-            // through uncached slow paths on DXVK — staging avoids that
-            // entirely. (Keep the staging: the land-mesh capture that
-            // shared it is gone, but this reason stands on its own.)
-            device->CreateVertexBuffer(verts * SIZEOFLANDVERT, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &vb, 0);
-            device->CreateIndexBuffer(faces * (large ? 12 : 6), D3DUSAGE_WRITEONLY, large ? D3DFMT_INDEX32 : D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, 0);
-            {
-                std::vector<char> cpuVerts(static_cast<size_t>(verts) * SIZEOFLANDVERT);
-                std::vector<char> cpuIndices(static_cast<size_t>(faces) * (large ? 12 : 6));
-                ReadFile(file, cpuVerts.data(),   (DWORD)cpuVerts.size(),   &unused, 0);
-                ReadFile(file, cpuIndices.data(), (DWORD)cpuIndices.size(), &unused, 0);
-
-                vb->Lock(0, 0, &lockdata, 0);
-                std::memcpy(lockdata, cpuVerts.data(), cpuVerts.size());
-                vb->Unlock();
-
-                ib->Lock(0, 0, &lockdata, 0);
-                std::memcpy(lockdata, cpuIndices.data(), cpuIndices.size());
-                ib->Unlock();
-            }
-
-            buffers.push_back({ vb, ib });
-
-            meshCollectionLand.push_back(MeshResources(vb, ib, 0));
-        }
-        buffers.end_write();
-
-        // our views must be destroyed before we can free the vec
-    }
-
-    ipcClient.freeVec(id);
-    CloseHandle(file);
-    return true;
-}
-
-bool DistantLand::initLandscape() {
-    HRESULT hr;
-
-    hr = device->CreateVertexDeclaration(LandElem, &LandDecl);
-    if (hr != D3D_OK) {
-        LOG::logline("!! Failed to to create world vertex declaration");
-        return false;
-    }
-
-    // Under Forge nothing here has a consumer: the host builds the land from the plugins' LAND
-    // records itself, and the one thing the upload below fed — the host's legacy LandQuadTree,
-    // keyed by this process's VB pointers — only ever answered VIS_LAND cull requests, which nothing
-    // has issued since S4b. Skipping it keeps ~80 MB of VB/IB + atlas textures out of Morrowind.exe.
-    //
-    // ⚠ AND IT MUST COME BEFORE THE FILE CHECK. The generator no longer writes distantland_xes\world,
-    // so a clean install has none; checked first, its absence failed the whole distant-land init
-    // (the "serious error condition" overlay and a white screen) for a file Forge never reads. Dev
-    // installs never saw it because they still carry a world file from an older generator.
-    if (Configuration.UseRenderProcess) {
-        LOG::logline("-- Distant landscape: not loaded in this process under Forge (the host draws it)");
-        return true;
-    }
-
-    if (GetFileAttributes(XES_DL "\\world") == INVALID_FILE_ATTRIBUTES) {
-        LOG::logline("!! Distant land files have not been generated");
-        LOG::flush();
-        return !(Configuration.MGEFlags & USE_DISTANT_LAND);
-    }
-
-    hr = D3DXCreateTextureFromFileEx(device, XES_DL "\\world.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldColour);
-    if (hr != D3D_OK) {
-        LOG::logline("!! Could not load world texture for distant land - distantland_xes/world.dds");
-        LOG::flush();
-        return false;
-    }
-
-    hr = D3DXCreateTextureFromFileEx(device, XES_DL "\\world_n.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldNormals);
-    if (hr != D3D_OK) {
-        LOG::logline("!! Could not load world normal map texture for distant land - distantland_xes/world_n.dds");
-        LOG::flush();
-        return false;
-    }
-
-    hr = D3DXCreateTextureFromFileEx(device, XES_DIR "textures\\world_detail.dds", 0, 0, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, 0, 0, 0, &texWorldDetail);
-    if (hr != D3D_OK) {
-        LOG::logline("!! Could not load world detail texture for distant land - textures/MGE/world_detail.dds");
-        LOG::flush();
-        return false;
-    }
-
-    LOG::logline("-- Landscape textures loaded");
-
-    if (Configuration.UseSharedMemory) {
-        return initLandscapeClient();
-    }
-
-    HANDLE file = CreateFile(XES_DL "\\world", GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    DWORD file_size = GetFileSize(file, NULL);
-    DWORD mesh_count, unused;
-    ReadFile(file, &mesh_count, 4, &unused, 0);
-
-    vector<LandMesh> meshesLand;
-    meshesLand.resize(mesh_count);
-
-    if (!meshesLand.empty()) {
-        D3DXVECTOR2 qtmin(FLT_MAX, FLT_MAX), qtmax(-FLT_MAX, -FLT_MAX);
-        D3DXMATRIX world;
-        D3DXMatrixIdentity(&world);
-
-        // Load meshes and calculate max size of quadtree
-        for (auto& i : meshesLand) {
-            ReadFile(file, &i.sphere.radius, 4, &unused,0);
-            ReadFile(file, &i.sphere.center, 12, &unused,0);
-
-            D3DXVECTOR3 boxMin, boxMax;
-            ReadFile(file, &boxMin, 12, &unused, 0);
-            ReadFile(file, &boxMax, 12, &unused, 0);
-            i.box.Set(boxMin, boxMax);
-
-            ReadFile(file, &i.verts, 4, &unused, 0);
-            ReadFile(file, &i.faces, 4, &unused, 0);
-
-            bool large = (i.verts > 0xFFFF || i.faces > 0xFFFF);
-            IDirect3DVertexBuffer9* vb;
-            IDirect3DIndexBuffer9* ib;
-            void* lockdata;
-
-            // Same CPU-staging pattern as the IPC path above: stage vertex
-            // and index bytes into plain std::vector buffers, then push to
-            // the GPU via memcpy — avoiding any reads from WRITEONLY-locked
-            // driver memory.
-            device->CreateVertexBuffer(i.verts * SIZEOFLANDVERT, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &vb, 0);
-            device->CreateIndexBuffer(i.faces * (large ? 12 : 6), D3DUSAGE_WRITEONLY, large ? D3DFMT_INDEX32 : D3DFMT_INDEX16, D3DPOOL_DEFAULT, &ib, 0);
-            {
-                std::vector<char> cpuVerts(static_cast<size_t>(i.verts) * SIZEOFLANDVERT);
-                std::vector<char> cpuIndices(static_cast<size_t>(i.faces) * (large ? 12 : 6));
-                ReadFile(file, cpuVerts.data(),   (DWORD)cpuVerts.size(),   &unused, 0);
-                ReadFile(file, cpuIndices.data(), (DWORD)cpuIndices.size(), &unused, 0);
-
-                vb->Lock(0, 0, &lockdata, 0);
-                std::memcpy(lockdata, cpuVerts.data(), cpuVerts.size());
-                vb->Unlock();
-
-                ib->Lock(0, 0, &lockdata, 0);
-                std::memcpy(lockdata, cpuIndices.data(), cpuIndices.size());
-                ib->Unlock();
-            }
-
-            i.vbuffer = vb;
-            i.ibuffer = ib;
-
-            qtmin.x = std::min(qtmin.x, i.sphere.center.x - i.sphere.radius);
-            qtmin.y = std::min(qtmin.y, i.sphere.center.y - i.sphere.radius);
-            qtmax.x = std::max(qtmax.x, i.sphere.center.x + i.sphere.radius);
-            qtmax.y = std::max(qtmax.y, i.sphere.center.y + i.sphere.radius);
-        }
-
-        DistantLandShare::LandQuadTree.SetBox(std::max(qtmax.x - qtmin.x, qtmax.y - qtmin.y), 0.5 * (qtmax + qtmin));
-
-        // Add meshes to the quadtree
-        for (auto& i : meshesLand) {
-            meshCollectionLand.push_back(MeshResources(i.vbuffer, i.ibuffer, 0));
-            DistantLandShare::LandQuadTree.AddMesh(i.sphere, i.box, world, false, false, texWorldColour, i.verts, i.vbuffer, i.faces, i.ibuffer);
-        }
-    }
-
-    CloseHandle(file);
-    DistantLandShare::LandQuadTree.CalcVolume();
-
-    // Log approximate memory use
-    LOG::logline("-- Distant landscape memory use: %d MB", file_size / (1 << 20));
-
-    return true;
+    LOG::logline("-- Distant land: %lu visibility groups", count);
 }
 
 void DistantLand::release() {
@@ -1156,38 +703,8 @@ void DistantLand::release() {
     PostShaders::release();
     FixedFunctionShader::release();
 
-    DistantLandShare::mapWorldSpaces.clear();
-
-    for (auto& iM : meshCollectionStatics) {
-        iM.vb->Release();
-        iM.ib->Release();
-        iM.tex->Release();
-    }
-    meshCollectionStatics.clear();
-
-    DistantLandShare::LandQuadTree.Clear();
-    for (auto& iM : meshCollectionLand) {
-        iM.vb->Release();
-        iM.ib->Release();
-        // A shared texture is used for land, and is released below
-    }
-    meshCollectionLand.clear();
-
-    if (texWorldColour) {
-        texWorldColour->Release();
-        texWorldColour = nullptr;
-        texWorldNormals->Release();
-        texWorldNormals = nullptr;
-        texWorldDetail->Release();
-        texWorldDetail = nullptr;
-    }
-
     BSA::clearTextureCache();
 
-    LandDecl->Release();
-    LandDecl = nullptr;
-    StaticDecl->Release();
-    StaticDecl = nullptr;
     effectPool->Release();
     effectPool = nullptr;
     effect->Release();

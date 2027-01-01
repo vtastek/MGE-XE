@@ -1,5 +1,6 @@
 # pose.sh <tag> <save> <poses.lua> [powershell env] : stand at poses round the save's own spot and take a picture of each, minimised.
 # poses.lua returns { freeze=false, {name, fwd, side, up, yaw(deg), pitch(deg), hold(s), mw=true, dump=true}, ... }  (offsets from the save, along its view)
+# An act (a function in a pose) runs first; a position it returns is the new spot, e.g. after tes3.positionCell.
 # Pictures: hdrdump\pose_<tag>_<name>.png, and with mw=true also ..._mw.png (Morrowind's own frame). SETTLE = seconds after the load.
 G=/mnt/c/mgem/morrowind64; W='C:\mgem\morrowind64'; D="$G/Data Files/MWSE/mods/zz_pose"
 [ "$(tasklist.exe | grep -ci 'morrowind.exe\|mge[a-z]*host64.exe\|qrenderdoc')" = 0 ] || { echo game running; exit 3; }
@@ -21,7 +22,7 @@ local function shot(n) local p = "hdrdump\\\\pose_$1_" .. n .. ".png"; os.remove
 local function seam() local t = io.open("mge_seam_toggle", "w"); t:write("1"); t:close() end
 local function step(i)
   local p = plan[i]; if not p then mwse.log("[pose] DONE"); return end
-  cur = p; if p.act then p.act() end
+  if p.act then home = p.act() or home end; cur = p
   wait(p[7] or 1.5, function()
     shot(p[1])
     wait(0.5, function()

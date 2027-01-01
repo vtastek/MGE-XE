@@ -168,7 +168,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
@@ -195,7 +195,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
@@ -222,26 +222,22 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- PDB name only, not the build machine's path to it — see MGE-XE.vcxproj. -->
       <AdditionalOptions>/PDBALTPATH:$(TargetName).pdb %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>d3dx9.lib;vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>vulkan-1.lib;winmm.lib;amd_ags_x64.lib;$(NvApiLib)dxcompiler.lib;WinPixEventRuntime.lib;$(NgxLib)%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\ags\ags_lib\lib;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\nvapi\amd64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\DirectXShaderCompiler\lib\x64;$(SolutionDir)3rdparty\The-Forge\Common_3\Graphics\ThirdParty\OpenSource\winpixeventruntime\bin;$(SolutionDir)3rdparty\DLSS\lib\Windows_x86_64\vs2013\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="stbn_mask.cpp" />
     <ClCompile Include="..\src\ipc\bridge.cpp" />
-    <ClCompile Include="..\src\ipc\dlshare.cpp" />
     <ClCompile Include="..\src\ipc\ipcrecord.cpp" />
     <ClCompile Include="..\src\ipc\replay.cpp" />
     <ClCompile Include="..\src\ipc\server.cpp" />
     <ClCompile Include="..\src\ipc\vec.cpp" />
     <ClCompile Include="..\src\ipc\vecbase.cpp" />
-    <ClCompile Include="..\src\ipc\vecwrap.cpp" />
-    <ClCompile Include="..\src\mge\configuration.cpp" />
-    <ClCompile Include="..\src\mge\dlmath.cpp" />
-    <ClCompile Include="..\src\mge\memorypool.cpp" />
-    <ClCompile Include="..\src\mge\quadtree.cpp" />
     <ClCompile Include="..\src\support\log.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="hostsettings.cpp" />
+    <ClCompile Include="dlplaces.cpp" />
     <!-- The knob registry (tasks/forge-host-decomposition.md Phase 1). Same default-ABI
          arrangement as terrain.cpp: POD across knobs.h, containers stay inside knobs.cpp. -->
     <ClCompile Include="knobs.cpp" />
@@ -729,19 +725,10 @@
     <ClInclude Include="upscale.h" />
     <ClInclude Include="..\src\ipc\bridge.h" />
     <ClInclude Include="..\src\ipc\weatherwire.h" />
-    <ClInclude Include="..\src\ipc\dlshare.h" />
     <ClInclude Include="..\src\ipc\ipcrecord.h" />
     <ClInclude Include="..\src\ipc\server.h" />
     <ClInclude Include="..\src\ipc\vec.h" />
     <ClInclude Include="..\src\ipc\vecbase.h" />
-    <ClInclude Include="..\src\ipc\vecwrap.h" />
-    <ClInclude Include="..\src\mge\configinternal.h" />
-    <ClInclude Include="..\src\mge\configuration.h" />
-    <ClInclude Include="..\src\mge\dlformat.h" />
-    <ClInclude Include="..\src\mge\dlmath.h" />
-    <ClInclude Include="..\src\mge\inidata.h" />
-    <ClInclude Include="..\src\mge\memorypool.h" />
-    <ClInclude Include="..\src\mge\quadtree.h" />
     <ClInclude Include="..\src\support\log.h" />
     <ClInclude Include="..\src\support\winheader.h" />
     <ClInclude Include="..\3rdparty\msoc\MaskedOcclusionCulling.h" />

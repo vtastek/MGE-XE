@@ -17,17 +17,9 @@ namespace IPC {
 	* @class Client
 	* @brief An interface to the 64-bit server for the 32-bit client.
 	* 
-	* Client provides an interface to RPC to the server process. The current main purpose of the server is to host the
-	* distant land QuadTrees and search them for visible meshes, providing the visible set to the client. To support
-	* this, the server provides an API to allocate shared vectors in which the visible sets (or other data) can be
-	* stored and shared with the client.
-	* 
-	* Because rendering is done on the client side, D3D resources must be allocated on the client side. However, the
-	* server's distant land structures contain references to these resources. The server therefore provides APIs for
-	* the client to push resource information to the server during distant land initialization. The remainder of the
-	* API deals with controlling settings related to visible distant meshes and searching the QuadTrees for currently
-	* visible meshes.
-	* 
+	* Client provides an interface to RPC to the server process, which draws the world. Scene data travels in shared
+	* vectors that the client fills and the server reads; the finished picture comes back through a shared texture.
+	*
 	* The server process must be started by the client via the startServer method. This method blocks until the server
 	* signals that it has finished initializing and is ready to accept RPCs.
 	* 
@@ -314,23 +306,6 @@ namespace IPC {
 		bool updateNearRefs(VecId refs, std::uint32_t count, std::uint32_t version);
 
 		/**
-		* @brief Inform the server of distant static D3D resources.
-		* @param distantStatics ID of a shared vector of DistantStatic objects.
-		* @param distantSubsets ID of a shared vector of DistantSubset objects.
-		* @return Whether the RPC was issued successfully.
-		*/
-		bool initDistantStatics(VecId distantStatics, VecId distantSubsets);
-
-		/**
-		* @brief Inform the server of distant landscape D3D resources.
-		* @param landscapeBuffers ID of a shared vector of LandscapeBuffers objects. The server expects to process this
-		*                         vector in parallel with the client, so the client must use start_write/end_write and
-		*                         begin filling the vector after calling this method.
-		* @return Whether the RPC was issued successfully.
-		*/
-		bool initLandscape(VecId landscapeBuffers);
-
-		/**
 		* @brief Update the current worldspace by informing the server of the player's current cell.
 		* @param cellname The name of the player's current cell.
 		* @return Whether the RPC was successful.
@@ -344,61 +319,6 @@ namespace IPC {
 		* @return Whether the RPC was issued successfully.
 		*/
 		bool dlPrewarm();
-
-		/**
-		* @brief Asynchronously do a coarse search for visible meshes.
-		* @param visibleSet ID of a shared vector of RenderMesh objects which will be populated with the results of the search.
-		* @param viewFrustum The camera's current view frustum.
-		* @param setFlags Flags indicating which types of meshes to search for. One or more of VIS_NEAR, VIS_FAR, VIS_VERY_FAR,
-		*                 VIS_STATIC (= all 3 of the preceding flags), VIS_GRASS, or VIS_LAND.
-		* @param sort The desired sorting of the result set, if any. If no sorting is requested (the default), the server will
-		*             enable parallel writing on the vector, allowing the client to iterate over the results as they're
-		*             populated, if desired (@ref VecView::start_read).
-		* @return Whether the RPC was issued successfully.
-		*/
-		bool getVisibleMeshesCoarse(VecId visibleSet, const ViewFrustum& viewFrustum, DWORD setFlags, VisibleSetSort sort = VisibleSetSort::None);
-
-		/**
-		* @brief Asynchronously search for visible meshes.
-		* @param visibleSet ID of a shared vector of RenderMesh objects which will be populated with the results of the search.
-		* @param viewFrustum The camera's current view frustum.
-		* @param viewSphere A sphere defining the region within the draw distance.
-		* @param setFlags Flags indicating which types of meshes to search for. One or more of VIS_NEAR, VIS_FAR, VIS_VERY_FAR,
-		*                 VIS_STATIC (= all 3 of the preceding flags), VIS_GRASS, or VIS_LAND.
-		* @param sort The desired sorting of the result set, if any. If no sorting is requested (the default), the server will
-		*             enable parallel writing on the vector, allowing the client to iterate over the results as they're
-		*             populated, if desired (@ref VecView::start_read).
-		* @return Whether the RPC was issued successfully.
-		*/
-		bool getVisibleMeshes(VecId visibleSet, const ViewFrustum& viewFrustum, const D3DXVECTOR4& viewSphere, DWORD setFlags, VisibleSetSort sort = VisibleSetSort::None);
-
-		/**
-		* @brief Batched 3-range variant of getVisibleMeshes. Runs all
-		*        active range queries plus the sort in a single RPC so
-		*        the server-side work can overlap with main-thread work
-		*        between kick-off and the matching waitForCompletion.
-		* @param rangeCount Number of active entries in the arrays (1..3).
-		*                   Entries with setFlags=0 are skipped server-side.
-		* @param reflSet Output vec for an optional piggybacked reflection-statics
-		*                query, run independently of the 3 statics ranges into its
-		*                own vec. reflFlags=0 (the default) disables it, leaving
-		*                existing callers unchanged.
-		*/
-		bool getVisibleMeshesAllRanges(VecId visibleSet, std::uint8_t rangeCount,
-			const ViewFrustum (&frustums)[3], const D3DXVECTOR4 (&spheres)[3],
-			const DWORD (&setFlags)[3], VisibleSetSort sort,
-			VecId reflSet = InvalidVector, DWORD reflFlags = 0,
-			const ViewFrustum* reflFrustum = nullptr,
-			const D3DXVECTOR4* reflSphere = nullptr,
-			VisibleSetSort reflSort = VisibleSetSort::None);
-
-		/**
-		* @brief Asynchronously sort an already-populated visible set.
-		* @param visibleSet ID of a filled shared vector of RenderMesh objects.
-		* @param sort The type of sort desired.
-		* @return Whether the RPC was issued successfully.
-		*/
-		bool sortVisibleSet(VecId visibleSet, VisibleSetSort sort);
 
 		/**
 		* @brief Present-seam spike: initialize the host-side renderer.

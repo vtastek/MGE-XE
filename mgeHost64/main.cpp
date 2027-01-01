@@ -1,7 +1,7 @@
 #include "support/xespaths.h"
 #include "support/winheader.h"
 #include "support/log.h"
-#include "mge/configuration.h"
+#include "hostsettings.h"
 #include "ipc/server.h"
 #include "loadscreen.h"
 #include "forgerender.h"
@@ -349,7 +349,7 @@ int main(int argc, char** argv) {
 	// Host-only replay of a recording (MGE_IPC_RECORD): no Morrowind, no client, no IPC handles.
 	// MUST run with cwd = the install dir, like the live host. See src/ipc/replay.cpp.
 	if (argc >= 2 && std::strcmp(argv[1], "--forge-replay") == 0) {
-		Configuration.LoadSettings();
+		gHostSettings.load();
 		const int rc = IPC::replayMain(argc, argv);
 		LOG::flush();
 		return rc;
@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
 	}
 #endif
 
-	Configuration.LoadSettings();
+	gHostSettings.load();
 	if (!IPC::initImports()) {
 		LOG::logline("!! Required memory mapping APIs are not available");
 		LOG::flush();

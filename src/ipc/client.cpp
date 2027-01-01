@@ -439,22 +439,6 @@ namespace IPC {
 		return beginRpc(Command::UpdateNearRefs);
 	}
 
-	bool Client::initDistantStatics(VecId distantStatics, VecId distantSubsets) {
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		auto& params = m_ipcParameters->params.distantStaticParams;
-		params.distantStatics = distantStatics;
-		params.distantSubsets = distantSubsets;
-		return beginRpc(Command::InitDistantStatics);
-	}
-
-	bool Client::initLandscape(VecId landscapeBuffers) {
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		m_ipcParameters->params.initLandscapeParams.buffers = landscapeBuffers;
-		return beginRpc(Command::InitLandscape);
-	}
-
 	bool Client::setWorldSpaceBlocking(const std::string& cellname) {
 		WAIT_FOR_PREVIOUS_COMMAND;
 
@@ -476,72 +460,6 @@ namespace IPC {
 		WAIT_FOR_PREVIOUS_COMMAND;
 
 		return beginRpc(Command::DlPrewarm);
-	}
-
-	bool Client::getVisibleMeshesCoarse(VecId visibleSet, const ViewFrustum& viewFrustum, DWORD setFlags, VisibleSetSort sort) {
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		auto& params = m_ipcParameters->params.meshParams;
-		params.visibleSet = visibleSet;
-		params.viewFrustum = viewFrustum;
-		params.sort = sort;
-		params.setFlags = setFlags;
-		return beginRpc(Command::GetVisibleMeshesCoarse);
-	}
-
-	bool Client::getVisibleMeshes(VecId visibleSet, const ViewFrustum& viewFrustum, const D3DXVECTOR4& viewSphere, DWORD setFlags, VisibleSetSort sort) {
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		auto& params = m_ipcParameters->params.meshParams;
-		params.visibleSet = visibleSet;
-		params.viewFrustum = viewFrustum;
-		params.viewSphere = viewSphere;
-		params.sort = sort;
-		params.setFlags = setFlags;
-		return beginRpc(Command::GetVisibleMeshes);
-	}
-
-	bool Client::getVisibleMeshesAllRanges(VecId visibleSet, std::uint8_t rangeCount,
-		const ViewFrustum (&frustums)[3], const D3DXVECTOR4 (&spheres)[3],
-		const DWORD (&setFlags)[3], VisibleSetSort sort,
-		VecId reflSet, DWORD reflFlags,
-		const ViewFrustum* reflFrustum, const D3DXVECTOR4* reflSphere,
-		VisibleSetSort reflSort)
-	{
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		auto& params = m_ipcParameters->params.meshAllRangesParams;
-		params.visibleSet = visibleSet;
-		params.sort = sort;
-		params.rangeCount = rangeCount;
-		for (std::uint8_t i = 0; i < 3; ++i) {
-			params.viewFrustum[i] = frustums[i];
-			params.viewSphere[i] = spheres[i];
-			params.setFlags[i] = setFlags[i];
-		}
-		// Optional piggybacked reflection query. reflFlags=0 ⇒ skipped server-side.
-		params.reflSet = reflSet;
-		params.reflFlags = reflFlags;
-		params.reflSort = reflSort;
-		if (reflFlags != 0) {
-			params.reflFrustum = *reflFrustum;
-			params.reflSphere = *reflSphere;
-		}
-		return beginRpc(Command::GetVisibleMeshesAllRanges);
-	}
-
-	bool Client::sortVisibleSet(VecId visibleSet, VisibleSetSort sort) {
-		WAIT_FOR_PREVIOUS_COMMAND;
-
-		if (sort == VisibleSetSort::None) {
-			SetEvent(m_rpcCompleteEvent);
-			return true;
-		}
-
-		auto& params = m_ipcParameters->params.meshParams;
-		params.visibleSet = visibleSet;
-		params.sort = sort;
-		return beginRpc(Command::SortVisibleSet);
 	}
 
 	bool Client::renderInitBlocking(std::uint32_t width, std::uint32_t height, std::uint32_t sampleCount,
