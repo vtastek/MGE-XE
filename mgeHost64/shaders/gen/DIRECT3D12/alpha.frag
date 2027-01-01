@@ -7816,7 +7816,14 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
     float4 aoSample = inReflect ? float4(0.0f, 0.0f, 0.0f, 1.0f)
                                 : SampleTex2D(gAO, gSamplerAnisotropic, aoUv);
-#line 197 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 199 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+    float clothSide = 0.0f;
+    if ((In.ClampMode & 0x20u) != 0u)
+    {
+        float3 Ng = cross(ddx(In.WorldPos), ddy(In.WorldPos));
+        if (dot(Ng, In.WorldPos) > 0.0f) { Ng = -Ng; }
+        clothSide = (dot(N, Ng) < 0.0f) ? -1.0f : 1.0f;
+    }
     float sndl = dot(N, -gFrameData.sunDir.xyz);
 
 
@@ -7826,7 +7833,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
 
     float ndl = saturate(sndl);
-#line 233 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 242 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const bool emisSaturated = (In.VColSource == 0u || In.VColSource == 2u)
                             && all(In.MatEmissive >= f3(0.999f));
     const bool unlitMat = ((In.ClampMode & 16u) != 0u)
@@ -7834,7 +7841,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
                            && (emisSaturated
                                || (In.VColSource < 2u
                                    && all(In.MatDiffuse == f3(0.0f)) && all(In.MatAmbient == f3(0.0f)))));
-#line 254 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 263 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const bool needLight = !unlitMat || gFrameData.debugParams.x >= 0.5f;
     const bool needLamps = needLight;
 
@@ -7852,9 +7859,9 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
 
         { float3 tSun, tAmb; waterLightTransmit(In.WorldPos, tSun, tAmb); d *= tSun; a *= tAmb; }
     }
-#line 284 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 293 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     bool causProj = causticProjectorActive(In.WorldPos);
-#line 298 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 307 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     a *= gFrameData.dbgScales.x;
 
 
@@ -7908,14 +7915,14 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
                 att *= 1.0f - smoothstep( 0.75f  * reach, reach, dist);
 
                 float ndlp = dot(N, toLight) * invDist;
-                float lambert = twoSidedLight ? abs(ndlp) : saturate(ndlp);
+                float lambert = clothSide != 0.0f ? saturate(ndlp * clothSide) : twoSidedLight ? abs(ndlp) : saturate(ndlp);
                 if (lambert <= 0.0f && transStrength == 0.0f) { continue; }
 
 
 
 
                 uint slotP1 = (uint)gLights.lights[i * 3u + 2u].w;
-#line 383 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 392 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
                 const bool useSlot = slotP1 != 0u && !inReflect && gLights.lightParams.z < 0.5f;
                 if (receiveShadows && !useSlot) { att *= fixtureGoboNear(gLights.goboNear[i >> 1u], i, toLight); }
                 if (receiveShadows && useSlot)
@@ -7990,7 +7997,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     { albedo.rgb = physAlbedo(albedo.rgb); }
 
     albedo.rgb *= gFrameData.dbgScales.z;
-#line 473 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 482 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if (In.DrawIdx != 0xFFFFFFFFu)
     {
         uint4 stg = gAlphaStages[In.DrawIdx];
@@ -8019,12 +8026,12 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     float matAlpha = asfloat(In.OverlayIndex);
     float outA = albedo.a * vcolA * matAlpha;
     if ((In.ParamIndex & (1u << 28u)) != 0u) { outA = 1.0f; }
-#line 512 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 521 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     const float flameK = saturate(max(max(In.EmisGain.r, In.EmisGain.g), In.EmisGain.b) - 1.0f);
     const float flameA = (flameK > 0.0f) ? pow(max(albedo.a, 1.0e-4f), 1.2f * flameK) : 1.0f;
     const float3 emisX = emis + expandExposedEmissiveDelta(emis, albedo.rgb, outA);
     float3 c = albedo.rgb * (lit - emis + emisX * flameA);
-#line 536 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 545 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     if ((In.ClampMode & 16u) != 0u)
     {
 
@@ -8048,7 +8055,7 @@ float4  PS_MAIN( VSOutput In ): SV_TARGET
     const float encG = 1.0f + enchantGlow(In.Normal, In.WorldPos, (In.ClampMode & 8u) != 0u);
     c *= encG;
     c *= gFrameData.dbgScales.w;
-#line 593 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
+#line 602 "C:/projects/mgexe/MGE-XE/mgeHost64/shaders/FSL/alpha.frag.fsl"
     c = tonemapInPass(c);
     c = applyFog(c, In.WorldPos, In.Position.xy);
 

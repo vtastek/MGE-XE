@@ -10578,7 +10578,8 @@ namespace {
     // be thresholded back into a cutout; see classifyDdsAlpha.
     enum : uint8_t { kTexAlphaOpaque = 0, kTexAlphaMask = 1, kTexAlphaTranslucent = 2,
                      kTexAlphaSoft = 3,
-                     kTexAlphaHardBit = 0x80 };   // OR-ed in: next to no half-transparent texel, mostly solid (texAlphaHard)
+                     kTexAlphaHardBit = 0x80,    // OR-ed in: next to no half-transparent texel, mostly solid (texAlphaHard)
+                     kTexAlphaClothBit = 0x40 };  // OR-ed in: holes only at a fringe (texAlphaCloth)
     uint8_t g_texAlphaKind[MAX_TEXTURES] = {};
     // PBR (tasks/forge-pbr-materials.md): 1 = the texture in this slot arrived as DATA
     // (IPC::kTexUploadData — a _paramh) AND its upload landed. It is the only evidence the shader is
@@ -11537,9 +11538,18 @@ namespace {
             const uint32_t b = IPC::flipSlotBucket(texIndex), l = IPC::flipSlotLayer(texIndex);
             if (b >= MAX_FLIP_BUCKETS) { return kTexAlphaTranslucent; }
             const auto& v = g_flipAlphaKind[b];
-            return l < v.size() ? (uint8_t)(v[l] & 0x7Fu) : (uint8_t)kTexAlphaTranslucent;
+            return l < v.size() ? (uint8_t)(v[l] & 0x3Fu) : (uint8_t)kTexAlphaTranslucent;
         }
-        return texIndex < MAX_TEXTURES ? (uint8_t)(g_texAlphaKind[texIndex] & 0x7Fu) : (uint8_t)kTexAlphaOpaque;
+        return texIndex < MAX_TEXTURES ? (uint8_t)(g_texAlphaKind[texIndex] & 0x3Fu) : (uint8_t)kTexAlphaOpaque;
+    }
+    // Solid cloth whose only holes are its fringe (tapestries, banners, rugs: 75-97 % solid in Morrowind's own textures; leaves and
+    // ivy 20-47 %). No lamp shines through it (user 01-01). A paper screen is not this: its texture is solid, its MATERIAL see-through.
+    inline bool texAlphaCloth(uint32_t texIndex) {
+        return !IPC::isFlipSlot(texIndex) && texIndex < MAX_TEXTURES && (g_texAlphaKind[texIndex] & kTexAlphaClothBit) != 0u;
+    }
+    // Alpha path: texAlpha bit 30 -> ClampMode bit 5 (alpha.frag): lit on the face the lamp is on, not on both.
+    inline uint32_t alphaClothBit(const IPC::AlphaDrawWire& it) {
+        return (it.matAlpha >= 0.999f && texAlphaCloth(it.texIndex)) ? (1u << 30) : 0u;
     }
     // A classified texture that is solid or a clean cutout: blended or cut at 0.5, it is the same picture.
     inline bool texAlphaHard(uint32_t texIndex) {
@@ -51371,7 +51381,7 @@ void destroyHostWindow(Renderer* R);
             std::memcpy(d.emissiveGain, it.emissiveGain, sizeof(d.emissiveGain));
             d.vColSource = it.vColSource;
             d.casterFlags = it.casterFlags;
-            d.clampMode = it.clampMode | (texAlphaHard(it.texIndex) ? 0u : kClampThin);   // leaves, hangings; a hard cutout may be a roof
+            d.clampMode = it.clampMode | ((texAlphaHard(it.texIndex) || texAlphaCloth(it.texIndex)) ? 0u : kClampThin);   // leaves; not a roof, not a tapestry
             d.paramTexIndex = it.paramTexIndex;
             d.refKey = it.refKey;
             s_opq.push_back(d);
@@ -61486,7 +61496,7 @@ void destroyHostWindow(Renderer* R);
                                    ? 3u : it.vColSource;
                 const bool ffpCeil = isCaptured && capturedFfpCeil(it, additive);
                 inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, vcs, it.clampMode, twoSided)
-                                               | (ffpCeil ? kFfpLightCeilBit : 0u);
+                                               | alphaClothBit(it) | (ffpCeil ? kFfpLightCeilBit : 0u);
                 // THE LEAN TWIN (alpha_unlit.frag). Only when alpha.frag's own unlitMat test would hold
                 // for this draw — never looser: emissive >= 1.0 raw where the frag takes >= 0.999 after
                 // the decode — and no F12 view or debug PSO is on. Same picture; see alpha.frag.
@@ -62154,7 +62164,7 @@ void destroyHostWindow(Renderer* R);
                     uint32_t* inst = (uint32_t*)fbwRange(g_live.pAlphaInstanceBuf, (uint64_t)idx * kStaticInstU32 * 4, kStaticInstU32 * 4);
                     inst[idx * kStaticInstU32 + 0] = idx;   // DrawIndex → gBatch.worlds[idx]
                     inst[idx * kStaticInstU32 + 1] = packTexAlpha(it.texIndex, it.alphaRef, it.vColSource, it.clampMode)
-                                                   | ((slot == IPC::kAlphaSlotCaptured && capturedFfpCeil(it, additive)) ? kFfpLightCeilBit : 0u);
+                                                   | alphaClothBit(it) | ((slot == IPC::kAlphaSlotCaptured && capturedFfpCeil(it, additive)) ? kFfpLightCeilBit : 0u);
                     float* finst = (float*)inst;
                     finst[idx * kStaticInstU32 + 2]  = it.matDiffuse[0];
                     finst[idx * kStaticInstU32 + 3]  = it.matDiffuse[1];
@@ -66007,7 +66017,10 @@ void destroyHostWindow(Renderer* R);
         const uint8_t hard = (nTexels != 0 && nMid * 24 <= nSolid && nSolid * 4 >= nTexels) ? (uint8_t)kTexAlphaHardBit : (uint8_t)0;
         if (nTexels == 0 || (nTrans + nMid) == 0) { return (uint8_t)(kTexAlphaOpaque | hard); }
         const bool hasHoles = nTrans > nTexels / 64;   // meaningful FULLY-transparent coverage
-        if (hasHoles && nMid < nTexels / 4) { return (uint8_t)(kTexAlphaMask | hard); }
+        if (hasHoles && nMid < nTexels / 4) {
+            const uint8_t cloth = (nSolid * 5 >= nTexels * 3) ? (uint8_t)kTexAlphaClothBit : (uint8_t)0;
+            return (uint8_t)(kTexAlphaMask | hard | cloth);
+        }
         // ⚠ The two ways to reach "broad mid-band" are NOT the same surface, and the caster gate
         // has to tell them apart. tx_rope_woven_01 (the hammock) is 47% transparent + 31% mid: a
         // real cutout whose edges are just soft, so a threshold carves the weave that is already
@@ -73173,7 +73186,7 @@ void destroyHostWindow(Renderer* R);
                 std::vector<uint8_t> dds;
                 if (readStaticsTex(g_fixSubsetTex[fs], dds)) {
                     DdsInfo info = parseDds(dds.data(), (uint32_t)dds.size());
-                    if (info.ok) { kind = classifyAlpha(dds.data(), (uint32_t)dds.size(), info, "statics") & 0x7Fu; }
+                    if (info.ok) { kind = classifyAlpha(dds.data(), (uint32_t)dds.size(), info, "statics") & 0x3Fu; }
                 }
                 kc = kindCache.emplace(g_fixSubsetTex[fs], kind).first;
             }

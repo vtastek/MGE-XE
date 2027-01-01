@@ -194,6 +194,15 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
     // (flickers as you move). |N.L| is view-independent and adds no crease darkening — it only
     // brightens the back — and it is gated per-draw so single-sided folded carpets keep their
     // correct one-sided shading. The shadow sample itself is position-based (In.Position), unchanged.
+    // SOLID CLOTH (ClampMode bit 5, forgerender alphaClothBit: a tapestry, a banner) lets no lamp through: the face in view is lit
+    // only by lamps on its own side. Which face that is comes from the triangle, so a fold's normals make no seam.
+    float  clothSide = 0.0f;
+    if ((In.ClampMode & 0x20u) != 0u)
+    {
+        float3 Ng = cross(ddx(In.WorldPos), ddy(In.WorldPos));
+        if (dot(Ng, In.WorldPos) > 0.0f) { Ng = -Ng; }   // toward the eye (camera at the origin)
+        clothSide = (dot(N, Ng) < 0.0f) ? -1.0f : 1.0f;
+    }
     float  sndl = dot(N, -gFrameData.sunDir.xyz);
     // SUN is FRONT-LIT ONLY on transparents, even two-sided ones. The sun has no shadow term on
     // the host yet (directional CSM is deferred), so ANY backlit sun contribution here leaks: a
@@ -348,7 +357,7 @@ ALPHA_PS_OUT PS_MAIN( VSOutput In )
                 att *= 1.0f - smoothstep(POINT_LIGHT_TAIL * reach, reach, dist);
 
                 float  ndlp    = dot(N, toLight) * invDist;
-                float  lambert = twoSidedLight ? abs(ndlp) : saturate(ndlp);   // two-sided lights the far face
+                float  lambert = clothSide != 0.0f ? saturate(ndlp * clothSide) : twoSidedLight ? abs(ndlp) : saturate(ndlp);   // two-sided lights the far face
                 if (lambert <= 0.0f && transStrength == 0.0f) { continue; }     // nothing to add: no shadow test either
 
                 // Change 1: receive point-light shadows — byte-identical to opaque.frag:143-152. The
